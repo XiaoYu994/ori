@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -175,5 +175,35 @@ describe('AuthGuard', () => {
     await queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
     expect(await screen.findByTestId('org-links-page')).toBeInTheDocument();
     expect(screen.queryByText(/加载会话失败/)).not.toBeInTheDocument();
+  });
+
+  it('redirects to /login when receiving cross-tab logout storage event', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) === ENDPOINTS.auth.me) {
+        return jsonResponse({
+          user: { id: 7, email: 'alice@example.com', name: 'Alice' },
+          expires_at: '2026-12-01T00:00:00Z',
+          organizations: [
+            { id: 3, name: 'Beta Org', role: 'owner', link_usage: 5, link_quota: 1000 },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithGuard('/orgs/3/members');
+    expect(await screen.findByRole('button', { name: '触发接口 401' })).toBeInTheDocument();
+
+    fireEvent(
+      window,
+      new StorageEvent('storage', {
+        key: 'ori:auth-logout-ts',
+        newValue: String(Date.now()),
+      }),
+    );
+
+    expect(await screen.findByTestId('login-page')).toHaveTextContent(
+      '/login?return_to=%2Forgs%2F3%2Fmembers',
+    );
   });
 });

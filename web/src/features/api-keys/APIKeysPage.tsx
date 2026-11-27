@@ -143,6 +143,7 @@ export function APIKeysPage() {
 
       {visibleSecret && (
         <OneTimeSecretBanner
+          key={visibleSecret.api_key}
           title={
             visibleSecret.name
               ? `API Key「${visibleSecret.name}」（#${visibleSecret.id}）已创建`
@@ -223,6 +224,7 @@ export function APIKeysPage() {
       {keysQuery.isError && (
         <ErrorAlert
           message={`加载 API Key 失败：${getErrorMessage(keysQuery.error)}`}
+          error={keysQuery.error}
           onRetry={() => void keysQuery.refetch()}
         />
       )}

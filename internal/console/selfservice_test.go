@@ -453,6 +453,23 @@ func TestWebSPAHandlerIsolation(t *testing.T) {
 	})
 	h := srv.Routes()
 
+	assertWebSecurityHeaders := func(target string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		csp := rec.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "img-src 'self' data:") {
+			t.Errorf("%s Content-Security-Policy = %q, missing expected directives", target, csp)
+		}
+		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("%s X-Frame-Options = %q, want DENY", target, got)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("%s X-Content-Type-Options = %q, want nosniff", target, got)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+			t.Errorf("%s Referrer-Policy = %q, want strict-origin-when-cross-origin", target, got)
+		}
+	}
+
 	// 首页与前端路由回退到 index.html。
 	for _, p := range []string{"/", "/links", "/members"} {
 		rec := httptest.NewRecorder()
@@ -460,14 +477,16 @@ func TestWebSPAHandlerIsolation(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "console-app") {
 			t.Errorf("GET %s = %d %q, want 200 index.html", p, rec.Code, rec.Body.String())
 		}
+		assertWebSecurityHeaders("GET "+p, rec)
 	}
 
-	// 静态资源直接返回并带长缓存。
+	// 静态资源直接返回并带长缓存与安全响应头。
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "console.log") {
 		t.Errorf("GET /assets/app.js = %d %q", rec.Code, rec.Body.String())
 	}
+	assertWebSecurityHeaders("GET /assets/app.js", rec)
 
 	// /r/* 与不存在的 /api/* 绝不回退到 index.html，保持 404 路由隔离。
 	for _, reserved := range []string{"/r/AbC12345", "/api/v1/does-not-exist", "/api/unknown"} {

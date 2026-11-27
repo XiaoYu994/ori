@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const webContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
 /*
 newWebSPAHandler 托管前端构建产物目录（WEB_DIST_DIR，ADR 0021）。
 - 只接受 GET/HEAD；
@@ -32,6 +34,7 @@ func newWebSPAHandler(distDir string) http.Handler {
 		rel := strings.TrimPrefix(cleanPath, "/")
 		if rel != "" {
 			if info, err := fs.Stat(fsys, rel); err == nil && !info.IsDir() {
+				setWebSecurityHeaders(w)
 				if strings.HasPrefix(rel, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				}
@@ -46,6 +49,7 @@ func newWebSPAHandler(distDir string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		setWebSecurityHeaders(w)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
@@ -53,6 +57,14 @@ func newWebSPAHandler(distDir string) http.Handler {
 			_, _ = w.Write(indexBytes)
 		}
 	})
+}
+
+func setWebSecurityHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", webContentSecurityPolicy)
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 }
 
 func isReservedBackendPath(cleanPath string) bool {

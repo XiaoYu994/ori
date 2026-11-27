@@ -108,8 +108,14 @@ export function LinksPage() {
   const rawSort = parseSortParam(searchParams.get('sort'));
   const effectiveSort: LinkSort = analyticsEnabled ? rawSort : 'id';
   const urlQuery = searchParams.get('q') ?? '';
-
+  const [prevUrlQuery, setPrevUrlQuery] = useState(urlQuery);
   const [search, setSearch] = useState(urlQuery);
+  if (urlQuery !== prevUrlQuery) {
+    setPrevUrlQuery(urlQuery);
+    if (search.trim() !== urlQuery) {
+      setSearch(urlQuery);
+    }
+  }
   const debounceTimerRef = useRef<number | null>(null);
   const [view, setView] = useState<LinksViewMode>(readStoredView);
 
@@ -166,9 +172,10 @@ export function LinksPage() {
     return () => {
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
       }
     };
-  }, []);
+  }, [urlQuery]);
 
   const linksQuery = useInfiniteLinks(org.id, effectiveSort, statusFilter, urlQuery);
   const createLink = useCreateLink(org.id);
@@ -360,34 +367,40 @@ export function LinksPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {allLinks.length > 0 && (
-              <div className="hidden items-center gap-1.5 rounded-xl border border-dashed border-ink/45 bg-card/80 px-2.5 py-1 text-xs text-ink-secondary md:inline-flex">
-                <span>
-                  活跃 <strong className="font-mono text-ink">{summary.active}</strong>
-                </span>
-                {analyticsEnabled && (
-                  <>
-                    <span className="text-ink/30">·</span>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <div className="hidden items-center gap-1.5 rounded-xl border border-dashed border-ink/45 bg-card/80 px-2.5 py-1 text-xs text-ink-secondary md:inline-flex">
+                    <span className="text-muted-foreground">已加载</span>
                     <span>
-                      今日点击{' '}
-                      <strong className="font-mono text-emerald-700">
-                        +{formatNumber(summary.todayClicks)}
-                      </strong>
+                      活跃 <strong className="font-mono text-ink">{summary.active}</strong>
                     </span>
-                  </>
-                )}
-                {summary.banned > 0 && (
-                  <>
-                    <span className="text-ink/30">·</span>
-                    <button
-                      type="button"
-                      onClick={() => updateQueryParams({ status: 'banned' })}
-                      className="rounded-md bg-red-100 px-1.5 py-0.5 font-medium text-[#991b1b] hover:bg-red-200/80 cursor-pointer"
-                    >
-                      风控拦截 {summary.banned}
-                    </button>
-                  </>
-                )}
-              </div>
+                    {analyticsEnabled && (
+                      <>
+                        <span className="text-ink/30">·</span>
+                        <span>
+                          今日点击{' '}
+                          <strong className="font-mono text-emerald-700">
+                            +{formatNumber(summary.todayClicks)}
+                          </strong>
+                        </span>
+                      </>
+                    )}
+                    {summary.banned > 0 && (
+                      <>
+                        <span className="text-ink/30">·</span>
+                        <button
+                          type="button"
+                          onClick={() => updateQueryParams({ status: 'banned' })}
+                          className="rounded-md bg-red-100 px-1.5 py-0.5 font-medium text-[#991b1b] hover:bg-red-200/80 cursor-pointer"
+                        >
+                          风控拦截 {summary.banned}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </TooltipTrigger>
+                <TooltipContent>仅统计当前已加载的列表记录</TooltipContent>
+              </Tooltip>
             )}
 
             <Button
@@ -662,7 +675,7 @@ export function LinksPage() {
             variant="outline"
             className="h-7 px-2.5 text-xs"
             onClick={() =>
-              navigate(routes.linkStats(org.id, trimmedSearch), {
+              void navigate(routes.linkStats(org.id, trimmedSearch), {
                 state: { from: `${routes.orgLinks(org.id)}?${searchParams.toString()}` },
               })
             }
@@ -678,6 +691,7 @@ export function LinksPage() {
       {linksQuery.isError && (
         <ErrorAlert
           message={`加载短链失败：${getErrorMessage(linksQuery.error)}`}
+          error={linksQuery.error}
           onRetry={() => void linksQuery.refetch()}
         />
       )}
@@ -729,7 +743,7 @@ export function LinksPage() {
                 <Button
                   size="sm"
                   variant="highlight"
-                  onClick={() => navigate(routes.linkStats(org.id, trimmedSearch))}
+                  onClick={() => void navigate(routes.linkStats(org.id, trimmedSearch))}
                 >
                   直接查询短码 /r/{trimmedSearch}
                   <ArrowRight className="size-3.5" />

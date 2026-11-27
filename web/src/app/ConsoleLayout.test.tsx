@@ -1,7 +1,13 @@
-import { screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { ConsoleLayout } from './ConsoleLayout';
+import { OrgContext } from './org-context';
+import { ROUTE_PATTERNS } from './routes';
 
 describe('ConsoleLayout', () => {
   afterEach(() => {
@@ -60,5 +66,55 @@ describe('ConsoleLayout', () => {
 
     expect(screen.getByText('当前组织未开放创建额度，请联系管理员调整')).toBeInTheDocument();
     expect(screen.queryByText(/下月 1 日/)).not.toBeInTheDocument();
+  });
+
+  it('isolates child page render crashes inside section ErrorBoundary and recovers on navigation', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+        features: { analytics: true, webhooks: false, risk_scan: true, email: false },
+      }),
+    );
+
+    function CrashPage(): never {
+      throw new Error('render boom');
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <MemoryRouter initialEntries={['/orgs/4/links']}>
+            <OrgContext.Provider
+              value={{
+                user: { id: 7, email: 'alice@example.com', name: 'Alice' },
+                org: { id: 4, name: 'Acme', role: 'owner', link_usage: 0, link_quota: 1000 },
+                organizations: [
+                  { id: 4, name: 'Acme', role: 'owner', link_usage: 0, link_quota: 1000 },
+                ],
+              }}
+            >
+              <Routes>
+                <Route path={ROUTE_PATTERNS.orgRoot} element={<ConsoleLayout />}>
+                  <Route path="links" element={<CrashPage />} />
+                  <Route path="members" element={<div>members ok</div>} />
+                </Route>
+              </Routes>
+            </OrgContext.Provider>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('页面加载遇到了点小波折')).toBeInTheDocument();
+    const membersNav = screen.getByRole('link', { name: '成员与邀请' });
+    expect(membersNav).toBeInTheDocument();
+
+    await user.click(membersNav);
+    expect(await screen.findByText('members ok')).toBeInTheDocument();
   });
 });

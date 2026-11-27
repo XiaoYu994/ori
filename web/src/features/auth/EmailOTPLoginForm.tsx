@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
-import { getErrorMessage } from '@/lib/api-client';
+import { APIError, getErrorMessage } from '@/lib/api-client';
 import { useSendEmailOTP, useVerifyEmailOTP } from './api';
 
 function normalizeEmailDraft(raw: string): string {
@@ -65,6 +65,15 @@ export function EmailOTPLoginForm({
       toast.success('验证码已发送，请查收邮件');
       codeInputRef.current?.focus();
     } catch (err) {
+      if (
+        err instanceof APIError &&
+        err.status === 429 &&
+        err.rawMessage === 'otp cooldown active' &&
+        err.retryAfter
+      ) {
+        const retryAfter = err.retryAfter;
+        setCooldown((prev) => Math.max(prev, retryAfter));
+      }
       setFormError(getErrorMessage(err));
     }
   }
@@ -87,7 +96,7 @@ export function EmailOTPLoginForm({
         email: normalizedEmail,
         code: trimmedCode,
       });
-      navigate(returnTo, { replace: true });
+      void navigate(returnTo, { replace: true });
     } catch (err) {
       setFormError(getErrorMessage(err));
     }

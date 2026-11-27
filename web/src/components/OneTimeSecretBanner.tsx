@@ -84,6 +84,7 @@ export function OneTimeSecretBanner({
               size="sm"
               label={copyLabel}
               toastMessage={copyToastMessage}
+              fallbackMessage="剪贴板不可用，请点击「显示明文」后手动复制"
             />
           </div>
         </div>

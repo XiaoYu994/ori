@@ -4,9 +4,10 @@ import { Navigate, useLocation, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useMe } from '@/features/auth/api';
-import { getLastOrgId, setLastOrgId } from '@/features/orgs/api';
-import { APIError, getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
+import { isMeUnauthenticatedError, useMe } from '@/features/auth/api';
+import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
+import { subscribeAuthLogout } from '@/lib/auth-broadcast';
+import { getLastOrgId, setLastOrgId } from '@/lib/last-org';
 import { ConsoleLayout } from './ConsoleLayout';
 import { OrgContext } from './org-context';
 import { routes } from './routes';
@@ -49,10 +50,7 @@ export function RootRedirect() {
   if (meQuery.isPending) return <FullPageLoading />;
 
   if (meQuery.isError && !meQuery.data) {
-    if (
-      meQuery.error instanceof APIError &&
-      (meQuery.error.status === 401 || meQuery.error.status === 404)
-    ) {
+    if (isMeUnauthenticatedError(meQuery.error)) {
       return <Navigate to={routes.login()} replace />;
     }
     return (
@@ -60,6 +58,7 @@ export function RootRedirect() {
         <ErrorAlert
           className="w-full max-w-md"
           message={`工作台暂时无法连接：${getErrorMessage(meQuery.error)}`}
+          error={meQuery.error}
           onRetry={() => void meQuery.refetch()}
         />
       </div>
@@ -79,7 +78,7 @@ export function RootRedirect() {
 /*
   OrgRouteGuard 保护所有 /orgs/:orgId/* 路由：
   1. 校验登录会话（未登录带 return_to 跳登录）；
-  2. 注册全局 401 监听：用户在工作台停留期间若会话过期或被其他标签页登出，自动清缓存并跳回登录页；
+  2. 注册全局 401 监听与跨标签页登出订阅：会话过期或他页登出时清缓存并跳回登录页；
   3. 校验 :orgId 属于当前用户成员列表，并通过 OrgContext 向下传递组织与配额信息。
 */
 export function OrgRouteGuard() {
@@ -105,20 +104,27 @@ export function OrgRouteGuard() {
       handling401Ref.current = true;
       queryClient.clear();
       toast.error('登录状态已过期，请重新登录');
-      navigate(routes.login(location.pathname + location.search), { replace: true });
+      void navigate(routes.login(location.pathname + location.search), { replace: true });
     });
     return () => {
       setUnauthorizedHandler(null);
     };
   }, [location.pathname, location.search, navigate, queryClient]);
 
+  useEffect(() => {
+    return subscribeAuthLogout(() => {
+      if (handling401Ref.current) return;
+      handling401Ref.current = true;
+      queryClient.clear();
+      toast.info('账号已在其他标签页退出登录');
+      void navigate(routes.login(location.pathname + location.search), { replace: true });
+    });
+  }, [location.pathname, location.search, navigate, queryClient]);
+
   if (meQuery.isPending) return <FullPageLoading />;
 
   if (meQuery.isError && !meQuery.data) {
-    if (
-      meQuery.error instanceof APIError &&
-      (meQuery.error.status === 401 || meQuery.error.status === 404)
-    ) {
+    if (isMeUnauthenticatedError(meQuery.error)) {
       return <Navigate to={routes.login(location.pathname + location.search)} replace />;
     }
     return (
@@ -126,6 +132,7 @@ export function OrgRouteGuard() {
         <ErrorAlert
           className="w-full max-w-md"
           message={`加载会话失败：${getErrorMessage(meQuery.error)}`}
+          error={meQuery.error}
           onRetry={() => void meQuery.refetch()}
         />
       </div>

@@ -97,8 +97,13 @@ export function WebhookFormDialog({
     }
   }
 
+  function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && isPending) return;
+    onOpenChange(nextOpen);
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>
@@ -106,7 +111,7 @@ export function WebhookFormDialog({
           </DialogTitle>
           <DialogDescription>建议使用 HTTPS 地址，不支持重定向与内网地址。</DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        <form className="space-y-4" onSubmit={handleSubmit} noValidate>
           <div className="space-y-2">
             <Label htmlFor="webhook-url">接收通知地址</Label>
             <Input
@@ -151,7 +156,12 @@ export function WebhookFormDialog({
           {formError && <ErrorAlert compact message={formError} />}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isPending}
+              onClick={() => handleOpenChange(false)}
+            >
               取消
             </Button>
             <Button type="submit" variant="highlight" disabled={isPending}>

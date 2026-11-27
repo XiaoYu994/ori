@@ -72,6 +72,7 @@ export function InviteMemberDialog({
   }
 
   function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && createInvitation.isPending) return;
     if (!nextOpen) {
       resetDraft();
     }
@@ -196,7 +197,7 @@ export function InviteMemberDialog({
                 可按邮箱精准邀请，或生成不限邮箱的一次性直兑链接（适用于手机号验证码登录成员）。
               </DialogDescription>
             </DialogHeader>
-            <form className="space-y-4" onSubmit={handleSubmit}>
+            <form className="space-y-4" onSubmit={handleSubmit} noValidate>
               <div className="space-y-2">
                 <span className="block text-sm font-medium leading-none text-ink">邀请方式</span>
                 <div role="radiogroup" aria-label="邀请方式" className="grid grid-cols-2 gap-2">

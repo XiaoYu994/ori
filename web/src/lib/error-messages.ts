@@ -47,6 +47,7 @@ const EXACT_MESSAGES: Record<string, string> = {
   'expires_at must be in the future': '过期时间必须晚于当前时间',
   'cross-origin request rejected': '请求来源校验未通过，请刷新页面后重试',
   'request timed out': '请求超时，请检查网络后重试',
+  'invalid response format': '服务返回了无法解析的响应，请刷新页面或稍后重试',
   'internal error': '服务暂时不可用，请稍后重试',
 };
 

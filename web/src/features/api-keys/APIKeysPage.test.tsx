@@ -1,5 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { APIKeysPage } from './APIKeysPage';
@@ -147,5 +148,64 @@ describe('APIKeysPage', () => {
 
     expect(await screen.findByText('#21')).toBeInTheDocument();
     expect(screen.getByText('尚未使用')).toBeInTheDocument();
+  });
+
+  it('resets OneTimeSecretBanner mask and uses safe toast fallback on second key', async () => {
+    const user = userEvent.setup();
+    const secret1 = 'slk_' + 'a'.repeat(64);
+    const secret2 = 'slk_' + 'b'.repeat(64);
+    let seq = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/members') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/api-keys' && init?.method === 'POST') {
+        seq += 1;
+        return jsonResponse(
+          {
+            id: seq === 1 ? 101 : 102,
+            scopes: ['links:read'],
+            status: 'active',
+            created_at: '2026-11-27T08:00:00Z',
+            api_key: seq === 1 ? secret1 : secret2,
+          },
+          201,
+        );
+      }
+      if (url === '/api/v1/api-keys') {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<APIKeysPage />, { orgId: 5, role: 'owner' });
+
+    await screen.findByText('还没有组织 API Key');
+    await user.click(screen.getByRole('button', { name: /创建第一把 API Key/ }));
+    await user.click(await screen.findByRole('button', { name: '确认创建' }));
+
+    const secretNode1 = await screen.findByTestId('issued-api-key-secret');
+    await user.click(screen.getByRole('button', { name: '显示明文密钥' }));
+    expect(secretNode1).toHaveTextContent(secret1);
+    await user.click(screen.getByLabelText(/我已安全复制并保存该密钥/));
+    expect(screen.getByRole('button', { name: '我已保存，关闭' })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: '创建 API Key' }));
+    await user.click(await screen.findByRole('button', { name: '确认创建' }));
+
+    const secretNode2 = await screen.findByTestId('issued-api-key-secret');
+    expect(secretNode2).not.toHaveTextContent(secret2);
+    expect(screen.getByRole('button', { name: '我已保存，关闭' })).toBeDisabled();
+
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'));
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    await user.click(screen.getByRole('button', { name: '复制密钥' }));
+
+    await waitFor(() => {
+      expect(infoSpy).toHaveBeenCalledWith('剪贴板不可用，请点击「显示明文」后手动复制');
+    });
+    expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining(secret2));
   });
 });

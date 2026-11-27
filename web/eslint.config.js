@@ -4,6 +4,33 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 import tseslint from 'typescript-eslint';
 
+const FEATURE_DOMAINS = ['auth', 'orgs', 'links', 'members', 'api-keys', 'webhooks', 'audit'];
+
+function buildFeatureImportRestrictions(domain) {
+  const patterns = [
+    {
+      regex: '^(@/app/|(\\.\\./)+app/)(router|AuthGuard|ConsoleLayout)(/|$)',
+      message: '业务领域禁止反向依赖 app 壳层实现（仅允许使用 routes 或 org-context）。',
+    },
+  ];
+
+  for (const other of FEATURE_DOMAINS) {
+    if (other === domain || other === 'auth') continue;
+    if (domain === 'api-keys' && other === 'members') {
+      patterns.push({
+        regex: '^(@/features/|(\\.\\./)+(?:features/)?)members(?!/api$)(/.*)?$',
+        message: 'api-keys 仅允许只读复用 members/api，禁止引入 members 其他模块。',
+      });
+      continue;
+    }
+    patterns.push({
+      regex: `^(@/features/|(\\.\\./)+(?:features/)?)${other}(/|$)`,
+      message: `features/${domain} 禁止跨领域依赖 features/${other}（仅允许复用 features/auth）。`,
+    });
+  }
+  return patterns;
+}
+
 export default tseslint.config(
   { ignores: ['dist', 'node_modules'] },
   {
@@ -24,6 +51,23 @@ export default tseslint.config(
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
       ],
+    },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/no-misused-promises': [
+        'error',
+        { checksVoidReturn: { attributes: false } },
+      ],
+      '@typescript-eslint/switch-exhaustiveness-check': 'error',
     },
   },
   {
@@ -58,4 +102,15 @@ export default tseslint.config(
       ],
     },
   },
+  ...FEATURE_DOMAINS.map((domain) => ({
+    files: [`src/features/${domain}/**/*.{ts,tsx}`],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: buildFeatureImportRestrictions(domain),
+        },
+      ],
+    },
+  })),
 );

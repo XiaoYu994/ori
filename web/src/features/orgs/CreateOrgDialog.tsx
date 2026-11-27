@@ -15,6 +15,8 @@ import { getErrorMessage } from '@/lib/api-client';
 import { MAX_ORG_NAME_BYTES, MAX_OWNED_ORGS } from '@/lib/constants';
 import { type CreatedOrg, useCreateOrg } from './api';
 
+const utf8Encoder = new TextEncoder();
+
 interface CreateOrgDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -27,6 +29,7 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
   const createOrg = useCreateOrg();
 
   function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && createOrg.isPending) return;
     if (!nextOpen) {
       setName('');
       setFormError(null);
@@ -41,11 +44,17 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
       setFormError('请输入组织名称');
       return;
     }
+    if (utf8Encoder.encode(trimmed).length > MAX_ORG_NAME_BYTES) {
+      setFormError('组织名称过长，请精简后再试');
+      return;
+    }
     setFormError(null);
     try {
       const created = await createOrg.mutateAsync(trimmed);
       toast.success(`已创建组织「${created.name}」`);
-      handleOpenChange(false);
+      setName('');
+      setFormError(null);
+      onOpenChange(false);
       onCreated(created);
     } catch (err) {
       setFormError(getErrorMessage(err));
@@ -61,13 +70,12 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
             创建一个隔离的短链与团队工作空间。
           </DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        <form className="space-y-4" onSubmit={handleSubmit} noValidate>
           <div className="space-y-2">
             <Label htmlFor="create-org-name">组织名称</Label>
             <Input
               id="create-org-name"
               placeholder="例如：Acme Corp"
-              maxLength={MAX_ORG_NAME_BYTES}
               autoFocus
               required
               value={name}

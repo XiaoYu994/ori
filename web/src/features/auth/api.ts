@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiRequest } from '@/lib/api-client';
+import { APIError, apiRequest } from '@/lib/api-client';
+import { broadcastAuthLogout } from '@/lib/auth-broadcast';
 import { ENDPOINTS } from '@/lib/endpoints';
+import { setLastOrgId } from '@/lib/last-org';
 
 export type Role = 'owner' | 'admin' | 'member' | 'viewer';
 
@@ -116,6 +118,10 @@ export function useEmailEnabled(enabled = true): boolean {
   return Boolean(data?.features.email);
 }
 
+export function isMeUnauthenticatedError(error: unknown): boolean {
+  return error instanceof APIError && (error.status === 401 || error.status === 404);
+}
+
 export function useMe() {
   return useQuery({
     queryKey: authKeys.me,
@@ -129,7 +135,9 @@ export function useLogout() {
   return useMutation({
     mutationFn: postLogout,
     onSuccess: () => {
+      setLastOrgId(null);
       queryClient.clear();
+      broadcastAuthLogout();
     },
   });
 }

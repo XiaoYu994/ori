@@ -9,13 +9,15 @@ import { LoginPage } from './LoginPage';
 import { sanitizeReturnTo } from './return-to';
 
 describe('sanitizeReturnTo', () => {
-  it('accepts safe relative console routes', () => {
+  it('accepts safe relative console routes within 256 UTF-8 bytes', () => {
     expect(sanitizeReturnTo('/orgs/1/links?sort=clicks')).toBe('/orgs/1/links?sort=clicks');
     expect(sanitizeReturnTo('/onboarding')).toBe('/onboarding');
     expect(sanitizeReturnTo('/')).toBe('/');
+    const exact256 = '/' + 'a'.repeat(255);
+    expect(sanitizeReturnTo(exact256)).toBe(exact256);
   });
 
-  it('rejects open redirects, traversal to reserved prefixes, backslashes, and control chars', () => {
+  it('rejects open redirects, traversal, login self-loops, hash traps, and over-256-byte paths', () => {
     expect(sanitizeReturnTo(null)).toBe('/');
     expect(sanitizeReturnTo('https://evil.example')).toBe('/');
     expect(sanitizeReturnTo('//evil.example')).toBe('/');
@@ -24,7 +26,14 @@ describe('sanitizeReturnTo', () => {
     expect(sanitizeReturnTo('/x/../api/v1/me')).toBe('/');
     expect(sanitizeReturnTo('/x/../r/AbC123xy')).toBe('/');
     expect(sanitizeReturnTo('/api/v1/auth/logout')).toBe('/');
+    expect(sanitizeReturnTo('/api#foo')).toBe('/');
     expect(sanitizeReturnTo('/r/AbC123xy')).toBe('/');
+    expect(sanitizeReturnTo('/r#bar')).toBe('/');
+    expect(sanitizeReturnTo('/login')).toBe('/');
+    expect(sanitizeReturnTo('/login?return_to=/orgs/1')).toBe('/');
+    expect(sanitizeReturnTo('/x/../login')).toBe('/');
+    expect(sanitizeReturnTo('/' + 'a'.repeat(256))).toBe('/');
+    expect(sanitizeReturnTo('/orgs/1/links?q=' + '中'.repeat(85))).toBe('/');
   });
 });
 
@@ -310,5 +319,52 @@ describe('LoginPage', () => {
 
     await user.click(screen.getByRole('button', { name: '邮箱验证码' }));
     expect(screen.getByLabelText('邮箱地址')).toBeInTheDocument();
+  });
+
+  it('shows retryable ErrorAlert with request ID when /api/v1/capabilities returns 500', async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        return jsonResponse({ error: 'unauthorized' }, 401);
+      }
+      if (url === '/api/v1/capabilities') {
+        if (fail) {
+          return new Response(JSON.stringify({ error: 'internal error' }), {
+            status: 500,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Request-ID': 'req-cap-500',
+            },
+          });
+        }
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: false, risk_scan: true, email: false },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/无法获取登录方式/)).toBeInTheDocument();
+    expect(screen.getByText(/req-cap-500/)).toBeInTheDocument();
+
+    fail = false;
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('link', { name: /使用单点登录（SSO）/ })).toBeInTheDocument();
   });
 });

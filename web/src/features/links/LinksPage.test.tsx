@@ -1,6 +1,8 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { NavLink } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { routes } from '@/app/routes';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { LinksPage } from './LinksPage';
 
@@ -417,5 +419,32 @@ describe('LinksPage', () => {
     await user.click(screen.getByRole('button', { name: '操作 Pend1234' }));
     expect(await screen.findByRole('menuitem', { name: /查看二维码/ })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /查看点击统计/ })).not.toBeInTheDocument();
+  });
+
+  it('syncs search input and hides direct-lookup banner when external navigation clears q', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      return jsonResponse({ items: [] });
+    });
+
+    renderWithOrg(
+      <>
+        <NavLink to={routes.orgLinks(9)}>重置菜单</NavLink>
+        <LinksPage />
+      </>,
+      { orgId: 9, role: 'owner', route: `${routes.orgLinks(9)}?q=AbC12345` },
+    );
+
+    expect(screen.getByLabelText('搜索短链')).toHaveValue('AbC12345');
+    expect(await screen.findByRole('button', { name: /直达 \/r\/AbC12345/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: '重置菜单' }));
+
+    expect(screen.getByLabelText('搜索短链')).toHaveValue('');
+    expect(screen.queryByRole('button', { name: /直达 \/r\/AbC12345/ })).not.toBeInTheDocument();
   });
 });

@@ -8,7 +8,8 @@ on:
       - go.mod
       - go.sum
       - "**/*.go"
-      - Makefile
+      - web/package.json
+      - web/pnpm-lock.yaml
       - .github/workflows/security.yml
   schedule:
     # 每周一 02:00 UTC（北京时间 10:00）巡检已合入代码的新披露漏洞。
@@ -34,3 +35,20 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: make vulncheck
+
+  pnpm-audit:
+    name: pnpm-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web audit --prod --audit-level=high

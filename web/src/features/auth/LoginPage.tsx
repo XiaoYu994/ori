@@ -152,6 +152,8 @@ export function LoginPage() {
                 <ErrorAlert
                   compact
                   message={`无法获取登录方式：${getErrorMessage(capabilitiesQuery.error)}`}
+                  error={capabilitiesQuery.error}
+                  onRetry={() => void capabilitiesQuery.refetch()}
                 />
               )}
 

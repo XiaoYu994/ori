@@ -2,6 +2,7 @@
 export const MAX_ORG_NAME_BYTES = 100;
 export const MAX_API_KEY_NAME_BYTES = 100;
 export const MAX_LINK_SEARCH_BYTES = 200;
+export const MAX_RETURN_TO_BYTES = 256;
 export const MAX_OWNED_ORGS = 10;
 export const DEFAULT_ORG_LINK_QUOTA = 1000;
 export const DEFAULT_LINKS_PAGE_SIZE = 20;

@@ -1,4 +1,5 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, LogOut } from 'lucide-react';
 import { Navigate, useNavigate } from 'react-router';
 import { toast } from 'sonner';
@@ -10,20 +11,48 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useLogout, useMe } from '@/features/auth/api';
-import { getErrorMessage } from '@/lib/api-client';
+import { isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
+import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
+import { subscribeAuthLogout } from '@/lib/auth-broadcast';
 import { MAX_ORG_NAME_BYTES } from '@/lib/constants';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { useCreateOrg } from './api';
 
+const utf8Encoder = new TextEncoder();
+
 export function OnboardingPage() {
   useDocumentTitle('初始化组织');
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const meQuery = useMe();
   const createOrg = useCreateOrg();
   const logout = useLogout();
+  const handling401Ref = useRef(false);
   const [name, setName] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (handling401Ref.current) return;
+      handling401Ref.current = true;
+      queryClient.clear();
+      toast.error('登录状态已过期，请重新登录');
+      void navigate(routes.login(routes.onboarding()), { replace: true });
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [navigate, queryClient]);
+
+  useEffect(() => {
+    return subscribeAuthLogout(() => {
+      if (handling401Ref.current) return;
+      handling401Ref.current = true;
+      queryClient.clear();
+      toast.info('账号已在其他标签页退出登录');
+      void navigate(routes.login(routes.onboarding()), { replace: true });
+    });
+  }, [navigate, queryClient]);
 
   if (meQuery.isPending) {
     return (
@@ -33,8 +62,20 @@ export function OnboardingPage() {
     );
   }
 
-  if (meQuery.isError || !meQuery.data) {
-    return <Navigate to={routes.login()} replace />;
+  if (meQuery.isError && !meQuery.data) {
+    if (isMeUnauthenticatedError(meQuery.error)) {
+      return <Navigate to={routes.login()} replace />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-paper-dots p-6">
+        <ErrorAlert
+          className="w-full max-w-md"
+          message={`加载会话失败：${getErrorMessage(meQuery.error)}`}
+          error={meQuery.error}
+          onRetry={() => void meQuery.refetch()}
+        />
+      </div>
+    );
   }
 
   const firstOrg = meQuery.data.organizations[0];
@@ -49,11 +90,15 @@ export function OnboardingPage() {
       setFormError('请输入组织名称');
       return;
     }
+    if (utf8Encoder.encode(trimmed).length > MAX_ORG_NAME_BYTES) {
+      setFormError('组织名称过长，请精简后再试');
+      return;
+    }
     setFormError(null);
     try {
       const created = await createOrg.mutateAsync(trimmed);
       toast.success(`欢迎来到 ${created.name}`);
-      navigate(routes.orgLinks(created.id), { replace: true });
+      void navigate(routes.orgLinks(created.id), { replace: true });
     } catch (err) {
       setFormError(getErrorMessage(err));
     }
@@ -62,7 +107,7 @@ export function OnboardingPage() {
   async function handleLogout() {
     try {
       await logout.mutateAsync();
-      navigate(routes.login(), { replace: true });
+      void navigate(routes.login(), { replace: true });
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -109,13 +154,12 @@ export function OnboardingPage() {
                   `用户 #${meQuery.data.user.id}`}
               </strong>
             </p>
-            <form className="space-y-4" onSubmit={handleSubmit}>
+            <form className="space-y-4" onSubmit={handleSubmit} noValidate>
               <div className="space-y-2">
                 <Label htmlFor="first-org-name">组织名称</Label>
                 <Input
                   id="first-org-name"
                   placeholder="例如：Acme Studio"
-                  maxLength={MAX_ORG_NAME_BYTES}
                   autoFocus
                   required
                   value={name}

@@ -40,7 +40,9 @@ web/src/
 ├── lib/                    # 零业务路径耦合的基础设施（类似 Go internal/httpx）
 │   ├── endpoints.ts        # 后端 /api/v1 端点集中注册表（Single Source of Truth）
 │   ├── constants.ts        # 跨模块业务常量（名称字节上限、分页大小等）
-│   ├── api-client.ts       # 同源 fetch 封装、X-Org-ID、AbortSignal、skipAuthRedirect
+│   ├── api-client.ts       # 同源 fetch 封装、X-Org-ID、AbortSignal/超时、Request-ID、skipAuthRedirect
+│   ├── auth-broadcast.ts   # 跨标签页登出同步（BroadcastChannel + storage 回退）
+│   ├── last-org.ts         # 最近访问组织 ID 的本地持久化读写
 │   ├── error-messages.ts   # 后端英文错误码 -> 面向用户的中文提示映射
 │   ├── short-url.ts        # 公开短链 URL 拼接、展示裁剪与短码格式校验
 │   ├── query-client.ts     # TanStack Query 全局配置（4xx 不重试、staleTime）
@@ -101,6 +103,6 @@ web/src/
 只需四步，不改现有业务模块（更多规范见 [web/AGENTS.md](AGENTS.md)）：
 
 1. 在 `src/lib/endpoints.ts` 注册后端端点，在 `src/app/routes.ts` 注册路由模式与构造函数；
-2. 新建 `src/features/<domain>/`（参考 `src/features/webhooks/` 或 `src/features/audit/`），放 `api.ts`（query keys + hooks）、页面/弹窗组件与对应测试；
+2. 新建 `src/features/<domain>/`（参考 `src/features/webhooks/` 或 `src/features/audit/`），放 `api.ts`（query keys + hooks）、页面/弹窗组件与对应测试，并将 `<domain>` 同步登记到 `web/eslint.config.js` 的 `FEATURE_DOMAINS`；
 3. 在 `src/app/router.tsx` 的 `/orgs/:orgId` 下挂载路由，并在 `src/app/ConsoleLayout.tsx` 的 `navItems` 数组里加导航入口（若是可开关的外围特性，同步在导航与页面内接入 `features/auth/api.ts` 的 `capabilities` hook 控制显隐）；
 4. 运行 `make web-check` 校验格式、类型、Lint、测试与构建。

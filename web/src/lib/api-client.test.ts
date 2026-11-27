@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse } from '@/test/test-utils';
-import { APIError, apiRequest, getErrorMessage, setUnauthorizedHandler } from './api-client';
+import {
+  APIError,
+  apiRequest,
+  getErrorMessage,
+  getErrorRequestId,
+  setUnauthorizedHandler,
+} from './api-client';
 import { ENDPOINTS } from './endpoints';
 
 describe('apiRequest', () => {
@@ -87,5 +93,98 @@ describe('apiRequest', () => {
       status: 502,
       rawMessage: 'HTTP 502',
     });
+  });
+
+  it('extracts X-Request-ID and Retry-After headers into APIError', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ error: 'rate limit exceeded' }), {
+        status: 429,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Request-ID': 'req-429-xyz',
+          'Retry-After': '12',
+        },
+      }),
+    );
+
+    let caught: unknown;
+    try {
+      await apiRequest(ENDPOINTS.links.listCreate, { orgId: 1 });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(APIError);
+    const apiErr = caught as APIError;
+    expect(apiErr.status).toBe(429);
+    expect(apiErr.requestId).toBe('req-429-xyz');
+    expect(apiErr.retryAfter).toBe(12);
+    expect(apiErr.message).toContain('约 12 秒后可重试');
+    expect(getErrorRequestId(apiErr)).toBe('req-429-xyz');
+  });
+
+  it('throws invalid response format when 2xx body is non-JSON', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<html>gateway error</html>', {
+        status: 200,
+        headers: { 'X-Request-ID': 'req-bad-200' },
+      }),
+    );
+
+    await expect(apiRequest(ENDPOINTS.links.listCreate, { orgId: 1 })).rejects.toMatchObject({
+      status: 200,
+      rawMessage: 'invalid response format',
+      requestId: 'req-bad-200',
+    });
+  });
+
+  it('throws 408 request timed out when timeoutMs expires', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+
+    await expect(
+      apiRequest(ENDPOINTS.auth.me, { timeoutMs: 20, skipAuthRedirect: true }),
+    ).rejects.toMatchObject({
+      status: 408,
+      rawMessage: 'request timed out',
+    });
+  });
+
+  it('preserves caller AbortError instead of converting to 408 timeout', async () => {
+    const caller = new AbortController();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+
+    const req = apiRequest(ENDPOINTS.auth.me, {
+      signal: caller.signal,
+      timeoutMs: 5000,
+      skipAuthRedirect: true,
+    });
+    caller.abort();
+
+    let caught: unknown;
+    try {
+      await req;
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).not.toBeInstanceOf(APIError);
+    expect(caught).toMatchObject({ name: 'AbortError' });
   });
 });

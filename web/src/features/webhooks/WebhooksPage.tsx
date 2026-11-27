@@ -158,6 +158,7 @@ export function WebhooksPage() {
         <PageHeader title="Webhooks" />
         <ErrorAlert
           message={`功能状态加载失败：${getErrorMessage(capabilitiesQuery.error)}`}
+          error={capabilitiesQuery.error}
           onRetry={() => void capabilitiesQuery.refetch()}
         />
       </div>
@@ -234,6 +235,7 @@ export function WebhooksPage() {
 
       {visibleSecret && (
         <OneTimeSecretBanner
+          key={visibleSecret.secret}
           title={`请立即保存 Webhook #${visibleSecret.id} 的签名密钥`}
           description={
             <>
@@ -255,6 +257,7 @@ export function WebhooksPage() {
       {webhooksQuery.isError ? (
         <ErrorAlert
           message={`加载 Webhook 列表失败：${getErrorMessage(webhooksQuery.error)}`}
+          error={webhooksQuery.error}
           onRetry={() => void webhooksQuery.refetch()}
         />
       ) : webhooksQuery.isPending ? (

@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Button } from '@/components/ui/button';
 import { Input, Label, Select } from '@/components/ui/input';
-import { getErrorMessage } from '@/lib/api-client';
+import { APIError, getErrorMessage } from '@/lib/api-client';
 import { useSendPhoneOTP, useVerifyPhoneOTP } from './api';
 
 const DIAL_CODES = [
@@ -78,6 +78,15 @@ export function PhoneOTPLoginForm({
       toast.success('验证码已发送，请注意查收短信');
       codeInputRef.current?.focus();
     } catch (err) {
+      if (
+        err instanceof APIError &&
+        err.status === 429 &&
+        err.rawMessage === 'otp cooldown active' &&
+        err.retryAfter
+      ) {
+        const retryAfter = err.retryAfter;
+        setCooldown((prev) => Math.max(prev, retryAfter));
+      }
       setFormError(getErrorMessage(err));
     }
   }
@@ -100,7 +109,7 @@ export function PhoneOTPLoginForm({
         phone: normalizedPhone,
         code: trimmedCode,
       });
-      navigate(returnTo, { replace: true });
+      void navigate(returnTo, { replace: true });
     } catch (err) {
       setFormError(getErrorMessage(err));
     }

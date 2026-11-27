@@ -8,6 +8,7 @@ interface CopyButtonProps {
   value: string;
   label?: string;
   toastMessage?: string;
+  fallbackMessage?: string;
   size?: 'xs' | 'sm';
   variant?: 'icon' | 'pill';
   className?: string;
@@ -21,6 +22,7 @@ export function CopyButton({
   value,
   label = '复制',
   toastMessage,
+  fallbackMessage,
   size = 'xs',
   variant = 'icon',
   className,
@@ -39,7 +41,7 @@ export function CopyButton({
       setCopied(true);
       if (toastMessage) toast.success(toastMessage);
     } else {
-      toast.info(`请手动复制：${value}`);
+      toast.info(fallbackMessage ?? `请手动复制：${value}`);
     }
   }
 

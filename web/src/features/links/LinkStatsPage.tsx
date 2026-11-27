@@ -8,6 +8,7 @@ import {
   Globe,
   HelpCircle,
   Info,
+  Link2,
   Monitor,
   MousePointerClick,
   Pencil,
@@ -40,7 +41,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useCapabilities } from '@/features/auth/api';
 import { canWriteLinks } from '@/features/auth/permissions';
-import { getErrorMessage } from '@/lib/api-client';
+import { APIError, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { extractHost, formatDateTime, formatNumber } from '@/lib/format';
 import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
@@ -120,7 +121,12 @@ export function LinkStatsPage() {
   useDocumentTitle(`/r/${code} 统计 · ${org.name}`);
 
   const detailQuery = useLinkDetail(org.id, code);
-  const statsQuery = useLinkStats(org.id, code, days, analyticsEnabled);
+  const detailNotFound =
+    detailQuery.isError &&
+    detailQuery.error instanceof APIError &&
+    detailQuery.error.status === 404;
+  const detailFailed = detailQuery.isError && !detailQuery.data;
+  const statsQuery = useLinkStats(org.id, code, days, analyticsEnabled && !detailNotFound);
   const updateLink = useUpdateLink(org.id);
   const deleteLink = useDeleteLink(org.id);
 
@@ -130,6 +136,7 @@ export function LinkStatsPage() {
   const link = detailQuery.data;
   const host = link ? extractHost(link.url) : code;
   const isBanned = link?.status === 'banned';
+  const isRefreshing = detailQuery.isFetching || (analyticsEnabled && statsQuery.isFetching);
 
   function handleChangeDays(nextDays: StatsRangeDays) {
     setSearchParams(
@@ -163,10 +170,35 @@ export function LinkStatsPage() {
       await deleteLink.mutateAsync(link.code);
       toast.success(`已永久删除 /r/${link.code}`);
       setDeleteOpen(false);
-      navigate(backTarget, { replace: true });
+      void navigate(backTarget, { replace: true });
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
+  }
+
+  if (detailNotFound) {
+    return (
+      <div className="space-y-6">
+        <Link
+          to={backTarget}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary transition-colors hover:text-ink"
+        >
+          <ArrowLeft className="size-3.5" />
+          返回短链列表
+        </Link>
+        <EmptyState
+          icon={Link2}
+          illustration={<CourierCat pose="empty" />}
+          title="短链不存在或已被删除"
+          description={`未在「${org.name}」中找到短码 /r/${code}，请确认短码是否正确或是否已被删除。`}
+          action={
+            <Button variant="outline" onClick={() => void navigate(backTarget, { replace: true })}>
+              返回短链列表
+            </Button>
+          }
+        />
+      </div>
+    );
   }
 
   return (
@@ -181,138 +213,158 @@ export function LinkStatsPage() {
         </Link>
 
         {/* 顶部邮票信息卡：集成页内完整闭环操作 */}
-        <Card className="border-[1.5px] border-ink ink-shadow-sm">
-          <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="flex min-w-0 flex-1 items-start gap-3.5">
-              <StampAvatar
-                seed={host}
-                label={isBanned ? '!' : host}
-                statusDot={isBanned ? 'banned' : link?.status === 'active' ? 'active' : undefined}
-              />
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="font-mono text-xl font-bold tracking-tight text-ink">
-                    {shortLabel}
-                  </h1>
-                  {link && <LinkStatusBadge status={link.status} banReason={link.ban_reason} />}
-                </div>
-                {link && (
-                  <div className="flex flex-col gap-0.5 text-xs text-ink-secondary sm:flex-row sm:items-center sm:gap-2">
-                    <span className="flex min-w-0 items-center gap-1" title={link.url}>
-                      <span className="shrink-0">指向</span>
-                      {isBanned ? (
-                        <span className="min-w-0 truncate font-medium text-ink line-through">
-                          {link.url}
-                        </span>
-                      ) : (
-                        <a
-                          href={link.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="min-w-0 truncate font-medium text-ink hover:underline"
-                        >
-                          {link.url}
-                        </a>
-                      )}
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap text-muted-foreground">
-                      <span className="hidden sm:inline">· </span>
-                      创建于 {formatDateTime(link.created_at)}
-                      {link.expires_at ? ` · 过期 ${formatDateTime(link.expires_at)}` : ''}
-                    </span>
+        {detailFailed ? (
+          <ErrorAlert
+            message={`加载短链详情失败：${getErrorMessage(detailQuery.error)}`}
+            error={detailQuery.error}
+            onRetry={() => void detailQuery.refetch()}
+          />
+        ) : (
+          <Card className="border-[1.5px] border-ink ink-shadow-sm">
+            <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                <StampAvatar
+                  seed={host}
+                  label={isBanned ? '!' : host}
+                  statusDot={isBanned ? 'banned' : link?.status === 'active' ? 'active' : undefined}
+                />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="font-mono text-xl font-bold tracking-tight text-ink">
+                      {shortLabel}
+                    </h1>
+                    {link && <LinkStatusBadge status={link.status} banReason={link.ban_reason} />}
                   </div>
-                )}
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <CopyButton
-                    value={fullShortUrl}
-                    variant="pill"
-                    size="xs"
-                    label="复制短链"
-                    toastMessage={`已复制 ${fullShortUrl}`}
-                  />
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-7 px-2.5 text-xs"
-                    onClick={() => setQrOpen(true)}
-                  >
-                    <QrCode className="size-3.5" />
-                    二维码
-                  </Button>
-                  {!isBanned && (
-                    <a
-                      href={fullShortUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-transparent px-2 text-xs font-medium text-ink-secondary hover:border-ink/40 hover:bg-paper-warm hover:text-ink"
-                    >
-                      访问
-                      <ExternalLink className="size-3" />
-                    </a>
-                  )}
-                  {writable && link && !isBanned && (
+                  {detailQuery.isPending ? (
+                    <div className="space-y-2 pt-1" aria-label="正在加载短链详情">
+                      <Skeleton className="h-4 w-64" />
+                      <Skeleton className="h-7 w-40" />
+                    </div>
+                  ) : link ? (
                     <>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-7 px-2.5 text-xs"
-                        onClick={() => setEditOpen(true)}
-                      >
-                        <Pencil className="size-3" />
-                        编辑
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-7 px-2.5 text-xs"
-                        disabled={updateLink.isPending}
-                        onClick={() => void handleToggleDisable()}
-                      >
-                        <Power className="size-3" />
-                        {link.status === 'disabled' ? '启用' : '停用'}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs text-stamp-red hover:bg-red-50 hover:text-stamp-red"
-                        onClick={() => setDeleteOpen(true)}
-                      >
-                        <Trash2 className="size-3" />
-                        删除
-                      </Button>
+                      <div className="flex flex-col gap-0.5 text-xs text-ink-secondary sm:flex-row sm:items-center sm:gap-2">
+                        <span className="flex min-w-0 items-center gap-1" title={link.url}>
+                          <span className="shrink-0">指向</span>
+                          {isBanned ? (
+                            <span className="min-w-0 truncate font-medium text-ink line-through">
+                              {link.url}
+                            </span>
+                          ) : (
+                            <a
+                              href={link.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="min-w-0 truncate font-medium text-ink hover:underline"
+                            >
+                              {link.url}
+                            </a>
+                          )}
+                        </span>
+                        <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                          <span className="hidden sm:inline">· </span>
+                          创建于 {formatDateTime(link.created_at)}
+                          {link.expires_at ? ` · 过期 ${formatDateTime(link.expires_at)}` : ''}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <CopyButton
+                          value={fullShortUrl}
+                          variant="pill"
+                          size="xs"
+                          label="复制短链"
+                          toastMessage={`已复制 ${fullShortUrl}`}
+                        />
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-xs"
+                          onClick={() => setQrOpen(true)}
+                        >
+                          <QrCode className="size-3.5" />
+                          二维码
+                        </Button>
+                        {!isBanned && (
+                          <a
+                            href={fullShortUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-transparent px-2 text-xs font-medium text-ink-secondary hover:border-ink/40 hover:bg-paper-warm hover:text-ink"
+                          >
+                            访问
+                            <ExternalLink className="size-3" />
+                          </a>
+                        )}
+                        {writable && !isBanned && (
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() => setEditOpen(true)}
+                            >
+                              <Pencil className="size-3" />
+                              编辑
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs"
+                              disabled={updateLink.isPending}
+                              onClick={() => void handleToggleDisable()}
+                            >
+                              <Power className="size-3" />
+                              {link.status === 'disabled' ? '启用' : '停用'}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2 text-xs text-stamp-red hover:bg-red-50 hover:text-stamp-red"
+                              onClick={() => setDeleteOpen(true)}
+                            >
+                              <Trash2 className="size-3" />
+                              删除
+                            </Button>
+                          </>
+                        )}
+                      </div>
                     </>
-                  )}
+                  ) : null}
                 </div>
               </div>
-            </div>
 
-            {!analyticsDisabledByServer && !capabilitiesQuery.isError && (
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
                   aria-label="刷新统计"
-                  disabled={statsQuery.isFetching}
-                  onClick={() => void statsQuery.refetch()}
+                  disabled={isRefreshing}
+                  onClick={() => {
+                    void detailQuery.refetch();
+                    if (analyticsEnabled) {
+                      void statsQuery.refetch();
+                    }
+                  }}
                 >
-                  <RefreshCw className={cn('size-3.5', statsQuery.isFetching && 'animate-spin')} />
+                  <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
                   刷新
                 </Button>
-                <SegmentedControl<StatsRangeDays>
-                  ariaLabel="统计时间窗口"
-                  size="md"
-                  value={days}
-                  onChange={handleChangeDays}
-                  options={[
-                    { value: 7, label: '近 7 天' },
-                    { value: 30, label: '近 30 天' },
-                    { value: 90, label: '近 90 天' },
-                  ]}
-                />
+                {!analyticsDisabledByServer && !capabilitiesQuery.isError && (
+                  <SegmentedControl<StatsRangeDays>
+                    ariaLabel="统计时间窗口"
+                    size="md"
+                    value={days}
+                    onChange={handleChangeDays}
+                    options={[
+                      { value: 7, label: '近 7 天' },
+                      { value: 30, label: '近 30 天' },
+                      { value: 90, label: '近 90 天' },
+                    ]}
+                  />
+                )}
               </div>
-            )}
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       {/* 异常状态上下文横幅 */}
@@ -349,6 +401,7 @@ export function LinkStatsPage() {
       {capabilitiesQuery.isError ? (
         <ErrorAlert
           message={`功能状态加载失败：${getErrorMessage(capabilitiesQuery.error)}`}
+          error={capabilitiesQuery.error}
           onRetry={() => void capabilitiesQuery.refetch()}
         />
       ) : analyticsDisabledByServer ? (
@@ -363,6 +416,7 @@ export function LinkStatsPage() {
           {statsQuery.isError && (
             <ErrorAlert
               message={`加载统计失败：${getErrorMessage(statsQuery.error)}`}
+              error={statsQuery.error}
               onRetry={() => void statsQuery.refetch()}
             />
           )}

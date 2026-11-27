@@ -282,7 +282,9 @@ export function LinkCard({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
             {analyticsEnabled && (
-              <DropdownMenuItem onSelect={() => navigate(statsPath, { state: { from: fromPath } })}>
+              <DropdownMenuItem
+                onSelect={() => void navigate(statsPath, { state: { from: fromPath } })}
+              >
                 <BarChart3 className="size-4 text-ink-secondary" />
                 查看点击统计
               </DropdownMenuItem>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   CheckCircle2,
@@ -18,7 +19,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useLogout, useMe } from '@/features/auth/api';
+import { authKeys, isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
 import { ROLE_LABELS } from '@/features/auth/permissions';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { formatDateTime } from '@/lib/format';
@@ -28,6 +29,7 @@ import { useAcceptInvitation, useInvitationPreview } from './api';
 export function AcceptInvitationPage() {
   useDocumentTitle('接受组织邀请');
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token')?.trim() ?? '';
 
@@ -42,10 +44,7 @@ export function AcceptInvitationPage() {
     previewQuery.error instanceof APIError &&
     previewQuery.error.status === 404;
 
-  const isSessionUnauthenticated =
-    meQuery.isError &&
-    meQuery.error instanceof APIError &&
-    (meQuery.error.status === 401 || meQuery.error.status === 404);
+  const isSessionUnauthenticated = meQuery.isError && isMeUnauthenticatedError(meQuery.error);
 
   async function handleAccept() {
     if (!token) return;
@@ -57,8 +56,11 @@ export function AcceptInvitationPage() {
           ? `你已是「${res.organization_name}」成员`
           : `已加入组织「${res.organization_name}」`,
       );
-      navigate(routes.orgLinks(res.organization_id), { replace: true });
+      void navigate(routes.orgLinks(res.organization_id), { replace: true });
     } catch (err) {
+      if (err instanceof APIError && err.status === 401) {
+        void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      }
       setAcceptError(getErrorMessage(err));
     }
   }
@@ -66,7 +68,7 @@ export function AcceptInvitationPage() {
   async function handleSwitchAccount() {
     try {
       await logout.mutateAsync();
-      navigate(routes.login(routes.invitationAccept(token)), { replace: true });
+      void navigate(routes.login(routes.invitationAccept(token)), { replace: true });
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -157,6 +159,7 @@ export function AcceptInvitationPage() {
         ) : previewQuery.isError ? (
           <ErrorAlert
             message={`加载邀请信息失败：${getErrorMessage(previewQuery.error)}`}
+            error={previewQuery.error}
             onRetry={() => void previewQuery.refetch()}
           />
         ) : preview?.already_accepted_by_me && preview.organization_id ? (
@@ -273,6 +276,7 @@ export function AcceptInvitationPage() {
                 <ErrorAlert
                   compact
                   message={`检查登录状态失败：${getErrorMessage(meQuery.error)}`}
+                  error={meQuery.error}
                   onRetry={() => void meQuery.refetch()}
                 />
               ) : !user ? (

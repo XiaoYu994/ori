@@ -1,10 +1,13 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { cn } from '@/lib/cn';
 import { CopyButton } from './CopyButton';
 import { Button } from './ui/button';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  variant?: 'page' | 'section';
+  resetKey?: string;
 }
 
 interface ErrorBoundaryState {
@@ -13,13 +16,20 @@ interface ErrorBoundaryState {
 
 /*
   ErrorBoundary 相当于 Go HTTP 里的 recoverer 中间件：
-  捕获子树渲染期抛出的未预期异常，向用户展示温和中文引导并折叠原始技术详情。
+  捕获子树渲染期抛出的未预期异常，向用户展示温和中文引导并折叠原始技术详情；
+  支持 section 变体配合 resetKey 保护工作台侧栏，切换路由时自动恢复。
 */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -29,8 +39,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   render() {
     if (this.state.error) {
       const detail = this.state.error.message || '渲染组件时发生未捕获异常。';
+      const isSection = this.props.variant === 'section';
       return (
-        <div className="flex min-h-screen items-center justify-center bg-paper-dots p-6">
+        <div
+          className={cn(
+            'flex items-center justify-center',
+            isSection ? 'py-12' : 'min-h-screen bg-paper-dots p-6',
+          )}
+        >
           <div className="w-full max-w-md rounded-2xl border-[1.5px] border-ink bg-card p-6 text-center ink-shadow">
             <div className="mx-auto mb-3 flex size-12 items-center justify-center rounded-xl border-[1.25px] border-ink bg-red-50 text-stamp-red">
               <AlertTriangle className="size-5" />

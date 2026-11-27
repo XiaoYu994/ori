@@ -129,4 +129,112 @@ describe('LinkStatsPage', () => {
       );
     });
   });
+
+  it.each([true, false])(
+    'shows empty not-found state without Copy/QR/Visit actions on 404 detail (analytics=%s)',
+    async (analyticsEnabled) => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === '/api/v1/capabilities') {
+          return jsonResponse({
+            auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+            features: {
+              analytics: analyticsEnabled,
+              webhooks: true,
+              risk_scan: true,
+              email: false,
+            },
+          });
+        }
+        if (url === '/api/v1/links/AbC12345') {
+          return jsonResponse({ error: 'link not found' }, 404);
+        }
+        if (url.startsWith('/api/v1/links/AbC12345/stats')) {
+          return jsonResponse({ error: 'link not found' }, 404);
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      });
+
+      renderStatsPage(1, 'AbC12345');
+
+      expect(await screen.findByText('短链不存在或已被删除')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '复制短链' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /二维码/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: /访问/ })).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(fetchSpy.mock.calls.some(([input]) => String(input).includes('/stats'))).toBe(false);
+      });
+    },
+  );
+
+  it('shows retryable ErrorAlert on 500 detail error and refetches both detail and stats on Refresh', async () => {
+    const user = userEvent.setup();
+    let failDetail = true;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: true, risk_scan: true, email: false },
+        });
+      }
+      if (url === '/api/v1/links/AbC12345') {
+        if (failDetail) {
+          return jsonResponse({ error: 'internal error' }, 500);
+        }
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://example.com/landing',
+          status: 'active',
+          created_at: '2026-11-25T08:00:00Z',
+          clicks: 18,
+          clicks_today: 4,
+        });
+      }
+      if (url.startsWith('/api/v1/links/AbC12345/stats')) {
+        return jsonResponse({
+          code: 'AbC12345',
+          total_clicks: 18,
+          range_clicks: 12,
+          from: '2026-11-18T00:00:00Z',
+          to: '2026-11-25T00:00:00Z',
+          clicks: [{ day: '2026-11-25', clicks: 4 }],
+          referrers: [],
+          devices: [],
+          clients: [],
+          daily_visitors: [{ day: '2026-11-25', visitors: 3 }],
+          unique_visitors: 9,
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderStatsPage(1, 'AbC12345');
+
+    expect(await screen.findByText(/加载短链详情失败/)).toBeInTheDocument();
+
+    failDetail = false;
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('https://example.com/landing')).toBeInTheDocument();
+
+    const detailCountBefore = fetchSpy.mock.calls.filter(
+      ([input]) => String(input) === '/api/v1/links/AbC12345',
+    ).length;
+    const statsCountBefore = fetchSpy.mock.calls.filter(([input]) =>
+      String(input).includes('/stats'),
+    ).length;
+
+    await user.click(screen.getByRole('button', { name: '刷新统计' }));
+
+    await waitFor(() => {
+      const detailCountAfter = fetchSpy.mock.calls.filter(
+        ([input]) => String(input) === '/api/v1/links/AbC12345',
+      ).length;
+      const statsCountAfter = fetchSpy.mock.calls.filter(([input]) =>
+        String(input).includes('/stats'),
+      ).length;
+      expect(detailCountAfter).toBeGreaterThan(detailCountBefore);
+      expect(statsCountAfter).toBeGreaterThan(statsCountBefore);
+    });
+  });
 });

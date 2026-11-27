@@ -45,12 +45,17 @@ export function IssueAPIKeyDialog({ orgId, open, onOpenChange, onIssued }: Issue
   const [formError, setFormError] = useState<string | null>(null);
   const issueKey = useIssueAPIKey(orgId);
 
+  function resetDraft() {
+    setName('');
+    setScopes(['links:read']);
+    setExpiration(createInitialExpiration('create'));
+    setFormError(null);
+  }
+
   function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && issueKey.isPending) return;
     if (!nextOpen) {
-      setName('');
-      setScopes(['links:read']);
-      setExpiration(createInitialExpiration('create'));
-      setFormError(null);
+      resetDraft();
     }
     onOpenChange(nextOpen);
   }
@@ -87,7 +92,8 @@ export function IssueAPIKeyDialog({ orgId, open, onOpenChange, onIssued }: Issue
       toast.success(
         issued.name ? `已创建 API Key「${issued.name}」` : `已创建 API Key #${issued.id}`,
       );
-      handleOpenChange(false);
+      resetDraft();
+      onOpenChange(false);
       onIssued(issued);
     } catch (err) {
       setFormError(getErrorMessage(err));
@@ -101,7 +107,7 @@ export function IssueAPIKeyDialog({ orgId, open, onOpenChange, onIssued }: Issue
           <DialogTitle>创建组织 API{'\u00A0'}Key</DialogTitle>
           <DialogDescription>仅用于调用短链与统计接口，无成员或密钥管理权限。</DialogDescription>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={handleSubmit}>
+        <form className="space-y-4" onSubmit={handleSubmit} noValidate>
           <div className="space-y-2">
             <Label htmlFor="apikey-name">名称 / 备注（可选）</Label>
             <Input

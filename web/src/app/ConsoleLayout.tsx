@@ -12,9 +12,10 @@ import {
   Users,
   Webhook,
 } from 'lucide-react';
-import { NavLink, Outlet, useMatch, useNavigate } from 'react-router';
+import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { BrandLogo } from '@/components/BrandLogo';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { StampAvatar } from '@/components/StampAvatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,7 +28,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useLogout, useWebhooksEnabled } from '@/features/auth/api';
 import {
   canManageAPIKeys,
@@ -35,11 +36,11 @@ import {
   canReadAuditLogs,
   ROLE_LABELS,
 } from '@/features/auth/permissions';
-import { setLastOrgId } from '@/features/orgs/api';
 import { CreateOrgDialog } from '@/features/orgs/CreateOrgDialog';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
+import { setLastOrgId } from '@/lib/last-org';
 import { useCurrentOrg } from './org-context';
 import { type OrgSection, ROUTE_PATTERNS, routes } from './routes';
 
@@ -52,6 +53,7 @@ interface NavEntry {
 
 export function ConsoleLayout() {
   const { user, org, organizations } = useCurrentOrg();
+  const location = useLocation();
   const navigate = useNavigate();
   const isMembersRoute = Boolean(useMatch(ROUTE_PATTERNS.orgMembers));
   const isAPIKeysRoute = Boolean(useMatch(ROUTE_PATTERNS.orgAPIKeys));
@@ -105,7 +107,7 @@ export function ConsoleLayout() {
           : isAuditLogsRoute
             ? 'audit-logs'
             : 'links';
-    navigate(routes.orgSection(nextOrgId, section));
+    void navigate(routes.orgSection(nextOrgId, section));
     setMobileMenuOpen(false);
   }
 
@@ -113,7 +115,7 @@ export function ConsoleLayout() {
     try {
       await logout.mutateAsync();
       toast.success('已退出登录');
-      navigate(routes.login(), { replace: true });
+      void navigate(routes.login(), { replace: true });
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -308,50 +310,61 @@ export function ConsoleLayout() {
   );
 
   return (
-    <TooltipProvider delayDuration={250}>
-      <div className="flex min-h-screen bg-paper">
-        <aside className="hidden w-60 shrink-0 border-r-[1.25px] border-ink/80 lg:block">
-          <div className="sticky top-0 h-screen">{sidebarContent}</div>
-        </aside>
+    <div className="flex min-h-screen bg-paper">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border-[1.5px] focus:border-ink focus:bg-hl-yellow focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-ink ink-shadow-sm"
+      >
+        跳至主内容
+      </a>
 
-        {/* 移动端导航抽屉：使用 Radix Sheet 完整支持 ESC、焦点锁与防滚动 */}
-        <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-          <SheetContent side="left" className="p-0">
-            <SheetTitle className="sr-only">工作区导航</SheetTitle>
-            <SheetDescription className="sr-only">切换组织与访问工作台功能模块</SheetDescription>
-            {sidebarContent}
-          </SheetContent>
-        </Sheet>
+      <aside className="hidden w-60 shrink-0 border-r-[1.25px] border-ink/80 lg:block">
+        <div className="sticky top-0 h-screen">{sidebarContent}</div>
+      </aside>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 grid h-14 grid-cols-[minmax(2.5rem,1fr)_minmax(0,auto)_minmax(2.5rem,1fr)] items-center gap-2 border-b-[1.25px] border-ink/80 bg-paper/95 px-4 backdrop-blur-xs lg:hidden">
-            <button
-              type="button"
-              aria-label="打开菜单"
-              className="inline-flex size-8 justify-self-start items-center justify-center rounded-lg border border-ink/40 bg-card text-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
-              onClick={() => setMobileMenuOpen(true)}
-            >
-              <Menu className="size-4" />
-            </button>
-            <span className="truncate text-center text-sm font-bold text-ink">{org.name}</span>
-            <Badge variant="outline" className="justify-self-end">
-              {ROLE_LABELS[org.role]}
-            </Badge>
-          </header>
+      {/* 移动端导航抽屉：使用 Radix Sheet 完整支持 ESC、焦点锁与防滚动 */}
+      <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+        <SheetContent side="left" className="p-0">
+          <SheetTitle className="sr-only">工作区导航</SheetTitle>
+          <SheetDescription className="sr-only">切换组织与访问工作台功能模块</SheetDescription>
+          {sidebarContent}
+        </SheetContent>
+      </Sheet>
 
-          <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-7 sm:px-8 lg:px-10">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 grid h-14 grid-cols-[minmax(2.5rem,1fr)_minmax(0,auto)_minmax(2.5rem,1fr)] items-center gap-2 border-b-[1.25px] border-ink/80 bg-paper/95 px-4 backdrop-blur-xs lg:hidden">
+          <button
+            type="button"
+            aria-label="打开菜单"
+            className="inline-flex size-8 justify-self-start items-center justify-center rounded-lg border border-ink/40 bg-card text-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
+            onClick={() => setMobileMenuOpen(true)}
+          >
+            <Menu className="size-4" />
+          </button>
+          <span className="truncate text-center text-sm font-bold text-ink">{org.name}</span>
+          <Badge variant="outline" className="justify-self-end">
+            {ROLE_LABELS[org.role]}
+          </Badge>
+        </header>
+
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="mx-auto w-full max-w-5xl flex-1 px-4 py-7 outline-none sm:px-8 lg:px-10"
+        >
+          <ErrorBoundary variant="section" resetKey={location.pathname}>
             <Outlet key={org.id} />
-          </main>
-        </div>
-
-        <CreateOrgDialog
-          open={createOrgOpen}
-          onOpenChange={setCreateOrgOpen}
-          onCreated={(created) => {
-            navigate(routes.orgLinks(created.id));
-          }}
-        />
+          </ErrorBoundary>
+        </main>
       </div>
-    </TooltipProvider>
+
+      <CreateOrgDialog
+        open={createOrgOpen}
+        onOpenChange={setCreateOrgOpen}
+        onCreated={(created) => {
+          void navigate(routes.orgLinks(created.id));
+        }}
+      />
+    </div>
   );
 }

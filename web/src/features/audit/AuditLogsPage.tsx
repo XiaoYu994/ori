@@ -165,6 +165,7 @@ function ActorIcon({ kind }: { kind: AuditActorKind }) {
       return <KeyRound className="size-4" />;
     case 'operator':
       return <Terminal className="size-4" />;
+    case 'system':
     default:
       return <Bot className="size-4" />;
   }
@@ -189,6 +190,54 @@ function formatMetadataValue(value: unknown): string {
 function formatRoleValue(val: unknown): string {
   if (typeof val === 'string' && Object.hasOwn(ROLE_LABELS, val)) {
     return ROLE_LABELS[val as Role];
+  }
+  return formatMetadataValue(val);
+}
+
+const BAN_REASON_VALUE_LABELS: Record<string, string> = {
+  phishing: '钓鱼风险',
+  malware: '恶意软件',
+  adult: '违规色情',
+  gambling: '涉赌风险',
+  drugs: '违禁药品',
+  spam: '垃圾推广',
+  other: '违规内容',
+};
+
+const BAN_SOURCE_VALUE_LABELS: Record<string, string> = {
+  operator: '平台人工',
+  risk: '自动风控',
+};
+
+const METADATA_ENUM_LABELS: Record<string, Record<string, string>> = {
+  reason: BAN_REASON_VALUE_LABELS,
+  previous_reason: BAN_REASON_VALUE_LABELS,
+  source: BAN_SOURCE_VALUE_LABELS,
+  previous_source: BAN_SOURCE_VALUE_LABELS,
+  mode: {
+    email: '指定邮箱',
+    link: '直兑链接',
+  },
+  method: {
+    link: '直兑链接',
+    email_login: '已验证邮箱登录',
+  },
+  disabled_reason: {
+    manual: '手动停用',
+    consecutive_failures: '连续失败自动暂停',
+  },
+};
+
+function formatMetadataEntryValue(key: string, val: unknown): string {
+  if (key === 'role') {
+    return formatRoleValue(val);
+  }
+  if (typeof val === 'string' && Object.hasOwn(METADATA_ENUM_LABELS, key)) {
+    const dict = METADATA_ENUM_LABELS[key];
+    if (dict && Object.hasOwn(dict, val)) {
+      const mapped = dict[val];
+      if (mapped !== undefined) return mapped;
+    }
   }
   return formatMetadataValue(val);
 }
@@ -249,7 +298,7 @@ function metadataEntries(metadata: Record<string, unknown>): MetadataChip[] {
     chips.push({
       key,
       label: METADATA_KEY_LABELS[key] ?? key,
-      value: formatMetadataValue(val),
+      value: formatMetadataEntryValue(key, val),
     });
   }
 
@@ -389,6 +438,7 @@ export function AuditLogsPage() {
       {logsQuery.isError && (
         <ErrorAlert
           message={`加载审计日志失败：${getErrorMessage(logsQuery.error)}`}
+          error={logsQuery.error}
           onRetry={() => void logsQuery.refetch()}
         />
       )}

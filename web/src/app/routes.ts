@@ -1,8 +1,12 @@
+import { MAX_RETURN_TO_BYTES } from '@/lib/constants';
+
 /*
   前端路由表与类型安全的路径构造函数（Single Source of Truth）。
   路由注册（router.tsx）和所有跳转/链接（NavLink / navigate / Link）共用这一处定义，
   避免路径模板散落在多个页面里或用 pathname.split('/') 魔法下标解析路由。
 */
+
+const utf8Encoder = new TextEncoder();
 
 export const ROUTE_PATTERNS = {
   root: '/',
@@ -23,7 +27,15 @@ export type OrgSection = 'links' | 'members' | 'api-keys' | 'webhooks' | 'audit-
 export const routes = {
   root: () => ROUTE_PATTERNS.root,
   login: (returnTo?: string) => {
-    if (!returnTo || returnTo === '/' || returnTo.startsWith(ROUTE_PATTERNS.login)) {
+    if (
+      !returnTo ||
+      returnTo === '/' ||
+      returnTo === ROUTE_PATTERNS.login ||
+      returnTo.startsWith(`${ROUTE_PATTERNS.login}/`) ||
+      returnTo.startsWith(`${ROUTE_PATTERNS.login}?`) ||
+      returnTo.startsWith(`${ROUTE_PATTERNS.login}#`) ||
+      utf8Encoder.encode(returnTo).length > MAX_RETURN_TO_BYTES
+    ) {
       return ROUTE_PATTERNS.login;
     }
     return `${ROUTE_PATTERNS.login}?return_to=${encodeURIComponent(returnTo)}`;

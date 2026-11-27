@@ -205,6 +205,7 @@ export function MembersPage() {
           {membersQuery.isError ? (
             <ErrorAlert
               message={`加载成员失败：${getErrorMessage(membersQuery.error)}`}
+              error={membersQuery.error}
               onRetry={() => void membersQuery.refetch()}
             />
           ) : membersQuery.isPending ? (
@@ -315,6 +316,7 @@ export function MembersPage() {
           {invitationsQuery.isError ? (
             <ErrorAlert
               message={`加载邀请记录失败：${getErrorMessage(invitationsQuery.error)}`}
+              error={invitationsQuery.error}
               onRetry={() => void invitationsQuery.refetch()}
             />
           ) : invitationsQuery.isPending ? (

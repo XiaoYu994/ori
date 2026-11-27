@@ -148,6 +148,7 @@ export function WebhookDeliveriesDialog({
           {deliveriesQuery.isError ? (
             <ErrorAlert
               message={`加载投递记录失败：${getErrorMessage(deliveriesQuery.error)}`}
+              error={deliveriesQuery.error}
               onRetry={() => void deliveriesQuery.refetch()}
             />
           ) : deliveriesQuery.isPending ? (

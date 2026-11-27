@@ -17,6 +17,7 @@ describe('error-messages & short-url helpers', () => {
     ).toContain('已验证邮箱');
     expect(translateAPIError('email provider unavailable', 502)).toContain('邮件服务暂时不可用');
     expect(translateAPIError('otp rate limit exceeded', 429)).toContain('发码次数已达上限');
+    expect(translateAPIError('invalid response format', 200)).toContain('无法解析的响应');
     expect(translateAPIError('unknown error', 429)).toContain('操作过于频繁');
   });
 

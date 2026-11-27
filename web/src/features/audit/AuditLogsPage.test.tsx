@@ -98,6 +98,8 @@ describe('AuditLogsPage', () => {
     expect(await screen.findByText('Alice')).toBeInTheDocument();
     expect(screen.getByText('成员 → 管理员')).toBeInTheDocument();
     expect(screen.getByText('安全系统')).toBeInTheDocument();
+    expect(screen.getByText('钓鱼风险')).toBeInTheDocument();
+    expect(screen.getByText('自动风控')).toBeInTheDocument();
 
     const actionSelect = screen.getByLabelText('按操作筛选');
     await waitFor(() => {

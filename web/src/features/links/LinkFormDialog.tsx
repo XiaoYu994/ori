@@ -45,14 +45,26 @@ function needsHttpsPrefix(raw: string): boolean {
   让用户零跳转完成复制短链与保存二维码。
 */
 export function LinkFormDialog({ orgId, open, onOpenChange, editingLink }: LinkFormDialogProps) {
+  const createLink = useCreateLink(orgId);
+  const updateLink = useUpdateLink(orgId);
+  const isPending = createLink.isPending || updateLink.isPending;
+
+  function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && isPending) return;
+    onOpenChange(nextOpen);
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent>
         {open && (
           <LinkFormInner
             key={editingLink ? `edit-${editingLink.code}` : 'create-new'}
-            orgId={orgId}
             editingLink={editingLink ?? null}
+            createLink={createLink}
+            updateLink={updateLink}
+            isPending={isPending}
+            onCancel={() => handleOpenChange(false)}
             onClose={() => onOpenChange(false)}
           />
         )}
@@ -62,12 +74,22 @@ export function LinkFormDialog({ orgId, open, onOpenChange, editingLink }: LinkF
 }
 
 interface LinkFormInnerProps {
-  orgId: number;
   editingLink: AdminLink | null;
+  createLink: ReturnType<typeof useCreateLink>;
+  updateLink: ReturnType<typeof useUpdateLink>;
+  isPending: boolean;
+  onCancel: () => void;
   onClose: () => void;
 }
 
-function LinkFormInner({ orgId, editingLink, onClose }: LinkFormInnerProps) {
+function LinkFormInner({
+  editingLink,
+  createLink,
+  updateLink,
+  isPending,
+  onCancel,
+  onClose,
+}: LinkFormInnerProps) {
   const isEdit = editingLink !== null;
   const publicBaseUrl = usePublicBaseUrl();
 
@@ -77,10 +99,6 @@ function LinkFormInner({ orgId, editingLink, onClose }: LinkFormInnerProps) {
   );
   const [formError, setFormError] = useState<string | null>(null);
   const [createdLink, setCreatedLink] = useState<AdminLink | null>(null);
-
-  const createLink = useCreateLink(orgId);
-  const updateLink = useUpdateLink(orgId);
-  const isPending = createLink.isPending || updateLink.isPending;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -227,7 +245,7 @@ function LinkFormInner({ orgId, editingLink, onClose }: LinkFormInnerProps) {
         {formError && <ErrorAlert compact message={formError} />}
 
         <DialogFooter>
-          <Button variant="outline" disabled={isPending} onClick={onClose}>
+          <Button variant="outline" disabled={isPending} onClick={onCancel}>
             取消
           </Button>
           <Button type="submit" variant="highlight" disabled={isPending}>
