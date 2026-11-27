@@ -64,8 +64,8 @@ func TestConsoleUsageDoesNotOpenStore(t *testing.T) {
 		{name: "member only", args: []string{"member"}, want: errUsage},
 		{name: "bad member subcommand", args: []string{"member", "list"}, want: errUsage},
 		{name: "invite missing tenant", args: []string{"member", "invite", "--email", "a@example.com", "--role", "member"}, want: errUsage},
-		{name: "invite missing email", args: []string{"member", "invite", "--tenant", "1", "--role", "member"}, want: errUsage},
 		{name: "invite missing role", args: []string{"member", "invite", "--tenant", "1", "--email", "a@example.com"}, want: errUsage},
+		{name: "invite link missing role", args: []string{"member", "invite", "--tenant", "1"}, want: errUsage},
 		{name: "invite invalid role", args: []string{"member", "invite", "--tenant", "1", "--email", "a@example.com", "--role", "guest"}, want: errUsage},
 		{name: "invite extra arg", args: []string{"member", "invite", "--tenant", "1", "--email", "a@example.com", "--role", "member", "extra"}, want: errUsage},
 		{name: "link only", args: []string{"link"}, want: errUsage},
@@ -491,8 +491,11 @@ func TestConsoleLinkCacheNotUpdated(t *testing.T) {
 func TestConsoleKeyAndTenantDoNotOpenLinkStore(t *testing.T) {
 	t.Setenv("REDIS_URL", "")
 	store := &fakeAdmin{
-		limits:     postgres.TenantLimits{ID: 1, Name: "acme"},
-		invitation: identity.Invitation{ID: 1, TenantID: 1, Email: "alice@example.com", Role: identity.RoleOwner, CreatedAt: time.Unix(0, 0).UTC()},
+		limits: postgres.TenantLimits{ID: 1, Name: "acme"},
+		invitation: identity.IssuedInvitation{
+			Invitation: identity.Invitation{ID: 1, TenantID: 1, Email: "alice@example.com", Role: identity.RoleOwner, CreatedAt: time.Unix(0, 0).UTC()},
+			Token:      "sli_test",
+		},
 	}
 	open := func(context.Context) (adminStore, io.Closer, error) {
 		return store, io.NopCloser(nil), nil
@@ -556,12 +559,15 @@ func TestConsoleMemberInvite(t *testing.T) {
 
 	t.Run("without expires", func(t *testing.T) {
 		store := &fakeAdmin{
-			invitation: identity.Invitation{
-				ID:        12,
-				TenantID:  7,
-				Email:     "alice@example.com",
-				Role:      identity.RoleOwner,
-				CreatedAt: created,
+			invitation: identity.IssuedInvitation{
+				Invitation: identity.Invitation{
+					ID:        12,
+					TenantID:  7,
+					Email:     "alice@example.com",
+					Role:      identity.RoleOwner,
+					CreatedAt: created,
+				},
+				Token: "sli_testtoken01",
 			},
 		}
 		var stdout, stderr bytes.Buffer
@@ -575,8 +581,8 @@ func TestConsoleMemberInvite(t *testing.T) {
 		if store.inviteParams.TenantID != 7 || store.inviteParams.Email != "alice@example.com" || store.inviteParams.Role != identity.RoleOwner || store.inviteParams.ExpiresAt != nil {
 			t.Fatalf("inviteParams = %+v", store.inviteParams)
 		}
-		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\n" +
-			"12\t7\talice@example.com\towner\t2026-11-22T04:00:00Z\t-\n"
+		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n" +
+			"12\t7\talice@example.com\towner\t2026-11-22T04:00:00Z\t-\tsli_testtoken01\n"
 		if stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}
@@ -585,15 +591,48 @@ func TestConsoleMemberInvite(t *testing.T) {
 		}
 	})
 
+	t.Run("email-less direct link", func(t *testing.T) {
+		store := &fakeAdmin{
+			invitation: identity.IssuedInvitation{
+				Invitation: identity.Invitation{
+					ID:        14,
+					TenantID:  7,
+					Role:      identity.RoleMember,
+					CreatedAt: created,
+				},
+				Token: "sli_linkonly01",
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		err := run([]string{"member", "invite", "--tenant", "7", "--role", "member"},
+			&stdout, &stderr, func(context.Context) (adminStore, io.Closer, error) {
+				return store, io.NopCloser(nil), nil
+			}, failLinkOpen(t))
+		if err != nil {
+			t.Fatalf("member invite without email: %v", err)
+		}
+		if store.inviteParams.Email != "" || store.inviteParams.Role != identity.RoleMember {
+			t.Fatalf("inviteParams = %+v", store.inviteParams)
+		}
+		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n" +
+			"14\t7\t-\tmember\t2026-11-22T04:00:00Z\t-\tsli_linkonly01\n"
+		if stdout.String() != want {
+			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+		}
+	})
+
 	t.Run("with expires", func(t *testing.T) {
 		store := &fakeAdmin{
-			invitation: identity.Invitation{
-				ID:        13,
-				TenantID:  7,
-				Email:     "bob@example.com",
-				Role:      identity.RoleViewer,
-				CreatedAt: created,
-				ExpiresAt: &expires,
+			invitation: identity.IssuedInvitation{
+				Invitation: identity.Invitation{
+					ID:        13,
+					TenantID:  7,
+					Email:     "bob@example.com",
+					Role:      identity.RoleViewer,
+					CreatedAt: created,
+					ExpiresAt: &expires,
+				},
+				Token: "sli_testtoken02",
 			},
 		}
 		var stdout, stderr bytes.Buffer
@@ -607,8 +646,8 @@ func TestConsoleMemberInvite(t *testing.T) {
 		if store.inviteParams.ExpiresAt == nil || !store.inviteParams.ExpiresAt.Equal(expires) {
 			t.Fatalf("ExpiresAt = %v, want %v", store.inviteParams.ExpiresAt, expires)
 		}
-		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\n" +
-			"13\t7\tbob@example.com\tviewer\t2026-11-22T04:00:00Z\t2026-12-01T00:00:00Z\n"
+		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n" +
+			"13\t7\tbob@example.com\tviewer\t2026-11-22T04:00:00Z\t2026-12-01T00:00:00Z\tsli_testtoken02\n"
 		if stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}
@@ -626,7 +665,7 @@ type fakeAdmin struct {
 	setTenant    int64
 	setParams    postgres.SetTenantLimitsParams
 	inviteParams postgres.CreateInvitationParams
-	invitation   identity.Invitation
+	invitation   identity.IssuedInvitation
 	inviteErr    error
 	lastMeta     audit.Meta
 	hasMeta      bool
@@ -661,7 +700,7 @@ func (f *fakeAdmin) SetTenantLimits(ctx context.Context, tenantID int64, p postg
 	return f.limits, nil
 }
 
-func (f *fakeAdmin) CreateInvitation(ctx context.Context, p postgres.CreateInvitationParams) (identity.Invitation, error) {
+func (f *fakeAdmin) CreateInvitation(ctx context.Context, p postgres.CreateInvitationParams) (identity.IssuedInvitation, error) {
 	f.lastMeta, f.hasMeta = audit.MetaFrom(ctx)
 	f.inviteParams = p
 	return f.invitation, f.inviteErr

@@ -45,10 +45,11 @@ RETURNING id, email, name, created_at`
 	insertUserIdentitySQL = `INSERT INTO user_identities (user_id, issuer, subject, email, email_verified)
 VALUES ($1, $2, $3, $4, $5)`
 
-	// 按 id 排序加行锁避免多邀请并发兑现死锁；随后逐条标记已兑现、写入成员关系并复用 insertAuditLogTx。
+	// 按 id 排序加行锁避免多邀请并发兑现死锁；显式带 i.email IS NOT NULL 命中部分索引并忽略无邮箱直兑链接。
 	lockRedeemableInvitationsSQL = `SELECT i.id, i.tenant_id, i.email, i.role
 FROM invitations i
-WHERE i.email = $1
+WHERE i.email IS NOT NULL
+  AND i.email = $1
   AND i.accepted_at IS NULL
   AND i.revoked_at IS NULL
   AND i.superseded_at IS NULL
@@ -313,7 +314,7 @@ func redeemInvitationsTx(ctx context.Context, tx *sql.Tx, userID int64, email st
 		if err := insertAuditLogTx(
 			redeemAuditCtx, tx, inv.tenantID, userID,
 			audit.ActionInvitationRedeem, audit.TargetInvitation, strconv.FormatInt(inv.id, 10),
-			map[string]any{"email": inv.email, "role": inv.role},
+			map[string]any{"email": inv.email, "role": inv.role, "method": "email_login"},
 		); err != nil {
 			return fmt.Errorf("create session for identity: %w", err)
 		}

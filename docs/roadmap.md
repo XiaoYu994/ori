@@ -187,3 +187,7 @@
 
 - [x] `internal/cache` 正缓存 TTL 收窄至 5 分钟，移除 `recheckAfterPositiveWrite` 写后查库复查与 `cache.reconcile` Outbox 全链路（`KindCacheReconcile`、`CacheReconcileHook`、`Reader.Reconcile`、`cacheWorkerModule`），保留压测验证的读路径保护与 `Ban`/`Unban` 的 `ErrNotUpdated` 幂等重跑提示
 - [x] `cmd/console/workermodule.go` 与 `cmd/console/features.go` 移除私有模块泛型校验框架、冗余 `shortlink_jobs_feature_disabled_skipped_total` 指标、`ShortlinkJobsFeatureDisabledSkipped` 告警及 `webhooks_fanout` 启动日志细分，复用 `job.Runner` 原生 `shortlink_jobs_processed_total{result="skipped"}` 指标
+
+## SaaS 闭环演进（见 [演进规划](saas-evolution-plan.md)）
+
+- [x] 闭环 A1：全登录方式通用的邀请链接直兑闭环（迁移 `020` 允许 `invitations.email` 可空并新增 `sli_` 令牌 `token_hash`、严查 `user_identities.email_verified` 兼容被动兑现、新增 `POST /api/v1/invitations/preview`·`accept`、`invitation.email` 邮件携带直兑链接并于终态剥离载荷令牌、前端 `/invitations/accept` 双态落地页与无邮箱直兑创建界面，[ADR 0036](adr/0036-direct-invitation-links.md)）

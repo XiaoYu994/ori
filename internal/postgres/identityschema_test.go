@@ -394,3 +394,59 @@ func TestMigration010IndexesAndConstraints(t *testing.T) {
 		})
 	}
 }
+
+func TestMigration020DirectInvitationsConstraintsAndIndexes(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	tests := []struct {
+		name    string
+		query   string
+		args    []any
+		wantErr string
+	}{
+		{
+			name:    "empty string email rejected",
+			query:   `INSERT INTO invitations (tenant_id, email, role, token_hash) VALUES ($1, '', 'member', $2)`,
+			args:    []any{tenantID, bytes.Repeat([]byte{0x21}, 32)},
+			wantErr: "ck_invitations_email",
+		},
+		{
+			name:    "short token_hash rejected",
+			query:   `INSERT INTO invitations (tenant_id, email, role, token_hash) VALUES ($1, NULL, 'member', $2)`,
+			args:    []any{tenantID, []byte("short")},
+			wantErr: "ck_invitations_token_hash_length",
+		},
+		{
+			name:    "both email and token_hash null rejected",
+			query:   `INSERT INTO invitations (tenant_id, email, role, token_hash) VALUES ($1, NULL, 'member', NULL)`,
+			args:    []any{tenantID},
+			wantErr: "ck_invitations_redeem_target",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := store.db.ExecContext(ctx, tt.query, tt.args...)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want constraint %q", err, tt.wantErr)
+			}
+		})
+	}
+
+	// 同租户可同时存在多条无邮箱待兑现直兑链接；但同一 token_hash 必须全库唯一。
+	hash1 := bytes.Repeat([]byte{0x31}, 32)
+	hash2 := bytes.Repeat([]byte{0x32}, 32)
+	if _, err := store.db.ExecContext(ctx,
+		`INSERT INTO invitations (tenant_id, email, role, token_hash) VALUES ($1, NULL, 'member', $2), ($1, NULL, 'viewer', $3)`,
+		tenantID, hash1, hash2,
+	); err != nil {
+		t.Fatalf("insert multiple email-less invitations: %v", err)
+	}
+	_, err := store.db.ExecContext(ctx,
+		`INSERT INTO invitations (tenant_id, email, role, token_hash) VALUES ($1, NULL, 'member', $2)`,
+		tenantID, hash1,
+	)
+	if err == nil || !strings.Contains(err.Error(), "uq_invitations_token_hash") {
+		t.Fatalf("duplicate token_hash err = %v, want uq_invitations_token_hash", err)
+	}
+}

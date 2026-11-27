@@ -21,7 +21,8 @@ type invitationEmailStore interface {
 }
 
 type invitationEmailPayload struct {
-	InvitationID int64 `json:"invitation_id"`
+	InvitationID int64  `json:"invitation_id"`
+	Token        string `json:"token,omitempty"`
 }
 
 /*
@@ -57,7 +58,7 @@ func newInvitationEmailHandler(store invitationEmailStore, sender mailer.Sender,
 			return job.Skip("invitation is no longer pending")
 		}
 
-		msg := mailer.BuildInvitationMessage(target, consolePublicURL)
+		msg := mailer.BuildInvitationMessage(target, consolePublicURL, p.Token)
 		if err := sender.Send(ctx, msg); err != nil {
 			if mailer.IsPermanent(err) {
 				return job.Permanent(err)

@@ -135,6 +135,13 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("CreateInvitation: %v", err)
 		}
+		// 无邮箱直兑链接绝不入队 invitation.email 任务。
+		if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
+			TenantID: tenantID,
+			Role:     identity.RoleMember,
+		}); err != nil {
+			t.Fatalf("CreateInvitation link-only: %v", err)
+		}
 
 		if got := countJobsByKind(t, store, job.KindLinkPurgeStats); got != 1 {
 			t.Fatalf("link.purge_stats jobs = %d, want 1", got)

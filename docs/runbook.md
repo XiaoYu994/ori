@@ -740,19 +740,22 @@ make console ARGS="key revoke --id 1"
 
 ## 邀请组织成员
 
-组织本身在平台早期仍由运维命令通过 `console key issue --name` 创建，随后用 `console member invite` 预先登记受邀人的邮箱和角色；命令只连 PostgreSQL，不连接 Redis：
+组织本身在平台早期仍由运维命令通过 `console key issue --name` 创建，随后用 `console member invite` 预先登记受邀成员的邮箱/链接和角色；命令只连 PostgreSQL，不连接 Redis：
 
 ```bash
 make console ARGS="member invite --tenant 1 --email alice@example.com --role owner"
 make console ARGS="member invite --tenant 1 --email bob@example.com --role member --expires 2026-12-01T00:00:00Z"
+# 省略 --email 时生成不限邮箱的一次性直兑链接令牌（供手机号 OTP 等任意登录方式使用）
+make console ARGS="member invite --tenant 1 --role member"
 ```
 
 规则：
 
-- `--role` 必填，取 `owner`、`admin`、`member`、`viewer`；`--expires` 省略表示永不过期。
-- 邮箱会转小写并去除首尾空白。同一租户对同一邮箱同时只能有一条待兑现邀请；上一条已兑现、已撤销或已过期时，可以再次邀请。
-- 不会发邮件，也不存在“按邮箱自动合并不同提供方账号”。当受邀人通过 OIDC 登录且本次 ID Token 里的 `email` 与邀请一致、并且 `email_verified` 为 `true` 时，会在同一次登录事务里自动把该用户加进对应组织并记入 `accepted_at` / `accepted_by`。
-- 如果用户已经是该组织的成员，再次登录兑现新邀请时会关闭待兑现邀请，但保留原有角色不变。
+- `--role` 必填，取 `owner`、`admin`、`member`、`viewer`；`--expires` 省略表示永不过期；`--email` 可选，省略时生成不限邮箱的直兑邀请链接。
+- 成功时会在标准输出末尾打印一次性 `invite_token`（`sli_` 前缀），可拼接为 `{CONSOLE_PUBLIC_URL}/invitations/accept?token=<invite_token>` 发给受邀人（库里只存 SHA-256 `token_hash`，明文只输出这一次）。
+- 指定邮箱时邮箱会转小写并去除首尾空白，同一租户对同一指定邮箱同时只能有一条待兑现邀请；无邮箱直兑链接可并存多条。若配置了 `smtp.host` 且填写了邮箱，同事务还会入队 `invitation.email` 由 `console worker` 发送直兑邮件。
+- 指定邮箱邀请同时支持直兑链接与受邀人通过 OIDC / GitHub 登录携带已验证同一邮箱时自动被动兑现；无邮箱邀请仅能通过直兑链接显式确认加入，全登录方式（含手机号 OTP 与已登录账号）通用。
+- 如果用户已经是该组织的成员，指定邮箱邀请会标记已兑现并保留原有角色不变；无邮箱直兑链接则返回幂等提示且不消耗该一次性链接（[ADR 0036](adr/0036-direct-invitation-links.md)）。
 
 ## 本地 OIDC 登录与成员管理（Dex）
 

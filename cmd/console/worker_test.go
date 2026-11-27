@@ -259,11 +259,17 @@ func TestInvitationEmailHandler(t *testing.T) {
 			ExpiresAt:    &future,
 		}
 		h := newInvitationEmailHandler(fakeInvEmailStore{target: target}, sender, "https://console.example.com", nil)
-		if err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":5}`)}); err != nil {
+		if err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":5,"token":"sli_worker_tok"}`)}); err != nil {
 			t.Fatalf("send err = %v", err)
 		}
-		if len(sender.sent) != 1 || sender.sent[0].To != "bob@example.com" || !strings.Contains(sender.sent[0].Body, "https://console.example.com/login") {
+		if len(sender.sent) != 1 || sender.sent[0].To != "bob@example.com" || !strings.Contains(sender.sent[0].Body, "https://console.example.com/invitations/accept?token=sli_worker_tok") {
 			t.Fatalf("sent = %+v", sender.sent)
+		}
+		if err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":5}`)}); err != nil {
+			t.Fatalf("send fallback err = %v", err)
+		}
+		if len(sender.sent) != 2 || !strings.Contains(sender.sent[1].Body, "https://console.example.com/login") {
+			t.Fatalf("fallback sent = %+v", sender.sent)
 		}
 
 		sender.err = mailer.MarkPermanent(errors.New("550 unknown mailbox"))

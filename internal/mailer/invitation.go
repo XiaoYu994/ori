@@ -2,6 +2,7 @@ package mailer
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -36,8 +37,8 @@ func (t InvitationEmailTarget) Pending(now time.Time) bool {
 	return true
 }
 
-// BuildInvitationMessage 构造成员邀请通知纯文本邮件，根据 consolePublicURL 是否配置生成登录入口或降级提示。
-func BuildInvitationMessage(target InvitationEmailTarget, consolePublicURL string) Message {
+// BuildInvitationMessage 构造成员邀请通知纯文本邮件，根据 consolePublicURL 与 inviteToken 生成直兑链接或降级提示。
+func BuildInvitationMessage(target InvitationEmailTarget, consolePublicURL, inviteToken string) Message {
 	orgName := strings.TrimSpace(target.TenantName)
 	if orgName == "" {
 		orgName = fmt.Sprintf("组织 #%d", target.TenantID)
@@ -64,9 +65,13 @@ func BuildInvitationMessage(target InvitationEmailTarget, consolePublicURL strin
 	}
 
 	baseURL := strings.TrimRight(strings.TrimSpace(consolePublicURL), "/")
-	if baseURL != "" {
+	token := strings.TrimSpace(inviteToken)
+	switch {
+	case baseURL != "" && token != "":
+		fmt.Fprintf(&b, "\n请打开以下专属邀请链接确认加入组织（支持先登录或已登录账号直接确认）：\n%s/invitations/accept?token=%s\n", baseURL, url.QueryEscape(token))
+	case baseURL != "":
 		fmt.Fprintf(&b, "\n请使用邮箱 %s 登录控制台即可自动加入组织：\n%s/login\n", target.Email, baseURL)
-	} else {
+	default:
 		fmt.Fprintf(&b, "\n请向管理员获取 Shortlink 控制台地址，并使用邮箱 %s 登录，系统将自动兑现该邀请。\n", target.Email)
 	}
 

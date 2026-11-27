@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -591,17 +592,17 @@ func TestCleanupDeadJobsAndInvitations(t *testing.T) {
 	}
 	if _, err := store.db.ExecContext(ctx,
 		`UPDATE invitations SET created_at = now() - interval '45 days', expires_at = now() - interval '40 days' WHERE id = $1`,
-		expiredInv.ID); err != nil {
+		expiredInv.Invitation.ID); err != nil {
 		t.Fatalf("backdate expired invitation: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx,
 		`UPDATE invitations SET created_at = now() - interval '45 days', revoked_at = now() - interval '40 days' WHERE id = $1`,
-		revokedInv.ID); err != nil {
+		revokedInv.Invitation.ID); err != nil {
 		t.Fatalf("backdate revoked invitation: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx,
 		`UPDATE invitations SET created_at = now() - interval '45 days', superseded_at = now() - interval '40 days' WHERE id = $1`,
-		supersededInv.ID); err != nil {
+		supersededInv.Invitation.ID); err != nil {
 		t.Fatalf("backdate superseded invitation: %v", err)
 	}
 
@@ -619,8 +620,8 @@ func TestCleanupDeadJobsAndInvitations(t *testing.T) {
 		t.Fatalf("CleanupSupersededInvitations = (%d, %v), want (1, nil)", nSup, err)
 	}
 	var keptInvID int64
-	if err := store.db.QueryRowContext(ctx, `SELECT id FROM invitations`).Scan(&keptInvID); err != nil || keptInvID != activeInv.ID {
-		t.Errorf("remaining invitation = (%d, %v), want %d", keptInvID, err, activeInv.ID)
+	if err := store.db.QueryRowContext(ctx, `SELECT id FROM invitations`).Scan(&keptInvID); err != nil || keptInvID != activeInv.Invitation.ID {
+		t.Errorf("remaining invitation = (%d, %v), want %d", keptInvID, err, activeInv.Invitation.ID)
 	}
 }
 
@@ -857,5 +858,136 @@ func TestJobClaimFiltersByKindsAndIsolatesUnknownBacklog(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJobInvitationEmailTokenSanitization(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	readPayload := func(jobID int64) string {
+		t.Helper()
+		var raw string
+		if err := store.db.QueryRowContext(ctx, `SELECT payload::text FROM jobs WHERE id = $1`, jobID).Scan(&raw); err != nil {
+			t.Fatalf("select job %d payload: %v", jobID, err)
+		}
+		return raw
+	}
+
+	// 1. Retry 保留 token 以便退避重试继续发送直兑链接；Complete 后立即剥离 token 并保留 invitation_id。
+	idComplete, err := store.EnqueueJob(ctx, EnqueueJobParams{
+		Kind:        job.KindInvitationEmail,
+		TenantID:    &tenantID,
+		Payload:     map[string]any{"invitation_id": 101, "token": "sli_secret_complete"},
+		MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueJob complete: %v", err)
+	}
+	claimed, err := store.Claim(ctx, job.ClaimParams{
+		Kinds:    []string{job.KindInvitationEmail},
+		Limit:    1,
+		Lease:    time.Minute,
+		LockedBy: "w-mail",
+	})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("Claim complete job = %+v err=%v", claimed, err)
+	}
+	if err := store.Retry(ctx, job.RetryParams{
+		ID:             claimed[0].ID,
+		LockedBy:       "w-mail",
+		LockVersion:    claimed[0].LockVersion,
+		Delay:          0,
+		LastError:      "451 temp error",
+		ConsumeAttempt: true,
+	}); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	if afterRetry := readPayload(idComplete); !strings.Contains(afterRetry, "sli_secret_complete") {
+		t.Fatalf("payload after Retry lost token: %s", afterRetry)
+	}
+
+	claimed2, err := store.Claim(ctx, job.ClaimParams{
+		Kinds:    []string{job.KindInvitationEmail},
+		Limit:    1,
+		Lease:    time.Minute,
+		LockedBy: "w-mail",
+	})
+	if err != nil || len(claimed2) != 1 {
+		t.Fatalf("Claim retried job = %+v err=%v", claimed2, err)
+	}
+	if err := store.Complete(ctx, claimed2[0].ID, "w-mail", claimed2[0].LockVersion); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	afterComplete := readPayload(idComplete)
+	if strings.Contains(afterComplete, "token") || !strings.Contains(afterComplete, "101") {
+		t.Fatalf("payload after Complete = %s, want token removed and invitation_id kept", afterComplete)
+	}
+
+	// 2. Dead 终态同步剥离 token。
+	idDead, err := store.EnqueueJob(ctx, EnqueueJobParams{
+		Kind:        job.KindInvitationEmail,
+		TenantID:    &tenantID,
+		Payload:     map[string]any{"invitation_id": 102, "token": "sli_secret_dead"},
+		MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueJob dead: %v", err)
+	}
+	claimedDead, err := store.Claim(ctx, job.ClaimParams{
+		Kinds:    []string{job.KindInvitationEmail},
+		Limit:    1,
+		Lease:    time.Minute,
+		LockedBy: "w-mail",
+	})
+	if err != nil || len(claimedDead) != 1 {
+		t.Fatalf("Claim dead job = %+v err=%v", claimedDead, err)
+	}
+	if err := store.Dead(ctx, claimedDead[0].ID, "w-mail", claimedDead[0].LockVersion, "550 permanent"); err != nil {
+		t.Fatalf("Dead: %v", err)
+	}
+	afterDead := readPayload(idDead)
+	if strings.Contains(afterDead, "token") || !strings.Contains(afterDead, "102") {
+		t.Fatalf("payload after Dead = %s, want token removed and invitation_id kept", afterDead)
+	}
+
+	// 3. ReapExpired 超限转 dead 剥离 token；未超限回 pending 保留 token。
+	idReapRetry, err := store.EnqueueJob(ctx, EnqueueJobParams{
+		Kind:        job.KindInvitationEmail,
+		TenantID:    &tenantID,
+		Payload:     map[string]any{"invitation_id": 103, "token": "sli_secret_reap_retry"},
+		MaxAttempts: 3,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueJob reap retry: %v", err)
+	}
+	idReapDead, err := store.EnqueueJob(ctx, EnqueueJobParams{
+		Kind:        job.KindInvitationEmail,
+		TenantID:    &tenantID,
+		Payload:     map[string]any{"invitation_id": 104, "token": "sli_secret_reap_dead"},
+		MaxAttempts: 1,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueJob reap dead: %v", err)
+	}
+	if _, err := store.Claim(ctx, job.ClaimParams{
+		Kinds:    []string{job.KindInvitationEmail},
+		Limit:    10,
+		Lease:    time.Millisecond,
+		LockedBy: "crashed-worker",
+	}); err != nil {
+		t.Fatalf("Claim reap jobs: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE jobs SET locked_until = now() - interval '1 minute' WHERE id IN ($1, $2)`, idReapRetry, idReapDead); err != nil {
+		t.Fatalf("expire leases: %v", err)
+	}
+	if _, err := store.ReapExpired(ctx, 0, 10); err != nil {
+		t.Fatalf("ReapExpired: %v", err)
+	}
+	if got := readPayload(idReapRetry); !strings.Contains(got, "sli_secret_reap_retry") {
+		t.Fatalf("payload after ReapExpired->pending lost token: %s", got)
+	}
+	if got := readPayload(idReapDead); strings.Contains(got, "token") || !strings.Contains(got, "104") {
+		t.Fatalf("payload after ReapExpired->dead = %s, want token removed and invitation_id kept", got)
 	}
 }

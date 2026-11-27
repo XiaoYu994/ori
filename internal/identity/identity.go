@@ -38,6 +38,12 @@ var (
 	ErrInvitationNotFound = errors.New("invitation not found")
 	// ErrInvitationNotPending 表示邀请已兑现或已撤销，不能再次撤销。
 	ErrInvitationNotPending = errors.New("invitation is no longer pending")
+	// ErrInvitationInvalid 表示邀请令牌非法、不存在、已撤销、已被取代、已被他人兑现或所属组织不存在。
+	ErrInvitationInvalid = errors.New("invitation is invalid or unavailable")
+	// ErrInvitationExpired 表示直兑邀请已过有效期。
+	ErrInvitationExpired = errors.New("invitation has expired")
+	// ErrInvitationEmailMismatch 表示指定邮箱邀请与当前账号的已验证邮箱不匹配。
+	ErrInvitationEmailMismatch = errors.New("invitation email does not match your verified account email")
 	// ErrAPIKeyNotFound 表示密钥不存在或不属于当前组织。
 	ErrAPIKeyNotFound = errors.New("api key not found")
 	// ErrAPIKeyRevoked 表示这把密钥已经吊销过。
@@ -100,6 +106,27 @@ func NormalizeEmail(raw string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrInvalidEmail, raw)
 	}
 	return email, nil
+}
+
+/*
+MaskEmail 对邮箱本地部分进行脱敏展示，供无鉴权预览接口返回提示，防止暴露完整受邀邮箱：
+空串或非法邮箱返回空串；本地部分 rune 长度 <= 2 时返回首字符 + "***@" + domain；
+>= 3 时保留首尾字符并在中间填充 "***"。
+*/
+func MaskEmail(email string) string {
+	trimmed := strings.TrimSpace(email)
+	if trimmed == "" {
+		return ""
+	}
+	local, domain, ok := strings.Cut(trimmed, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return ""
+	}
+	runes := []rune(local)
+	if len(runes) <= 2 {
+		return string(runes[0]) + "***@" + domain
+	}
+	return string(runes[0]) + "***" + string(runes[len(runes)-1]) + "@" + domain
 }
 
 // Perm 表示具体操作权限，由路由或 handler 检查。

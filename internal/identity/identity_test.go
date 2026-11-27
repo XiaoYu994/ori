@@ -268,3 +268,30 @@ func TestNormalizeAPIKeyName(t *testing.T) {
 		})
 	}
 }
+
+func TestMaskEmail(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty", in: "", want: ""},
+		{name: "whitespace", in: "   ", want: ""},
+		{name: "missing at", in: "invalid", want: ""},
+		{name: "empty local", in: "@example.com", want: ""},
+		{name: "empty domain", in: "alice@", want: ""},
+		{name: "one rune local", in: "a@example.com", want: "a***@example.com"},
+		{name: "two runes local", in: "ab@example.com", want: "a***@example.com"},
+		{name: "three runes local", in: "bob@example.com", want: "b***b@example.com"},
+		{name: "five runes local", in: "alice@example.com", want: "a***e@example.com"},
+		{name: "utf8 local", in: "张小羽@example.com", want: "张***羽@example.com"},
+		{name: "utf8 two runes", in: "小羽@example.com", want: "小***@example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MaskEmail(tt.in); got != tt.want {
+				t.Errorf("MaskEmail(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}

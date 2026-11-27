@@ -107,24 +107,27 @@ func (m *membersModule) RegisterRoutes(r RouteRegistrar) {
 }
 
 type invitationsModule struct {
+	sessions    SessionManager
 	invitations InvitationStore
 }
 
-// NewInvitationsModule 构造组织邀请管理模块（/api/v1/invitations*）。
-func NewInvitationsModule(invitations InvitationStore) Module {
-	if invitations == nil {
+// NewInvitationsModule 构造组织邀请管理与直兑模块（/api/v1/invitations*）。
+func NewInvitationsModule(sessions SessionManager, invitations InvitationStore) Module {
+	if sessions == nil || invitations == nil {
 		return nil
 	}
-	return &invitationsModule{invitations: invitations}
+	return &invitationsModule{sessions: sessions, invitations: invitations}
 }
 
 func (m *invitationsModule) Name() string { return ModuleInvitations }
 
 func (m *invitationsModule) RegisterRoutes(r RouteRegistrar) {
-	h := newInvitationHandler(r.Logger, m.invitations)
+	h := newInvitationHandler(r.Logger, m.sessions, m.invitations, r.CSRF)
 	r.Mux.Handle("GET "+apiV1Prefix+"/invitations", r.Console(identity.PermMembersRead, h.handleList))
 	r.Mux.Handle("POST "+apiV1Prefix+"/invitations", r.Console(identity.PermMembersWrite, h.handleCreate))
 	r.Mux.Handle("DELETE "+apiV1Prefix+"/invitations/{id}", r.Console(identity.PermMembersWrite, h.handleRevoke))
+	r.Mux.Handle("POST "+apiV1Prefix+"/invitations/preview", r.IPRateLimit(http.HandlerFunc(h.handlePreview)))
+	r.Mux.Handle("POST "+apiV1Prefix+"/invitations/accept", r.IPRateLimit(http.HandlerFunc(h.handleAccept)))
 }
 
 type apiKeysModule struct {

@@ -25,8 +25,10 @@
 | console | `PATCH` | `/api/v1/members/{user_id}` | 修改当前组织成员角色（启用任意用户登录方式时注册，需要 `members:write`） |
 | console | `DELETE` | `/api/v1/members/{user_id}` | 将成员移出当前组织（启用任意用户登录方式时注册，需要 `members:write`） |
 | console | `GET` | `/api/v1/invitations` | 当前组织邀请列表（启用任意用户登录方式时注册，需要 `members:read`） |
-| console | `POST` | `/api/v1/invitations` | 发起当前组织邮箱邀请（启用任意用户登录方式时注册，需要 `members:write`） |
+| console | `POST` | `/api/v1/invitations` | 发起组织邀请（支持指定邮箱或无邮箱直兑链接，明文 `invite_token` 仅返回一次，需要 `members:write`） |
 | console | `DELETE` | `/api/v1/invitations/{id}` | 撤销待兑现邀请（启用任意用户登录方式时注册，需要 `members:write`） |
+| console | `POST` | `/api/v1/invitations/preview` | 匿名或已登录预览一次性直兑邀请摘要（请求体传 `token`，防日志泄漏与防枚举，[ADR 0036](adr/0036-direct-invitation-links.md)） |
+| console | `POST` | `/api/v1/invitations/accept` | 已登录用户（OIDC/GitHub/Phone OTP）凭一次性直兑令牌加入组织（只认 `sl_session`，不要求 `X-Org-ID`） |
 | console | `GET` | `/api/v1/api-keys` | 当前组织 API Key 列表（不含明文，需要 `apikeys:read`，仅 `owner`/`admin` 会话） |
 | console | `POST` | `/api/v1/api-keys` | 为当前组织签发 API Key（明文只返回一次，需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
 | console | `DELETE` | `/api/v1/api-keys/{id}` | 吊销当前组织的 API Key（需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
@@ -491,13 +493,15 @@ curl -i -X POST -b cookies.txt \
 - 名称去除首尾空白后不能为空且不超过 100 字节（否则 400）；每个用户作为 `owner` 最多拥有 10 个组织（并发加行锁校验，超限返回 409 `{"error":"organization limit exceeded"}`）。
 - 成功在同一事务内创建 `tenants` 与 `memberships(role='owner')`，返回 `201 Created`：`{"id":2,"name":"Acme Corp","role":"owner","created_at":"..."}`。
 
-### 组织邀请管理
+### 组织邀请管理与直兑（ADR 0021、ADR 0036）
 
-三个接口均走管理 API 鉴权链（要求 `sl_session` + `X-Org-ID`，受限流和跨站写保护），权限沿用 `members:read` / `members:write`：
+管理端三个接口走管理 API 鉴权链（要求 `sl_session` + `X-Org-ID`，受限流和跨站写保护），权限沿用 `members:read` / `members:write`；直兑预览与接受两个接口走 `IPRateLimit` + `CrossOriginProtection` + `Cache-Control: no-store`，免传 `X-Org-ID`：
 
-- `GET /api/v1/invitations`（需要 `members:read`）：按 `id` 降序返回当前组织的全部邀请，含派生状态 `status`（`pending`/`accepted`/`revoked`/`expired`）、`invited_by`、`created_at`、`expires_at`、`accepted_at`、`revoked_at`。
-- `POST /api/v1/invitations`（需要 `members:write`）：请求体 `{"email":"bob@example.com","role":"member","expires_at":"..."}`（`expires_at` 可选，须为将来时间）。自动写入 `invited_by = 当前用户 ID`；遵循角色等级（`admin` 不可邀请 `owner`，返回 403）；同组织同邮箱已存在待兑现邀请返回 409。同一事务原子入队 `invitation.email` 任务；当配置了 `smtp.host` 时异步发送包含组织名与登录链接（`console.public_url`）的邀请邮件（未配置 SMTP 时直接跳过，不影响人工复制登录入口）。受邀用户随后以该已验证邮箱登录时自动兑现为组织成员。
+- `GET /api/v1/invitations`（需要 `members:read`）：按 `id` 降序返回当前组织的全部邀请，含派生状态 `status`（`pending`/`accepted`/`revoked`/`expired`）、`email`（无邮箱直兑链接为空串）、`invited_by`、`created_at`、`expires_at`、`accepted_at`、`revoked_at`（绝不返回 `invite_token` 或 `token_hash`）。
+- `POST /api/v1/invitations`（需要 `members:write`）：请求体 `{"email":"bob@example.com","role":"member","expires_at":"..."}`（`email` 可省略或传空串以生成不限邮箱的直兑邀请链接；`expires_at` 可选，须为将来时间）。自动写入 `invited_by = 当前用户 ID`；遵循角色等级（`admin` 不可邀请 `owner`，返回 403）；指定邮箱时同组织同邮箱已存在待兑现邀请返回 409（无邮箱直兑链接可并存多条）。响应返回 `201 Created` 与仅此一次出现明文的 `"invite_token":"sli_<64位hex>"`。指定邮箱邀请在同事务原子入队 `invitation.email` 任务（配置 `smtp.host` 时异步发送含 `/invitations/accept?token=...` 直兑链接的邮件，任务进入 `done`/`dead` 终态时原子剔除载荷里的 `token`），且保留受邀人用同已验证邮箱经 OIDC/GitHub 登录时自动被动兑现的能力；无邮箱邀请不入队发信且不触发登录自动兑现。
 - `DELETE /api/v1/invitations/{id}`（需要 `members:write`）：撤销当前组织的待兑现邀请，成功返回 `204 No Content`。跨组织或不存在返回 404；非 `pending` 状态返回 409；`admin` 不可撤销 `owner` 邀请（403）。
+- `POST /api/v1/invitations/preview`（公开或已登录双态，拒绝跨站 403）：请求体 `{"token":"sli_..."}`（通过请求体传递避免明文令牌进入访问日志与 `Referer`）。令牌格式非法、不存在、已撤销、被取代、他人已兑现或组织已删统一返回 `404 {"error":"invitation is invalid or unavailable"}`（防枚举）；有效待兑现或已过期返回 `200 OK` 脱敏摘要：`organization_name`、`role`、`requires_email`、可选 `masked_email`（如 `a***e@example.com`）、可选 `expires_at`、`expired`（不暴露 `organization_id`）。若携带有效 `sl_session` 且当前用户正是已兑现人且仍为组织成员，则额外返回 `"already_accepted_by_me":true` 与 `"organization_id"`（失效会话静默回退匿名视角，绝不返回 401）。
+- `POST /api/v1/invitations/accept`（仅认唯一 `sl_session` Cookie，拒绝 `Authorization` API Key 返回 401）：请求体 `{"token":"sli_..."}`。已过期返回 `410 {"error":"invitation has expired"}`；指定邮箱邀请要求当前用户在 `user_identities` 中拥有一致且 `email_verified=true` 的记录，否则返回 `403 {"error":"invitation email does not match your verified account email"}`（手机号 OTP 仅可接受无邮箱邀请）；接受 `owner` 邀请受 `DefaultMaxOwnedOrgs`（10 个）上限校验，超限返回 `409`；其它无效态统一返回 `404`。成功返回 `200 OK`：`{"organization_id":1,"organization_name":"acme","role":"member","already_member":false}`；若已是该组织成员则返回 `already_member:true` 并保持原有角色不降级（无邮箱链接此时不消耗一次性令牌）。
 
 ### 组织 API Key 自助管理
 

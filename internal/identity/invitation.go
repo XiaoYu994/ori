@@ -17,6 +17,7 @@ const (
 )
 
 // Invitation 表示预先登记的组织成员邀请，对应 invitations 表。
+// Email 为空串表示不限邮箱的直兑邀请链接。
 type Invitation struct {
 	ID         int64
 	TenantID   int64
@@ -28,6 +29,39 @@ type Invitation struct {
 	AcceptedAt *time.Time
 	AcceptedBy *int64
 	RevokedAt  *time.Time
+}
+
+// IssuedInvitation 包含新建邀请元信息与仅此一次返回明文的直兑令牌。
+type IssuedInvitation struct {
+	Invitation Invitation
+	Token      string
+}
+
+// InvitationPreview 描述未登录或已登录用户打开直兑邀请链接时可安全展示的脱敏摘要（ADR 0036）。
+type InvitationPreview struct {
+	OrgID                   int64
+	OrgName                 string
+	Role                    Role
+	RequiresEmail           bool
+	MaskedEmail             string
+	ExpiresAt               *time.Time
+	Expired                 bool
+	AlreadyAcceptedByViewer bool
+}
+
+// AcceptInvitationParams 是已登录用户凭直兑令牌加入组织的参数。
+type AcceptInvitationParams struct {
+	UserID       int64
+	Token        string
+	MaxOwnedOrgs int
+}
+
+// AcceptedInvitation 描述用户成功接受直兑邀请（或幂等确认已在组织中）的结果。
+type AcceptedInvitation struct {
+	OrgID         int64
+	OrgName       string
+	Role          Role
+	AlreadyMember bool
 }
 
 // Status 按固定优先级派生邀请当前状态：accepted、revoked、expired、pending。

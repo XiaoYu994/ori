@@ -189,4 +189,13 @@ describe('LoginPage', () => {
     expect(screen.getByText('passkey')).toBeInTheDocument();
     expect(screen.queryByText(/以下登录方式暂不支持在当前网页直接使用/)).not.toBeInTheDocument();
   });
+
+  it('shows invitation return hint when redirecting back to /invitations/accept', async () => {
+    renderLoginPage(
+      [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+      '/login?return_to=%2Finvitations%2Faccept%3Ftoken%3Dsli_abc',
+    );
+
+    expect(await screen.findByText('登录后将自动返回继续处理你的组织邀请。')).toBeInTheDocument();
+  });
 });

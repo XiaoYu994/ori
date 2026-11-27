@@ -130,8 +130,9 @@ func TestConsoleMemberInviteUsesDatabase(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("member invite stderr = %q", stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "id\ttenant_id\temail\trole\tcreated_at\texpires_at\n") ||
-		!strings.Contains(stdout.String(), "\t"+strconv.FormatInt(tenantID, 10)+"\t"+email+"\tadmin\t") {
+	if !strings.Contains(stdout.String(), "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n") ||
+		!strings.Contains(stdout.String(), "\t"+strconv.FormatInt(tenantID, 10)+"\t"+email+"\tadmin\t") ||
+		!strings.Contains(stdout.String(), "\tsli_") {
 		t.Fatalf("member invite stdout = %q", stdout.String())
 	}
 

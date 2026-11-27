@@ -184,6 +184,7 @@ RETURNING ` + jobColumns
 
 	completeJobSQL = `UPDATE jobs
 SET status = 'done',
+    payload = CASE WHEN kind = '` + job.KindInvitationEmail + `' THEN payload - 'token' ELSE payload END,
     locked_at = NULL,
     locked_until = NULL,
     locked_by = NULL,
@@ -205,6 +206,7 @@ WHERE id = $1 AND status = 'running' AND locked_by = $2 AND lock_version = $3`
 
 	deadJobSQL = `UPDATE jobs
 SET status = 'dead',
+    payload = CASE WHEN kind = '` + job.KindInvitationEmail + `' THEN payload - 'token' ELSE payload END,
     locked_at = NULL,
     locked_until = NULL,
     locked_by = NULL,
@@ -213,7 +215,7 @@ SET status = 'dead',
     updated_at = now()
 WHERE id = $1 AND status = 'running' AND locked_by = $2 AND lock_version = $3`
 
-	// 分批回收租约到期任务（<= now() 与其他过期边界一致），避免崩溃恢复时单事务锁全量行。
+	// 分批回收租约到期任务（<= now() 与其他过期边界一致），避免崩溃恢复时单事务锁全量行；超限转 dead 时同步清理邀请邮件一次性令牌。
 	reapExpiredJobsSQL = `WITH expired AS (
     SELECT id
     FROM jobs
@@ -224,6 +226,10 @@ WHERE id = $1 AND status = 'running' AND locked_by = $2 AND lock_version = $3`
 )
 UPDATE jobs j
 SET status = CASE WHEN j.attempts >= j.max_attempts THEN 'dead' ELSE 'pending' END,
+    payload = CASE
+        WHEN j.attempts >= j.max_attempts AND j.kind = '` + job.KindInvitationEmail + `' THEN j.payload - 'token'
+        ELSE j.payload
+    END,
     run_at = CASE WHEN j.attempts >= j.max_attempts THEN j.run_at ELSE now() + ($1::bigint * interval '1 microsecond') END,
     locked_at = NULL,
     locked_until = NULL,

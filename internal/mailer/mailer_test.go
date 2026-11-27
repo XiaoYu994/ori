@@ -196,15 +196,25 @@ func TestSMTPSenderSendModesAndErrors(t *testing.T) {
 			Email:        "alice@example.com",
 			Role:         "admin",
 			InviterName:  "Bob",
-		}, "https://console.example.com")
+		}, "https://console.example.com", "sli_testtoken123")
 		if err := sender.Send(context.Background(), msg); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 		if srv.gotTo != "<alice@example.com>" {
 			t.Errorf("RCPT TO = %q, want <alice@example.com>", srv.gotTo)
 		}
-		if !strings.Contains(srv.gotData, "https://console.example.com/login") || !strings.Contains(srv.gotData, "Acme") {
+		if !strings.Contains(srv.gotData, "https://console.example.com/invitations/accept?token=sli_testtoken123") || !strings.Contains(srv.gotData, "Acme") {
 			t.Errorf("unexpected DATA payload:\n%s", srv.gotData)
+		}
+		fallbackMsg := BuildInvitationMessage(InvitationEmailTarget{
+			InvitationID: 12,
+			TenantID:     7,
+			TenantName:   "Acme",
+			Email:        "alice@example.com",
+			Role:         "admin",
+		}, "https://console.example.com", "")
+		if !strings.Contains(fallbackMsg.Body, "https://console.example.com/login") {
+			t.Errorf("fallback message missing /login: %s", fallbackMsg.Body)
 		}
 	})
 

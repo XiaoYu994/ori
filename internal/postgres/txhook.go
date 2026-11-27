@@ -107,6 +107,7 @@ func (LinkUnbannedEvent) isTxEvent() {}
 // InvitationCreatedEvent 在新建组织成员邀请成功后触发。
 type InvitationCreatedEvent struct {
 	Invitation identity.Invitation
+	Token      string
 }
 
 func (InvitationCreatedEvent) isTxEvent() {}
@@ -252,16 +253,20 @@ func WebhookFanoutHook() TxHook {
 	}
 }
 
-// InvitationEmailHook 返回成员邀请异步发信入队钩子。
+// InvitationEmailHook 返回成员邀请异步发信入队钩子；无邮箱直兑链接邀请跳过入队。
 func InvitationEmailHook() TxHook {
 	return func(ctx context.Context, tx *sql.Tx, ev TxEvent) error {
 		e, ok := ev.(InvitationCreatedEvent)
-		if !ok {
+		if !ok || e.Invitation.Email == "" {
 			return nil
 		}
 		emailPayload, err := json.Marshal(struct {
-			InvitationID int64 `json:"invitation_id"`
-		}{InvitationID: e.Invitation.ID})
+			InvitationID int64  `json:"invitation_id"`
+			Token        string `json:"token,omitempty"`
+		}{
+			InvitationID: e.Invitation.ID,
+			Token:        e.Token,
+		})
 		if err != nil {
 			return fmt.Errorf("enqueue email: marshal payload: %w", err)
 		}

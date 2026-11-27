@@ -212,6 +212,7 @@ describe('MembersPage', () => {
               role: 'member',
               status: 'pending',
               created_at: '2026-11-26T09:00:00Z',
+              invite_token: `sli_${'ab'.repeat(32)}`,
             },
             201,
           );
@@ -231,6 +232,74 @@ describe('MembersPage', () => {
       expect(await screen.findByText('邀请已登记')).toBeInTheDocument();
       expect(screen.getByText(wantShown)).toBeInTheDocument();
       expect(screen.queryByText(wantHidden)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '复制邀请链接' })).toBeInTheDocument();
+      expect(screen.getByText(/\/invitations\/accept\?token=sli_/)).toBeInTheDocument();
     },
   );
+
+  it('creates an email-less direct invite link and renders email-less rows cleanly', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [{ id: 'phone', kind: 'phone_otp' }],
+          features: { analytics: true, webhooks: false, risk_scan: true, email: false },
+        });
+      }
+      if (url === ENDPOINTS.members.list) {
+        return jsonResponse({ items: [] });
+      }
+      if (url === ENDPOINTS.invitations.listCreate && init?.method === 'POST') {
+        return jsonResponse(
+          {
+            id: 30,
+            email: '',
+            role: 'member',
+            status: 'pending',
+            created_at: '2026-11-27T09:00:00Z',
+            invite_token: `sli_${'ef'.repeat(32)}`,
+          },
+          201,
+        );
+      }
+      if (url === ENDPOINTS.invitations.listCreate) {
+        return jsonResponse({
+          items: [
+            {
+              id: 30,
+              email: '',
+              role: 'member',
+              status: 'pending',
+              created_at: '2026-11-27T09:00:00Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<MembersPage />, { orgId: 4, role: 'owner' });
+
+    await user.click(await screen.findByRole('tab', { name: /邀请记录/ }));
+    expect(await screen.findByText('直兑链接邀请')).toBeInTheDocument();
+    expect(screen.getByText('不限邮箱')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制登录入口' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '邀请成员' }));
+    await user.click(screen.getByRole('radio', { name: /直兑链接（不限邮箱）/ }));
+    expect(screen.queryByLabelText('受邀人邮箱')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '生成直兑链接' }));
+
+    expect(await screen.findByText('邀请已登记')).toBeInTheDocument();
+    expect(screen.getByText(/已生成不限邮箱的一次性邀请链接/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制邀请链接' })).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      ENDPOINTS.invitations.listCreate,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ role: 'member' }),
+      }),
+    );
+  });
 });

@@ -127,7 +127,9 @@ export function MembersPage() {
     if (!revokingInv) return;
     try {
       await revokeInvitation.mutateAsync(revokingInv.id);
-      toast.success(`已撤销对 ${revokingInv.email} 的邀请`);
+      toast.success(
+        revokingInv.email ? `已撤销对 ${revokingInv.email} 的邀请` : '已撤销该直兑邀请链接',
+      );
       setRevokingInv(null);
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -324,7 +326,7 @@ export function MembersPage() {
               title="暂无邀请记录"
               description={
                 canManage
-                  ? '登记受邀人邮箱与角色后，对方使用该邮箱登录即可自动加入当前组织；如已开通邮件通知，系统也会同步发送邀请邮件。'
+                  ? '可发起指定邮箱邀请或生成不限邮箱的直兑链接，受邀成员凭直兑链接即可用任意已启用方式加入当前组织。'
                   : '组织管理员发起的成员邀请会展示在这里。'
               }
               action={
@@ -340,6 +342,8 @@ export function MembersPage() {
             <div className="divide-y divide-border-soft overflow-hidden rounded-2xl border-[1.25px] border-ink bg-card">
               {invitationsQuery.data.map((inv) => {
                 const statusMeta = INVITATION_STATUS_META[inv.status];
+                const hasEmail = inv.email.trim().length > 0;
+                const inviteLabel = hasEmail ? inv.email : '直兑链接邀请';
                 const canRevoke =
                   canManage && inv.status === 'pending' && canAssignRole(org.role, inv.role);
                 return (
@@ -348,12 +352,26 @@ export function MembersPage() {
                     className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-paper-warm/45 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="flex min-w-0 items-center gap-3">
-                      <StampAvatar seed={inv.email} label={inv.email} size="sm" />
+                      <StampAvatar
+                        seed={hasEmail ? inv.email : `link-inv-${inv.id}`}
+                        label={inviteLabel}
+                        size="sm"
+                      />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate font-mono text-sm font-semibold text-ink">
-                            {inv.email}
+                          <span
+                            className={cn(
+                              'truncate text-sm font-semibold text-ink',
+                              hasEmail && 'font-mono',
+                            )}
+                          >
+                            {inviteLabel}
                           </span>
+                          {!hasEmail && (
+                            <Badge variant="secondary" className="text-[11px]">
+                              不限邮箱
+                            </Badge>
+                          )}
                           <Badge variant={statusMeta.variant} className="text-[11px]">
                             {statusMeta.label}
                           </Badge>
@@ -380,12 +398,18 @@ export function MembersPage() {
 
                     {inv.status === 'pending' && (
                       <div className="flex items-center gap-2 self-start sm:self-center">
-                        <CopyButton
-                          value={`${window.location.origin}${routes.login()}`}
-                          variant="pill"
-                          label="复制登录入口"
-                          toastMessage="已复制工作台登录入口，可发给受邀成员"
-                        />
+                        {hasEmail ? (
+                          <CopyButton
+                            value={`${window.location.origin}${routes.login()}`}
+                            variant="pill"
+                            label="复制登录入口"
+                            toastMessage="已复制工作台登录入口，可发给受邀成员"
+                          />
+                        ) : (
+                          <span className="text-xs text-muted-foreground">
+                            凭创建时直兑链接加入
+                          </span>
+                        )}
                         {canRevoke && (
                           <Button
                             variant="ghost"
@@ -442,8 +466,12 @@ export function MembersPage() {
         onOpenChange={(open) => {
           if (!open) setRevokingInv(null);
         }}
-        title={`撤销对 ${revokingInv?.email ?? ''} 的邀请？`}
-        description="撤销后对方登录将不会自动加入本组织；如需重新邀请可再次发起。"
+        title={revokingInv?.email ? `撤销对 ${revokingInv.email} 的邀请？` : '撤销该直兑邀请链接？'}
+        description={
+          revokingInv?.email
+            ? '撤销后该直兑链接将立即失效，对方登录也不会再自动加入本组织；如需重新邀请可再次发起。'
+            : '撤销后该直兑链接将立即失效，任何人都无法再凭该链接加入本组织。'
+        }
         confirmLabel="确认撤销"
         pending={revokeInvitation.isPending}
         onConfirm={handleConfirmRevoke}

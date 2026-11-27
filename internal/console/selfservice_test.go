@@ -15,6 +15,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"shortlink/internal/audit"
 	"shortlink/internal/identity"
 	"shortlink/internal/tenant"
 )
@@ -32,21 +33,41 @@ func (f *fakeOrgStore) CreateOrgForUser(ctx context.Context, userID int64, name 
 }
 
 type fakeInvitationStore struct {
-	listFn   func(ctx context.Context, tenantID int64) ([]identity.Invitation, error)
-	createFn func(ctx context.Context, p identity.CreateInvitationParams) (identity.Invitation, error)
-	revokeFn func(ctx context.Context, p identity.RevokeInvitationParams) error
+	listFn       func(ctx context.Context, tenantID int64) ([]identity.Invitation, error)
+	createFn     func(ctx context.Context, p identity.CreateInvitationParams) (identity.IssuedInvitation, error)
+	revokeFn     func(ctx context.Context, p identity.RevokeInvitationParams) error
+	previewFn    func(ctx context.Context, token string, viewerUserID int64) (identity.InvitationPreview, error)
+	acceptFn     func(ctx context.Context, p identity.AcceptInvitationParams) (identity.AcceptedInvitation, error)
+	previewCalls int
+	acceptCalls  int
 }
 
 func (f *fakeInvitationStore) ListInvitations(ctx context.Context, tenantID int64) ([]identity.Invitation, error) {
 	return f.listFn(ctx, tenantID)
 }
 
-func (f *fakeInvitationStore) CreateOrgInvitation(ctx context.Context, p identity.CreateInvitationParams) (identity.Invitation, error) {
+func (f *fakeInvitationStore) CreateOrgInvitation(ctx context.Context, p identity.CreateInvitationParams) (identity.IssuedInvitation, error) {
 	return f.createFn(ctx, p)
 }
 
 func (f *fakeInvitationStore) RevokeInvitation(ctx context.Context, p identity.RevokeInvitationParams) error {
 	return f.revokeFn(ctx, p)
+}
+
+func (f *fakeInvitationStore) PreviewInvitation(ctx context.Context, token string, viewerUserID int64) (identity.InvitationPreview, error) {
+	f.previewCalls++
+	if f.previewFn != nil {
+		return f.previewFn(ctx, token, viewerUserID)
+	}
+	return identity.InvitationPreview{}, identity.ErrInvitationInvalid
+}
+
+func (f *fakeInvitationStore) AcceptInvitation(ctx context.Context, p identity.AcceptInvitationParams) (identity.AcceptedInvitation, error) {
+	f.acceptCalls++
+	if f.acceptFn != nil {
+		return f.acceptFn(ctx, p)
+	}
+	return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
 }
 
 type fakeAPIKeyStore struct {
@@ -68,9 +89,11 @@ func (f *fakeAPIKeyStore) RevokeOrgAPIKey(ctx context.Context, tenantID, keyID i
 }
 
 type selfServiceSessionStore struct {
-	userID int64
-	role   identity.Role
-	orgID  int64
+	userID    int64
+	role      identity.Role
+	orgID     int64
+	infoCalls int
+	infoErr   error
 }
 
 func (s *selfServiceSessionStore) AuthenticateSessionForOrg(_ context.Context, token string, orgID int64) (identity.Principal, error) {
@@ -100,8 +123,12 @@ func (s *selfServiceSessionStore) CreateSessionForIdentity(_ context.Context, id
 }
 
 func (s *selfServiceSessionStore) GetSessionInfo(_ context.Context, token string) (identity.SessionInfo, error) {
+	s.infoCalls++
 	if !identity.SessionToken.Valid(token) {
 		return identity.SessionInfo{}, identity.ErrUnauthenticated
+	}
+	if s.infoErr != nil {
+		return identity.SessionInfo{}, s.infoErr
 	}
 	return identity.SessionInfo{
 		User:      identity.User{ID: s.userID, Email: "alice@example.com", Name: "Alice"},
@@ -278,8 +305,11 @@ func TestInvitationsAndAPIKeysPermissions(t *testing.T) {
 		listFn: func(context.Context, int64) ([]identity.Invitation, error) {
 			return []identity.Invitation{{ID: 1, TenantID: 1, Email: "bob@example.com", Role: identity.RoleMember, CreatedAt: time.Now().UTC()}}, nil
 		},
-		createFn: func(_ context.Context, p identity.CreateInvitationParams) (identity.Invitation, error) {
-			return identity.Invitation{ID: 2, TenantID: p.TenantID, Email: p.Email, Role: p.Role, InvitedBy: &p.InvitedBy, CreatedAt: time.Now().UTC()}, nil
+		createFn: func(_ context.Context, p identity.CreateInvitationParams) (identity.IssuedInvitation, error) {
+			return identity.IssuedInvitation{
+				Invitation: identity.Invitation{ID: 2, TenantID: p.TenantID, Email: p.Email, Role: p.Role, InvitedBy: &p.InvitedBy, CreatedAt: time.Now().UTC()},
+				Token:      "sli_" + strings.Repeat("ab", 32),
+			}, nil
 		},
 		revokeFn: func(context.Context, identity.RevokeInvitationParams) error { return nil },
 	}
@@ -317,12 +347,13 @@ func TestInvitationsAndAPIKeysPermissions(t *testing.T) {
 	}
 
 	makeHandler := func(role identity.Role) http.Handler {
+		sess := &selfServiceSessionStore{userID: 7, role: role, orgID: 1}
 		return New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
 			Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 			Authorizer: identity.NewMapAuthorizer(),
-			Sessions:   &selfServiceSessionStore{userID: 7, role: role, orgID: 1},
+			Sessions:   sess,
 			Modules: []Module{
-				NewInvitationsModule(invStore),
+				NewInvitationsModule(sess, invStore),
 				NewAPIKeysModule(keyStore),
 			},
 		}).Routes()
@@ -342,8 +373,17 @@ func TestInvitationsAndAPIKeysPermissions(t *testing.T) {
 	if rec := doUser(hAdmin, http.MethodPost, "/api/v1/invitations", `{"email":"boss@example.com","role":"owner"}`); rec.Code != http.StatusForbidden {
 		t.Errorf("admin invite owner = %d, want 403", rec.Code)
 	}
-	if rec := doUser(hAdmin, http.MethodPost, "/api/v1/invitations", `{"email":"dev@example.com","role":"member"}`); rec.Code != http.StatusCreated {
-		t.Errorf("admin invite member = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	if rec := doUser(hAdmin, http.MethodPost, "/api/v1/invitations", `{"email":"dev@example.com","role":"member"}`); rec.Code != http.StatusCreated ||
+		!strings.Contains(rec.Body.String(), `"invite_token":"sli_`) {
+		t.Errorf("admin invite member = %d, want 201 with invite_token (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doUser(hAdmin, http.MethodPost, "/api/v1/invitations", `{"role":"viewer"}`); rec.Code != http.StatusCreated ||
+		!strings.Contains(rec.Body.String(), `"email":""`) || !strings.Contains(rec.Body.String(), `"invite_token":"sli_`) {
+		t.Errorf("admin invite link-only = %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doUser(hAdmin, http.MethodGet, "/api/v1/invitations", ""); rec.Code != http.StatusOK ||
+		strings.Contains(rec.Body.String(), "invite_token") {
+		t.Errorf("list invitations = %d body=%s (must not leak invite_token)", rec.Code, rec.Body.String())
 	}
 	if rec := doUser(hAdmin, http.MethodDelete, "/api/v1/invitations/2", ""); rec.Code != http.StatusNoContent {
 		t.Errorf("admin revoke invitation = %d, want 204", rec.Code)
@@ -436,5 +476,158 @@ func TestWebSPAHandlerIsolation(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404 (must not fallback to SPA)", reserved, rec.Code)
 		}
+	}
+}
+
+func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
+	validToken := "sli_" + strings.Repeat("cd", 32)
+	sessionTok, _, _ := identity.SessionToken.Generate()
+	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
+
+	sess := &selfServiceSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1}
+	var lastAcceptUserID int64
+	invStore := &fakeInvitationStore{
+		previewFn: func(_ context.Context, token string, viewerUserID int64) (identity.InvitationPreview, error) {
+			if token != validToken {
+				return identity.InvitationPreview{}, identity.ErrInvitationInvalid
+			}
+			if viewerUserID == 7 {
+				return identity.InvitationPreview{
+					OrgID:                   42,
+					OrgName:                 "Acme",
+					Role:                    identity.RoleMember,
+					RequiresEmail:           true,
+					MaskedEmail:             "a***e@example.com",
+					AlreadyAcceptedByViewer: true,
+				}, nil
+			}
+			return identity.InvitationPreview{
+				OrgName:       "Acme",
+				Role:          identity.RoleMember,
+				RequiresEmail: true,
+				MaskedEmail:   "a***e@example.com",
+			}, nil
+		},
+		acceptFn: func(ctx context.Context, p identity.AcceptInvitationParams) (identity.AcceptedInvitation, error) {
+			lastAcceptUserID = p.UserID
+			m, ok := audit.MetaFrom(ctx)
+			if !ok || m.ActorKind != audit.ActorUser || m.ActorID == nil || *m.ActorID != p.UserID {
+				t.Errorf("accept audit meta = (%+v, %v), want user=%d", m, ok, p.UserID)
+			}
+			switch p.Token {
+			case "sli_" + strings.Repeat("01", 32):
+				return identity.AcceptedInvitation{}, identity.ErrInvitationExpired
+			case "sli_" + strings.Repeat("02", 32):
+				return identity.AcceptedInvitation{}, identity.ErrInvitationEmailMismatch
+			case "sli_" + strings.Repeat("03", 32):
+				return identity.AcceptedInvitation{}, identity.ErrOrgLimitExceeded
+			case "sli_" + strings.Repeat("04", 32):
+				return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
+			default:
+				return identity.AcceptedInvitation{
+					OrgID:         42,
+					OrgName:       "Acme",
+					Role:          identity.RoleMember,
+					AlreadyMember: false,
+				}, nil
+			}
+		},
+	}
+
+	h := New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
+		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   sess,
+		Modules:    []Module{NewInvitationsModule(sess, invStore)},
+	}).Routes()
+
+	doReq := func(method, path, body string, headers map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. preview 边界：跨站 403、未知字段 400、非法 token 404 且零查库/零查会话。
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/preview", `{"token":"`+validToken+`"}`, map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site preview = %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/preview", `{"token":"`+validToken+`","extra":1}`, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field preview = %d, want 400", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/preview", `{"token":"not-sli"}`, nil, &http.Cookie{Name: SessionCookieName, Value: sessionTok}); rec.Code != http.StatusNotFound {
+		t.Fatalf("bad format preview = %d, want 404", rec.Code)
+	}
+	if invStore.previewCalls != 0 || sess.infoCalls != 0 {
+		t.Fatalf("bad format preview side effects: previewCalls=%d infoCalls=%d, want 0/0", invStore.previewCalls, sess.infoCalls)
+	}
+
+	// 2. preview 匿名与失效 Cookie 均返回 200（绝不返回 401）且不暴露 organization_id。
+	anonRec := doReq(http.MethodPost, "/api/v1/invitations/preview", `{"token":"`+validToken+`"}`, nil)
+	if anonRec.Code != http.StatusOK || anonRec.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(anonRec.Body.String(), `"organization_name":"Acme"`) ||
+		strings.Contains(anonRec.Body.String(), `"organization_id"`) {
+		t.Fatalf("anon preview = %d headers=%v body=%s", anonRec.Code, anonRec.Header(), anonRec.Body.String())
+	}
+	sess.infoErr = identity.ErrUnauthenticated
+	staleRec := doReq(http.MethodPost, "/api/v1/invitations/preview", `{"token":"`+validToken+`"}`, nil, &http.Cookie{Name: SessionCookieName, Value: sessionTok})
+	if staleRec.Code != http.StatusOK || strings.Contains(staleRec.Body.String(), `"already_accepted_by_me"`) {
+		t.Fatalf("stale cookie preview = %d body=%s", staleRec.Code, staleRec.Body.String())
+	}
+	sess.infoErr = nil
+
+	// 3. preview 携带有效会话且已本人兑现时返回 already_accepted_by_me 和 organization_id。
+	selfRec := doReq(http.MethodPost, "/api/v1/invitations/preview", `{"token":"`+validToken+`"}`, nil, &http.Cookie{Name: SessionCookieName, Value: sessionTok})
+	if selfRec.Code != http.StatusOK || !strings.Contains(selfRec.Body.String(), `"already_accepted_by_me":true`) || !strings.Contains(selfRec.Body.String(), `"organization_id":42`) {
+		t.Fatalf("self accepted preview = %d body=%s", selfRec.Code, selfRec.Body.String())
+	}
+
+	// 4. accept 边界：API Key / 无 Cookie / 多 Cookie -> 401，跨站 -> 403，非法邀请令牌 -> 404 且零落库。
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"`+validToken+`"}`, map[string]string{"Authorization": "Bearer " + apiKeyTok}); rec.Code != http.StatusUnauthorized {
+		t.Errorf("API Key accept = %d, want 401", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"`+validToken+`"}`, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("unauth accept = %d, want 401", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"`+validToken+`"}`, map[string]string{"Sec-Fetch-Site": "cross-site"}, &http.Cookie{Name: SessionCookieName, Value: sessionTok}); rec.Code != http.StatusForbidden {
+		t.Errorf("cross-site accept = %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"`+validToken+`"}`, nil,
+		&http.Cookie{Name: SessionCookieName, Value: sessionTok}, &http.Cookie{Name: SessionCookieName, Value: sessionTok}); rec.Code != http.StatusUnauthorized {
+		t.Errorf("duplicate session cookie accept = %d, want 401", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"bad"}`, nil, &http.Cookie{Name: SessionCookieName, Value: sessionTok}); rec.Code != http.StatusNotFound {
+		t.Errorf("bad token accept = %d, want 404", rec.Code)
+	}
+	if invStore.acceptCalls != 0 {
+		t.Fatalf("acceptCalls on rejected requests = %d, want 0", invStore.acceptCalls)
+	}
+
+	// 5. accept 错误码映射与成功响应。
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{
+		{"sli_" + strings.Repeat("01", 32), http.StatusGone},
+		{"sli_" + strings.Repeat("02", 32), http.StatusForbidden},
+		{"sli_" + strings.Repeat("03", 32), http.StatusConflict},
+		{"sli_" + strings.Repeat("04", 32), http.StatusNotFound},
+	} {
+		rec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"`+tc.token+`"}`, nil, &http.Cookie{Name: SessionCookieName, Value: sessionTok})
+		if rec.Code != tc.want {
+			t.Errorf("accept(%s) = %d, want %d (%s)", tc.token, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+
+	okRec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"`+validToken+`"}`, nil, &http.Cookie{Name: SessionCookieName, Value: sessionTok})
+	if okRec.Code != http.StatusOK || okRec.Header().Get("Cache-Control") != "no-store" || lastAcceptUserID != 7 ||
+		!strings.Contains(okRec.Body.String(), `"organization_id":42`) || !strings.Contains(okRec.Body.String(), `"already_member":false`) {
+		t.Fatalf("accept ok = %d body=%s userID=%d", okRec.Code, okRec.Body.String(), lastAcceptUserID)
 	}
 }

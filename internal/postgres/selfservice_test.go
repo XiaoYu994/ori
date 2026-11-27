@@ -82,7 +82,7 @@ func TestOrgInvitationsListAndRevoke(t *testing.T) {
 	}
 	tenantB := issuedB.Tenant.ID
 
-	invOwner, err := store.CreateOrgInvitation(ctx, identity.CreateInvitationParams{
+	issuedOwner, err := store.CreateOrgInvitation(ctx, identity.CreateInvitationParams{
 		TenantID:  tenantA,
 		Email:     "boss@example.com",
 		Role:      identity.RoleOwner,
@@ -91,7 +91,8 @@ func TestOrgInvitationsListAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrgInvitation owner: %v", err)
 	}
-	invMember, err := store.CreateOrgInvitation(ctx, identity.CreateInvitationParams{
+	invOwner := issuedOwner.Invitation
+	issuedMember, err := store.CreateOrgInvitation(ctx, identity.CreateInvitationParams{
 		TenantID:  tenantA,
 		Email:     "dev@example.com",
 		Role:      identity.RoleMember,
@@ -100,6 +101,7 @@ func TestOrgInvitationsListAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrgInvitation member: %v", err)
 	}
+	invMember := issuedMember.Invitation
 
 	list, err := store.ListInvitations(ctx, tenantA)
 	if err != nil {

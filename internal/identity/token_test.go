@@ -27,6 +27,12 @@ func TestTokenFormatValid(t *testing.T) {
 		{name: "session missing prefix", format: SessionToken, token: hex64, want: false},
 		{name: "session uppercase", format: SessionToken, token: "sls_" + strings.Repeat("AB", 32), want: false},
 		{name: "session short", format: SessionToken, token: "sls_abcd", want: false},
+		{name: "invitation ok", format: InvitationToken, token: "sli_" + hex64, want: true},
+		{name: "invitation empty", format: InvitationToken, token: "", want: false},
+		{name: "invitation session prefix", format: InvitationToken, token: "sls_" + hex64, want: false},
+		{name: "invitation api key prefix", format: InvitationToken, token: "slk_" + hex64, want: false},
+		{name: "invitation uppercase", format: InvitationToken, token: "sli_" + strings.Repeat("AB", 32), want: false},
+		{name: "invitation short", format: InvitationToken, token: "sli_abcd", want: false},
 		{name: "zero format rejects bare hex", format: TokenFormat{}, token: hex64, want: false},
 	}
 	for _, tt := range tests {
@@ -46,6 +52,8 @@ func TestTokenFormatGenerate(t *testing.T) {
 	}{
 		{name: "api key", format: APIKeyToken, other: SessionToken},
 		{name: "session", format: SessionToken, other: APIKeyToken},
+		{name: "invitation", format: InvitationToken, other: SessionToken},
+		{name: "invitation vs api key", format: InvitationToken, other: APIKeyToken},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

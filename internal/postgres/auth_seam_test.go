@@ -21,6 +21,7 @@ import (
 	"shortlink/internal/identity/fakegithub"
 	"shortlink/internal/identity/fakeoidc"
 	"shortlink/internal/identity/oauth"
+	"shortlink/internal/sms"
 )
 
 func TestHTTPOIDCLoginPersistsSession(t *testing.T) {
@@ -278,7 +279,7 @@ func TestHTTPOIDCLoginRedeemsVerifiedInvitationOnly(t *testing.T) {
 		}
 	}
 
-	for _, invID := range []int64{inv1.ID, inv2.ID} {
+	for _, invID := range []int64{inv1.Invitation.ID, inv2.Invitation.ID} {
 		var acceptedBy *int64
 		if err := store.db.QueryRowContext(ctx, `SELECT accepted_by FROM invitations WHERE id = $1`, invID).Scan(&acceptedBy); err != nil {
 			t.Fatalf("select invitation %d: %v", invID, err)
@@ -734,6 +735,237 @@ func TestHTTPGitHubLoginIsolationAndInvitationRedemption(t *testing.T) {
 	handler.ServeHTTP(createRec, createReq)
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("POST /links with GitHub session = %d, want 201, body = %s", createRec.Code, createRec.Body.String())
+	}
+}
+
+type stubSeamSMSSender struct {
+	lastCode string
+}
+
+func (s *stubSeamSMSSender) SendOTP(_ context.Context, msg sms.Message) error {
+	s.lastCode = msg.Code
+	return nil
+}
+
+/*
+TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo 端到端验证闭环 A1（ADR 0036）：
+1. Phone OTP 用户凭无邮箱直兑链接加入组织并创建短链，重复接受幂等，他人不可再预览或抢兑；
+2. Phone OTP 用户接受指定邮箱链接被拒（403）；
+3. OIDC 用户经 ?return_to=/invitations/accept?token=... 登录后自动被动兑现并回跳，随后的预览返回 already_accepted_by_me=true；
+4. 已登录用户直接接受第二个组织的邀请，无需退出重登。
+*/
+func TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo(t *testing.T) {
+	store, tenant1 := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	var tenant2 int64
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO tenants (name, rate_limit_per_second) VALUES ('org-second', 0) RETURNING id`,
+	).Scan(&tenant2); err != nil {
+		t.Fatalf("insert tenant2: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE tenants SET rate_limit_per_second = 0 WHERE id = $1`, tenant1); err != nil {
+		t.Fatalf("disable tenant1 rate limit: %v", err)
+	}
+
+	fakeOIDC := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	oidcProvider, err := oauth.NewOIDCProvider(ctx, oauth.OIDCConfig{
+		Issuer:       fakeOIDC.URL(),
+		ClientID:     "shortlink-console",
+		ClientSecret: "shortlink-console-secret",
+		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
+		HTTPClient:   fakeOIDC.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewOIDCProvider: %v", err)
+	}
+	oidcMethod, err := console.NewOAuthAuthMethod("oidc", oidcProvider)
+	if err != nil {
+		t.Fatalf("NewOAuthAuthMethod: %v", err)
+	}
+	smsSender := &stubSeamSMSSender{}
+	phoneMethod, err := console.NewPhoneOTPAuthMethod("phone", console.PhoneOTPOptions{
+		Store:  store,
+		Sender: smsSender,
+	})
+	if err != nil {
+		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := console.New(logger, store, 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:        store,
+		Authorizer:  identity.NewMapAuthorizer(),
+		AuthMethods: []console.AuthMethod{oidcMethod, phoneMethod},
+		Sessions:    store,
+		Modules: []console.Module{
+			console.NewInvitationsModule(store, store),
+			console.NewMembersModule(store),
+		},
+	}).Routes()
+
+	// 先由 OIDC 登录一个 owner 用户（alice），用来从 HTTP 接口发起邀请。
+	fakeOIDC.SetUser(fakeoidc.User{Subject: "sub-owner", Email: "owner@example.com", EmailVerified: true, Name: "Owner"})
+	ownerInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		TenantID: tenant1,
+		Email:    "owner@example.com",
+		Role:     identity.RoleOwner,
+	})
+	if err != nil {
+		t.Fatalf("seed owner invite: %v", err)
+	}
+	_ = ownerInv
+	ownerCookie, _, _ := loginViaFakeOIDC(t, handler)
+
+	// 1. Owner 通过 POST /api/v1/invitations 创建无邮箱直兑链接。
+	createInvReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations", strings.NewReader(`{"role":"member"}`))
+	createInvReq.AddCookie(ownerCookie)
+	createInvReq.Header.Set("X-Org-ID", strconv.FormatInt(tenant1, 10))
+	createInvRec := httptest.NewRecorder()
+	handler.ServeHTTP(createInvRec, createInvReq)
+	if createInvRec.Code != http.StatusCreated {
+		t.Fatalf("create link-only invite = %d body=%s", createInvRec.Code, createInvRec.Body.String())
+	}
+	var createdInv struct {
+		InviteToken string `json:"invite_token"`
+	}
+	if err := json.Unmarshal(createInvRec.Body.Bytes(), &createdInv); err != nil || !identity.InvitationToken.Valid(createdInv.InviteToken) {
+		t.Fatalf("createdInv = %+v err=%v", createdInv, err)
+	}
+
+	// 匿名预览成功且不带 organization_id。
+	prevRec := httptest.NewRecorder()
+	handler.ServeHTTP(prevRec, httptest.NewRequest(http.MethodPost, "/api/v1/invitations/preview", strings.NewReader(`{"token":"`+createdInv.InviteToken+`"}`)))
+	if prevRec.Code != http.StatusOK || !strings.Contains(prevRec.Body.String(), `"requires_email":false`) || strings.Contains(prevRec.Body.String(), `"organization_id"`) {
+		t.Fatalf("anon preview = %d body=%s", prevRec.Code, prevRec.Body.String())
+	}
+
+	// 2. Phone OTP 登录。
+	sendRec := httptest.NewRecorder()
+	handler.ServeHTTP(sendRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/phone/send-code", strings.NewReader(`{"phone":"+8613800138888"}`)))
+	if sendRec.Code != http.StatusOK {
+		t.Fatalf("phone send-code = %d body=%s", sendRec.Code, sendRec.Body.String())
+	}
+	verifyRec := httptest.NewRecorder()
+	handler.ServeHTTP(verifyRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/phone/verify", strings.NewReader(`{"phone":"+8613800138888","code":"`+smsSender.lastCode+`"}`)))
+	if verifyRec.Code != http.StatusOK {
+		t.Fatalf("phone verify = %d body=%s", verifyRec.Code, verifyRec.Body.String())
+	}
+	var phoneCookie *http.Cookie
+	for _, c := range verifyRec.Result().Cookies() {
+		if c.Name == console.SessionCookieName {
+			phoneCookie = c
+		}
+	}
+	if phoneCookie == nil {
+		t.Fatal("missing phone session cookie")
+	}
+
+	// Phone OTP 用户直兑加入 tenant1，立刻能创建短链；再次接受返回 already_member=true。
+	acceptReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/accept", strings.NewReader(`{"token":"`+createdInv.InviteToken+`"}`))
+	acceptReq.AddCookie(phoneCookie)
+	acceptRec := httptest.NewRecorder()
+	handler.ServeHTTP(acceptRec, acceptReq)
+	if acceptRec.Code != http.StatusOK || !strings.Contains(acceptRec.Body.String(), `"already_member":false`) {
+		t.Fatalf("phone accept = %d body=%s", acceptRec.Code, acceptRec.Body.String())
+	}
+	linkReq := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/phone-member"}`))
+	linkReq.AddCookie(phoneCookie)
+	linkReq.Header.Set("X-Org-ID", strconv.FormatInt(tenant1, 10))
+	linkRec := httptest.NewRecorder()
+	handler.ServeHTTP(linkRec, linkReq)
+	if linkRec.Code != http.StatusCreated {
+		t.Fatalf("phone member create link = %d body=%s", linkRec.Code, linkRec.Body.String())
+	}
+	repeatReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/accept", strings.NewReader(`{"token":"`+createdInv.InviteToken+`"}`))
+	repeatReq.AddCookie(phoneCookie)
+	repeatRec := httptest.NewRecorder()
+	handler.ServeHTTP(repeatRec, repeatReq)
+	if repeatRec.Code != http.StatusOK || !strings.Contains(repeatRec.Body.String(), `"already_member":true`) {
+		t.Fatalf("repeat accept = %d body=%s", repeatRec.Code, repeatRec.Body.String())
+	}
+
+	// 他人（owner）不可预览已被他人兑现的链接。
+	otherPrevReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/preview", strings.NewReader(`{"token":"`+createdInv.InviteToken+`"}`))
+	otherPrevReq.AddCookie(ownerCookie)
+	otherPrevRec := httptest.NewRecorder()
+	handler.ServeHTTP(otherPrevRec, otherPrevReq)
+	if otherPrevRec.Code != http.StatusNotFound {
+		t.Fatalf("other user preview consumed link = %d, want 404", otherPrevRec.Code)
+	}
+
+	// 3. 指定邮箱邀请：Phone OTP 用户接受返回 403；OIDC 用户带 return_to 登录后自动被动兑现并回跳，预览看到 already_accepted_by_me=true。
+	bobEmailInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		TenantID: tenant1,
+		Email:    "bob-link@example.com",
+		Role:     identity.RoleViewer,
+	})
+	if err != nil {
+		t.Fatalf("seed bob email invite: %v", err)
+	}
+	mismatchReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/accept", strings.NewReader(`{"token":"`+bobEmailInv.Token+`"}`))
+	mismatchReq.AddCookie(phoneCookie)
+	mismatchRec := httptest.NewRecorder()
+	handler.ServeHTTP(mismatchRec, mismatchReq)
+	if mismatchRec.Code != http.StatusForbidden {
+		t.Fatalf("phone accept email invite = %d, want 403 (%s)", mismatchRec.Code, mismatchRec.Body.String())
+	}
+
+	fakeOIDC.SetUser(fakeoidc.User{Subject: "sub-bob-link", Email: "bob-link@example.com", EmailVerified: true, Name: "Bob"})
+	returnTo := "/invitations/accept?token=" + bobEmailInv.Token
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?return_to="+url.QueryEscape(returnTo), nil))
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("oidc login return_to = %d, want 302", loginRec.Code)
+	}
+	var flowCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == console.OIDCFlowCookieName {
+			flowCookie = c
+		}
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	authResp, err := noRedirect.Get(loginRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("GET fakeoidc auth: %v", err)
+	}
+	_ = authResp.Body.Close()
+	cbURL, _ := url.Parse(authResp.Header.Get("Location"))
+	cbReq := httptest.NewRequest(http.MethodGet, cbURL.RequestURI(), nil)
+	cbReq.AddCookie(flowCookie)
+	cbRec := httptest.NewRecorder()
+	handler.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound || cbRec.Header().Get("Location") != returnTo {
+		t.Fatalf("oidc callback return_to = (%d, %q), want (302, %q)", cbRec.Code, cbRec.Header().Get("Location"), returnTo)
+	}
+	var bobCookie *http.Cookie
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == console.SessionCookieName {
+			bobCookie = c
+		}
+	}
+	bobPrevReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/preview", strings.NewReader(`{"token":"`+bobEmailInv.Token+`"}`))
+	bobPrevReq.AddCookie(bobCookie)
+	bobPrevRec := httptest.NewRecorder()
+	handler.ServeHTTP(bobPrevRec, bobPrevReq)
+	if bobPrevRec.Code != http.StatusOK || !strings.Contains(bobPrevRec.Body.String(), `"already_accepted_by_me":true`) {
+		t.Fatalf("bob preview after OIDC auto-redeem = %d body=%s", bobPrevRec.Code, bobPrevRec.Body.String())
+	}
+
+	// 4. 已登录用户（Phone OTP）无需登出重登即可直接接受第二个组织的邀请。
+	secondOrgInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		TenantID: tenant2,
+		Role:     identity.RoleAdmin,
+	})
+	if err != nil {
+		t.Fatalf("seed tenant2 invite: %v", err)
+	}
+	accept2Req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/accept", strings.NewReader(`{"token":"`+secondOrgInv.Token+`"}`))
+	accept2Req.AddCookie(phoneCookie)
+	accept2Rec := httptest.NewRecorder()
+	handler.ServeHTTP(accept2Rec, accept2Req)
+	if accept2Rec.Code != http.StatusOK || !strings.Contains(accept2Rec.Body.String(), `"organization_id":`+strconv.FormatInt(tenant2, 10)) {
+		t.Fatalf("logged-in user accept second org = %d body=%s", accept2Rec.Code, accept2Rec.Body.String())
 	}
 }
 

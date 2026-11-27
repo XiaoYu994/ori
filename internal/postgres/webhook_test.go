@@ -289,7 +289,7 @@ func TestWebhookOutboxFanoutAndIdempotencyAndInvitationEmail(t *testing.T) {
 	}
 
 	// 4. CreateInvitation 同事务入队去重 invitation.email + GetInvitationEmailTarget 查询实时信息。
-	inv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+	issuedInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
 		TenantID: tenantID,
 		Email:    "invitee@example.com",
 		Role:     identity.RoleAdmin,
@@ -297,9 +297,20 @@ func TestWebhookOutboxFanoutAndIdempotencyAndInvitationEmail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInvitation: %v", err)
 	}
+	inv := issuedInv.Invitation
 	invJobs := claimAllPendingJobs(t, store)
 	if len(invJobs) != 1 || invJobs[0].Kind != job.KindInvitationEmail || invJobs[0].DedupKey != "invitation:"+strconv.FormatInt(inv.ID, 10) {
 		t.Fatalf("invitation jobs = %+v, want 1 invitation.email with dedup key", invJobs)
+	}
+	var emailJobPayload struct {
+		InvitationID int64  `json:"invitation_id"`
+		Token        string `json:"token"`
+	}
+	if err := json.Unmarshal(invJobs[0].Payload, &emailJobPayload); err != nil {
+		t.Fatalf("decode invitation.email payload: %v", err)
+	}
+	if emailJobPayload.InvitationID != inv.ID || emailJobPayload.Token != issuedInv.Token {
+		t.Fatalf("invitation.email payload = %+v, want id=%d token=%q", emailJobPayload, inv.ID, issuedInv.Token)
 	}
 	target, err := store.GetInvitationEmailTarget(ctx, inv.ID)
 	if err != nil {

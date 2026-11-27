@@ -22,6 +22,10 @@ const EXACT_MESSAGES: Record<string, string> = {
   'organization must have at least one owner': '为避免组织无人管理，至少需要保留一位所有者',
   'pending invitation already exists': '该邮箱已有待加入的邀请，请先撤销旧邀请再重新发起',
   'invitation is no longer pending': '该邀请已被接受、撤销或已过期，无法再次撤销',
+  'invitation is invalid or unavailable': '该邀请链接无效、已被使用或已撤销',
+  'invitation has expired': '该邀请链接已过期，请联系组织管理员重新发起',
+  'invitation email does not match your verified account email':
+    '当前账号的已验证邮箱与该邀请指定邮箱不一致',
   'api key already revoked': '该 API Key 此前已被吊销',
   'invalid url': '请输入有效的 http 或 https 链接地址',
   'invalid email': '请输入格式正确的邮箱地址',

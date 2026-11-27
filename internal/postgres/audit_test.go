@@ -44,7 +44,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 	ownerID := ownerIssued.User.ID
 
-	invOwner, err := store.CreateInvitation(opCtx, CreateInvitationParams{
+	issuedOwnerInv, err := store.CreateInvitation(opCtx, CreateInvitationParams{
 		TenantID: tenant1,
 		Email:    "owner-audit@example.com",
 		Role:     identity.RoleOwner,
@@ -52,6 +52,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInvitation owner: %v", err)
 	}
+	invOwner := issuedOwnerInv.Invitation
 	// owner 再次登录兑现邀请：写 invitation.redeem。
 	redeemCtx := audit.WithMeta(ctx, audit.SystemMeta("req-redeem-1"))
 	if _, err := store.CreateSessionForIdentity(redeemCtx, identity.ExternalIdentity{
@@ -82,7 +83,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 
 	// 4. 邀请创建、撤销与兑现（member）。
-	invPending, err := store.CreateOrgInvitation(userCtx, identity.CreateInvitationParams{
+	issuedPendingInv, err := store.CreateOrgInvitation(userCtx, identity.CreateInvitationParams{
 		TenantID:  tenant1,
 		Email:     "pending-revoke@example.com",
 		Role:      identity.RoleMember,
@@ -91,6 +92,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateOrgInvitation pending: %v", err)
 	}
+	invPending := issuedPendingInv.Invitation
 	if err := store.RevokeInvitation(userCtx, identity.RevokeInvitationParams{
 		TenantID:     tenant1,
 		InvitationID: invPending.ID,
@@ -221,6 +223,9 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 		}
 		if strings.Contains(string(ev.Metadata), issuedNewOrg.Plaintext) {
 			t.Fatalf("audit metadata leaked CLI API key plaintext: %s", ev.Metadata)
+		}
+		if strings.Contains(string(ev.Metadata), issuedOwnerInv.Token) || strings.Contains(string(ev.Metadata), issuedPendingInv.Token) {
+			t.Fatalf("audit metadata leaked invitation token plaintext: %s", ev.Metadata)
 		}
 	}
 	if !slices.Equal(gotActions, wantTenant1Actions) {
@@ -359,7 +364,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed api key: %v", err)
 	}
-	inv, err := store.CreateInvitation(opCtx, CreateInvitationParams{
+	issuedFailClosedInv, err := store.CreateInvitation(opCtx, CreateInvitationParams{
 		TenantID: tenantID,
 		Email:    "pending-failclosed@example.com",
 		Role:     identity.RoleMember,
@@ -367,6 +372,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed invitation: %v", err)
 	}
+	inv := issuedFailClosedInv.Invitation
 
 	newURL := "https://example.com/should-fail"
 	quota := int64(99)

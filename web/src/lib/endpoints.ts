@@ -31,6 +31,8 @@ export const ENDPOINTS = {
   invitations: {
     listCreate: v1('/invitations'),
     detail: (id: number) => v1(`/invitations/${id}`),
+    preview: v1('/invitations/preview'),
+    accept: v1('/invitations/accept'),
   },
   apiKeys: {
     listCreate: v1('/api-keys'),

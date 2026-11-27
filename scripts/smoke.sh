@@ -1416,6 +1416,8 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	-d '{"email":"invitee-smoke@example.com","role":"member"}' \
 	"$CONSOLE_BASE/api/v1/invitations")
 assert_eq "$status" 201 '创建触发异步邮件的邀请状态码'
+email_invite_token=$(sed -n 's/.*"invite_token":"\(sli_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
+[ -n "$email_invite_token" ] || fail "创建邮箱邀请响应缺少 invite_token: $(cat "$TMP/body")"
 
 i=0
 while ! python3 -c "
@@ -1425,7 +1427,7 @@ with open('$TMP/smtp_mails.jsonl', 'r', encoding='utf-8') as f:
 ok = any(
     any('invitee-smoke@example.com' in rcpt for rcpt in r.get('rcpt_to', []))
     and 'smoke' in r.get('data', '')
-    and '$CONSOLE_BASE/login' in r.get('data', '')
+    and '$CONSOLE_BASE/invitations/accept?token=$email_invite_token' in r.get('data', '')
     for r in rows
 )
 sys.exit(0 if ok else 1)
@@ -1434,6 +1436,92 @@ sys.exit(0 if ok else 1)
 	[ "$i" -ge 100 ] && fail "异步邀请邮件 10 秒内未送达本地 SMTP 桩: $(cat "$TMP/smtp_mails.jsonl")"
 	sleep 0.1
 done
+
+i=0
+while [ "$(psql_cmd "$TEST_DATABASE_URL" -Atqc "SELECT count(*) FROM jobs WHERE kind = 'invitation.email' AND status = 'done'" 2>/dev/null)" != "1" ]; do
+	i=$((i + 1))
+	[ "$i" -ge 50 ] && fail 'invitation.email 任务 5 秒内未写回 done 终态'
+	sleep 0.1
+done
+token_left=$(psql_cmd "$TEST_DATABASE_URL" -Atqc "SELECT count(*) FROM jobs WHERE kind = 'invitation.email' AND payload ? 'token'")
+assert_eq "$token_left" 0 'invitation.email 完成后 jobs.payload 必须已剥离 token'
+
+echo 'smoke: direct invitation link with phone otp'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$return_cookies" \
+	-d '{"role":"member"}' \
+	"$CONSOLE_BASE/api/v1/invitations")
+assert_eq "$status" 201 '创建无邮箱直兑邀请链接状态码'
+link_inv_token=$(sed -n 's/.*"invite_token":"\(sli_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
+[ -n "$link_inv_token" ] || fail "无邮箱邀请缺少 invite_token: $(cat "$TMP/body")"
+email_job_cnt=$(psql_cmd "$TEST_DATABASE_URL" -Atqc "SELECT count(*) FROM jobs WHERE kind = 'invitation.email'")
+assert_eq "$email_job_cnt" 1 '无邮箱邀请不得入队 invitation.email 任务'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"token\":\"$link_inv_token\"}" \
+	"$CONSOLE_BASE/api/v1/invitations/preview")
+assert_eq "$status" 200 '匿名预览直兑邀请状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'preview Cache-Control'
+grep -Fq '"requires_email":false' "$TMP/body" || fail "匿名预览缺少 requires_email=false: $(cat "$TMP/body")"
+if grep -Fq '"organization_id"' "$TMP/body"; then
+	fail "未接受前预览不应泄露 organization_id: $(cat "$TMP/body")"
+fi
+
+smoke_phone2='+8613800138088'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"phone\":\"$smoke_phone2\"}" \
+	"$CONSOLE_BASE/api/v1/auth/phone/send-code")
+assert_eq "$status" 200 '直兑邀请前手机号发送验证码状态码'
+smoke_otp_code2=$(python3 -c "
+import json, sys
+with open('$TMP/sms_messages.jsonl', 'r', encoding='utf-8') as f:
+    rows = [json.loads(line) for line in f if line.strip()]
+for r in reversed(rows):
+    if r.get('to') == '$smoke_phone2':
+        print(r.get('code', ''))
+        sys.exit(0)
+sys.exit(1)
+") || fail "本地 SMS 桩未收到 $smoke_phone2 的验证码"
+phone2_cookies=$TMP/phone2_cookies.txt
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-c "$phone2_cookies" \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"phone\":\"$smoke_phone2\",\"code\":\"$smoke_otp_code2\"}" \
+	"$CONSOLE_BASE/api/v1/auth/phone/verify")
+assert_eq "$status" 200 'Phone OTP 用户登录以接受直兑邀请状态码'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-b "$phone2_cookies" \
+	-d "{\"token\":\"$link_inv_token\"}" \
+	"$CONSOLE_BASE/api/v1/invitations/accept")
+assert_eq "$status" 200 'Phone OTP 用户接受直兑邀请状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'accept Cache-Control'
+grep -Fq "\"organization_id\":$smoke_tenant_id" "$TMP/body" || fail "accept 缺少预期 organization_id: $(cat "$TMP/body")"
+grep -Fq '"already_member":false' "$TMP/body" || fail "accept 缺少 already_member=false: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-b "$phone2_cookies" "$CONSOLE_BASE/api/v1/me")
+assert_eq "$status" 200 '直兑加入组织后 GET /api/v1/me 状态码'
+grep -Fq "\"id\":$smoke_tenant_id" "$TMP/body" || fail "直兑后 /me 未包含目标组织: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-b "$phone2_cookies" \
+	-d "{\"token\":\"$link_inv_token\"}" \
+	"$CONSOLE_BASE/api/v1/invitations/accept")
+assert_eq "$status" 200 '本人重复接受同一邀请幂等状态码'
+grep -Fq '"already_member":true' "$TMP/body" || fail "重复 accept 缺少 already_member=true: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"token\":\"$link_inv_token\"}" \
+	"$CONSOLE_BASE/api/v1/invitations/preview")
+assert_eq "$status" 404 '已兑现邀请再次匿名预览应返回 404'
 
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)

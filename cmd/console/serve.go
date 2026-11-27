@@ -124,7 +124,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		modules = append(modules,
 			console.NewOrgsModule(pgStore, pgStore),
 			console.NewMembersModule(pgStore),
-			console.NewInvitationsModule(pgStore),
+			console.NewInvitationsModule(pgStore, pgStore),
 			console.NewAPIKeysModule(pgStore),
 			console.NewAuditModule(pgStore),
 		)

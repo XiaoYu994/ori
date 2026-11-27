@@ -10,6 +10,11 @@ describe('error-messages & short-url helpers', () => {
     expect(translateAPIError('organization must have at least one owner', 409)).toContain(
       '至少需要保留一位所有者',
     );
+    expect(translateAPIError('invitation is invalid or unavailable', 404)).toContain('无效');
+    expect(translateAPIError('invitation has expired', 410)).toContain('已过期');
+    expect(
+      translateAPIError('invitation email does not match your verified account email', 403),
+    ).toContain('已验证邮箱');
     expect(translateAPIError('unknown error', 429)).toContain('操作过于频繁');
   });
 

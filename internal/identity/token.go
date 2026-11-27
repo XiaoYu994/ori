@@ -11,7 +11,7 @@ const tokenBytes = 32
 
 /*
 TokenFormat 描述带前缀的小写十六进制不透明凭证格式。
-调用方只使用包里导出的 APIKeyToken 与 SessionToken；零值 TokenFormat{} 不代表有效凭证。
+调用方只使用包里导出的 APIKeyToken、SessionToken 与 InvitationToken；零值 TokenFormat{} 不代表有效凭证。
 */
 type TokenFormat struct {
 	prefix string
@@ -22,6 +22,8 @@ var (
 	APIKeyToken = TokenFormat{prefix: "slk_"}
 	// SessionToken 描述服务端会话令牌的明文格式（sls_ 加 64 位小写十六进制）。
 	SessionToken = TokenFormat{prefix: "sls_"}
+	// InvitationToken 描述直兑邀请链接的明文令牌格式（sli_ 加 64 位小写十六进制）。
+	InvitationToken = TokenFormat{prefix: "sli_"}
 )
 
 // Valid 检查 token 是否符合当前前缀加 64 位小写十六进制格式。
@@ -45,7 +47,7 @@ func (f TokenFormat) Valid(token string) bool {
 
 /*
 Generate 用 crypto/rand 生成一条新凭证。
-plaintext 只交给创建方或写入 HttpOnly Cookie；hash 写入数据库（api_keys.key_hash 或 sessions.token_hash）。
+plaintext 只交给创建方或写入 HttpOnly Cookie；hash 写入数据库（api_keys.key_hash、sessions.token_hash 或 invitations.token_hash）。
 */
 func (f TokenFormat) Generate() (plaintext string, hash []byte, err error) {
 	if f.prefix == "" {

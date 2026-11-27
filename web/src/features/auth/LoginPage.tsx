@@ -1,5 +1,6 @@
-import { Activity, Github, KeyRound, ShieldCheck, Users } from 'lucide-react';
+import { Activity, Github, KeyRound, MailCheck, ShieldCheck, Users } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router';
+import { ROUTE_PATTERNS } from '@/app/routes';
 import { BrandLogo } from '@/components/BrandLogo';
 import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
@@ -112,6 +113,12 @@ export function LoginPage() {
               <CardTitle className="text-sm font-semibold text-ink">登录方式</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
+              {returnTo.startsWith(ROUTE_PATTERNS.invitationAccept) && (
+                <div className="flex items-start gap-2 rounded-xl border-[1.25px] border-ink bg-hl-mint/35 px-3 py-2.5 text-xs font-medium text-ink">
+                  <MailCheck className="mt-0.5 size-3.5 shrink-0" />
+                  <span>登录后将自动返回继续处理你的组织邀请。</span>
+                </div>
+              )}
               {(checkingSession || capabilitiesQuery.isPending) && (
                 <div className="space-y-2.5" aria-label="正在检查登录状态">
                   <Skeleton className="h-10 w-full" />
