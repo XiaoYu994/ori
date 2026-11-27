@@ -10,7 +10,7 @@
 # --network host 让容器里的 127.0.0.1 指向宿主机的数据库。
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 # make 已经把 .env 导出给子进程；直接运行时自己加载一份。

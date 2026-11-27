@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"shortlink/internal/audit"
+	"shortlink/internal/buildinfo"
 	"shortlink/internal/cache"
 	"shortlink/internal/config"
 	"shortlink/internal/logx"
@@ -153,6 +154,14 @@ func run(args []string, stdout, stderr io.Writer,
 	open func(context.Context) (adminStore, io.Closer, error),
 	openLink func(context.Context) (linkStore, io.Closer, error),
 ) error {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version" || args[0] == "-version") {
+		if len(args) != 1 {
+			writeUsage(stderr)
+			return errUsage
+		}
+		_, err := fmt.Fprintf(stdout, "console %s\n", buildinfo.Current())
+		return err
+	}
 	if len(args) > 0 && args[0] == "link" {
 		return runLink(args[1:], stdout, stderr, openLink)
 	}

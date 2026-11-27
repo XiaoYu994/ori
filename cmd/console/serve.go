@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"shortlink/internal/buildinfo"
 	"shortlink/internal/console"
 	"shortlink/internal/httpx"
 	"shortlink/internal/identity"
@@ -32,6 +33,13 @@ func runServe(cliOpts serveCLIOptions) error {
 		return err
 	}
 	logger, _ := cfg.NewLoggerWithService(os.Stdout, "console")
+	info := buildinfo.Current()
+	logger.Info("starting console",
+		"version", info.Version,
+		"commit", info.Commit,
+		"build_time", info.BuildTime,
+		"go_version", info.GoVersion,
+	)
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	shutdownTracing, tracingEnabled, err := tracex.Init(initCtx, tracex.Options{
@@ -72,6 +80,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewDBStatsCollector(db, "shortlink"),
+		httpx.NewBuildInfoCollector("console", info.Version, info.Commit, info.GoVersion),
 	)
 
 	storeFeatures := cfg.StoreFeatures()

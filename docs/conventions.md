@@ -48,8 +48,11 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 - **时间相关并发测试**：涉及定时器、ticker、限流窗口或超时唤醒的测试优先使用标准库 `testing/synctest`，替代依赖真实等待且易抖动的 `time.Sleep`。
 - **自动化护栏分工**：能用工具拦住的约束尽量下沉到检查脚本，而不是堆在文档里：
   - `make fmt-check`：`gofmt` 格式检查。
-  - `make vet` & `make lint`：`go vet` 与 `.golangci.yml`（启用 `standard` 及 `errorlint`、`nilerr`、`bodyclose`、`sqlclosecheck`、`rowserrcheck`、`copyloopvar`、`misspell`、`durationcheck`、`nolintlint`）。
-  - `make arch-check`：校验 `cmd/redirector` 与核心底座包（`logx`、`httpx`、`tracex`、`config`、`safehttp`、`pgdb`、`pgredirect`、`identity`、`ratelimit`、`mailer`）的单向静态依赖边界，以及全仓 `otel/sdk` 与导出器的隔离边界。
+  - `make vet` & `make lint`：`go vet` 与 `.golangci.yml`（启用 `standard` 及 `errorlint`、`nilerr`、`bodyclose`、`sqlclosecheck`、`rowserrcheck`、`copyloopvar`、`misspell`、`durationcheck`、`nolintlint`、`noctx`、`fatcontext`）。
+  - `make arch-check`：校验 `cmd/redirector` 与核心底座包（`buildinfo`、`logx`、`httpx`、`tracex`、`config`、`safehttp`、`pgdb`、`pgredirect`、`identity`、`ratelimit`、`mailer`）的单向静态依赖边界，以及全仓 `otel/sdk` 与导出器的隔离边界。
+  - `make mod-check` & `make docker-version-check`：校验 `go.mod`/`go.sum` 已 tidy，且 `Dockerfile` 与 `go.mod` 的 Go 主版本一致。
+  - `make shellcheck` & `make vulncheck`：检查 `scripts/*.sh`（警告零容忍）并用官方 `govulncheck` 扫描 Go 依赖与标准库可达漏洞。
+  - 本地 Git Hooks（`lefthook.yml`，`make install-hooks`）：`pre-commit` 检查 Go/前端格式与 Shell 脚本，`commit-msg` 校验提交标题格式。
 
 ## Git 提交规范
 

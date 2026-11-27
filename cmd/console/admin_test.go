@@ -39,12 +39,17 @@ func failLinkOpen(t *testing.T) func(context.Context) (linkStore, io.Closer, err
 
 func TestConsoleUsageDoesNotOpenStore(t *testing.T) {
 	tests := []struct {
-		name string
-		args []string
-		want error
+		name       string
+		args       []string
+		want       error
+		wantStdout string
 	}{
 		{name: "no args", want: errUsage},
 		{name: "unknown", args: []string{"serve"}, want: errUsage},
+		{name: "version", args: []string{"version"}, wantStdout: "console "},
+		{name: "version long flag", args: []string{"--version"}, wantStdout: "console "},
+		{name: "version short flag", args: []string{"-version"}, wantStdout: "console "},
+		{name: "version extra", args: []string{"version", "extra"}, want: errUsage},
 		{name: "key only", args: []string{"key"}, want: errUsage},
 		{name: "bad subcommand", args: []string{"key", "delete"}, want: errUsage},
 		{name: "issue extra", args: []string{"key", "issue", "--name", "acme", "extra"}, want: errUsage},
@@ -86,6 +91,18 @@ func TestConsoleUsageDoesNotOpenStore(t *testing.T) {
 				t.Fatal("link store opened")
 				return nil, nil, nil
 			})
+			if tt.wantStdout != "" {
+				if err != nil {
+					t.Fatalf("run error = %v", err)
+				}
+				if !strings.Contains(stdout.String(), tt.wantStdout) {
+					t.Fatalf("stdout = %q, want containing %q", stdout.String(), tt.wantStdout)
+				}
+				if stderr.Len() != 0 {
+					t.Fatalf("stderr = %q, want empty", stderr.String())
+				}
+				return
+			}
 			if tt.want == nil {
 				if err != nil {
 					t.Fatalf("run error = %v", err)

@@ -19,6 +19,7 @@ func TestRunUsage(t *testing.T) {
 		{name: "no args"},
 		{name: "unknown", args: []string{"sideways"}},
 		{name: "extra", args: []string{"up", "now"}},
+		{name: "version extra", args: []string{"--version", "extra"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -152,6 +153,32 @@ func TestRunUpPrintsVersion(t *testing.T) {
 	}
 	if stdout.String() != "schema version: 3\n" {
 		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestRunBuildVersion(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	for _, flagArg := range []string{"--version", "-version"} {
+		t.Run(flagArg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			called := false
+			err := run([]string{flagArg}, &stdout, &stderr, func(direction, string) (string, error) {
+				called = true
+				return "", nil
+			})
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if called {
+				t.Fatal("apply was called")
+			}
+			if !strings.HasPrefix(stdout.String(), "migrate ") {
+				t.Fatalf("stdout = %q, want prefix 'migrate '", stdout.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
 	}
 }
 

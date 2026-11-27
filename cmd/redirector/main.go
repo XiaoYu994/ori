@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"shortlink/internal/buildinfo"
 	"shortlink/internal/cache"
 	"shortlink/internal/click"
 	"shortlink/internal/httpx"
@@ -38,7 +39,7 @@ import (
 var errUsage = errors.New("usage")
 
 func main() {
-	configPath, ok, err := parseRedirectorArgs(os.Args[1:], os.Stderr)
+	configPath, showVersion, ok, err := parseRedirectorArgs(os.Args[1:], os.Stderr)
 	if !ok {
 		if err != nil {
 			if !errors.Is(err, errUsage) {
@@ -48,6 +49,10 @@ func main() {
 		}
 		return
 	}
+	if showVersion {
+		_, _ = fmt.Fprintf(os.Stdout, "redirector %s\n", buildinfo.Current())
+		return
+	}
 	// 逻辑都放在 run 里并返回 error，这样 run 里的 defer 才会执行。
 	if err := run(configPath); err != nil {
 		logx.NewFallback(os.Stderr, "redirector").Error("fatal", "err", err)
@@ -55,25 +60,29 @@ func main() {
 	}
 }
 
-func parseRedirectorArgs(args []string, stderr io.Writer) (string, bool, error) {
+func parseRedirectorArgs(args []string, stderr io.Writer) (string, bool, bool, error) {
 	fs := flag.NewFlagSet("redirector", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configFlag := fs.String("config", "", "YAML 配置文件路径（覆盖 SHORTLINK_CONFIG）")
+	versionFlag := fs.Bool("version", false, "输出构建版本信息并退出")
 	fs.Usage = func() {
-		_, _ = fmt.Fprint(stderr, "用法:\n  redirector [--config FILE]\n")
+		_, _ = fmt.Fprint(stderr, "用法:\n  redirector [--config FILE] [--version]\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return "", false, nil
+			return "", false, false, nil
 		}
-		return "", false, errUsage
+		return "", false, false, errUsage
 	}
 	if fs.NArg() != 0 {
 		fs.Usage()
-		return "", false, errUsage
+		return "", false, false, errUsage
 	}
-	return strings.TrimSpace(*configFlag), true, nil
+	if *versionFlag {
+		return "", true, true, nil
+	}
+	return strings.TrimSpace(*configFlag), false, true, nil
 }
 
 func run(configPath string) error {
@@ -82,6 +91,13 @@ func run(configPath string) error {
 		return err
 	}
 	logger, levelVar := cfg.NewLoggerWithService(os.Stdout, "redirector")
+	info := buildinfo.Current()
+	logger.Info("starting redirector",
+		"version", info.Version,
+		"commit", info.Commit,
+		"build_time", info.BuildTime,
+		"go_version", info.GoVersion,
+	)
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	shutdownTracing, tracingEnabled, err := tracex.Init(initCtx, tracex.Options{
@@ -125,6 +141,7 @@ func run(configPath string) error {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewDBStatsCollector(db, "shortlink"),
+		httpx.NewBuildInfoCollector("redirector", info.Version, info.Commit, info.GoVersion),
 	)
 
 	pgStore := pgredirect.NewStore(db)
@@ -259,7 +276,7 @@ servePprof 在 addr 上单独起一个只有剖析端点的 HTTP 服务，返回
 addr 已经由 config 校验为回环地址。
 */
 func servePprof(addr string, logger *slog.Logger, levelVar *slog.LevelVar) (func(), error) {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("listen pprof: %w", err)
 	}

@@ -1,0 +1,45 @@
+pre-commit:
+  parallel: true
+  commands:
+    go-fmt:
+      glob: "*.go"
+      run: |
+        files=$(gofmt -l {staged_files})
+        if [ -n "$files" ]; then
+          echo "以下 Go 文件未格式化，请先运行 gofmt -w:" >&2
+          echo "$files" >&2
+          exit 1
+        fi
+    web-fmt:
+      root: "web/"
+      glob: "*.{ts,tsx,js,jsx,json,css,html}"
+      run: pnpm exec prettier --check {staged_files}
+    shellcheck:
+      glob: "scripts/*.sh"
+      run: |
+        if command -v shellcheck >/dev/null 2>&1; then
+          shellcheck -S warning {staged_files}
+        fi
+
+commit-msg:
+  commands:
+    conventional-zh:
+      run: |
+        msg=$(sed -n '1p' "{1}")
+        case "$msg" in
+          Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;;
+        esac
+        if ! printf '%s\n' "$msg" | grep -Eq '^(init|feat|fix|test|refactor|docs|chore): .+'; then
+          echo "提交标题必须匹配格式: <type>: <摘要>（type 取 init/feat/fix/test/refactor/docs/chore）" >&2
+          exit 1
+        fi
+        case "$msg" in
+          *.)
+            echo "提交标题末尾请勿加句号" >&2
+            exit 1
+            ;;
+        esac
+        if printf '%s' "$msg" | grep -q '。$'; then
+          echo "提交标题末尾请勿加句号" >&2
+          exit 1
+        fi

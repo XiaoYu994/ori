@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"shortlink/internal/buildinfo"
 	"shortlink/internal/httpx"
 	"shortlink/internal/identity"
 	"shortlink/internal/job"
@@ -63,6 +64,13 @@ func runWorker(cliOpts workerCLIOptions) error {
 		return err
 	}
 	logger, _ := cfg.NewLoggerWithService(os.Stdout, "console-worker")
+	info := buildinfo.Current()
+	logger.Info("starting console-worker",
+		"version", info.Version,
+		"commit", info.Commit,
+		"build_time", info.BuildTime,
+		"go_version", info.GoVersion,
+	)
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	shutdownTracing, tracingEnabled, err := tracex.Init(initCtx, tracex.Options{
@@ -102,6 +110,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewDBStatsCollector(db, "shortlink"),
+		httpx.NewBuildInfoCollector("console-worker", info.Version, info.Commit, info.GoVersion),
 	)
 
 	storeFeatures := cfg.StoreFeatures()
@@ -215,7 +224,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		opsDone  bool
 	)
 	if cfg.Addr != "" {
-		ln, err := net.Listen("tcp", cfg.Addr)
+		ln, err := (&net.ListenConfig{}).Listen(signalCtx, "tcp", cfg.Addr)
 		if err != nil {
 			return err
 		}

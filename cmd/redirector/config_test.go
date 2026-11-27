@@ -62,14 +62,18 @@ func defaultRedirectorConfig() RedirectorConfig {
 
 func TestParseRedirectorArgs(t *testing.T) {
 	var stderr bytes.Buffer
-	path, ok, err := parseRedirectorArgs([]string{"--config", "/etc/shortlink.yaml"}, &stderr)
-	if !ok || err != nil || path != "/etc/shortlink.yaml" {
-		t.Fatalf("parseRedirectorArgs = (%q, %v, %v)", path, ok, err)
+	path, showVersion, ok, err := parseRedirectorArgs([]string{"--config", "/etc/shortlink.yaml"}, &stderr)
+	if !ok || err != nil || showVersion || path != "/etc/shortlink.yaml" {
+		t.Fatalf("parseRedirectorArgs = (%q, %v, %v, %v)", path, showVersion, ok, err)
 	}
-	if _, ok, err := parseRedirectorArgs([]string{"-h"}, &stderr); ok || err != nil {
+	path, showVersion, ok, err = parseRedirectorArgs([]string{"--version"}, &stderr)
+	if !ok || err != nil || !showVersion || path != "" {
+		t.Fatalf("version = (%q, %v, %v, %v)", path, showVersion, ok, err)
+	}
+	if _, _, ok, err := parseRedirectorArgs([]string{"-h"}, &stderr); ok || err != nil {
 		t.Fatalf("help = (%v, %v), want (false, nil)", ok, err)
 	}
-	if _, ok, err := parseRedirectorArgs([]string{"extra"}, &stderr); ok || !errors.Is(err, errUsage) {
+	if _, _, ok, err := parseRedirectorArgs([]string{"extra"}, &stderr); ok || !errors.Is(err, errUsage) {
 		t.Fatalf("extra arg = (%v, %v), want errUsage", ok, err)
 	}
 }

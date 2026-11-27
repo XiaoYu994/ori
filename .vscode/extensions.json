@@ -1,4 +1,10 @@
 {
-  // 打开仓库时提示安装，避免新机器上缺 Go 扩展。
-  "recommendations": ["golang.go"]
+  // 打开仓库时提示安装，避免新机器上缺 Go 与前端质量扩展。
+  "recommendations": [
+    "golang.go",
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    "bradlc.vscode-tailwindcss",
+    "editorconfig.editorconfig"
+  ]
 }

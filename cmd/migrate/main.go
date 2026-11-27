@@ -26,6 +26,8 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
+
+	"shortlink/internal/buildinfo"
 )
 
 // errUsage 表示参数不对。main 用它选择退出码 2，并且不再重复打印错误。
@@ -35,11 +37,13 @@ const usageText = `用法:
   migrate up [-database URL]
   migrate down [-database URL]
   migrate version [-database URL]
+  migrate --version
 
 只允许库名 shortlink 或以 shortlink_ 开头的库：
 shortlink 是默认库，shortlink_test 是测试库，部署可用 shortlink_ 前缀区分环境。
 up 把库迁到最新。down 只允许库名以 _test 结尾，会把业务表一路降到没有。
 未写 -database 时用 DATABASE_URL。在仓库根目录执行，SQL 在 migrations/。
+--version 输出当前二进制的构建版本信息，不连接数据库。
 `
 
 type direction int
@@ -70,6 +74,14 @@ func run(args []string, stdout, stderr io.Writer, apply func(direction, string) 
 	if len(args) == 0 {
 		writeUsage(stderr)
 		return errUsage
+	}
+	if args[0] == "--version" || args[0] == "-version" {
+		if len(args) != 1 {
+			writeUsage(stderr)
+			return errUsage
+		}
+		_, err := fmt.Fprintf(stdout, "migrate %s\n", buildinfo.Current())
+		return err
 	}
 	dir, ok := parseDirection(args[0])
 	if !ok {

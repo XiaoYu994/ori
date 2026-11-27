@@ -8,7 +8,7 @@
 # 已构建、测试库已准备。脚本用独立端口、测试库和测试 Redis，不碰本机正在跑的服务和开发库。
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 # 有的开发环境给 curl 配了 HTTP 代理，访问 127.0.0.1 也会被转走。冒烟只打本机。
@@ -62,6 +62,12 @@ cleanup() {
 			wait "$pid" 2>/dev/null || true
 		fi
 	done
+	if [ -n "${SMOKE_LOG_DIR:-}" ]; then
+		mkdir -p "$SMOKE_LOG_DIR"
+		if [ -s "$REDIRECTOR_LOG" ]; then cp "$REDIRECTOR_LOG" "$SMOKE_LOG_DIR/redirector.log" || true; fi
+		if [ -s "$CONSOLE_LOG" ]; then cp "$CONSOLE_LOG" "$SMOKE_LOG_DIR/console.log" || true; fi
+		if [ -s "$WORKER_LOG" ]; then cp "$WORKER_LOG" "$SMOKE_LOG_DIR/worker.log" || true; fi
+	fi
 	rm -f "$REDIRECTOR_LOG" "$CONSOLE_LOG" "$WORKER_LOG"
 	rm -rf "$TMP"
 }
@@ -185,6 +191,7 @@ wait_ready() { # base pid name
 
 [ -x bin/redirector ] || fail 'bin/redirector 不存在，先运行 make build'
 [ -x bin/console ] || fail 'bin/console 不存在，先运行 make build'
+[ -x bin/migrate ] || fail 'bin/migrate 不存在，先运行 make build'
 CONSOLE_BIN=${CONSOLE_BIN:-./bin/console}
 [ -x "$CONSOLE_BIN" ] || fail "$CONSOLE_BIN 不存在"
 
@@ -412,6 +419,14 @@ smtp:
   from: noreply@shortlink.local
   tls_mode: none
 EOF
+
+echo 'smoke: version'
+./bin/redirector --version >"$TMP/version_redirector.txt" || fail 'redirector --version 失败'
+grep -Fq 'redirector ' "$TMP/version_redirector.txt" || fail "redirector --version 输出异常: $(cat "$TMP/version_redirector.txt")"
+"$CONSOLE_BIN" version >"$TMP/version_console.txt" || fail 'console version 失败'
+grep -Fq 'console ' "$TMP/version_console.txt" || fail "console version 输出异常: $(cat "$TMP/version_console.txt")"
+./bin/migrate --version >"$TMP/version_migrate.txt" || fail 'migrate --version 失败'
+grep -Fq 'migrate ' "$TMP/version_migrate.txt" || fail "migrate --version 输出异常: $(cat "$TMP/version_migrate.txt")"
 
 echo 'smoke: config dump'
 OIDC_CLIENT_SECRET=$SMOKE_OIDC_CLIENT_SECRET \
@@ -1423,6 +1438,7 @@ done
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)
 assert_eq "$status" 200 'redirector GET /metrics 状态码'
+grep -q 'shortlink_build_info{' "$TMP/body" || fail 'redirector 指标里没有 shortlink_build_info'
 grep -q 'shortlink_http_requests_total' "$TMP/body" || fail 'redirector 指标里没有 shortlink_http_requests_total'
 grep -q 'shortlink_cache_gets_total{result="hit"}' "$TMP/body" || fail 'redirector 没有缓存命中，创建可能没有写穿'
 # 正常短码的首次 GET 必须命中 console 写穿的正缓存，不能留下成功的数据库查询。
@@ -1434,6 +1450,7 @@ grep -q 'shortlink_clicks_' "$TMP/body" || fail 'redirector 指标里没有点�
 
 status=$(request "$CONSOLE_OPS_BASE" GET /metrics)
 assert_eq "$status" 200 'console GET /metrics 状态码'
+grep -q 'shortlink_build_info{' "$TMP/body" || fail 'console 指标里没有 shortlink_build_info'
 grep -q 'shortlink_http_requests_total' "$TMP/body" || fail 'console 指标里没有 shortlink_http_requests_total'
 grep -q 'shortlink_cache_writes_total{result="success"}' "$TMP/body" || fail 'console 没有成功写缓存，创建可能没有写穿'
 grep -q 'shortlink_store_operations_total{operation="create",result="success"}' "$TMP/body" || fail 'console 指标里没有创建存储操作'
@@ -1443,6 +1460,7 @@ fi
 
 status=$(request "$WORKER_BASE" GET /metrics)
 assert_eq "$status" 200 'worker GET /metrics 状态码'
+grep -q 'shortlink_build_info{' "$TMP/body" || fail 'worker 指标里没有 shortlink_build_info'
 grep -q 'shortlink_jobs_processed_total{kind="link.risk_scan",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成风控任务计数'
 grep -q 'shortlink_jobs_processed_total{kind="webhook.deliver",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成 Webhook 投递任务计数'
 grep -q 'shortlink_jobs_processed_total{kind="invitation.email",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成邀请邮件任务计数'
@@ -1490,10 +1508,10 @@ echo 'smoke: minimal single-pg mode (no redis, no analytics, no risk scan)'
 psql_cmd "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "DELETE FROM jobs" \
 	|| fail '清理极简模式前置 jobs 失败'
 
-SHORTLINK_CONFIG= \
-OTEL_EXPORTER_OTLP_ENDPOINT= \
-REDIS_URL= \
-VISITOR_SALT= \
+SHORTLINK_CONFIG='' \
+OTEL_EXPORTER_OTLP_ENDPOINT='' \
+REDIS_URL='' \
+VISITOR_SALT='' \
 FEATURE_ANALYTICS=false \
 FEATURE_RISK_SCAN=false \
 ADDR=$redirector_addr \
@@ -1501,21 +1519,21 @@ OPS_ADDR=$redirector_ops_addr \
 	./bin/redirector >"$REDIRECTOR_LOG" 2>&1 &
 REDIRECTOR_PID=$!
 
-SHORTLINK_CONFIG= \
-OTEL_EXPORTER_OTLP_ENDPOINT= \
-REDIS_URL= \
+SHORTLINK_CONFIG='' \
+OTEL_EXPORTER_OTLP_ENDPOINT='' \
+REDIS_URL='' \
 FEATURE_ANALYTICS=false \
 FEATURE_RISK_SCAN=false \
-OIDC_CLIENT_SECRET= \
-GITHUB_CLIENT_SECRET= \
-SMS_WEBHOOK_TOKEN= \
-WEBHOOK_SECRET_KEY= \
-SMTP_PASSWORD= \
-RISK_GSB_API_KEY= \
-RISK_LLM_API_KEY= \
+OIDC_CLIENT_SECRET='' \
+GITHUB_CLIENT_SECRET='' \
+SMS_WEBHOOK_TOKEN='' \
+WEBHOOK_SECRET_KEY='' \
+SMTP_PASSWORD='' \
+RISK_GSB_API_KEY='' \
+RISK_LLM_API_KEY='' \
 CONSOLE_ADDR=$console_addr \
 CONSOLE_OPS_ADDR=$console_ops_addr \
-	./bin/console serve >"$CONSOLE_LOG" 2>&1 &
+	"$CONSOLE_BIN" serve >"$CONSOLE_LOG" 2>&1 &
 CONSOLE_PID=$!
 
 wait_ready "$REDIRECTOR_OPS_BASE" "$REDIRECTOR_PID" redirector-minimal

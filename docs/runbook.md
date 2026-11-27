@@ -141,6 +141,7 @@ curl -s localhost:8081/metrics | grep -E '^(go_goroutines|process_|shortlink_htt
 
 - `go_goroutines` 等 Go 运行时指标，一启动就有
 - `process_*`：进程 CPU、内存、文件描述符，一启动就有
+- `shortlink_build_info`：构建版本元数据常值指标（`service`、`version`、`commit`、`go_version`），三进程一启动就有
 - `go_sql_*`：连接池使用中连接数、等待时长等（`db_name="shortlink"`），每个进程各一份，一启动就有
 - `shortlink_http_*`：HTTP 请求数和耗时。`method` 为 `GET`、`HEAD`、`POST`、`PATCH`、`DELETE`，其余记成 `other`
 - `shortlink_store_*`：存储操作的耗时和结果（`operation` 为 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`stats`、`ban`、`unban`；`result` 为 `success`、`not_found`、`quota_exceeded`、`banned`、`canceled`、`timeout`、`error`）。redirector 要回源过才出现，console 的 HTTP 进程调过管理接口后出现对应操作；`ban`、`unban` 是装饰器的标签，`console link` 不经过它，也不会出现在 `/metrics` 里
@@ -1051,13 +1052,15 @@ ROLLBACK;
 ```bash
 make test             # 全部测试；使用 .env 里的 TEST_*，库没准备好时会失败
 make test-unit        # 只跑不依赖 PostgreSQL/Redis 的测试
-make verify           # 格式校验、vet、单测、arch-check 边界门禁、lint、build，不启动 Docker
+make verify           # 格式校验、vet、单测、arch-check 边界门禁、mod/docker 版本校验、lint、build，不启动 Docker
+make shellcheck       # 检查 scripts/*.sh 脚本
+make vulncheck        # 用 govulncheck 扫描 Go 依赖与标准库可达漏洞
 make test-integration # 重建测试库，再跑全部测试（含集成）
 make smoke            # 启动真实进程跑冒烟测试
-make selfcheck        # test-db + verify + test-integration + smoke
+make selfcheck        # verify + test-integration + smoke（各自独立重建测试库）
 ```
 
-`make selfcheck` 不负责启动依赖；用 compose 时先 `make deps-up`，用自己的实例时
+首次配置本机检查工具与 Git Hooks 时可执行 `make install-lint`（与 CI 锁定同一 `golangci-lint` 版本）和 `make install-hooks`（安装 `lefthook`）。`make selfcheck` 不负责启动依赖；用 compose 时先 `make deps-up`，用自己的实例时
 确认 `.env` 指向的服务可连。
 
 `make test-integration` 连接 `.env` 里的 `TEST_DATABASE_URL`，删掉 public schema，
@@ -1078,23 +1081,25 @@ make selfcheck        # test-db + verify + test-integration + smoke
 
 ```txt
 TEST_DATABASE_URL=postgres://shortlink:shortlink@localhost:5432/shortlink_test?sslmode=disable
-TEST_REDIS_URL=redis://localhost:6379/0
+TEST_REDIS_URL=redis://localhost:6379/15
 ```
 
-Redis 缓存测试只读 `TEST_REDIS_URL`，未设置时自动跳过。测试用 `test-` 前缀的唯一短码，
+Redis 缓存测试只读 `TEST_REDIS_URL`，未设置时自动跳过。`.env.example` 默认指向独立的 Redis DB 15（与本地开发进程默认的 DB 0 隔离），测试用 `test-` 前缀的唯一短码，
 结束后只删除自己写入的 key，不会清空 Redis。
 
 使用自己的 PostgreSQL 时，把 `TEST_DATABASE_URL` 指过去即可；库名仍要符合上面的白名单。准备脚本会自动创建
 不存在的测试库（数据库用户需要 CREATEDB 权限），然后重建 schema。Redis
 同样用 `TEST_REDIS_URL` 指向自己的实例。
 
-## CI
+## CI / CD 与自动化检查
 
-`.github/workflows/ci.yml` 在 push 到 main 和 PR 时运行：
-
-- `verify`：安装固定版本的 golangci-lint，跑 `make verify`。
-- `integration`：从 `.env.example` 生成 `.env`，启动 compose 的 PostgreSQL、Redis 和 Dex，
-  跑 `make test-integration smoke`。
+- `.github/workflows/ci.yml` 在 push 到 main 和 PR 时运行：
+  - `verify`：安装固定版本的 `golangci-lint`，跑 `make verify` 与 `make shellcheck`。
+  - `integration`：从 `.env.example` 生成 `.env`，启动 compose 的 PostgreSQL、Redis 和 Dex，分别执行 `make test-integration` 与 `make smoke`（失败时保留容器与进程日志 Artifact）。
+  - `web`：读取 `web/package.json`（`packageManager`）与 `web/.nvmrc` 对齐 pnpm/Node 版本，执行 `pnpm --dir web install --frozen-lockfile` 与 `make web-check`。
+  - `docker`：校验 `docker compose config -q` 并执行 Buildx 镜像构建验证（不推送）。
+- `.github/workflows/security.yml` 在 Go 相关变更及每周定时运行 `make vulncheck`（`govulncheck`）。
+- `.github/workflows/release.yml` 在推送 `v*` 标签时构建多架构镜像推送至 GHCR 并签发 SLSA 构建溯源证明。
 
 ## 停止
 

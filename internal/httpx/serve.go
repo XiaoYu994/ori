@@ -39,7 +39,7 @@ ListenAndServe 监听 cfg.Addr 并运行 HTTP 服务，直到监听出错或收�
 收到第一次信号后立即恢复默认信号处理，第二次信号会直接打断摘流等待和 Shutdown。
 */
 func ListenAndServe(handler http.Handler, logger *slog.Logger, cfg ServeConfig) error {
-	ln, err := net.Listen("tcp", cfg.Addr)
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", cfg.Addr)
 	if err != nil {
 		return err
 	}
@@ -129,7 +129,7 @@ StartOpsServer 在独立地址上同步监听并启动仅服务运维端点的 H
 保证调用方先执行业务侧 DrainDelay 与 Shutdown 后再关闭运维端口，使编排器在摘流窗口持续观测到 503。
 */
 func StartOpsServer(addr string, handler http.Handler, logger *slog.Logger) (boundAddr string, shutdown func(context.Context) error, err error) {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return "", nil, fmt.Errorf("listen ops %s: %w", addr, err)
 	}

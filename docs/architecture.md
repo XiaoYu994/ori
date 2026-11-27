@@ -29,6 +29,7 @@ shortlink/
 ├── cmd/migrate/         # 数据库迁移。启动 HTTP 进程时不执行
 ├── Dockerfile           # redirector、console、migrate 共用的镜像
 ├── internal/
+│   ├── buildinfo/       # 构建版本元数据（Version/Commit/BuildTime/GoVersion），仅依赖标准库
 │   ├── httpx/           # 零业务依赖 HTTP 底座：中间件链、requestid、logging、HTTP 指标、OTel HTTP 入口追踪、recoverer、timeout、BusinessHandler/OpsHandler 独立监听、/healthz、/readyz、/debug/pprof/、/debug/log/level、ClientIP（含可信代理 CIDR 右向剥离）、优雅启停与 JSON/错误写出
 │   ├── logx/            # 结构化日志底座：根 slog 构造（text 接入 lmittmann/tint 自动识别 TTY/NO_COLOR、json 保持标准库、service 标签、LevelVar）、WithGroup 顶层 context 字段注入（含 request_id/client_request_id/tenant_id/job_id/job_kind/trace_id/span_id）、RequestEvent 宽事件收集槽与敏感信息脱敏（零业务依赖）
 │   ├── tracex/          # OpenTelemetry SDK 与 OTLP/HTTP 导出引导包：全仓唯一持有 otel/sdk 与 exporter，仅由三进程组合根调用，未配置端点时零开销 Noop（ADR 0032）
@@ -61,7 +62,7 @@ shortlink/
 ├── web/                 # 独立前端控制台（React 19 + TypeScript + Tailwind v4 + Radix UI + React Router + TanStack Query），产物由 console 通过 WEB_DIST_DIR 可选托管（ADR 0021）
 ├── deploy/              # 本地 Prometheus、Dex OIDC 配置和反向代理
 ├── scripts/             # 测试库准备和冒烟测试脚本
-├── .github/workflows/   # CI：静态检查、集成测试、冒烟
+├── .github/workflows/   # CI / Security / Release：静态检查、集成测试、冒烟、容器校验、govulncheck 与多架构发布
 ├── docs/                # 架构、API、运行手册、路线图、ADR
 └── Makefile
 ```
@@ -69,9 +70,10 @@ shortlink/
 ## 依赖方向
 
 ```txt
-cmd/redirector -> redirector, httpx, logx, tracex, pgdb, pgredirect, storemetrics(Reader), cache(Reader), click, config（严格零 identity/risk/job/audit/safehttp/webhook/mailer/sms 依赖，make arch-check 校验）
-cmd/console    -> console, httpx, logx, tracex, audit, identity(/oauth), job, link, postgres, risk, safehttp, webhook, mailer, sms, storemetrics, cache, config；key/tenant/member 命令只用 postgres，serve/worker 按 feature_*.go 垂直装配各特性
-cmd/migrate    -> golang-migrate
+cmd/redirector -> redirector, httpx, logx, tracex, buildinfo, pgdb, pgredirect, storemetrics(Reader), cache(Reader), click, config（严格零 identity/risk/job/audit/safehttp/webhook/mailer/sms 依赖，make arch-check 校验）
+cmd/console    -> console, httpx, logx, tracex, buildinfo, audit, identity(/oauth), job, link, postgres, risk, safehttp, webhook, mailer, sms, storemetrics, cache, config；key/tenant/member 命令只用 postgres，serve/worker 按 feature_*.go 垂直装配各特性
+cmd/migrate    -> golang-migrate, buildinfo
+buildinfo      -> 标准库（严格零 internal/* 与第三方依赖，make arch-check 校验）
 config         -> logx, pgdb, go.yaml.in/yaml/v3, 标准库（零业务包与 OTel 直接引入）
 tracex         -> go.opentelemetry.io/otel/sdk, otlptracehttp（全仓唯一持有 OTel SDK，零 internal/* 依赖）
 redirector     -> httpx, link, click, idgen, Prometheus

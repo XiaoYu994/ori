@@ -15,11 +15,19 @@ HOT_RELOAD ?= 1
 # 热更新模式默认跳过默认 5s 摘流等待，避免每次保存卡 5 秒或端口冲突；需演练摘流时传 DEV_DRAIN_DELAY=5s 或 HOT_RELOAD=0。
 DEV_DRAIN_DELAY ?= 0s
 AIR_VERSION ?= v1.67.4
+GOLANGCI_LINT_VERSION ?= v2.15.0
+GOVULNCHECK_VERSION ?= v1.9.0
+LEFTHOOK_VERSION ?= v2.2.4
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+BUILD_LDFLAGS := -X shortlink/internal/buildinfo.Version=$(VERSION) -X shortlink/internal/buildinfo.Commit=$(COMMIT) -X shortlink/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
 # 让 make lint 能找到 go install 安装到 GOPATH/bin 的工具。
 export PATH := $(shell go env GOPATH)/bin:$(PATH)
 
-.PHONY: help install-air check-air run-redirector run-console run-worker build console migrate test test-unit cover vet lint fmt fmt-check check arch-check verify selfcheck \
+.PHONY: help install-air check-air install-lint install-hooks run-redirector run-console run-worker build clean console migrate test test-unit cover vet lint fmt fmt-check mod-check docker-version-check shellcheck vulncheck check arch-check verify selfcheck \
 	test-db test-integration smoke deps-up up stack tracing prometheus prometheus-config down psql redis-cli \
 	web-install web-dev web-build web-fmt web-fmt-check web-lint web-test web-check
 
@@ -28,6 +36,13 @@ help: ## 列出所有命令
 
 install-air: ## 安装本地 Go 热更新工具 air（安装到 GOPATH/bin，不污染 go.mod）
 	go install github.com/air-verse/air@$(AIR_VERSION)
+
+install-lint: ## 安装与 CI 一致的 golangci-lint 到 GOPATH/bin
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+install-hooks: ## 安装本地 Git Hooks 工具 lefthook 并注册钩子
+	go install github.com/evilmartians/lefthook@$(LEFTHOOK_VERSION)
+	lefthook install
 
 check-air:
 	@if [ "$(HOT_RELOAD)" = "1" ] && ! command -v air >/dev/null 2>&1; then \
@@ -70,9 +85,13 @@ run-worker:
 	go run ./cmd/console $(strip worker $(ARGS))
 endif
 
-build: ## 编译到 bin/redirector 和 bin/console
-	go build -o bin/redirector ./cmd/redirector
-	go build -o bin/console ./cmd/console
+build: ## 编译到 bin/redirector、bin/console 和 bin/migrate
+	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/redirector ./cmd/redirector
+	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/console ./cmd/console
+	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/migrate ./cmd/migrate
+
+clean: ## 清理本地编译产物与热更新临时目录
+	rm -rf bin tmp
 
 console: ## 运维命令。例如 make console ARGS="key issue --name acme"
 	go run ./cmd/console $(ARGS)
@@ -106,6 +125,23 @@ fmt-check: ## 检查格式，不修改文件（CI 和 agent 用）
 		echo "运行 make fmt 后重试" >&2; \
 		exit 1; \
 	fi
+
+mod-check: ## 校验 go.mod 与 go.sum 已 tidy
+	go mod tidy -diff
+
+docker-version-check: ## 校验 Dockerfile 与 go.mod 的 Go 主版本一致
+	@go_ver=$$(awk '/^go / {print $$2; exit}' go.mod); \
+	docker_ver=$$(awk -F= '/^ARG GO_VERSION=/ {print $$2; exit}' Dockerfile); \
+	if [ "$$go_ver" != "$$docker_ver" ]; then \
+		echo "Dockerfile GO_VERSION=$$docker_ver 与 go.mod go=$$go_ver 不一致" >&2; \
+		exit 1; \
+	fi
+
+shellcheck: ## 使用 shellcheck 检查 scripts/*.sh
+	shellcheck -S warning scripts/prepare-test-db.sh scripts/smoke.sh
+
+vulncheck: ## 扫描 Go 依赖与标准库可达漏洞
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 check: fmt-check vet test-unit ## 快速检查：格式、vet、单测（不启动依赖）
 
@@ -154,6 +190,14 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		'^shortlink/internal/(console|identity|risk|job|audit|postgres|safehttp|webhook|mailer|sms)(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/buildinfo; \
+	check_absent ./internal/buildinfo \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/prometheus/' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2' \
+		'^go\.opentelemetry\.io/'; \
 	check_internal_allow ./internal/logx; \
 	check_absent ./internal/logx \
 		'^github\.com/jackc/pgx' \
@@ -224,7 +268,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		'^golang\.org/x/oauth2'; \
 	echo "arch-check: ok"
 
-verify: check arch-check lint build ## 完整代码检查：check + arch-check + golangci-lint + build
+verify: check arch-check mod-check docker-version-check lint build ## 完整代码检查：check + arch-check + mod-check + docker-version-check + golangci-lint + build
 
 deps-up: ## 只启动 compose 的 PostgreSQL、Redis 和 Dex（本机已有依赖时不要执行）
 	docker compose up -d --wait postgres redis dex
@@ -238,7 +282,10 @@ test-integration: test-db ## 跑全部测试，包含需要 PostgreSQL/Redis 的
 smoke: test-db build ## 启动真实进程做冒烟测试（独立端口，使用测试库）
 	./scripts/smoke.sh
 
-selfcheck: test-db verify test-integration smoke ## agent 自测：完整检查、集成测试和冒烟
+selfcheck: ## agent 自测：完整检查、集成测试和冒烟
+	$(MAKE) verify
+	$(MAKE) test-integration
+	$(MAKE) smoke
 
 stack: ## 构建并启动可选应用栈（profile app，不随 up 启动）
 	docker compose up -d --wait postgres redis
