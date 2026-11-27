@@ -15,7 +15,7 @@ VISITOR_SALT=dev-only-visitor-salt
 
 `.env` 已被 gitignore，不会提交。
 
-- 在仓库根目录执行过 `make migrate`。它读取 `DATABASE_URL`，把 `migrations/` 里的 up SQL 应用到最新，版本记在 `schema_migrations`。库里会有 `links`、`tenants`、`api_keys`、`users`、`user_identities`、`memberships`、`sessions`、`invitations`、`phone_otp_challenges`、`jobs`、`webhooks`、`webhook_deliveries`，以及按月范围分区的 `link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily` 和 `audit_logs`。`tenant_id` 没有数据库外键。HTTP 进程启动时不迁移。
+- 在仓库根目录执行过 `make migrate`。它读取 `DATABASE_URL`，把 `migrations/` 里的 up SQL 应用到最新，版本记在 `schema_migrations`。库里会有 `links`、`tenants`、`api_keys`、`users`、`user_identities`、`memberships`、`sessions`、`invitations`、`otp_challenges`、`jobs`、`webhooks`、`webhook_deliveries`，以及按月范围分区的 `link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily` 和 `audit_logs`。`tenant_id` 没有数据库外键。HTTP 进程启动时不迁移。
 
 如果使用项目自带的 `docker-compose.yml`：
 
@@ -754,7 +754,7 @@ make console ARGS="member invite --tenant 1 --role member"
 - `--role` 必填，取 `owner`、`admin`、`member`、`viewer`；`--expires` 省略表示永不过期；`--email` 可选，省略时生成不限邮箱的直兑邀请链接。
 - 成功时会在标准输出末尾打印一次性 `invite_token`（`sli_` 前缀），可拼接为 `{CONSOLE_PUBLIC_URL}/invitations/accept?token=<invite_token>` 发给受邀人（库里只存 SHA-256 `token_hash`，明文只输出这一次）。
 - 指定邮箱时邮箱会转小写并去除首尾空白，同一租户对同一指定邮箱同时只能有一条待兑现邀请；无邮箱直兑链接可并存多条。若配置了 `smtp.host` 且填写了邮箱，同事务还会入队 `invitation.email` 由 `console worker` 发送直兑邮件。
-- 指定邮箱邀请同时支持直兑链接与受邀人通过 OIDC / GitHub 登录携带已验证同一邮箱时自动被动兑现；无邮箱邀请仅能通过直兑链接显式确认加入，全登录方式（含手机号 OTP 与已登录账号）通用。
+- 指定邮箱邀请同时支持直兑链接与受邀人通过 OIDC / GitHub / Email OTP 登录携带已验证同一邮箱时自动被动兑现；无邮箱邀请仅能通过直兑链接显式确认加入，全登录方式（含手机号 OTP、邮箱验证码与已登录账号）通用。
 - 如果用户已经是该组织的成员，指定邮箱邀请会标记已兑现并保留原有角色不变；无邮箱直兑链接则返回幂等提示且不消耗该一次性链接（[ADR 0036](adr/0036-direct-invitation-links.md)）。
 
 ## 本地 OIDC 登录与成员管理（Dex）

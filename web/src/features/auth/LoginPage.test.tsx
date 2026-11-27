@@ -198,4 +198,117 @@ describe('LoginPage', () => {
 
     expect(await screen.findByText('登录后将自动返回继续处理你的组织邀请。')).toBeInTheDocument();
   });
+
+  it('completes email OTP flow with focus handoff', async () => {
+    const user = userEvent.setup();
+    let authed = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        if (authed) {
+          return jsonResponse({
+            user: { id: 12, email: 'alice@example.com', name: '' },
+            expires_at: '2026-12-01T00:00:00Z',
+            organizations: [],
+          });
+        }
+        return jsonResponse({ error: 'unauthorized' }, 401);
+      }
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [
+            {
+              id: 'email',
+              kind: 'email_otp',
+              send_code_url: '/api/v1/auth/email/send-code',
+              verify_code_url: '/api/v1/auth/email/verify',
+            },
+          ],
+          features: { analytics: true, webhooks: false, risk_scan: true, email: true },
+        });
+      }
+      if (url === '/api/v1/auth/email/send-code' && init?.method === 'POST') {
+        return jsonResponse({ expires_in: 300, cooldown_seconds: 60 });
+      }
+      if (url === '/api/v1/auth/email/verify' && init?.method === 'POST') {
+        authed = true;
+        return jsonResponse({
+          user: { id: 12, email: 'alice@example.com', name: '' },
+          expires_at: '2026-12-01T00:00:00Z',
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/login?return_to=/orgs/1/links']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/orgs/1/links" element={<div>links destination</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const sendBtn = await screen.findByRole('button', { name: '获取验证码' });
+    expect(sendBtn).toBeDisabled();
+
+    await user.type(screen.getByLabelText('邮箱地址'), '  Alice@Example.COM ');
+    expect(sendBtn).toBeEnabled();
+    await user.click(sendBtn);
+
+    expect(await screen.findByRole('button', { name: /60s 后重试/ })).toBeDisabled();
+    expect(screen.getByText('约 5 分钟内有效')).toBeInTheDocument();
+
+    const codeInput = screen.getByLabelText('邮箱验证码');
+    expect(codeInput).toHaveFocus();
+    const submitBtn = screen.getByRole('button', { name: /使用邮箱登录/ });
+    expect(submitBtn).toBeDisabled();
+    await user.type(codeInput, '654321');
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
+
+    expect(await screen.findByText('links destination')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/auth/email/verify',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ email: 'alice@example.com', code: '654321' }),
+        }),
+      );
+    });
+  });
+
+  it('switches between email OTP and phone OTP when both are enabled', async () => {
+    const user = userEvent.setup();
+    renderLoginPage([
+      {
+        id: 'email',
+        kind: 'email_otp',
+        send_code_url: '/api/v1/auth/email/send-code',
+        verify_code_url: '/api/v1/auth/email/verify',
+      },
+      {
+        id: 'phone',
+        kind: 'phone_otp',
+        send_code_url: '/api/v1/auth/phone/send-code',
+        verify_code_url: '/api/v1/auth/phone/verify',
+      },
+    ]);
+
+    expect(await screen.findByLabelText('邮箱地址')).toBeInTheDocument();
+    expect(screen.queryByLabelText('手机号')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '手机验证码' }));
+    expect(screen.getByLabelText('手机号')).toBeInTheDocument();
+    expect(screen.queryByLabelText('邮箱地址')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '邮箱验证码' }));
+    expect(screen.getByLabelText('邮箱地址')).toBeInTheDocument();
+  });
 });

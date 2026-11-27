@@ -53,6 +53,7 @@ ADR 用来记录“为什么这样设计”，避免以后只看到代码不知�
 | [0034](0034-layered-risk-scan-and-ai-judge.md) | 分层 URL 风控漏斗（规则 + Safe Browsing + HTML 净文本提取 + OpenAI 兼容 AI 研判）与死信告警治理 | Accepted |
 | [0035](0035-layered-config-and-secret-separation.md) | 分层配置架构（YAML + 密钥走 Env）与配置精简 | Accepted |
 | [0036](0036-direct-invitation-links.md) | 全登录方式通用的邀请链接直兑闭环 | Accepted |
+| [0037](0037-email-otp-and-unified-otp-challenges.md) | 邮箱验证码登录（Email OTP）与统一验证码挑战模型 | Accepted |
 
 ## 模板
 

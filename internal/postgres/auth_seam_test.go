@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"shortlink/internal/identity/fakegithub"
 	"shortlink/internal/identity/fakeoidc"
 	"shortlink/internal/identity/oauth"
+	"shortlink/internal/mailer"
 	"shortlink/internal/sms"
 )
 
@@ -966,6 +968,163 @@ func TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo(t *testing.T) {
 	handler.ServeHTTP(accept2Rec, accept2Req)
 	if accept2Rec.Code != http.StatusOK || !strings.Contains(accept2Rec.Body.String(), `"organization_id":`+strconv.FormatInt(tenant2, 10)) {
 		t.Fatalf("logged-in user accept second org = %d body=%s", accept2Rec.Code, accept2Rec.Body.String())
+	}
+}
+
+type stubSeamMailer struct {
+	last mailer.Message
+}
+
+func (s *stubSeamMailer) Send(_ context.Context, msg mailer.Message) error {
+	s.last = msg
+	return nil
+}
+
+/*
+TestHTTPEmailOTPLinkingAndInvitationFlow 端到端验证 Email OTP 与现有账号合并规则（ADR 0037）：
+1. 已验证 OIDC 用户使用同一邮箱验证码登录，合并到同一个 user.id、保留原昵称并共享全部组织；
+2. 未验证 OIDC 用户绝不被 Email OTP 关联抢占，Email OTP 新建独立 user.id；
+3. 受邀新用户通过 Email OTP 登录后自动兑现指定邮箱邀请，回看直兑邀请返回 already_accepted_by_me=true。
+*/
+func TestHTTPEmailOTPLinkingAndInvitationFlow(t *testing.T) {
+	store, tenant1 := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+	if _, err := store.db.ExecContext(ctx, `UPDATE tenants SET rate_limit_per_second = 0 WHERE id = $1`, tenant1); err != nil {
+		t.Fatalf("disable tenant1 rate limit: %v", err)
+	}
+
+	fakeOIDC := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	oidcProvider, err := oauth.NewOIDCProvider(ctx, oauth.OIDCConfig{
+		Issuer:       fakeOIDC.URL(),
+		ClientID:     "shortlink-console",
+		ClientSecret: "shortlink-console-secret",
+		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
+		HTTPClient:   fakeOIDC.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewOIDCProvider: %v", err)
+	}
+	oidcMethod, err := console.NewOAuthAuthMethod("oidc", oidcProvider)
+	if err != nil {
+		t.Fatalf("NewOAuthAuthMethod: %v", err)
+	}
+	mailSender := &stubSeamMailer{}
+	emailMethod, err := console.NewEmailOTPAuthMethod("email", console.EmailOTPOptions{
+		Store:  store,
+		Sender: mailSender,
+	})
+	if err != nil {
+		t.Fatalf("NewEmailOTPAuthMethod: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := console.New(logger, store, 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:        store,
+		Authorizer:  identity.NewMapAuthorizer(),
+		AuthMethods: []console.AuthMethod{oidcMethod, emailMethod},
+		Sessions:    store,
+		Modules: []console.Module{
+			console.NewOrgsModule(store, store),
+			console.NewInvitationsModule(store, store),
+			console.NewMembersModule(store),
+		},
+	}).Routes()
+
+	// 1. OIDC 登录并加入 tenant1。
+	if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		TenantID: tenant1,
+		Email:    "alice@example.com",
+		Role:     identity.RoleOwner,
+	}); err != nil {
+		t.Fatalf("invite alice: %v", err)
+	}
+	fakeOIDC.SetUser(fakeoidc.User{Subject: "sub-alice", Email: "alice@example.com", EmailVerified: true, Name: "Alice SSO"})
+	_, oidcUserID, _ := loginViaFakeOIDC(t, handler)
+
+	loginViaEmailOTP := func(email string) (*http.Cookie, int64, string) {
+		t.Helper()
+		sendRec := httptest.NewRecorder()
+		handler.ServeHTTP(sendRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/email/send-code", strings.NewReader(`{"email":"`+email+`"}`)))
+		if sendRec.Code != http.StatusOK {
+			t.Fatalf("email send-code (%s) = %d body=%s", email, sendRec.Code, sendRec.Body.String())
+		}
+		code := regexp.MustCompile(`\b\d{6}\b`).FindString(mailSender.last.Body)
+		if code == "" {
+			t.Fatalf("missing OTP code in mail body:\n%s", mailSender.last.Body)
+		}
+		verifyRec := httptest.NewRecorder()
+		handler.ServeHTTP(verifyRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/email/verify", strings.NewReader(`{"email":"`+email+`","code":"`+code+`"}`)))
+		if verifyRec.Code != http.StatusOK {
+			t.Fatalf("email verify (%s) = %d body=%s", email, verifyRec.Code, verifyRec.Body.String())
+		}
+		var sessCookie *http.Cookie
+		for _, c := range verifyRec.Result().Cookies() {
+			if c.Name == console.SessionCookieName {
+				sessCookie = c
+			}
+		}
+		if sessCookie == nil {
+			t.Fatalf("missing session cookie for %s", email)
+		}
+		meReq := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		meReq.AddCookie(sessCookie)
+		meRec := httptest.NewRecorder()
+		handler.ServeHTTP(meRec, meReq)
+		if meRec.Code != http.StatusOK {
+			t.Fatalf("/api/v1/me = %d body=%s", meRec.Code, meRec.Body.String())
+		}
+		var me struct {
+			User struct {
+				ID   int64  `json:"id"`
+				Name string `json:"name"`
+			} `json:"user"`
+		}
+		if err := json.Unmarshal(meRec.Body.Bytes(), &me); err != nil {
+			t.Fatalf("decode /me: %v", err)
+		}
+		return sessCookie, me.User.ID, meRec.Body.String()
+	}
+
+	// Alice 用同邮箱 Email OTP 登录：合并到 oidcUserID，保留姓名且拥有 tenant1。
+	aliceOTPCookie, aliceOTPUserID, aliceMeBody := loginViaEmailOTP("alice@example.com")
+	if aliceOTPUserID != oidcUserID || !strings.Contains(aliceMeBody, `"name":"Alice SSO"`) || !strings.Contains(aliceMeBody, `"role":"owner"`) {
+		t.Fatalf("linked email otp /me = %s, want user_id=%d name=Alice SSO role=owner", aliceMeBody, oidcUserID)
+	}
+
+	// 2. 未验证 OIDC 账号绝不被 Email OTP 合并。
+	fakeOIDC.SetUser(fakeoidc.User{Subject: "sub-squatter", Email: "unverified@example.com", EmailVerified: false, Name: "Squatter"})
+	_, squatterID, _ := loginViaFakeOIDC(t, handler)
+	_, realOwnerID, _ := loginViaEmailOTP("unverified@example.com")
+	if realOwnerID == squatterID {
+		t.Fatalf("email otp merged into unverified OIDC user %d", squatterID)
+	}
+
+	// 3. Alice 邀请 bob@example.com，Bob 用 Email OTP 登录后自动兑现邀请，并可直接发直兑预览显示已加入。
+	createInvReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations", strings.NewReader(`{"email":"bob@example.com","role":"member"}`))
+	createInvReq.AddCookie(aliceOTPCookie)
+	createInvReq.Header.Set("X-Org-ID", strconv.FormatInt(tenant1, 10))
+	createInvRec := httptest.NewRecorder()
+	handler.ServeHTTP(createInvRec, createInvReq)
+	if createInvRec.Code != http.StatusCreated {
+		t.Fatalf("create invitation = %d body=%s", createInvRec.Code, createInvRec.Body.String())
+	}
+	var created struct {
+		InviteToken string `json:"invite_token"`
+	}
+	if err := json.Unmarshal(createInvRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created invite: %v", err)
+	}
+
+	bobCookie, _, bobMeBody := loginViaEmailOTP("bob@example.com")
+	if !strings.Contains(bobMeBody, `"id":`+strconv.FormatInt(tenant1, 10)) || !strings.Contains(bobMeBody, `"role":"member"`) {
+		t.Fatalf("bob /me missing redeemed org = %s", bobMeBody)
+	}
+	prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/preview", strings.NewReader(`{"token":"`+created.InviteToken+`"}`))
+	prevReq.AddCookie(bobCookie)
+	prevRec := httptest.NewRecorder()
+	handler.ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK || !strings.Contains(prevRec.Body.String(), `"already_accepted_by_me":true`) {
+		t.Fatalf("bob preview after email otp login = %d body=%s", prevRec.Code, prevRec.Body.String())
 	}
 }
 

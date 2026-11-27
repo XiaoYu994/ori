@@ -14,8 +14,10 @@ type AuthFlowKind string
 const (
 	// AuthFlowRedirect 表示浏览器跳转型授权登录（OIDC、GitHub、Google、飞书等）。
 	AuthFlowRedirect AuthFlowKind = "redirect"
-	// AuthFlowPhoneOTP 预留给后续手机号短信验证码登录插件使用（ADR 0029）。
+	// AuthFlowPhoneOTP 表示手机号短信验证码登录插件（ADR 0030）。
 	AuthFlowPhoneOTP AuthFlowKind = "phone_otp"
+	// AuthFlowEmailOTP 表示邮箱一次性验证码登录插件（ADR 0037）。
+	AuthFlowEmailOTP AuthFlowKind = "email_otp"
 )
 
 // AuthMethodDescriptor 随 GET /api/v1/capabilities 下发，供前端动态渲染登录入口。

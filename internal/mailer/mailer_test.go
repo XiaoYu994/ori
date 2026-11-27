@@ -2,6 +2,7 @@ package mailer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http/httptest"
@@ -333,5 +335,53 @@ func TestInvitationEmailTargetPending(t *testing.T) {
 	rev.RevokedAt = &now
 	if rev.Pending(now) {
 		t.Fatal("revoked invitation should not be pending")
+	}
+}
+
+func TestBuildOTPMessageAndLogSender(t *testing.T) {
+	if !ValidOTPProvider(ProviderSMTP) || !ValidOTPProvider(ProviderLog) || ValidOTPProvider("ses") {
+		t.Fatal("ValidOTPProvider returned unexpected result")
+	}
+
+	msg := BuildOTPMessage(" alice@example.com ", "482910", 5*time.Minute)
+	if msg.To != "alice@example.com" || msg.Subject == "" ||
+		!strings.Contains(msg.Body, "482910") || !strings.Contains(msg.Body, "5 分钟") {
+		t.Fatalf("BuildOTPMessage = %+v", msg)
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	sender := NewLogSender(logger)
+	if err := sender.Send(context.Background(), msg); err != nil {
+		t.Fatalf("LogSender.Send: %v", err)
+	}
+	logged := buf.String()
+	if strings.Contains(logged, "alice@example.com") {
+		t.Fatalf("LogSender leaked plaintext email: %s", logged)
+	}
+	if !strings.Contains(logged, "a***e@example.com") || !strings.Contains(logged, "482910") {
+		t.Fatalf("LogSender output missing masked recipient or code: %s", logged)
+	}
+
+	// 已取消的 ctx 必须提前返回且零日志副作用。
+	buf.Reset()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := sender.Send(canceledCtx, msg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Send err = %v, want context.Canceled", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("canceled Send produced log side effect: %s", buf.String())
+	}
+
+	// 非法收件人与空正文被拒绝为永久错误。
+	for _, bad := range []Message{
+		{To: "bad", Subject: "hi", Body: "123456"},
+		{To: "a@example.com", Subject: "", Body: "123456"},
+		{To: "a@example.com", Subject: "hi", Body: "   "},
+	} {
+		if err := sender.Send(context.Background(), bad); err == nil || !IsPermanent(err) {
+			t.Fatalf("Send(%+v) = %v, want permanent error", bad, err)
+		}
 	}
 }

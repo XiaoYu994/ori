@@ -16,34 +16,36 @@ import (
 	"shortlink/internal/sms"
 )
 
-type stubPhoneOTPStore struct {
+type stubOTPStore struct {
 	createCalls int
 	deleteCalls int
 	verifyCalls int
 	deletedIDs  []int64
 
-	nextID     int64
-	activeSalt []byte
-	activeHash []byte
-	activeTo   string
+	nextID        int64
+	activeChannel identity.OTPChannel
+	activeSalt    []byte
+	activeHash    []byte
+	activeTo      string
 
 	createErr error
 	verifyErr error
 }
 
-func (s *stubPhoneOTPStore) CreatePhoneOTPChallenge(_ context.Context, p identity.PhoneOTPChallengeParams) (int64, error) {
+func (s *stubOTPStore) CreateOTPChallenge(_ context.Context, p identity.OTPChallengeParams) (int64, error) {
 	s.createCalls++
 	if s.createErr != nil {
 		return 0, s.createErr
 	}
 	s.nextID++
-	s.activeTo = p.Phone
+	s.activeChannel = p.Channel
+	s.activeTo = p.Target
 	s.activeSalt = p.CodeSalt
 	s.activeHash = p.CodeHash
 	return s.nextID, nil
 }
 
-func (s *stubPhoneOTPStore) DeleteUnsentPhoneOTPChallenge(_ context.Context, id int64) error {
+func (s *stubOTPStore) DeleteUnsentOTPChallenge(_ context.Context, id int64) error {
 	s.deleteCalls++
 	s.deletedIDs = append(s.deletedIDs, id)
 	if id == s.nextID {
@@ -53,12 +55,12 @@ func (s *stubPhoneOTPStore) DeleteUnsentPhoneOTPChallenge(_ context.Context, id 
 	return nil
 }
 
-func (s *stubPhoneOTPStore) VerifyPhoneOTPChallenge(_ context.Context, phone, code string) error {
+func (s *stubOTPStore) VerifyOTPChallenge(_ context.Context, channel identity.OTPChannel, target, code string) error {
 	s.verifyCalls++
 	if s.verifyErr != nil {
 		return s.verifyErr
 	}
-	if phone != s.activeTo || !identity.VerifyOTPCodeHash(s.activeSalt, s.activeHash, phone, code) {
+	if channel != s.activeChannel || target != s.activeTo || !identity.VerifyOTPCodeHash(s.activeSalt, s.activeHash, channel, target, code) {
 		return identity.ErrOTPInvalid
 	}
 	s.activeSalt = nil
@@ -85,7 +87,7 @@ func (s *stubSMSSender) SendOTP(ctx context.Context, msg sms.Message) error {
 }
 
 func TestPhoneOTPAuthMethodCapabilitiesAndFullFlow(t *testing.T) {
-	otpStore := &stubPhoneOTPStore{}
+	otpStore := &stubOTPStore{}
 	sender := &stubSMSSender{}
 	sessions := &stubSessionStore{}
 
@@ -189,7 +191,7 @@ func TestPhoneOTPAuthMethodCapabilitiesAndFullFlow(t *testing.T) {
 }
 
 func TestPhoneOTPAuthMethodBoundariesAndNegativeSideEffects(t *testing.T) {
-	otpStore := &stubPhoneOTPStore{}
+	otpStore := &stubOTPStore{}
 	sender := &stubSMSSender{}
 	sessions := &stubSessionStore{}
 

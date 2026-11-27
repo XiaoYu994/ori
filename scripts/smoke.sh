@@ -403,6 +403,9 @@ console:
       provider: webhook
       webhook_url: http://$SMS_STUB_HOST/send
       cooldown: 60s
+    email_otp:
+      provider: smtp
+      cooldown: 60s
 worker:
   poll_interval: 50ms
   risk:
@@ -757,6 +760,8 @@ assert_eq "$(header Cache-Control)" 'no-store' 'GET /api/v1/me Cache-Control'
 grep -Fq "\"email\":\"$SMOKE_OIDC_USER_EMAIL\"" "$TMP/body" || fail "GET /api/v1/me 缺少用户邮箱: $(cat "$TMP/body")"
 grep -Fq "\"id\":$smoke_tenant_id,\"name\":\"smoke\",\"role\":\"owner\"" "$TMP/body" \
 	|| fail "GET /api/v1/me 缺少已兑现组织成员关系: $(cat "$TMP/body")"
+oidc_user_id=$(python3 -c "import json; print(json.load(open('$TMP/body'))['user']['id'])")
+[ -n "$oidc_user_id" ] || fail "无法解析 OIDC 用户 ID: $(cat "$TMP/body")"
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-H "X-Org-ID: $smoke_tenant_id" \
@@ -950,6 +955,9 @@ assert_eq "$status" 200 'GET /api/v1/capabilities 状态码'
 grep -Fq '"kind":"phone_otp"' "$TMP/body" || fail "capabilities 缺少 phone_otp 登录方式: $(cat "$TMP/body")"
 grep -Fq '"send_code_url":"/api/v1/auth/phone/send-code"' "$TMP/body" || fail "capabilities 缺少 send_code_url: $(cat "$TMP/body")"
 grep -Fq '"verify_code_url":"/api/v1/auth/phone/verify"' "$TMP/body" || fail "capabilities 缺少 verify_code_url: $(cat "$TMP/body")"
+grep -Fq '"kind":"email_otp"' "$TMP/body" || fail "capabilities 缺少 email_otp 登录方式: $(cat "$TMP/body")"
+grep -Fq '"send_code_url":"/api/v1/auth/email/send-code"' "$TMP/body" || fail "capabilities 缺少 email send_code_url: $(cat "$TMP/body")"
+grep -Fq '"verify_code_url":"/api/v1/auth/email/verify"' "$TMP/body" || fail "capabilities 缺少 email verify_code_url: $(cat "$TMP/body")"
 
 smoke_phone='+8613800138099'
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
@@ -1522,6 +1530,110 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
 	-d "{\"token\":\"$link_inv_token\"}" \
 	"$CONSOLE_BASE/api/v1/invitations/preview")
 assert_eq "$status" 404 '已兑现邀请再次匿名预览应返回 404'
+
+echo 'smoke: email otp login (account linking + invitation redeem)'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"email\":\"$SMOKE_OIDC_USER_EMAIL\"}" \
+	"$CONSOLE_BASE/api/v1/auth/email/send-code")
+assert_eq "$status" 200 'POST /api/v1/auth/email/send-code 状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'email send-code Cache-Control'
+grep -Fq '"cooldown_seconds":60' "$TMP/body" || fail "email send-code 缺少 cooldown_seconds: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"email\":\"$SMOKE_OIDC_USER_EMAIL\"}" \
+	"$CONSOLE_BASE/api/v1/auth/email/send-code")
+assert_eq "$status" 429 '邮箱验证码冷却期内重复发码应返回 429'
+email_retry_after=$(header Retry-After)
+case "$email_retry_after" in
+	''|*[!0-9]*) fail "Email OTP 冷却 Retry-After 不是整数秒: '$email_retry_after'" ;;
+esac
+[ "$email_retry_after" -ge 1 ] || fail "Email OTP 冷却 Retry-After 小于 1: $email_retry_after"
+
+extract_smtp_otp() {
+	python3 -c "
+import json, re, sys
+target = sys.argv[1]
+with open(sys.argv[2], 'r', encoding='utf-8') as f:
+    rows = [json.loads(line) for line in f if line.strip()]
+for r in reversed(rows):
+    if any(target in rcpt for rcpt in r.get('rcpt_to', [])):
+        raw = r.get('data', '')
+        body = raw.split('\n\n', 1)[1] if '\n\n' in raw else raw
+        m = re.search(r'\b(\d{6})\b', body)
+        if m:
+            print(m.group(1))
+            sys.exit(0)
+sys.exit(1)
+" "$1" "$TMP/smtp_mails.jsonl"
+}
+
+email_otp_code=$(extract_smtp_otp "$SMOKE_OIDC_USER_EMAIL") || fail "本地 SMTP 桩未收到 $SMOKE_OIDC_USER_EMAIL 的登录验证码"
+wrong_email_otp='000000'
+if [ "$email_otp_code" = "$wrong_email_otp" ]; then
+	wrong_email_otp='999999'
+fi
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"email\":\"$SMOKE_OIDC_USER_EMAIL\",\"code\":\"$wrong_email_otp\"}" \
+	"$CONSOLE_BASE/api/v1/auth/email/verify")
+assert_eq "$status" 401 '错误邮箱验证码核验应返回 401'
+
+email_oidc_cookies=$TMP/email_oidc_cookies.txt
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-c "$email_oidc_cookies" \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"email\":\"$SMOKE_OIDC_USER_EMAIL\",\"code\":\"$email_otp_code\"}" \
+	"$CONSOLE_BASE/api/v1/auth/email/verify")
+assert_eq "$status" 200 '正确邮箱验证码核验应返回 200'
+assert_eq "$(header Cache-Control)" 'no-store' 'email verify Cache-Control'
+grep -q 'sl_session' "$email_oidc_cookies" || fail 'Email OTP 登录成功后未写入 sl_session Cookie'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"email\":\"$SMOKE_OIDC_USER_EMAIL\",\"code\":\"$email_otp_code\"}" \
+	"$CONSOLE_BASE/api/v1/auth/email/verify")
+assert_eq "$status" 401 '已消费邮箱验证码重放应返回 401'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-b "$email_oidc_cookies" "$CONSOLE_BASE/api/v1/me")
+assert_eq "$status" 200 'Email OTP 合并后 GET /api/v1/me 状态码'
+linked_user_id=$(python3 -c "import json; print(json.load(open('$TMP/body'))['user']['id'])")
+assert_eq "$linked_user_id" "$oidc_user_id" 'Email OTP 必须合并到同一 OIDC user.id'
+grep -Fq "\"id\":$smoke_tenant_id,\"name\":\"smoke\",\"role\":\"owner\"" "$TMP/body" \
+	|| fail "Email OTP 合并后缺少原组织权限: $(cat "$TMP/body")"
+
+# 新受邀邮箱使用 Email OTP 登录后自动兑现组织邀请。
+smoke_email_invitee='email-otp-invitee@example.com'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$return_cookies" \
+	-d "{\"email\":\"$smoke_email_invitee\",\"role\":\"member\"}" \
+	"$CONSOLE_BASE/api/v1/invitations")
+assert_eq "$status" 201 '创建 Email OTP 受邀账号邀请状态码'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"email\":\"$smoke_email_invitee\"}" \
+	"$CONSOLE_BASE/api/v1/auth/email/send-code")
+assert_eq "$status" 200 '受邀新邮箱发送验证码状态码'
+invitee_otp_code=$(extract_smtp_otp "$smoke_email_invitee") || fail "本地 SMTP 桩未收到 $smoke_email_invitee 的验证码"
+
+email_invitee_cookies=$TMP/email_invitee_cookies.txt
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-c "$email_invitee_cookies" \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"email\":\"$smoke_email_invitee\",\"code\":\"$invitee_otp_code\"}" \
+	"$CONSOLE_BASE/api/v1/auth/email/verify")
+assert_eq "$status" 200 '受邀新邮箱验证码登录状态码'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-b "$email_invitee_cookies" "$CONSOLE_BASE/api/v1/me")
+assert_eq "$status" 200 '受邀新邮箱 GET /api/v1/me 状态码'
+grep -Fq "\"id\":$smoke_tenant_id,\"name\":\"smoke\",\"role\":\"member\"" "$TMP/body" \
+	|| fail "受邀新邮箱 Email OTP 登录后未自动兑现组织成员关系: $(cat "$TMP/body")"
 
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)

@@ -75,21 +75,24 @@ type SessionInfo struct {
 }
 
 /*
-ExternalIdentity 是从外部身份提供方校验或查询后提取的用户身份声明（支持 OIDC ID Token 和 OAuth 2.0 用户接口）。
-用户身份以 (Issuer, Subject) 为唯一键，第一版不按邮箱自动关联不同提供方（ADR 0018）。
+ExternalIdentity 是从身份提供方校验或查询后提取的用户身份声明（支持 OIDC、GitHub OAuth 与手机/邮箱 OTP）。
+默认情况下用户身份以 (Issuer, Subject) 为唯一键，不同外部 IdP 即使邮箱相同也不自动合并（ADR 0018）；
+仅当 LinkByVerifiedEmail 为 true 且携带了非空已验证邮箱时（如 Email OTP 强证实收件箱控制权），
+才允许在首次登录时挂载到既有同邮箱且 email_verified=true 的用户主档（ADR 0037）。
 */
 type ExternalIdentity struct {
-	Issuer        string
-	Subject       string
-	Email         string
-	EmailVerified bool
-	Name          string
+	Issuer              string
+	Subject             string
+	Email               string
+	EmailVerified       bool
+	Name                string
+	LinkByVerifiedEmail bool
 }
 
 /*
 Normalize 规范化并校验外部身份声明，使其满足 users 和 user_identities 的表约束：
 Issuer 与 Subject 必填且不能含首尾空白；Email 去首尾空白并转小写；
-空邮箱不能标为已验证；各字段长度不超过数据库上限。
+空邮箱不能标为已验证；LinkByVerifiedEmail 仅在 EmailVerified 为真时保留；各字段长度不超过数据库上限。
 */
 func (id ExternalIdentity) Normalize() (ExternalIdentity, error) {
 	if id.Issuer == "" || len(id.Issuer) > maxIssuerBytes || strings.TrimSpace(id.Issuer) != id.Issuer {
@@ -106,11 +109,13 @@ func (id ExternalIdentity) Normalize() (ExternalIdentity, error) {
 	if len(name) > maxNameBytes {
 		return ExternalIdentity{}, fmt.Errorf("%w: name exceeds %d bytes", ErrInvalidExternalIdentity, maxNameBytes)
 	}
+	emailVerified := id.EmailVerified && email != ""
 	return ExternalIdentity{
-		Issuer:        id.Issuer,
-		Subject:       id.Subject,
-		Email:         email,
-		EmailVerified: id.EmailVerified && email != "",
-		Name:          name,
+		Issuer:              id.Issuer,
+		Subject:             id.Subject,
+		Email:               email,
+		EmailVerified:       emailVerified,
+		Name:                name,
+		LinkByVerifiedEmail: id.LinkByVerifiedEmail && emailVerified,
 	}, nil
 }

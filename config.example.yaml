@@ -65,7 +65,7 @@ console:
   addr: ":8081"       # 可用 CONSOLE_ADDR 环境变量覆盖
   ops_addr: ""        # 可选独立运维端口，可用 CONSOLE_OPS_ADDR 环境变量覆盖
   # 控制台对外公网基址（如 "http://127.0.0.1:8081" 或 "https://console.example.com"）：
-  # 作为单一事实来源，自动推导 OIDC/GitHub 回调 URL、PhoneOTP Secure Cookie 属性及邀请邮件登录链接。
+  # 作为单一事实来源，自动推导 OIDC/GitHub 回调 URL、OTP Secure Cookie 属性及邀请链接。
   public_url: ""
   # 公开短链跳转基址（当 console 与 redirector 分端口/分域名部署时填写，如 "http://127.0.0.1:8080"）。
   public_base_url: ""
@@ -88,6 +88,13 @@ console:
       provider: ""
       webhook_url: ""
       timeout: "5s"
+      ttl: "5m"
+      cooldown: "60s"
+      max_per_hour: 5
+      max_attempts: 5
+    # 邮箱一次性验证码登录（ADR 0037；provider 取 "smtp" 复用下方 smtp 配置，或本地自测 "log"）。
+    email_otp:
+      provider: ""
       ttl: "5m"
       cooldown: "60s"
       max_per_hour: 5
@@ -134,7 +141,7 @@ worker:
     retry_max_delay: "10m"
     max_consecutive_failures: 10
 
-# 成员邀请异步发信配置（密码通过 SMTP_PASSWORD 注入；host 为空时关闭发信）。
+# 邮件发信配置（密码通过 SMTP_PASSWORD 注入；供成员邀请异步发信与 email_otp.provider=smtp 共用）。
 smtp:
   host: ""
   port: 587

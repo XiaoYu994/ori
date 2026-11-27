@@ -140,7 +140,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 			invitationRetention: cfg.RetentionLong,
 			auditRetentionDays:  cfg.AuditRetentionDays,
 		},
-		phoneOTPWorkerModule{
+		otpWorkerModule{
 			cleaner:         pgStore,
 			cleanupInterval: cfg.CleanupInterval,
 			retention:       identity.DefaultOTPRetention,

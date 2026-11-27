@@ -45,6 +45,16 @@ RETURNING id, email, name, created_at`
 	insertUserIdentitySQL = `INSERT INTO user_identities (user_id, issuer, subject, email, email_verified)
 VALUES ($1, $2, $3, $4, $5)`
 
+	// 沿 idx_user_identities_verified_email 按 user_id, id 确定性定位最早建档的已验证邮箱用户（ADR 0037）。
+	findVerifiedUserByEmailSQL = `SELECT ui.user_id
+FROM user_identities ui
+JOIN users u ON u.id = ui.user_id
+WHERE ui.email <> ''
+  AND ui.email = $1
+  AND ui.email_verified = TRUE
+ORDER BY ui.user_id ASC, ui.id ASC
+LIMIT 1`
+
 	// 按 id 排序加行锁避免多邀请并发兑现死锁；显式带 i.email IS NOT NULL 命中部分索引并忽略无邮箱直兑链接。
 	lockRedeemableInvitationsSQL = `SELECT i.id, i.tenant_id, i.email, i.role
 FROM invitations i
@@ -133,15 +143,15 @@ WHERE id IN (
 var errIdentityConflict = errors.New("external identity unique conflict")
 
 /*
-CreateSessionForIdentity 按 (issuer, subject) 找到或创建用户，并在同一事务里签发一条新的服务端会话（阶段 11、ADR 0018）。
-支持 OIDC ID Token 和 GitHub OAuth 2.0 用户信息两种来源：
-当本次外部身份携带了已验证邮箱（email_verified=true）时，也在同一事务里按该邮箱兑现
-尚未过期且未撤销的组织邀请；未验证邮箱绝不兑现，防止借未核实邮箱冒领邀请。
-再次登录只在新声明非空时覆盖邮箱和昵称；邮箱声明缺失时不改 email_verified。
-同一邮箱上已经验证过的标记不会被后来的 false 降回去。邮箱本身变了，则采用新声明里的验证结果。
+CreateSessionForIdentity 按 (issuer, subject) 找到或创建用户，并在同一事务里签发一条新的服务端会话（阶段 11、ADR 0018、ADR 0037）。
+支持 OIDC ID Token、GitHub OAuth 2.0、手机号 OTP 以及邮箱 OTP：
+  - 默认不跨外部 IdP（如 OIDC 与 GitHub）按邮箱合并账号；
+  - 当 id.LinkByVerifiedEmail 为 true（如 Email OTP 强证实收件箱所有权）且该身份首次登录时，
+    优先查找已有 email_verified=true 的同邮箱用户并将新 (issuer, subject) 挂载到同一 user_id（保留原昵称与组织关系）；
+    若仅有未验证邮箱记录或无匹配记录，则绝不合并，独立新建用户。
+  - 当本次身份携带已验证邮箱（email_verified=true）时，在同一事务里按该邮箱自动兑现待加入的指定邮箱邀请。
 
-第一版不按邮箱自动关联账号：不同 (issuer, subject) 即使邮箱相同也是独立用户。
-每次登录都生成全新随机 token 并只存 SHA-256，防止会话固定攻击。
+每次登录都生成全新随机 token 并只存 SHA-256，防止会话固定攻击；
 如果同一 (issuer, subject) 并发首次登录撞上唯一约束，回滚本次事务（不留孤儿 users 行）后重试一次。
 */
 func (s *Store) CreateSessionForIdentity(ctx context.Context, id identity.ExternalIdentity, ttl time.Duration) (identity.IssuedSession, error) {
@@ -220,25 +230,50 @@ func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalI
 	err := tx.QueryRowContext(ctx, updateUserIdentitySQL, id.Email, id.EmailVerified, id.Issuer, id.Subject).Scan(&userID)
 	switch {
 	case err == nil:
-		var user identity.User
-		err = tx.QueryRowContext(ctx, updateUserProfileSQL, id.Email, id.Name, userID).Scan(
-			&user.ID, &user.Email, &user.Name, &user.CreatedAt,
-		)
-		if errors.Is(err, sql.ErrNoRows) {
-			return identity.User{}, fmt.Errorf("create session for identity: user %d missing for identity", userID)
-		}
-		if err != nil {
-			return identity.User{}, fmt.Errorf("create session for identity: update user: %w", err)
-		}
-		user.CreatedAt = user.CreatedAt.UTC()
-		return user, nil
+		return updateUserProfileTx(ctx, tx, userID, id)
 
 	case errors.Is(err, sql.ErrNoRows):
+		if id.LinkByVerifiedEmail {
+			var existingUserID int64
+			findErr := tx.QueryRowContext(ctx, findVerifiedUserByEmailSQL, id.Email).Scan(&existingUserID)
+			switch {
+			case findErr == nil:
+				return linkExternalIdentityTx(ctx, tx, existingUserID, id)
+			case !errors.Is(findErr, sql.ErrNoRows):
+				return identity.User{}, fmt.Errorf("create session for identity: find verified user: %w", findErr)
+			}
+		}
 		return insertExternalUserTx(ctx, tx, id)
 
 	default:
 		return identity.User{}, fmt.Errorf("create session for identity: upsert identity: %w", err)
 	}
+}
+
+func updateUserProfileTx(ctx context.Context, tx *sql.Tx, userID int64, id identity.ExternalIdentity) (identity.User, error) {
+	var user identity.User
+	err := tx.QueryRowContext(ctx, updateUserProfileSQL, id.Email, id.Name, userID).Scan(
+		&user.ID, &user.Email, &user.Name, &user.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.User{}, fmt.Errorf("create session for identity: user %d missing for identity", userID)
+	}
+	if err != nil {
+		return identity.User{}, fmt.Errorf("create session for identity: update user: %w", err)
+	}
+	user.CreatedAt = user.CreatedAt.UTC()
+	return user, nil
+}
+
+func linkExternalIdentityTx(ctx context.Context, tx *sql.Tx, userID int64, id identity.ExternalIdentity) (identity.User, error) {
+	if _, err := tx.ExecContext(ctx, insertUserIdentitySQL,
+		userID, id.Issuer, id.Subject, id.Email, id.EmailVerified); err != nil {
+		if isUniqueConstraintViolation(err, identityUniqueConstraint) {
+			return identity.User{}, errIdentityConflict
+		}
+		return identity.User{}, fmt.Errorf("create session for identity: link identity: %w", err)
+	}
+	return updateUserProfileTx(ctx, tx, userID, id)
 }
 
 func insertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity) (identity.User, error) {

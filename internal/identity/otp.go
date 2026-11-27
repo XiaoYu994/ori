@@ -13,11 +13,21 @@ import (
 	"shortlink/internal/logx"
 )
 
+// OTPChannel 标识一次性验证码登录的投递通道（ADR 0037）。
+type OTPChannel string
+
 const (
+	// OTPChannelPhone 表示手机号短信验证码登录通道。
+	OTPChannelPhone OTPChannel = "phone"
+	// OTPChannelEmail 表示邮箱验证码登录通道。
+	OTPChannelEmail OTPChannel = "email"
+
 	// PhoneIssuer 是手机号验证码登录产出 ExternalIdentity 时使用的固定 Issuer（ADR 0030）。
 	PhoneIssuer = "urn:shortlink:phone"
+	// EmailIssuer 是邮箱验证码登录产出 ExternalIdentity 时使用的固定 Issuer（ADR 0037）。
+	EmailIssuer = "urn:shortlink:email"
 
-	// OTPCodeLength 是短信一次性验证码的固定十进制位数。
+	// OTPCodeLength 是短信与邮箱一次性验证码的固定十进制位数。
 	OTPCodeLength = 6
 	// OTPSaltBytes 是单条验证码挑战随机盐的长度（字节）。
 	OTPSaltBytes = 16
@@ -34,14 +44,21 @@ const (
 	maxPhoneBytes = 16 // '+' + 15 digits (E.164)
 )
 
+// Valid 报告 c 是否为受支持的验证码通道。
+func (c OTPChannel) Valid() bool {
+	return c == OTPChannelPhone || c == OTPChannelEmail
+}
+
 var (
 	// ErrInvalidPhone 表示手机号不符合严格 E.164 格式（如 +8613800138000）。
 	ErrInvalidPhone = errors.New("invalid phone")
+	// ErrInvalidOTPChannel 表示不支持的验证码通道。
+	ErrInvalidOTPChannel = errors.New("invalid otp channel")
 	// ErrOTPInvalid 表示验证码错误、已过期、已被消费或达到最大试错次数。
 	ErrOTPInvalid = errors.New("invalid verification code")
-	// ErrOTPCooldown 表示同一手机号仍在两次发码冷却期内。
+	// ErrOTPCooldown 表示同一目标仍在两次发码冷却期内。
 	ErrOTPCooldown = errors.New("otp cooldown active")
-	// ErrOTPRateLimited 表示同一手机号在统计窗口内的发码次数已达上限。
+	// ErrOTPRateLimited 表示同一目标在统计窗口内的发码次数已达上限。
 	ErrOTPRateLimited = errors.New("otp rate limit exceeded")
 
 	otpCodeMax = big.NewInt(1_000_000)
@@ -71,9 +88,10 @@ func OTPRetryAfter(err error) (time.Duration, bool) {
 	return re.RetryAfter, true
 }
 
-// PhoneOTPChallengeParams 描述一次手机验证码挑战持久化与防刷校验所需的参数（ADR 0030）。
-type PhoneOTPChallengeParams struct {
-	Phone       string
+// OTPChallengeParams 描述一次手机或邮箱验证码挑战持久化与防刷校验所需的参数（ADR 0030、ADR 0037）。
+type OTPChallengeParams struct {
+	Channel     OTPChannel
+	Target      string
 	CodeSalt    []byte
 	CodeHash    []byte
 	TTL         time.Duration
@@ -100,6 +118,18 @@ func NormalizePhone(raw string) (string, error) {
 		}
 	}
 	return s, nil
+}
+
+// NormalizeOTPTarget 按 channel 将目标地址规范化并校验为受约束的手机号或邮箱。
+func NormalizeOTPTarget(channel OTPChannel, raw string) (string, error) {
+	switch channel {
+	case OTPChannelPhone:
+		return NormalizePhone(raw)
+	case OTPChannelEmail:
+		return NormalizeEmail(raw)
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidOTPChannel, channel)
+	}
 }
 
 // ValidOTPCode 报告验证码是否为固定 6 位纯数字字符串。
@@ -139,19 +169,21 @@ func NewOTPSalt() []byte {
 	return salt
 }
 
-// HashOTPCode 计算绑定手机号与随机盐的 HMAC-SHA256 摘要，数据库绝不存明文验证码。
-func HashOTPCode(salt []byte, phone, code string) []byte {
+// HashOTPCode 计算绑定通道、目标标识与随机盐的 HMAC-SHA256 摘要，数据库绝不存明文验证码。
+func HashOTPCode(salt []byte, channel OTPChannel, target, code string) []byte {
 	mac := hmac.New(sha256.New, salt)
-	mac.Write([]byte(phone))
+	mac.Write([]byte(channel))
+	mac.Write([]byte{0})
+	mac.Write([]byte(target))
 	mac.Write([]byte{0})
 	mac.Write([]byte(code))
 	return mac.Sum(nil)
 }
 
-// VerifyOTPCodeHash 用常量时间比对验证手机号与验证码摘要。
-func VerifyOTPCodeHash(salt, expectedHash []byte, phone, code string) bool {
-	if len(salt) != OTPSaltBytes || len(expectedHash) != OTPHashBytes || !ValidOTPCode(code) {
+// VerifyOTPCodeHash 用常量时间比对验证通道、目标标识与验证码摘要。
+func VerifyOTPCodeHash(salt, expectedHash []byte, channel OTPChannel, target, code string) bool {
+	if !channel.Valid() || len(salt) != OTPSaltBytes || len(expectedHash) != OTPHashBytes || !ValidOTPCode(code) {
 		return false
 	}
-	return hmac.Equal(HashOTPCode(salt, phone, code), expectedHash)
+	return hmac.Equal(HashOTPCode(salt, channel, target, code), expectedHash)
 }

@@ -450,3 +450,59 @@ func TestMigration020DirectInvitationsConstraintsAndIndexes(t *testing.T) {
 		t.Fatalf("duplicate token_hash err = %v, want uq_invitations_token_hash", err)
 	}
 }
+
+func TestMigration021UnifiedOTPChallengesAndVerifiedEmailIndex(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	salt := bytes.Repeat([]byte{0x11}, 16)
+	hash := bytes.Repeat([]byte{0x22}, 32)
+	future := time.Now().UTC().Add(5 * time.Minute)
+
+	tests := []struct {
+		name    string
+		query   string
+		args    []any
+		wantErr string
+	}{
+		{
+			name:    "unsupported channel rejected",
+			query:   `INSERT INTO otp_challenges (channel, target, code_salt, code_hash, expires_at) VALUES ('wechat', 'u1', $1, $2, $3)`,
+			args:    []any{salt, hash, future},
+			wantErr: "ck_otp_channel",
+		},
+		{
+			name:    "phone channel rejects email target",
+			query:   `INSERT INTO otp_challenges (channel, target, code_salt, code_hash, expires_at) VALUES ('phone', 'alice@example.com', $1, $2, $3)`,
+			args:    []any{salt, hash, future},
+			wantErr: "ck_otp_target",
+		},
+		{
+			name:    "email channel rejects uppercase or missing at",
+			query:   `INSERT INTO otp_challenges (channel, target, code_salt, code_hash, expires_at) VALUES ('email', 'Alice@example.com', $1, $2, $3)`,
+			args:    []any{salt, hash, future},
+			wantErr: "ck_otp_target",
+		},
+		{
+			name:    "email channel rejects phone target without at",
+			query:   `INSERT INTO otp_challenges (channel, target, code_salt, code_hash, expires_at) VALUES ('email', '+8613800138000', $1, $2, $3)`,
+			args:    []any{salt, hash, future},
+			wantErr: "ck_otp_target",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := store.db.ExecContext(ctx, tt.query, tt.args...)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want constraint %q", err, tt.wantErr)
+			}
+		})
+	}
+
+	var idxExists bool
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT to_regclass('public.idx_user_identities_verified_email') IS NOT NULL`,
+	).Scan(&idxExists); err != nil || !idxExists {
+		t.Fatalf("idx_user_identities_verified_email missing: exists=%v err=%v", idxExists, err)
+	}
+}

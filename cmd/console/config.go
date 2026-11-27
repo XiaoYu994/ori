@@ -32,6 +32,8 @@ type ConsoleConfig struct {
 	OIDC                 OIDCConfig
 	GitHub               GitHubConfig
 	PhoneOTP             PhoneOTPConfig
+	EmailOTP             EmailOTPConfig
+	SMTP                 mailer.SMTPConfig
 	PublicURL            string
 	PublicBaseURL        string
 	WebDistDir           string
@@ -147,7 +149,39 @@ func (c PhoneOTPConfig) String() string {
 	return c.LogValue().String()
 }
 
-// LogValue 掩码基础连接串及 OIDC/GitHub/SMS/Webhook 客户端密钥。
+// EmailOTPConfig 存放邮箱一次性验证码登录的通道与防刷参数（ADR 0037）。Provider 为空时关闭该登录方式。
+type EmailOTPConfig struct {
+	Provider      string
+	TTL           time.Duration
+	Cooldown      time.Duration
+	MaxPerHour    int
+	MaxAttempts   int
+	SecureCookies bool
+}
+
+// Enabled 报告是否配置了邮箱验证码登录。
+func (c EmailOTPConfig) Enabled() bool {
+	return c.Provider != ""
+}
+
+// LogValue 格式化邮箱验证码登录非密参数。
+func (c EmailOTPConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("provider", c.Provider),
+		slog.Duration("ttl", c.TTL),
+		slog.Duration("cooldown", c.Cooldown),
+		slog.Int("max_per_hour", c.MaxPerHour),
+		slog.Int("max_attempts", c.MaxAttempts),
+		slog.Bool("secure_cookies", c.SecureCookies),
+	)
+}
+
+// String 实现 fmt.Stringer，对齐其他 auth 子配置日志展示方式。
+func (c EmailOTPConfig) String() string {
+	return c.LogValue().String()
+}
+
+// LogValue 掩码基础连接串及 OIDC/GitHub/SMS/SMTP/Webhook 客户端密钥。
 func (cfg ConsoleConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.Any("base", cfg.BaseConfig.LogValue()),
@@ -157,6 +191,8 @@ func (cfg ConsoleConfig) LogValue() slog.Value {
 		slog.Any("oidc", cfg.OIDC.LogValue()),
 		slog.Any("github", cfg.GitHub.LogValue()),
 		slog.Any("phone_otp", cfg.PhoneOTP.LogValue()),
+		slog.Any("email_otp", cfg.EmailOTP.LogValue()),
+		slog.Any("smtp", cfg.SMTP.LogValue()),
 		slog.String("web_dist_dir", cfg.WebDistDir),
 		slog.String("public_base_url", cfg.PublicBaseURL),
 		slog.String("webhook_secret_key", logx.RedactSecret(cfg.WebhookSecretKey)),
@@ -187,6 +223,7 @@ type consoleAuthYAML struct {
 	OIDC     consoleOIDCYAML     `yaml:"oidc"`
 	GitHub   consoleGitHubYAML   `yaml:"github"`
 	PhoneOTP consolePhoneOTPYAML `yaml:"phone_otp"`
+	EmailOTP consoleEmailOTPYAML `yaml:"email_otp"`
 }
 
 type consoleOIDCYAML struct {
@@ -211,6 +248,14 @@ type consolePhoneOTPYAML struct {
 	// webhook_token 仅从 SMS_WEBHOOK_TOKEN 环境变量读取，不定义 yaml tag。
 }
 
+type consoleEmailOTPYAML struct {
+	Provider    string           `yaml:"provider"`
+	TTL         *config.Duration `yaml:"ttl"`
+	Cooldown    *config.Duration `yaml:"cooldown"`
+	MaxPerHour  *int             `yaml:"max_per_hour"`
+	MaxAttempts *int             `yaml:"max_attempts"`
+}
+
 type smtpSection struct {
 	Host     string           `yaml:"host"`
 	Port     *int             `yaml:"port"`
@@ -224,7 +269,7 @@ type smtpSection struct {
 /*
 loadConsoleConfig 加载并校验管理进程 HTTP 模式配置（ADR 0035）。
 主监听地址优先读 CONSOLE_ADDR，其次 console.addr（默认 :8081）；独立运维端口读 CONSOLE_OPS_ADDR / console.ops_addr。
-OIDC/GitHub 回调与 PhoneOTP SecureCookies 均由 console.public_url 自动推导（单一事实来源）。
+OIDC/GitHub 回调与 PhoneOTP/EmailOTP SecureCookies 均由 console.public_url 自动推导（单一事实来源）。
 */
 func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	file, err := config.LoadFile(config.ResolvePath(configPath))
@@ -265,9 +310,12 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	if err != nil {
 		return ConsoleConfig{}, err
 	}
-	emailEnabled, err := loadEmailEnabled(file)
+	smtpCfg, err := loadSMTPFromFile(file)
 	if err != nil {
 		return ConsoleConfig{}, err
+	}
+	if smtpCfg.Enabled() && smtpCfg.From == "" {
+		return ConsoleConfig{}, errors.New("smtp.from is required when smtp.host is set")
 	}
 
 	publicURL := strings.TrimRight(strings.TrimSpace(sec.PublicURL), "/")
@@ -282,11 +330,12 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 			return ConsoleConfig{}, err
 		}
 	}
+	secureCookies := strings.HasPrefix(strings.ToLower(publicURL), "https://")
 
 	cfg := ConsoleConfig{
 		BaseConfig:   base,
 		Features:     features,
-		EmailEnabled: emailEnabled,
+		EmailEnabled: smtpCfg.Enabled(),
 		OIDC: OIDCConfig{
 			Issuer:       strings.TrimSpace(sec.Auth.OIDC.Issuer),
 			ClientID:     strings.TrimSpace(sec.Auth.OIDC.ClientID),
@@ -306,8 +355,17 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 			Cooldown:      identity.DefaultOTPCooldown,
 			MaxPerHour:    identity.DefaultOTPMaxPerHour,
 			MaxAttempts:   identity.DefaultOTPMaxAttempts,
-			SecureCookies: strings.HasPrefix(strings.ToLower(publicURL), "https://"),
+			SecureCookies: secureCookies,
 		},
+		EmailOTP: EmailOTPConfig{
+			Provider:      strings.ToLower(strings.TrimSpace(sec.Auth.EmailOTP.Provider)),
+			TTL:           identity.DefaultOTPTTL,
+			Cooldown:      identity.DefaultOTPCooldown,
+			MaxPerHour:    identity.DefaultOTPMaxPerHour,
+			MaxAttempts:   identity.DefaultOTPMaxAttempts,
+			SecureCookies: secureCookies,
+		},
+		SMTP:                 smtpCfg,
 		PublicURL:            publicURL,
 		PublicBaseURL:        publicBaseURL,
 		WebDistDir:           strings.TrimSpace(sec.WebDistDir),
@@ -332,6 +390,19 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	}
 	if sec.Auth.PhoneOTP.MaxAttempts != nil {
 		cfg.PhoneOTP.MaxAttempts = *sec.Auth.PhoneOTP.MaxAttempts
+	}
+
+	if sec.Auth.EmailOTP.TTL != nil {
+		cfg.EmailOTP.TTL = sec.Auth.EmailOTP.TTL.Std()
+	}
+	if sec.Auth.EmailOTP.Cooldown != nil {
+		cfg.EmailOTP.Cooldown = sec.Auth.EmailOTP.Cooldown.Std()
+	}
+	if sec.Auth.EmailOTP.MaxPerHour != nil {
+		cfg.EmailOTP.MaxPerHour = *sec.Auth.EmailOTP.MaxPerHour
+	}
+	if sec.Auth.EmailOTP.MaxAttempts != nil {
+		cfg.EmailOTP.MaxAttempts = *sec.Auth.EmailOTP.MaxAttempts
 	}
 
 	if sec.IPRateLimit != nil {
@@ -364,6 +435,9 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 		cfg.GitHub.RedirectURL = cfg.PublicURL + "/api/v1/auth/github/callback"
 	}
 	if err := validatePhoneOTP(cfg.PhoneOTP); err != nil {
+		return ConsoleConfig{}, err
+	}
+	if err := validateEmailOTP(cfg.EmailOTP, cfg.SMTP); err != nil {
 		return ConsoleConfig{}, err
 	}
 	if cfg.IPRateLimit < 0 {
@@ -459,6 +533,36 @@ func validatePhoneOTP(c PhoneOTPConfig) error {
 	}
 	if c.MaxAttempts <= 0 {
 		return errors.New("console.auth.phone_otp.max_attempts must be positive")
+	}
+	return nil
+}
+
+func validateEmailOTP(c EmailOTPConfig, smtpCfg mailer.SMTPConfig) error {
+	if c.Provider == "" {
+		return nil
+	}
+	if !mailer.ValidOTPProvider(c.Provider) {
+		return fmt.Errorf("console.auth.email_otp.provider must be %q or %q, got %q", mailer.ProviderSMTP, mailer.ProviderLog, c.Provider)
+	}
+	if c.TTL <= 0 {
+		return errors.New("console.auth.email_otp.ttl must be positive")
+	}
+	if c.Cooldown <= 0 {
+		return errors.New("console.auth.email_otp.cooldown must be positive")
+	}
+	if c.MaxPerHour <= 0 {
+		return errors.New("console.auth.email_otp.max_per_hour must be positive")
+	}
+	if c.MaxAttempts <= 0 {
+		return errors.New("console.auth.email_otp.max_attempts must be positive")
+	}
+	if c.Provider == mailer.ProviderSMTP {
+		if !smtpCfg.Enabled() {
+			return errors.New("smtp.host is required when console.auth.email_otp.provider=smtp")
+		}
+		if _, err := mailer.NewSMTPSender(smtpCfg); err != nil {
+			return err
+		}
 	}
 	return nil
 }

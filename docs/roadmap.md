@@ -191,3 +191,4 @@
 ## SaaS 闭环演进（见 [演进规划](saas-evolution-plan.md)）
 
 - [x] 闭环 A1：全登录方式通用的邀请链接直兑闭环（迁移 `020` 允许 `invitations.email` 可空并新增 `sli_` 令牌 `token_hash`、严查 `user_identities.email_verified` 兼容被动兑现、新增 `POST /api/v1/invitations/preview`·`accept`、`invitation.email` 邮件携带直兑链接并于终态剥离载荷令牌、前端 `/invitations/accept` 双态落地页与无邮箱直兑创建界面，[ADR 0036](adr/0036-direct-invitation-links.md)）
+- [x] 登录能力扩展：邮箱一次性验证码登录（Email OTP）与统一 `otp_challenges` 模型（迁移 `021` 合并 `otp_challenges` 并新增 `idx_user_identities_verified_email`、独立开关 `console.auth.email_otp.provider` 复用顶层 `smtp` 或 `log` 开发模式、已验证邮箱自动关联既有用户并触发邀请兑现、前端 `EmailOTPLoginForm` 与双通道 `SegmentedControl` 切换，[ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)）

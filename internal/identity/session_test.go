@@ -31,6 +31,40 @@ func TestExternalIdentityNormalize(t *testing.T) {
 			},
 		},
 		{
+			name: "preserves link flag only when email is verified",
+			in: ExternalIdentity{
+				Issuer:              EmailIssuer,
+				Subject:             "alice@example.com",
+				Email:               " Alice@Example.COM ",
+				EmailVerified:       true,
+				LinkByVerifiedEmail: true,
+			},
+			want: ExternalIdentity{
+				Issuer:              EmailIssuer,
+				Subject:             "alice@example.com",
+				Email:               "alice@example.com",
+				EmailVerified:       true,
+				LinkByVerifiedEmail: true,
+			},
+		},
+		{
+			name: "strips link flag when email is unverified",
+			in: ExternalIdentity{
+				Issuer:              EmailIssuer,
+				Subject:             "alice@example.com",
+				Email:               "alice@example.com",
+				EmailVerified:       false,
+				LinkByVerifiedEmail: true,
+			},
+			want: ExternalIdentity{
+				Issuer:              EmailIssuer,
+				Subject:             "alice@example.com",
+				Email:               "alice@example.com",
+				EmailVerified:       false,
+				LinkByVerifiedEmail: false,
+			},
+		},
+		{
 			name: "empty email cannot be verified",
 			in: ExternalIdentity{
 				Issuer:        "http://127.0.0.1:5556/dex",

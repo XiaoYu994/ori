@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Activity, Github, KeyRound, MailCheck, ShieldCheck, Users } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router';
 import { ROUTE_PATTERNS } from '@/app/routes';
@@ -5,11 +6,13 @@ import { BrandLogo } from '@/components/BrandLogo';
 import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getErrorMessage } from '@/lib/api-client';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { type AuthMethodDescriptor, useCapabilities, useMe } from './api';
+import { EmailOTPLoginForm } from './EmailOTPLoginForm';
 import { PhoneOTPLoginForm } from './PhoneOTPLoginForm';
 import { sanitizeReturnTo } from './return-to';
 
@@ -25,6 +28,14 @@ function isPhoneOTPMethod(
   return m.kind === 'phone_otp' && Boolean(m.send_code_url) && Boolean(m.verify_code_url);
 }
 
+function isEmailOTPMethod(
+  m: AuthMethodDescriptor,
+): m is AuthMethodDescriptor & { send_code_url: string; verify_code_url: string } {
+  return m.kind === 'email_otp' && Boolean(m.send_code_url) && Boolean(m.verify_code_url);
+}
+
+type OTPChannelTab = 'email_otp' | 'phone_otp';
+
 const REDIRECT_METHOD_META: Record<
   string,
   { label: string; icon: typeof ShieldCheck; primary?: boolean }
@@ -37,6 +48,7 @@ export function LoginPage() {
   useDocumentTitle('登录');
   const [searchParams] = useSearchParams();
   const returnTo = sanitizeReturnTo(searchParams.get('return_to'));
+  const [selectedOTPTab, setSelectedOTPTab] = useState<OTPChannelTab | null>(null);
 
   const meQuery = useMe();
   const capabilitiesQuery = useCapabilities();
@@ -48,12 +60,22 @@ export function LoginPage() {
   const capabilities = capabilitiesQuery.data;
   const authMethods = capabilities?.auth_methods ?? [];
   const redirectMethods = authMethods.filter(isRedirectMethod);
+  const emailOTPMethods = authMethods.filter(isEmailOTPMethod);
   const phoneOTPMethods = authMethods.filter(isPhoneOTPMethod);
+  const hasEmailOTP = emailOTPMethods.length > 0;
+  const hasPhoneOTP = phoneOTPMethods.length > 0;
+  const hasBothOTP = hasEmailOTP && hasPhoneOTP;
+  const activeOTPTab: OTPChannelTab = hasBothOTP
+    ? (selectedOTPTab ?? 'email_otp')
+    : hasEmailOTP
+      ? 'email_otp'
+      : 'phone_otp';
   const unsupportedMethods = authMethods.filter(
-    (m) => !isRedirectMethod(m) && !isPhoneOTPMethod(m),
+    (m) => !isRedirectMethod(m) && !isEmailOTPMethod(m) && !isPhoneOTPMethod(m),
   );
   const hasAnyMethod = authMethods.length > 0;
-  const hasInteractiveMethod = redirectMethods.length > 0 || phoneOTPMethods.length > 0;
+  const hasOTPMethod = hasEmailOTP || hasPhoneOTP;
+  const hasInteractiveMethod = redirectMethods.length > 0 || hasOTPMethod;
   const checkingSession = meQuery.isPending;
 
   return (
@@ -163,18 +185,54 @@ export function LoginPage() {
                   );
                 })}
 
-              {!checkingSession && redirectMethods.length > 0 && phoneOTPMethods.length > 0 && (
+              {!checkingSession && redirectMethods.length > 0 && hasOTPMethod && (
                 <div className="relative py-1">
                   <div className="absolute inset-0 flex items-center" aria-hidden="true">
                     <span className="w-full border-t border-dashed border-ink/35" />
                   </div>
                   <div className="relative flex justify-center text-xs">
-                    <span className="bg-card px-2 text-muted-foreground">或使用手机号验证码</span>
+                    <span className="bg-card px-2 text-muted-foreground">
+                      {hasBothOTP
+                        ? '或使用验证码登录'
+                        : hasEmailOTP
+                          ? '或使用邮箱验证码'
+                          : '或使用手机号验证码'}
+                    </span>
                   </div>
                 </div>
               )}
 
+              {!checkingSession && hasBothOTP && (
+                <div className="flex justify-center">
+                  <SegmentedControl
+                    value={activeOTPTab}
+                    onChange={setSelectedOTPTab}
+                    ariaLabel="选择验证码登录方式"
+                    className="w-full grid grid-cols-2"
+                    options={[
+                      { value: 'email_otp', label: '邮箱验证码' },
+                      { value: 'phone_otp', label: '手机验证码' },
+                    ]}
+                  />
+                </div>
+              )}
+
               {!checkingSession &&
+                hasEmailOTP &&
+                (!hasBothOTP || activeOTPTab === 'email_otp') &&
+                emailOTPMethods.map((method) => (
+                  <EmailOTPLoginForm
+                    key={method.id}
+                    id={method.id}
+                    sendCodeUrl={method.send_code_url}
+                    verifyCodeUrl={method.verify_code_url}
+                    returnTo={returnTo}
+                  />
+                ))}
+
+              {!checkingSession &&
+                hasPhoneOTP &&
+                (!hasBothOTP || activeOTPTab === 'phone_otp') &&
                 phoneOTPMethods.map((method) => (
                   <PhoneOTPLoginForm
                     key={method.id}

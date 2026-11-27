@@ -16,8 +16,10 @@
 | console | `GET` | `/api/v1/auth/oidc/callback` | OIDC 回调：校验 state、PKCE 与 ID Token 并建立服务端会话（有 `return_to` 时 302 跳转，否则返回 200 JSON；仅配置完整 `OIDC_*` 时注册） |
 | console | `GET` | `/api/v1/auth/github/login` | 发起 GitHub OAuth 2.0 登录（支持可选 `?return_to=/...`，仅配置完整 `GITHUB_*` 时注册） |
 | console | `GET` | `/api/v1/auth/github/callback` | GitHub 回调并建立服务端会话（仅配置完整 `GITHUB_*` 时注册） |
-| console | `POST` | `/api/v1/auth/phone/send-code` | 发送手机号 6 位短信登录验证码（受 IP 限流、CSRF、单号冷却与小时频控保护；仅配置 `SMS_PROVIDER` 时注册，[ADR 0030](adr/0030-phone-otp-and-vertical-console-assembly.md)） |
-| console | `POST` | `/api/v1/auth/phone/verify` | 核验手机号验证码并建立服务端会话（一次性原子消费，写入 `sl_session` Cookie 并返回 200 JSON；仅配置 `SMS_PROVIDER` 时注册） |
+| console | `POST` | `/api/v1/auth/phone/send-code` | 发送手机号 6 位短信登录验证码（受 IP 限流、CSRF、单号冷却与小时频控保护；仅配置 `console.auth.phone_otp.provider` 时注册，[ADR 0030](adr/0030-phone-otp-and-vertical-console-assembly.md)） |
+| console | `POST` | `/api/v1/auth/phone/verify` | 核验手机号验证码并建立服务端会话（一次性原子消费，写入 `sl_session` Cookie 并返回 200 JSON；仅配置 `console.auth.phone_otp.provider` 时注册） |
+| console | `POST` | `/api/v1/auth/email/send-code` | 发送邮箱 6 位登录验证码（受 IP 限流、CSRF、单邮箱冷却与小时频控保护；仅配置 `console.auth.email_otp.provider` 时注册，[ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)） |
+| console | `POST` | `/api/v1/auth/email/verify` | 核验邮箱验证码并建立服务端会话（支持按已验证邮箱关联既有用户并自动兑现指定邮箱邀请，写入 `sl_session` Cookie；仅配置 `console.auth.email_otp.provider` 时注册） |
 | console | `POST` | `/api/v1/auth/logout` | 吊销当前服务端会话并清除会话 Cookie（启用任意用户登录方式时注册） |
 | console | `GET` | `/api/v1/me` | 返回当前登录用户信息与所属组织列表（启用任意用户登录方式时注册） |
 | console | `POST` | `/api/v1/orgs` | 当前登录用户自助创建组织并成为 `owner`（仅会话 + CSRF，不要求 `X-Org-ID`） |
@@ -28,7 +30,7 @@
 | console | `POST` | `/api/v1/invitations` | 发起组织邀请（支持指定邮箱或无邮箱直兑链接，明文 `invite_token` 仅返回一次，需要 `members:write`） |
 | console | `DELETE` | `/api/v1/invitations/{id}` | 撤销待兑现邀请（启用任意用户登录方式时注册，需要 `members:write`） |
 | console | `POST` | `/api/v1/invitations/preview` | 匿名或已登录预览一次性直兑邀请摘要（请求体传 `token`，防日志泄漏与防枚举，[ADR 0036](adr/0036-direct-invitation-links.md)） |
-| console | `POST` | `/api/v1/invitations/accept` | 已登录用户（OIDC/GitHub/Phone OTP）凭一次性直兑令牌加入组织（只认 `sl_session`，不要求 `X-Org-ID`） |
+| console | `POST` | `/api/v1/invitations/accept` | 已登录用户（OIDC/GitHub/Email OTP/Phone OTP）凭一次性直兑令牌加入组织（只认 `sl_session`，不要求 `X-Org-ID`） |
 | console | `GET` | `/api/v1/api-keys` | 当前组织 API Key 列表（不含明文，需要 `apikeys:read`，仅 `owner`/`admin` 会话） |
 | console | `POST` | `/api/v1/api-keys` | 为当前组织签发 API Key（明文只返回一次，需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
 | console | `DELETE` | `/api/v1/api-keys/{id}` | 吊销当前组织的 API Key（需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
@@ -264,6 +266,12 @@ curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?from=2026-11-08T00:00:00Z&to
   "auth_methods": [
     {"id": "oidc", "kind": "redirect", "login_url": "/api/v1/auth/oidc/login"},
     {
+      "id": "email",
+      "kind": "email_otp",
+      "send_code_url": "/api/v1/auth/email/send-code",
+      "verify_code_url": "/api/v1/auth/email/verify"
+    },
+    {
       "id": "phone",
       "kind": "phone_otp",
       "send_code_url": "/api/v1/auth/phone/send-code",
@@ -378,9 +386,38 @@ curl -i -c cookies.txt -X POST localhost:8081/api/v1/auth/phone/verify \
 - 验证码不存在、已过期、不匹配、已被消费或错误达到上限（默认 5 次自动作废）一律返回 401 `{"error":"invalid verification code"}`；并发重放受数据库行锁串行化，保证一码仅生效一次。
 - 核验通过后以 `(issuer="urn:shortlink:phone", subject="<E.164>", email="", email_verified=false, name="+86****8000")` 签发统一 `sl_session` Cookie 并返回 `200 OK` `loginResponse` JSON（不自动兑现邮箱邀请；用户随后可访问 `/api/v1/me` 或自助 `POST /api/v1/orgs`）。
 
+## 邮箱一次性验证码登录（Email OTP）
+
+配置 `console.auth.email_otp.provider`（`smtp` 复用顶层 `smtp` 发信配置，或本地开发用 `log`）后，console 注册以下两个 `POST` 端点（未配置时返回 404），与 OIDC / GitHub / Phone OTP 共用统一 `otp_challenges` 防刷状态机与会话底座（[ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)）。两个端点均受鉴权前 IP 限流与 `CrossOriginProtection` 保护，响应一律带 `Cache-Control: no-store`。
+
+### 发送邮箱验证码
+
+```bash
+curl -i -X POST localhost:8081/api/v1/auth/email/send-code \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.com"}'
+```
+
+- `email` 必填，需满足规范小写邮箱格式，否则返回 400 `{"error":"invalid email"}`。
+- 同一邮箱在冷却期（默认 60s）或近 1 小时发送次数达到上限（默认 5 次）时返回 `429 Too Many Requests` + `Retry-After`（整数秒），错误码为 `otp cooldown active` 或 `otp rate limit exceeded`。
+- 邮件同步发送失败时自动回滚刚写入的挑战行（不消耗冷却期与小时额度），发信错误返回 `502 email provider unavailable`，超时返回 `504 request timed out`。
+- 成功返回 `200 OK`：`{"expires_in":300,"cooldown_seconds":60}`（绝不返回验证码明文）。
+
+### 核验邮箱验证码并建会话
+
+```bash
+curl -i -c cookies.txt -X POST localhost:8081/api/v1/auth/email/verify \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"alice@example.com","code":"123456"}'
+```
+
+- `email` 格式非法返回 400 `{"error":"invalid email"}`；`code` 不是 6 位数字返回 400 `{"error":"invalid verification code"}`。
+- 验证码不存在、已过期、不匹配、已被消费或错误达到上限（默认 5 次自动作废）一律返回 401 `{"error":"invalid verification code"}`；并发重放受数据库行锁串行化，保证一码仅生效一次。
+- 核验通过后产出 `(issuer="urn:shortlink:email", subject="<email>", email="<email>", email_verified=true, LinkByVerifiedEmail=true)`：若平台内已存在 `email_verified=true` 的同邮箱账号（如历史 OIDC/GitHub 用户），自动将该邮箱 OTP 身份关联到同一 `user_id`（保留原昵称与组织成员关系）；若仅有未验证邮箱记录或无匹配记录，则新建独立用户。同时自动兑现该邮箱名下待加入的指定邮箱组织邀请并签发统一 `sl_session` Cookie。
+
 ## 当前用户与登出
 
-启用任意用户登录方式（OIDC、GitHub 或 Phone OTP）后，console 同时注册 `GET /api/v1/me` 和 `POST /api/v1/auth/logout`（全部未配置时返回 404）。两个端点只认唯一的 `sl_session` Cookie，不走 `X-Org-ID` 校验和按租户限流，响应一律带 `Cache-Control: no-store`。同名 Cookie 多于一份时返回 401，不查询、不吊销。
+启用任意用户登录方式（OIDC、GitHub、Email OTP 或 Phone OTP）后，console 同时注册 `GET /api/v1/me` 和 `POST /api/v1/auth/logout`（全部未配置时返回 404）。两个端点只认唯一的 `sl_session` Cookie，不走 `X-Org-ID` 校验和按租户限流，响应一律带 `Cache-Control: no-store`。同名 Cookie 多于一份时返回 401，不查询、不吊销。
 
 ### 查询当前用户
 
@@ -422,7 +459,7 @@ curl -i -X POST -b cookies.txt -c cookies.txt localhost:8081/api/v1/auth/logout
 
 ## 成员管理
 
-配置完整 `OIDC_*` 或 `GITHUB_*` 之一后，console 同时注册以下成员管理接口（两者都未配置时返回 404）。三个接口都走管理 API 鉴权链（要求 `sl_session` + `X-Org-ID`、受按租户限流和 `CrossOriginProtection` 保护，响应带 `Cache-Control: no-store`）。API Key 永远不包含 `members:read` / `members:write` scope，携带有效 API Key 访问这三个接口固定返回 403 `{"error":"forbidden"}`。
+启用任意用户登录方式后，console 同时注册以下成员管理接口（全部未配置时返回 404）。三个接口都走管理 API 鉴权链（要求 `sl_session` + `X-Org-ID`、受按租户限流和 `CrossOriginProtection` 保护，响应带 `Cache-Control: no-store`）。API Key 永远不包含 `members:read` / `members:write` scope，携带有效 API Key 访问这三个接口固定返回 403 `{"error":"forbidden"}`。
 
 ### 列出成员
 

@@ -64,7 +64,7 @@ func (s *stubWorkerStore) EnsureAuditPartitions(context.Context, time.Time, int)
 func (s *stubWorkerStore) DropExpiredAuditPartitions(context.Context, time.Time, int) (int64, error) {
 	return 0, nil
 }
-func (s *stubWorkerStore) CleanupExpiredPhoneOTPChallenges(context.Context, time.Duration, int) (int64, error) {
+func (s *stubWorkerStore) CleanupExpiredOTPChallenges(context.Context, time.Duration, int) (int64, error) {
 	s.otpClean++
 	return 0, nil
 }
@@ -99,15 +99,15 @@ func (s *stubWorkerStore) DropExpiredStatsPartitions(context.Context, time.Time,
 	return 0, nil
 }
 
-type stubPhoneOTPConsoleStore struct{}
+type stubOTPConsoleStore struct{}
 
-func (stubPhoneOTPConsoleStore) CreatePhoneOTPChallenge(context.Context, identity.PhoneOTPChallengeParams) (int64, error) {
+func (stubOTPConsoleStore) CreateOTPChallenge(context.Context, identity.OTPChallengeParams) (int64, error) {
 	return 1, nil
 }
-func (stubPhoneOTPConsoleStore) DeleteUnsentPhoneOTPChallenge(context.Context, int64) error {
+func (stubOTPConsoleStore) DeleteUnsentOTPChallenge(context.Context, int64) error {
 	return nil
 }
-func (stubPhoneOTPConsoleStore) VerifyPhoneOTPChallenge(context.Context, string, string) error {
+func (stubOTPConsoleStore) VerifyOTPChallenge(context.Context, identity.OTPChannel, string, string) error {
 	return nil
 }
 
@@ -126,7 +126,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 			invitationRetention: time.Hour,
 			auditRetentionDays:  180,
 		},
-		phoneOTPWorkerModule{
+		otpWorkerModule{
 			cleaner:         store,
 			cleanupInterval: time.Hour,
 			retention:       24 * time.Hour,
@@ -198,9 +198,9 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	names := make([]string, 0, len(periodic))
 	for _, p := range periodic {
 		names = append(names, p.Name)
-		if p.Name == "phone_otp.cleanup" {
+		if p.Name == "otp.cleanup" {
 			if _, err := p.Run(context.Background()); err != nil {
-				t.Fatalf("phone_otp.cleanup: %v", err)
+				t.Fatalf("otp.cleanup: %v", err)
 			}
 		}
 	}
@@ -214,7 +214,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		"jobs.cleanup_dead",
 		"invitations.cleanup",
 		"audit_partitions.maintain",
-		"phone_otp.cleanup",
+		"otp.cleanup",
 		"webhooks.cleanup_deliveries",
 		"stats_partitions.maintain",
 	} {
@@ -240,7 +240,7 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 			invitationRetention: time.Hour,
 			auditRetentionDays:  180,
 		},
-		phoneOTPWorkerModule{cleaner: store, cleanupInterval: time.Hour, retention: 24 * time.Hour},
+		otpWorkerModule{cleaner: store, cleanupInterval: time.Hour, retention: 24 * time.Hour},
 		riskWorkerModule{enabled: false, banner: store},
 		webhookWorkerModule{secretKey: "", store: store, cleanupInterval: time.Hour, retention: time.Hour},
 		emailWorkerModule{smtp: mailer.SMTPConfig{}, store: store},
@@ -312,7 +312,7 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 	if slices.Contains(names, "stats_partitions.maintain") {
 		t.Errorf("disabled analytics still registered stats partition maintenance: %v", names)
 	}
-	if !slices.Contains(names, "audit_partitions.maintain") || !slices.Contains(names, "phone_otp.cleanup") {
+	if !slices.Contains(names, "audit_partitions.maintain") || !slices.Contains(names, "otp.cleanup") {
 		t.Errorf("core maintenance tasks missing: %v", names)
 	}
 }
@@ -329,8 +329,8 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 			modules: []WorkerModule{coreWorkerModule{cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
-			name:    "nil phone otp cleaner",
-			modules: []WorkerModule{phoneOTPWorkerModule{cleanupInterval: time.Hour, retention: time.Hour}},
+			name:    "nil otp cleaner",
+			modules: []WorkerModule{otpWorkerModule{cleanupInterval: time.Hour, retention: time.Hour}},
 		},
 		{
 			name:    "enabled risk module with nil banner",
@@ -367,8 +367,8 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 	}
 }
 
-func TestInitPhoneOTPAuthMethod(t *testing.T) {
-	store := stubPhoneOTPConsoleStore{}
+func TestInitOTPAuthMethods(t *testing.T) {
+	store := stubOTPConsoleStore{}
 
 	m, err := initPhoneOTPAuthMethod(PhoneOTPConfig{}, store, nil, nil)
 	if err != nil || m != nil {
@@ -395,6 +395,29 @@ func TestInitPhoneOTPAuthMethod(t *testing.T) {
 	}, store, []string{"127.0.0.1:18092"}, nil)
 	if err != nil || m == nil || m.Descriptor().SendCodeURL != "/api/v1/auth/phone/send-code" {
 		t.Fatalf("webhook with allowlist = (%v, %v)", m, err)
+	}
+
+	em, err := initEmailOTPAuthMethod(EmailOTPConfig{}, mailer.SMTPConfig{}, store, nil)
+	if err != nil || em != nil {
+		t.Fatalf("disabled initEmailOTPAuthMethod = (%v, %v), want (nil, nil)", em, err)
+	}
+
+	em, err = initEmailOTPAuthMethod(EmailOTPConfig{Provider: mailer.ProviderLog}, mailer.SMTPConfig{}, store, nil)
+	if err != nil || em == nil || em.Descriptor().Kind != console.AuthFlowEmailOTP {
+		t.Fatalf("log initEmailOTPAuthMethod = (%v, %v)", em, err)
+	}
+
+	if _, err := initEmailOTPAuthMethod(EmailOTPConfig{Provider: mailer.ProviderSMTP}, mailer.SMTPConfig{}, store, nil); err == nil {
+		t.Fatal("email otp smtp without host = nil, want error")
+	}
+
+	em, err = initEmailOTPAuthMethod(EmailOTPConfig{Provider: mailer.ProviderSMTP}, mailer.SMTPConfig{
+		Host: "smtp.example.com",
+		Port: 587,
+		From: "noreply@example.com",
+	}, store, nil)
+	if err != nil || em == nil || em.Descriptor().SendCodeURL != "/api/v1/auth/email/send-code" {
+		t.Fatalf("smtp initEmailOTPAuthMethod = (%v, %v)", em, err)
 	}
 }
 

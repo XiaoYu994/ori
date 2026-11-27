@@ -4,7 +4,7 @@ import { ENDPOINTS } from '@/lib/endpoints';
 
 export type Role = 'owner' | 'admin' | 'member' | 'viewer';
 
-export type AuthFlowKind = 'redirect' | 'phone_otp' | (string & {});
+export type AuthFlowKind = 'redirect' | 'phone_otp' | 'email_otp' | (string & {});
 
 export interface AuthMethodDescriptor {
   id: string;
@@ -14,12 +14,12 @@ export interface AuthMethodDescriptor {
   verify_code_url?: string;
 }
 
-export interface SendPhoneOTPResponse {
+export interface SendOTPResponse {
   expires_in: number;
   cooldown_seconds: number;
 }
 
-export interface PhoneOTPLoginResponse {
+export interface OTPLoginResponse {
   user: UserSummary;
   expires_at: string;
 }
@@ -134,10 +134,28 @@ export function useLogout() {
   });
 }
 
+function useVerifyOTPMutation<TVars extends { url: string }>(
+  buildBody: (vars: TVars) => Record<string, string>,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: TVars) =>
+      apiRequest<OTPLoginResponse>(vars.url, {
+        method: 'POST',
+        body: buildBody(vars),
+        skipAuthRedirect: true,
+      }),
+    onSuccess: () => {
+      // 清掉登录页缓存的 401 状态，让目标页守卫用新 sl_session 拉取最新会话，避免双重跳转竞态。
+      queryClient.removeQueries({ queryKey: authKeys.me });
+    },
+  });
+}
+
 export function useSendPhoneOTP() {
   return useMutation({
     mutationFn: ({ url, phone }: { url: string; phone: string }) =>
-      apiRequest<SendPhoneOTPResponse>(url, {
+      apiRequest<SendOTPResponse>(url, {
         method: 'POST',
         body: { phone },
         skipAuthRedirect: true,
@@ -146,17 +164,26 @@ export function useSendPhoneOTP() {
 }
 
 export function useVerifyPhoneOTP() {
-  const queryClient = useQueryClient();
+  return useVerifyOTPMutation<{ url: string; phone: string; code: string }>(({ phone, code }) => ({
+    phone,
+    code,
+  }));
+}
+
+export function useSendEmailOTP() {
   return useMutation({
-    mutationFn: ({ url, phone, code }: { url: string; phone: string; code: string }) =>
-      apiRequest<PhoneOTPLoginResponse>(url, {
+    mutationFn: ({ url, email }: { url: string; email: string }) =>
+      apiRequest<SendOTPResponse>(url, {
         method: 'POST',
-        body: { phone, code },
+        body: { email },
         skipAuthRedirect: true,
       }),
-    onSuccess: () => {
-      // 清掉登录页缓存的 401 状态，让目标页守卫用新 sl_session 拉取最新会话，避免双重跳转竞态。
-      queryClient.removeQueries({ queryKey: authKeys.me });
-    },
   });
+}
+
+export function useVerifyEmailOTP() {
+  return useVerifyOTPMutation<{ url: string; email: string; code: string }>(({ email, code }) => ({
+    email,
+    code,
+  }));
 }

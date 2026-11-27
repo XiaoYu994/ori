@@ -203,9 +203,9 @@ func runServe(cliOpts serveCLIOptions) error {
 }
 
 /*
-initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 手机号 OTP，ADR 0029、ADR 0030）。
+initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 邮箱 OTP / 手机号 OTP，ADR 0029、ADR 0030、ADR 0037）。
 */
-func initAuthMethods(cfg ConsoleConfig, otpStore console.PhoneOTPStore, allowTestHosts []string, logger *slog.Logger) ([]console.AuthMethod, error) {
+func initAuthMethods(cfg ConsoleConfig, otpStore console.OTPStore, allowTestHosts []string, logger *slog.Logger) ([]console.AuthMethod, error) {
 	var methods []console.AuthMethod
 	if cfg.OIDC.Enabled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -241,6 +241,13 @@ func initAuthMethods(cfg ConsoleConfig, otpStore console.PhoneOTPStore, allowTes
 		}
 		methods = append(methods, m)
 		logger.Info("initialized github auth method")
+	}
+	emailMethod, err := initEmailOTPAuthMethod(cfg.EmailOTP, cfg.SMTP, otpStore, logger)
+	if err != nil {
+		return nil, err
+	}
+	if emailMethod != nil {
+		methods = append(methods, emailMethod)
 	}
 	phoneMethod, err := initPhoneOTPAuthMethod(cfg.PhoneOTP, otpStore, allowTestHosts, logger)
 	if err != nil {

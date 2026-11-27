@@ -226,10 +226,10 @@ func TestMigrationFilesPaired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read migrations: %v", err)
 	}
-	if len(entries) != 20 {
-		t.Fatalf("versions = %d, want 20: %v", len(entries), entries)
+	if len(entries) != 21 {
+		t.Fatalf("versions = %d, want 21: %v", len(entries), entries)
 	}
-	for version := 1; version <= 20; version++ {
+	for version := 1; version <= 21; version++ {
 		pair, ok := entries[version]
 		if !ok || !pair.up || !pair.down {
 			t.Fatalf("version %d = %+v, want up and down", version, pair)

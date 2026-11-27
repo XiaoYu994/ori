@@ -3,8 +3,10 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -454,5 +456,201 @@ func TestGetSessionInfoAndRevokeSession(t *testing.T) {
 	}
 	if _, err := store.GetSessionInfo(ctx, sess2.Token); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Errorf("expired sess2 err = %v, want ErrUnauthenticated", err)
+	}
+}
+
+func TestCreateSessionForIdentityVerifiedEmailLinking(t *testing.T) {
+	store, tenant1 := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	// 1. 已有已验证 OIDC 账号 + 组织成员身份，Email OTP 登录直接合并到同一 user_id 并保留原昵称。
+	oidcSess, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://dex.example",
+		Subject:       "sub-alice",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+		Name:          "Alice OIDC",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("oidc login: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx,
+		`INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $2, 'admin')`,
+		oidcSess.User.ID, tenant1,
+	); err != nil {
+		t.Fatalf("seed membership: %v", err)
+	}
+
+	emailID := identity.ExternalIdentity{
+		Issuer:              identity.EmailIssuer,
+		Subject:             "alice@example.com",
+		Email:               "alice@example.com",
+		EmailVerified:       true,
+		LinkByVerifiedEmail: true,
+	}
+	emailSess1, err := store.CreateSessionForIdentity(ctx, emailID, time.Hour)
+	if err != nil {
+		t.Fatalf("first email otp login: %v", err)
+	}
+	if emailSess1.User.ID != oidcSess.User.ID || emailSess1.User.Name != "Alice OIDC" {
+		t.Fatalf("linked user = %+v, want user_id=%d name=%q", emailSess1.User, oidcSess.User.ID, "Alice OIDC")
+	}
+	emailInfo, err := store.GetSessionInfo(ctx, emailSess1.Token)
+	if err != nil || len(emailInfo.Orgs) != 1 || emailInfo.Orgs[0].ID != tenant1 || emailInfo.Orgs[0].Role != identity.RoleAdmin {
+		t.Fatalf("linked session orgs = %+v, err=%v", emailInfo.Orgs, err)
+	}
+	// 再次登录直接走 updateUserIdentitySQL 命中同一用户。
+	emailSess2, err := store.CreateSessionForIdentity(ctx, emailID, time.Hour)
+	if err != nil || emailSess2.User.ID != oidcSess.User.ID {
+		t.Fatalf("second email otp login = (%d, %v), want user %d", emailSess2.User.ID, err, oidcSess.User.ID)
+	}
+
+	// 2. 仅有未验证邮箱身份时，绝不能合并到未核实账号，必须新建独立用户。
+	unverifiedOIDC, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://dex.example",
+		Subject:       "sub-unverified",
+		Email:         "unverified@example.com",
+		EmailVerified: false,
+		Name:          "Squatter",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("unverified oidc login: %v", err)
+	}
+	emailUnverified, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:              identity.EmailIssuer,
+		Subject:             "unverified@example.com",
+		Email:               "unverified@example.com",
+		EmailVerified:       true,
+		LinkByVerifiedEmail: true,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("email otp on unverified email: %v", err)
+	}
+	if emailUnverified.User.ID == unverifiedOIDC.User.ID {
+		t.Fatalf("email otp linked into unverified user %d", unverifiedOIDC.User.ID)
+	}
+
+	// 3. 同一邮箱已存在两个不同 IdP 的已验证账号时，确定性合并到最早的 user_id（ASC LIMIT 1）。
+	older, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://dex.example",
+		Subject:       "sub-dup-1",
+		Email:         "dup@example.com",
+		EmailVerified: true,
+		Name:          "Older User",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("older login: %v", err)
+	}
+	newer, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://github.com",
+		Subject:       "gh-dup-2",
+		Email:         "dup@example.com",
+		EmailVerified: true,
+		Name:          "Newer User",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("newer login: %v", err)
+	}
+	if newer.User.ID <= older.User.ID {
+		t.Fatalf("expected OIDC/GitHub non-merge: older=%d newer=%d", older.User.ID, newer.User.ID)
+	}
+
+	// 并发首次 Email OTP 登录同一既有已验证邮箱：不产生孤儿 users 行，且确定归入 older.User.ID。
+	var usersBefore int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&usersBefore); err != nil {
+		t.Fatalf("count users before: %v", err)
+	}
+	const workers = 4
+	start := make(chan struct{})
+	raceSessions := make([]identity.IssuedSession, workers)
+	raceErrs := make([]error, workers)
+	var wg sync.WaitGroup
+	dupEmailID := identity.ExternalIdentity{
+		Issuer:              identity.EmailIssuer,
+		Subject:             "dup@example.com",
+		Email:               "dup@example.com",
+		EmailVerified:       true,
+		LinkByVerifiedEmail: true,
+	}
+	for i := range workers {
+		wg.Go(func() {
+			<-start
+			raceSessions[i], raceErrs[i] = store.CreateSessionForIdentity(ctx, dupEmailID, time.Hour)
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, raceErr := range raceErrs {
+		if raceErr != nil || raceSessions[i].User.ID != older.User.ID {
+			t.Fatalf("worker %d = (%+v, %v), want user_id=%d", i, raceSessions[i].User, raceErr, older.User.ID)
+		}
+	}
+	var usersAfter int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&usersAfter); err != nil {
+		t.Fatalf("count users after: %v", err)
+	}
+	if usersAfter != usersBefore {
+		t.Fatalf("concurrent link leaked orphan users: before=%d after=%d", usersBefore, usersAfter)
+	}
+
+	// 4. 纯 Email OTP 新用户受邀指定邮箱后登录，自动被动兑现组织邀请。
+	if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		TenantID: tenant1,
+		Email:    "invitee-email-otp@example.com",
+		Role:     identity.RoleMember,
+	}); err != nil {
+		t.Fatalf("CreateInvitation: %v", err)
+	}
+	invitedSess, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:              identity.EmailIssuer,
+		Subject:             "invitee-email-otp@example.com",
+		Email:               "invitee-email-otp@example.com",
+		EmailVerified:       true,
+		LinkByVerifiedEmail: true,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("invited email otp login: %v", err)
+	}
+	invitedInfo, err := store.GetSessionInfo(ctx, invitedSess.Token)
+	if err != nil || len(invitedInfo.Orgs) != 1 || invitedInfo.Orgs[0].ID != tenant1 || invitedInfo.Orgs[0].Role != identity.RoleMember {
+		t.Fatalf("invited email otp orgs = %+v, err=%v", invitedInfo.Orgs, err)
+	}
+}
+
+func TestSessionExplainVerifiedEmailIndex(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_, _ = store.db.ExecContext(context.Background(), `TRUNCATE users, user_identities RESTART IDENTITY`)
+	})
+
+	if _, err := store.db.ExecContext(ctx, `
+INSERT INTO users (email, name)
+SELECT 'v' || g || '@example.com', 'User ' || g
+FROM generate_series(1, 5000) AS g`); err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+INSERT INTO user_identities (user_id, issuer, subject, email, email_verified)
+SELECT g, 'https://dex.example', 'sub-' || g, 'v' || g || '@example.com', (g % 2 = 0)
+FROM generate_series(1, 5000) AS g`); err != nil {
+		t.Fatalf("seed user_identities: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `ANALYZE users`); err != nil {
+		t.Fatalf("analyze users: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `ANALYZE user_identities`); err != nil {
+		t.Fatalf("analyze user_identities: %v", err)
+	}
+
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	plan := explainTxQuery(t, ctx, tx, findVerifiedUserByEmailSQL, "v4200@example.com")
+	if !strings.Contains(plan, "idx_user_identities_verified_email") || strings.Contains(plan, "Seq Scan on user_identities") {
+		t.Errorf("findVerifiedUserByEmailSQL missed idx_user_identities_verified_email:\n%s", plan)
 	}
 }

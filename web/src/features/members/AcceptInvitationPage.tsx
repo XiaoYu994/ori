@@ -279,8 +279,8 @@ export function AcceptInvitationPage() {
                 <div className="space-y-3">
                   <p className="text-xs leading-relaxed text-ink-secondary">
                     {preview.requires_email
-                      ? `请使用已验证的邮箱（${preview.masked_email}）通过单点登录（SSO）或 GitHub 登录后完成加入。`
-                      : '请先使用任意已启用的登录方式（如单点登录、GitHub 或手机号验证码）登录，随后将自动返回此页面完成加入。'}
+                      ? `请使用已验证的邮箱（${preview.masked_email}）通过单点登录、GitHub 或邮箱验证码登录后完成加入。`
+                      : '请先使用任意已启用的登录方式（如单点登录、GitHub、邮箱验证码或手机号验证码）登录，随后将自动返回此页面完成加入。'}
                   </p>
                   <Button
                     variant="highlight"

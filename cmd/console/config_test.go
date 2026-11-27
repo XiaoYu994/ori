@@ -81,6 +81,17 @@ func defaultConsoleConfig() ConsoleConfig {
 			MaxPerHour:  identity.DefaultOTPMaxPerHour,
 			MaxAttempts: identity.DefaultOTPMaxAttempts,
 		},
+		EmailOTP: EmailOTPConfig{
+			TTL:         identity.DefaultOTPTTL,
+			Cooldown:    identity.DefaultOTPCooldown,
+			MaxPerHour:  identity.DefaultOTPMaxPerHour,
+			MaxAttempts: identity.DefaultOTPMaxAttempts,
+		},
+		SMTP: mailer.SMTPConfig{
+			Port:    mailer.DefaultSMTPPort,
+			TLSMode: mailer.TLSModeStartTLS,
+			Timeout: mailer.DefaultSMTPTimeout,
+		},
 		IPRateLimit: defaultConsoleIPRateLimit,
 		IPRateBurst: defaultConsoleIPRateBurst,
 	}
@@ -225,6 +236,7 @@ console:
 				c.PublicBaseURL = "http://127.0.0.1:8080"
 				c.PublicURL = "https://console.example.com"
 				c.PhoneOTP.SecureCookies = true
+				c.EmailOTP.SecureCookies = true
 				return c
 			}(),
 		},
@@ -293,6 +305,7 @@ console:
 				c := defaults
 				c.PublicURL = "https://console.example.com"
 				c.PhoneOTP.SecureCookies = true
+				c.EmailOTP.SecureCookies = true
 				c.GitHub = GitHubConfig{
 					ClientID:     "gh-client",
 					ClientSecret: "gh-secret",
@@ -321,6 +334,8 @@ console:
 				c.RedisURL = ""
 				c.Features = config.FeatureFlags{Analytics: false, RiskScan: false}
 				c.EmailEnabled = true
+				c.SMTP.Host = "smtp.example.com"
+				c.SMTP.From = "noreply@example.com"
 				return c
 			}(),
 		},
@@ -365,8 +380,79 @@ console:
 					MaxAttempts:   4,
 					SecureCookies: true,
 				}
+				c.EmailOTP.SecureCookies = true
 				return c
 			}(),
+		},
+		{
+			name: "email otp smtp configured with https public_url",
+			yaml: `
+console:
+  public_url: https://console.example.com
+  auth:
+    email_otp:
+      provider: smtp
+      ttl: 10m
+      cooldown: 30s
+      max_per_hour: 8
+      max_attempts: 4
+smtp:
+  host: smtp.example.com
+  port: 587
+  username: mailer
+  from: noreply@example.com
+`,
+			env: map[string]string{
+				"SMTP_PASSWORD": "smtp-secret",
+			},
+			want: func() ConsoleConfig {
+				c := defaults
+				c.PublicURL = "https://console.example.com"
+				c.EmailEnabled = true
+				c.PhoneOTP.SecureCookies = true
+				c.EmailOTP = EmailOTPConfig{
+					Provider:      "smtp",
+					TTL:           10 * time.Minute,
+					Cooldown:      30 * time.Second,
+					MaxPerHour:    8,
+					MaxAttempts:   4,
+					SecureCookies: true,
+				}
+				c.SMTP = mailer.SMTPConfig{
+					Host:     "smtp.example.com",
+					Port:     587,
+					Username: "mailer",
+					Password: "smtp-secret",
+					From:     "noreply@example.com",
+					TLSMode:  mailer.TLSModeStartTLS,
+					Timeout:  mailer.DefaultSMTPTimeout,
+				}
+				return c
+			}(),
+		},
+		{
+			name: "email otp log mode enabled without smtp",
+			yaml: "console:\n  auth:\n    email_otp:\n      provider: log\n",
+			want: func() ConsoleConfig {
+				c := defaults
+				c.EmailOTP.Provider = "log"
+				return c
+			}(),
+		},
+		{
+			name:    "email otp smtp without smtp.host rejected",
+			yaml:    "console:\n  auth:\n    email_otp:\n      provider: smtp\n",
+			wantErr: "smtp.host is required when console.auth.email_otp.provider=smtp",
+		},
+		{
+			name:    "email otp smtp invalid tls_mode rejected",
+			yaml:    "console:\n  auth:\n    email_otp:\n      provider: smtp\nsmtp:\n  host: smtp.example.com\n  from: noreply@example.com\n  tls_mode: plain\n",
+			wantErr: "invalid tls mode",
+		},
+		{
+			name:    "email otp unsupported provider rejected",
+			yaml:    "console:\n  auth:\n    email_otp:\n      provider: ses\n",
+			wantErr: "console.auth.email_otp.provider must be",
 		},
 		{
 			name:    "rejects sms webhook_token in yaml",
@@ -875,6 +961,8 @@ func consoleConfigEqual(a, b ConsoleConfig) bool {
 		a.OIDC == b.OIDC &&
 		a.GitHub == b.GitHub &&
 		phoneOTPConfigEqual(a.PhoneOTP, b.PhoneOTP) &&
+		a.EmailOTP == b.EmailOTP &&
+		a.SMTP == b.SMTP &&
 		a.PublicURL == b.PublicURL &&
 		a.WebDistDir == b.WebDistDir &&
 		a.PublicBaseURL == b.PublicBaseURL &&
@@ -936,7 +1024,6 @@ func TestConsoleConfigRedaction(t *testing.T) {
 		WebhookURL:   "https://sms.example.com/otp",
 		WebhookToken: "sms-top-secret",
 	}
-	conCfg := ConsoleConfig{BaseConfig: base, OIDC: oidcCfg, GitHub: ghCfg, PhoneOTP: phoneCfg, WebhookSecretKey: webhookMasterKey}
 	workerCfg := WorkerConfig{
 		BaseConfig:          base,
 		Concurrency:         8,
@@ -950,6 +1037,7 @@ func TestConsoleConfigRedaction(t *testing.T) {
 			Password: "smtp-top-secret",
 		},
 	}
+	conCfg := ConsoleConfig{BaseConfig: base, OIDC: oidcCfg, GitHub: ghCfg, PhoneOTP: phoneCfg, EmailOTP: EmailOTPConfig{Provider: "smtp"}, SMTP: workerCfg.SMTP, WebhookSecretKey: webhookMasterKey}
 
 	var buf bytes.Buffer
 	logger, _ := base.NewLoggerWithService(&buf, "console-config-test")
