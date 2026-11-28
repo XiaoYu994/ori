@@ -51,7 +51,8 @@ type RouteRegistrar struct {
 	Logger        *slog.Logger
 }
 
-func wrapModuleIdempotency(r RouteRegistrar, scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {
+// WrapModuleIdempotency 在启用幂等存储时为模块写路由包裹 Idempotency-Key 中间件。
+func WrapModuleIdempotency(r RouteRegistrar, scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {
 	if r.Idempotency == nil {
 		return h
 	}
@@ -94,128 +95,6 @@ func indexModules(modules []Module) ([]Module, map[string]struct{}) {
 	return filtered, seen
 }
 
-type orgsModule struct {
-	sessions SessionManager
-	orgs     OrgStore
-}
-
-// NewOrgsModule 构造自助建组织模块（POST /api/v1/orgs）。
-func NewOrgsModule(sessions SessionManager, orgs OrgStore) Module {
-	if sessions == nil || orgs == nil {
-		return nil
-	}
-	return &orgsModule{sessions: sessions, orgs: orgs}
-}
-
-func (m *orgsModule) Name() string { return ModuleOrgs }
-
-func (m *orgsModule) RegisterRoutes(r RouteRegistrar) {
-	h := newOrgHandler(r.Logger, m.orgs)
-	r.Mux.Handle("POST "+APIV1Prefix+"/orgs", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(wrapModuleIdempotency(r, IdempotencyScopeUser, "POST "+APIV1Prefix+"/orgs", h.handleCreate)))))
-}
-
-type membersModule struct {
-	members MemberStore
-}
-
-// NewMembersModule 构造组织成员管理模块（/api/v1/members*）。
-func NewMembersModule(members MemberStore) Module {
-	if members == nil {
-		return nil
-	}
-	return &membersModule{members: members}
-}
-
-func (m *membersModule) Name() string { return ModuleMembers }
-
-func (m *membersModule) RegisterRoutes(r RouteRegistrar) {
-	h := newMemberHandler(r.Logger, m.members)
-	r.Mux.Handle("GET "+APIV1Prefix+"/members", r.UserConsole(identity.PermMembersRead, h.handleList))
-	r.Mux.Handle("PATCH "+APIV1Prefix+"/members/{user_id}", r.UserConsole(identity.PermMembersWrite, h.handleUpdateRole))
-	r.Mux.Handle("DELETE "+APIV1Prefix+"/members/{user_id}", r.UserConsole(identity.PermMembersWrite, h.handleRemove))
-}
-
-type invitationsModule struct {
-	sessions    SessionManager
-	invitations InvitationStore
-}
-
-// NewInvitationsModule 构造组织邀请管理与直兑模块（/api/v1/invitations*）。
-func NewInvitationsModule(sessions SessionManager, invitations InvitationStore) Module {
-	if sessions == nil || invitations == nil {
-		return nil
-	}
-	return &invitationsModule{sessions: sessions, invitations: invitations}
-}
-
-func (m *invitationsModule) Name() string { return ModuleInvitations }
-
-func (m *invitationsModule) RegisterRoutes(r RouteRegistrar) {
-	h := newInvitationHandler(r.Logger, m.sessions, m.invitations)
-	r.Mux.Handle("GET "+APIV1Prefix+"/invitations", r.UserConsole(identity.PermMembersRead, h.handleList))
-	r.Mux.Handle("POST "+APIV1Prefix+"/invitations", r.UserConsole(identity.PermMembersWrite, h.handleCreate))
-	r.Mux.Handle("DELETE "+APIV1Prefix+"/invitations/{id}", r.UserConsole(identity.PermMembersWrite, h.handleRevoke))
-	r.Mux.Handle("POST "+APIV1Prefix+"/invitations/preview", r.NoStoreCSRF(h.handlePreview))
-	r.Mux.Handle("POST "+APIV1Prefix+"/invitations/accept", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(h.handleAccept))))
-}
-
-type apiKeysModule struct {
-	apiKeys APIKeyStore
-}
-
-// NewAPIKeysModule 构造组织 API Key 管理模块（/api/v1/api-keys*）。
-func NewAPIKeysModule(apiKeys APIKeyStore) Module {
-	if apiKeys == nil {
-		return nil
-	}
-	return &apiKeysModule{apiKeys: apiKeys}
-}
-
-func (m *apiKeysModule) Name() string { return ModuleAPIKeys }
-
-func (m *apiKeysModule) RegisterRoutes(r RouteRegistrar) {
-	h := newAPIKeyHandler(r.Logger, m.apiKeys)
-	r.Mux.Handle("GET "+APIV1Prefix+"/api-keys", r.UserConsole(identity.PermAPIKeysRead, h.handleList))
-	r.Mux.Handle("POST "+APIV1Prefix+"/api-keys", r.UserConsole(identity.PermAPIKeysWrite, h.handleIssue))
-	r.Mux.Handle("DELETE "+APIV1Prefix+"/api-keys/{id}", r.UserConsole(identity.PermAPIKeysWrite, h.handleRevoke))
-}
-
-type accountModule struct {
-	sessions SessionManager
-	store    AccountStore
-}
-
-// NewAccountModule 构造纯用户级个人账号设置与会话治理模块（/api/v1/account/*）。
-func NewAccountModule(sessions SessionManager, store AccountStore) Module {
-	if sessions == nil || store == nil {
-		return nil
-	}
-	return &accountModule{sessions: sessions, store: store}
-}
-
-func (m *accountModule) Name() string { return ModuleAccount }
-
-func (m *accountModule) RegisterRoutes(r RouteRegistrar) {
-	h := newAccountHandler(r.Logger, m.store)
-	wrap := r.IPRateLimit
-	if wrap == nil {
-		wrap = func(next http.Handler) http.Handler { return next }
-	}
-	readGuard := func(fn http.HandlerFunc) http.Handler {
-		return wrap(requireSession(r.Logger, m.sessions, nil, sessionGuardOptions{writeAction: false})(fn))
-	}
-	writeGuard := func(fn http.HandlerFunc) http.Handler {
-		return wrap(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(fn))
-	}
-
-	r.Mux.Handle("PATCH "+APIV1Prefix+"/account/profile", writeGuard(h.handleUpdateProfile))
-	r.Mux.Handle("GET "+APIV1Prefix+"/account/identities", readGuard(h.handleListIdentities))
-	r.Mux.Handle("DELETE "+APIV1Prefix+"/account/identities/{id}", writeGuard(h.handleUnlinkIdentity))
-	r.Mux.Handle("GET "+APIV1Prefix+"/account/sessions", readGuard(h.handleListSessions))
-	r.Mux.Handle("DELETE "+APIV1Prefix+"/account/sessions/{id}", writeGuard(h.handleRevokeSession))
-	r.Mux.Handle("DELETE "+APIV1Prefix+"/account/sessions", writeGuard(h.handleRevokeOtherSessions))
-}
-
 type tagsModule struct {
 	tags TagStore
 }
@@ -233,7 +112,7 @@ func (m *tagsModule) Name() string { return ModuleTags }
 func (m *tagsModule) RegisterRoutes(r RouteRegistrar) {
 	h := newTagHandler(r.Logger, m.tags)
 	r.Mux.Handle("GET "+APIV1Prefix+"/tags", r.Console(identity.PermLinksRead, h.handleList))
-	r.Mux.Handle("POST "+APIV1Prefix+"/tags", r.Console(identity.PermLinksWrite, wrapModuleIdempotency(r, IdempotencyScopeTenant, "POST "+APIV1Prefix+"/tags", h.handleCreate)))
+	r.Mux.Handle("POST "+APIV1Prefix+"/tags", r.Console(identity.PermLinksWrite, WrapModuleIdempotency(r, IdempotencyScopeTenant, "POST "+APIV1Prefix+"/tags", h.handleCreate)))
 	r.Mux.Handle("PATCH "+APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleUpdate))
 	r.Mux.Handle("DELETE "+APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleDelete))
 }

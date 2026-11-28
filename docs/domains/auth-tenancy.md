@@ -63,5 +63,5 @@
 
 ## 7. 关键源码
 
-- 领域与凭据：[internal/identity/](../../internal/identity)、[internal/identity/oauth/](../../internal/identity/oauth)、[internal/sms/](../../internal/sms)
-- 控制面与存储：[internal/console/auth.go](../../internal/console/auth.go)、[internal/console/authhandler.go](../../internal/console/authhandler.go)、[internal/console/oauthmethod.go](../../internal/console/oauthmethod.go)、[internal/console/accounthandler.go](../../internal/console/accounthandler.go)、[internal/console/invitationhandler.go](../../internal/console/invitationhandler.go)、[internal/postgres/session.go](../../internal/postgres/session.go)、[internal/postgres/account.go](../../internal/postgres/account.go)、[internal/postgres/invitation.go](../../internal/postgres/invitation.go)、[internal/postgres/otp.go](../../internal/postgres/otp.go)
+- 领域与凭据：[internal/identity/](../../internal/identity)、[internal/identity/oauth/](../../internal/identity/oauth)、[internal/identity/invitejob/](../../internal/identity/invitejob)、[internal/sms/](../../internal/sms)
+- 控制面与存储：[internal/console/auth.go](../../internal/console/auth.go)、[internal/console/authhandler.go](../../internal/console/authhandler.go)、[internal/identity/identityapi/](../../internal/identity/identityapi)（`oauth.go` / `account.go` / `invitation.go` / `member.go` / `org.go` / `apikey.go` / `otp*.go`）、[internal/identity/identitypg/](../../internal/identity/identitypg)（`session.go` / `account.go` / `invitation.go` / `otp.go` / `apikey.go` / `member.go` / `org.go` / `tenant.go`）

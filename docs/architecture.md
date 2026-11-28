@@ -47,7 +47,7 @@ ori/
 │   ├── tracex/          # 全仓唯一持有 OpenTelemetry SDK 与 OTLP/HTTP 导出器
 │   ├── redirector/      # 公开跳转 HTTP 层（/r/{code}、GeoIP 离线解析与只读接口）
 │   ├── console/         # 管理 HTTP 层（核心短链、capabilities、AuthMethod/Module 底座、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
-│   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化（子包 oauth/ 与测试假提供方）
+│   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化；子包 oauth/、identitypg/、identityapi/、invitejob/ 与测试假提供方
 │   ├── audit/           # 审计领域模型、25 类动作与 8 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块）
 │   ├── link/            # 领域模型（Link/AdminLink/Tag/校验）与状态机
 │   ├── tenant/          # 租户（组织）领域模型
@@ -65,7 +65,7 @@ ori/
 │   ├── pgdb/            # 连接池打开、pgx.QueryTracer 追踪、事务辅助与批量留存清理（零业务依赖）
 │   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook 与月分区 DDL 辅助
 │   ├── pgredirect/      # 跳转数据面专属只读查询与点击批量写出
-│   ├── postgres/        # 控制面过渡仓储门面：内嵌 pgredirect.Store，短链/身份/会话仓储与邀请邮件事务钩子
+│   ├── postgres/        # 控制面过渡仓储门面：内嵌 pgredirect.Store，仅保留短链核心与标签仓储
 │   ├── cache/           # Redis 客户端、读写 Store 与只读 Reader（5m 正缓存 / 1m 负缓存 / singleflight / 舱壁）
 │   ├── storemetrics/    # 存储指标与 OTel Span 装饰器
 │   ├── config/          # 共用 YAML/Env 分层配置、ProxyConfig 与内置特性开关
@@ -80,13 +80,16 @@ ori/
 
 ```txt
 cmd/redirector    -> redirector, httpx, logx, tracex, buildinfo, pgdb, pgredirect, storemetrics(Reader), cache(Reader), analytics/click, config
-cmd/console       -> console(/consolepg), httpx, logx, tracex, buildinfo, audit(/auditpg,/auditapi), identity(/oauth), job(/jobpg), events, link, pgtx, postgres, risk, sse, analytics, safehttp, webhook, mailer, sms, storemetrics, cache, config
+cmd/console       -> console(/consolepg), httpx, logx, tracex, buildinfo, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), job(/jobpg), events, link, pgtx, postgres, risk, sse, analytics, safehttp, webhook, mailer, sms, storemetrics, cache, config
 buildinfo         -> 标准库
 audit/link/idgen  -> 标准库（零 OTel）
 job               -> logx, prometheus, OTel API（零 PG/HTTP/业务依赖）
 job/jobpg         -> pgdb, job, OTel API
 audit/auditpg     -> pgdb, pgtx, audit
 audit/auditapi    -> console, httpx, audit, identity
+identity/identitypg  -> pgdb, pgtx, audit, identity, mailer, tenant
+identity/identityapi -> console, httpx, audit, identity, analytics/click, mailer, sms
+identity/invitejob   -> pgtx, identity, job, mailer
 events            -> 标准库, go-redis, prometheus（零 internal/* 与 OTel）
 ratelimit         -> 标准库, x/time/rate（零 internal/* 与 OTel）
 ratelimit/redisrl -> ratelimit, go-redis（零 PG/Prometheus/OTel）
@@ -97,8 +100,8 @@ pgdb              -> 标准库, pgx, OTel API
 pgtx              -> pgdb, audit, OTel API
 analytics/click   -> link, prometheus, OTel API, 标准库
 pgredirect        -> pgdb, link, analytics/click
-postgres          -> pgdb, pgtx, pgredirect, audit, link, idgen, identity, job, tenant, mailer, OTel API
-console           -> 标准库, httpx, logx, audit, analytics/click, identity, idgen, link, mailer, ratelimit(/redisrl), sms（零 PG/job/webhook/risk/events/sse/analytics 根包与直接 safehttp 依赖）
+postgres          -> pgdb, pgtx, pgredirect, audit, link, idgen, tenant, OTel API
+console           -> 标准库, httpx, logx, audit, identity, idgen, link, ratelimit(/redisrl)（零 PG/job/mailer/sms/safehttp/analytics/webhook/risk/events/sse 依赖）
 console/consolepg -> pgdb, pgtx, console
 webhook           -> pgdb, pgtx, console, httpx, safehttp, audit, events, identity, job, link
 analytics         -> pgdb, pgtx, console, httpx, analytics/click, identity, idgen, job, link

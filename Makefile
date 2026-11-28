@@ -337,21 +337,51 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^ori/internal/audit/auditpg(/|$$)'; \
 	check_direct_absent ./internal/audit/auditapi \
 		'^ori/internal/safehttp(/|$$)'; \
-	check_absent ./internal/console \
+	check_internal_allow ./internal/identity/identitypg \
+		ori/internal/audit \
+		ori/internal/identity \
+		ori/internal/logx \
+		ori/internal/mailer \
+		ori/internal/pgdb \
+		ori/internal/pgtx \
+		ori/internal/tenant; \
+	check_absent ./internal/identity/identitypg \
+		'^github\.com/(redis/go-redis|prometheus/|coreos/go-oidc)' \
+		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/identity/invitejob \
+		ori/internal/audit \
+		ori/internal/identity \
+		ori/internal/job \
+		ori/internal/logx \
+		ori/internal/mailer \
+		ori/internal/pgdb \
+		ori/internal/pgtx \
+		ori/internal/tenant; \
+	check_absent ./internal/identity/invitejob \
+		'^github\.com/(redis/go-redis|coreos/go-oidc)' \
+		'^golang\.org/x/oauth2'; \
+	check_absent ./internal/identity/identityapi \
 		'^ori/internal/(pgdb|pgtx|pgredirect|postgres|job|webhook|risk|events|sse)(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/console/consolepg(/|$$)' \
-		'^ori/internal/audit/(auditpg|auditapi)(/|$$)'; \
-	check_direct_absent ./internal/console \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
+		'^ori/internal/identity/(identitypg|invitejob)(/|$$)'; \
+	check_direct_absent ./internal/identity/identityapi \
 		'^ori/internal/safehttp(/|$$)'; \
+	check_absent ./internal/console \
+		'^ori/internal/(pgdb|pgtx|pgredirect|postgres|job|mailer|sms|safehttp|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/analytics(/|$$)' \
+		'^ori/internal/console/consolepg(/|$$)' \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
+		'^ori/internal/identity/(identitypg|identityapi|invitejob)(/|$$)'; \
 	check_absent ./internal/console/consolepg \
 		'^ori/internal/(postgres|pgredirect|job|webhook|risk|events|sse)(/|$$)' \
 		'^ori/internal/analytics$$' \
-		'^ori/internal/audit/(auditpg|auditapi)(/|$$)'; \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
+		'^ori/internal/identity/(identitypg|identityapi|invitejob)(/|$$)'; \
 	check_absent ./internal/postgres \
-		'^ori/internal/(webhook|risk|sse|console)(/|$$)' \
+		'^ori/internal/(identity|job|mailer|sms|safehttp|webhook|risk|sse|console)(/|$$)' \
 		'^ori/internal/analytics$$' \
-		'^ori/internal/job/jobpg(/|$$)' \
 		'^ori/internal/audit/(auditpg|auditapi)(/|$$)'; \
 	check_absent ./internal/analytics \
 		'^ori/internal/(postgres|webhook|risk|sse|events)(/|$$)'; \

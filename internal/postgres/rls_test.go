@@ -591,7 +591,7 @@ ANALYZE webhook_deliveries;
 			t.Errorf("webhook_deliveries query missed idx_webhook_deliveries_tenant_webhook_id under RLS:\n%s", dlvPlan)
 		}
 
-		memPlan := explainTxQuery(t, ctx, tx, listMembersSQL, targetTenant)
+		memPlan := explainTxQuery(t, ctx, tx, `SELECT m.user_id, u.email, u.name, m.role, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = $1 ORDER BY m.created_at, m.user_id`, targetTenant)
 		if !strings.Contains(memPlan, "idx_memberships_tenant_id") || strings.Contains(memPlan, "Seq Scan on memberships") {
 			t.Errorf("memberships list query missed idx_memberships_tenant_id under RLS:\n%s", memPlan)
 		}

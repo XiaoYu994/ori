@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/cache"
+	"ori/internal/identity/identitypg"
 	"ori/internal/idgen"
 	"ori/internal/job"
 	"ori/internal/job/jobpg"
@@ -30,7 +31,7 @@ func BenchmarkEnqueueInCreate(b *testing.B) {
 	store, tenantID := newTestStore(b)
 	ctx := testAuditCtx(context.Background())
 	highQuota := int64(1_000_000)
-	if _, err := store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{LinkQuota: &highQuota}); err != nil {
+	if _, err := identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{LinkQuota: &highQuota}); err != nil {
 		b.Fatalf("SetTenantLimits: %v", err)
 	}
 

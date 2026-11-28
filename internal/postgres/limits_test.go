@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/link"
+	"ori/internal/tenant"
 )
 
 // setTenantQuota 直接改测试租户的配额，模拟运维用 console tenant set 之后的库状态。
@@ -271,7 +273,7 @@ func TestAuthenticateReturnsRateLimit(t *testing.T) {
 		t.Fatalf("insert api key: %v", err)
 	}
 
-	got, err := store.Authenticate(ctx, plaintext)
+	got, err := identitypg.NewStore(store.db).Authenticate(ctx, plaintext)
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
 	}
@@ -288,18 +290,18 @@ func TestTenantLimits(t *testing.T) {
 	store, tenantID := newTestStore(t)
 	ctx := testAuditCtx(context.Background())
 
-	got, err := store.GetTenantLimits(ctx, tenantID)
+	got, err := identitypg.NewStore(store.db).GetTenantLimits(ctx, tenantID)
 	if err != nil {
 		t.Fatalf("GetTenantLimits: %v", err)
 	}
-	want := TenantLimits{ID: tenantID, Name: "test", LinkUsage: 0, LinkQuota: 1000, RateLimit: 10}
+	want := identitypg.TenantLimits{ID: tenantID, Name: "test", LinkUsage: 0, LinkQuota: 1000, RateLimit: 10}
 	if got != want {
 		t.Fatalf("GetTenantLimits = %+v, want %+v", got, want)
 	}
 
 	createLink(t, store, tenantID, "https://example.com/limits")
 	rate := 0
-	got, err = store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{RateLimit: &rate})
+	got, err = identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{RateLimit: &rate})
 	if err != nil {
 		t.Fatalf("SetTenantLimits rate: %v", err)
 	}
@@ -308,7 +310,7 @@ func TestTenantLimits(t *testing.T) {
 	}
 
 	quota := int64(5)
-	got, err = store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{LinkQuota: &quota})
+	got, err = identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{LinkQuota: &quota})
 	if err != nil {
 		t.Fatalf("SetTenantLimits quota: %v", err)
 	}
@@ -318,7 +320,7 @@ func TestTenantLimits(t *testing.T) {
 
 	// 月份过期时 Get 和 Set 的回显都按 0 算，不暴露上个月的用量。
 	setTenantUsage(t, store, tenantID, 9, -1)
-	got, err = store.GetTenantLimits(ctx, tenantID)
+	got, err = identitypg.NewStore(store.db).GetTenantLimits(ctx, tenantID)
 	if err != nil {
 		t.Fatalf("GetTenantLimits stale month: %v", err)
 	}
@@ -326,7 +328,7 @@ func TestTenantLimits(t *testing.T) {
 		t.Fatalf("GetTenantLimits stale month usage = %d, want 0", got.LinkUsage)
 	}
 	rate = 5
-	got, err = store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{RateLimit: &rate})
+	got, err = identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{RateLimit: &rate})
 	if err != nil {
 		t.Fatalf("SetTenantLimits stale month: %v", err)
 	}
@@ -334,19 +336,19 @@ func TestTenantLimits(t *testing.T) {
 		t.Fatalf("SetTenantLimits stale month usage = %d, want 0", got.LinkUsage)
 	}
 
-	if _, err := store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{}); !errors.Is(err, ErrNoLimitChange) {
-		t.Errorf("empty params error = %v, want ErrNoLimitChange", err)
+	if _, err := identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{}); !errors.Is(err, identitypg.ErrNoLimitChange) {
+		t.Errorf("empty params error = %v, want identitypg.ErrNoLimitChange", err)
 	}
 	negative := int64(-1)
-	if _, err := store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{LinkQuota: &negative}); !errors.Is(err, ErrNegativeLimit) {
-		t.Errorf("negative quota error = %v, want ErrNegativeLimit", err)
+	if _, err := identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{LinkQuota: &negative}); !errors.Is(err, identitypg.ErrNegativeLimit) {
+		t.Errorf("negative quota error = %v, want identitypg.ErrNegativeLimit", err)
 	}
 
 	missing := tenantID + 1_000_000
-	if _, err := store.GetTenantLimits(ctx, missing); !errors.Is(err, ErrTenantNotFound) {
-		t.Errorf("Get missing tenant error = %v, want ErrTenantNotFound", err)
+	if _, err := identitypg.NewStore(store.db).GetTenantLimits(ctx, missing); !errors.Is(err, tenant.ErrNotFound) {
+		t.Errorf("Get missing tenant error = %v, want tenant.ErrNotFound", err)
 	}
-	if _, err := store.SetTenantLimits(ctx, missing, SetTenantLimitsParams{LinkQuota: &quota}); !errors.Is(err, ErrTenantNotFound) {
-		t.Errorf("Set missing tenant error = %v, want ErrTenantNotFound", err)
+	if _, err := identitypg.NewStore(store.db).SetTenantLimits(ctx, missing, identitypg.SetTenantLimitsParams{LinkQuota: &quota}); !errors.Is(err, tenant.ErrNotFound) {
+		t.Errorf("Set missing tenant error = %v, want tenant.ErrNotFound", err)
 	}
 }

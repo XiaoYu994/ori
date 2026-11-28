@@ -15,6 +15,8 @@ import (
 	"ori/internal/audit"
 	"ori/internal/audit/auditpg"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
+	"ori/internal/identity/invitejob"
 	"ori/internal/job"
 	"ori/internal/job/jobpg"
 	"ori/internal/link"
@@ -77,7 +79,7 @@ func TestStoreNoHooksEnqueuesZeroJobs(t *testing.T) {
 	if err := store.Delete(ctx, tenantID, l.Code); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
+	if _, err := identitypg.NewStore(store.db).CreateInvitation(ctx, identitypg.CreateInvitationParams{
 		TenantID: tenantID,
 		Email:    "nohooks@example.com",
 		Role:     identity.RoleMember,
@@ -134,7 +136,8 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 	})
 
 	t.Run("only stats purge and email hooks", func(t *testing.T) {
-		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(analytics.PurgeHook(), InvitationEmailHook()))
+		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(analytics.PurgeHook()))
+		idStore := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook()))
 		ctx := testAuditCtx(context.Background())
 
 		l := mustLink(t, "https://example.com/purge-only", tenantID)
@@ -150,7 +153,7 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 		if err := store.PermanentDelete(ctx, tenantID, l.Code); err != nil {
 			t.Fatalf("PermanentDelete: %v", err)
 		}
-		if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		if _, err := idStore.CreateInvitation(ctx, identitypg.CreateInvitationParams{
 			TenantID: tenantID,
 			Email:    "email-only@example.com",
 			Role:     identity.RoleViewer,
@@ -158,7 +161,7 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 			t.Fatalf("CreateInvitation: %v", err)
 		}
 		// 无邮箱直兑链接绝不入队 invitation.email 任务。
-		if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		if _, err := idStore.CreateInvitation(ctx, identitypg.CreateInvitationParams{
 			TenantID: tenantID,
 			Role:     identity.RoleMember,
 		}); err != nil {
@@ -203,7 +206,7 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 		if got := countJobsByKind(t, store, ""); got != 0 {
 			t.Fatalf("jobs after rolled back Create = %d, want 0", got)
 		}
-		limits, err := store.GetTenantLimits(ctx, tenantID)
+		limits, err := identitypg.NewStore(store.db).GetTenantLimits(ctx, tenantID)
 		if err != nil {
 			t.Fatalf("GetTenantLimits: %v", err)
 		}
@@ -256,13 +259,14 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 	})
 
 	t.Run("invitation rollback", func(t *testing.T) {
-		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(
-			InvitationEmailHook(),
+		store, tenantID := newTestStoreWithOptions(t)
+		idStore := identitypg.NewStore(store.db, identitypg.WithTxHooks(
+			invitejob.InvitationEmailHook(),
 			failOnEvent(func(ev pgtx.TxEvent) bool { _, ok := ev.(identity.InvitationCreatedEvent); return ok }),
 		))
 		ctx := testAuditCtx(context.Background())
 
-		_, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		_, err := idStore.CreateInvitation(ctx, identitypg.CreateInvitationParams{
 			TenantID: tenantID,
 			Email:    "rollback@example.com",
 			Role:     identity.RoleMember,
@@ -270,7 +274,7 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 		if !errors.Is(err, hookErr) {
 			t.Fatalf("CreateInvitation err = %v, want %v", err, hookErr)
 		}
-		invs, err := store.ListInvitations(ctx, tenantID)
+		invs, err := idStore.ListInvitations(ctx, tenantID)
 		if err != nil {
 			t.Fatalf("ListInvitations: %v", err)
 		}
@@ -481,7 +485,8 @@ func TestWebhookOutboxFanoutAndIdempotencyAndInvitationEmail(t *testing.T) {
 	}
 
 	// 4. CreateInvitation 同事务入队去重 invitation.email + GetInvitationEmailTarget 查询实时信息。
-	issuedInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+	idStore := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook()))
+	issuedInv, err := idStore.CreateInvitation(ctx, identitypg.CreateInvitationParams{
 		TenantID: tenantID,
 		Email:    "invitee@example.com",
 		Role:     identity.RoleAdmin,
@@ -504,7 +509,7 @@ func TestWebhookOutboxFanoutAndIdempotencyAndInvitationEmail(t *testing.T) {
 	if emailJobPayload.InvitationID != inv.ID || emailJobPayload.Token != issuedInv.Token {
 		t.Fatalf("invitation.email payload = %+v, want id=%d token=%q", emailJobPayload, inv.ID, issuedInv.Token)
 	}
-	target, err := store.GetInvitationEmailTarget(ctx, inv.ID)
+	target, err := idStore.GetInvitationEmailTarget(ctx, inv.ID)
 	if err != nil {
 		t.Fatalf("GetInvitationEmailTarget: %v", err)
 	}

@@ -14,8 +14,8 @@ import (
 	"ori/internal/audit"
 	"ori/internal/cache"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/link"
-	"ori/internal/postgres"
 	"ori/internal/tenant"
 )
 
@@ -179,9 +179,9 @@ func TestConsoleIssueListRevoke(t *testing.T) {
 	expires := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	lastUsed := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	plaintext := "orik_" + strings.Repeat("ab", 32)
-	store := &fakeAdmin{issued: postgres.IssuedAPIKey{
+	store := &fakeAdmin{issued: identitypg.IssuedAPIKey{
 		Tenant: tenant.Tenant{ID: 7, ExternalID: "platform-1"},
-		Key: postgres.APIKey{
+		Key: identitypg.APIKey{
 			ID:        9,
 			TenantID:  7,
 			Name:      "ci-bot",
@@ -220,7 +220,7 @@ func TestConsoleIssueListRevoke(t *testing.T) {
 	}
 
 	stdout.Reset()
-	store.keys = []postgres.APIKey{{
+	store.keys = []identitypg.APIKey{{
 		ID:         9,
 		TenantID:   7,
 		Name:       "ci-bot",
@@ -276,9 +276,9 @@ func TestConsoleIssueWithScopes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &fakeAdmin{issued: postgres.IssuedAPIKey{
+			store := &fakeAdmin{issued: identitypg.IssuedAPIKey{
 				Tenant:    tenant.Tenant{ID: 3},
-				Key:       postgres.APIKey{ID: 4, TenantID: 3, Scopes: tt.want, CreatedAt: time.Unix(0, 0).UTC()},
+				Key:       identitypg.APIKey{ID: 4, TenantID: 3, Scopes: tt.want, CreatedAt: time.Unix(0, 0).UTC()},
 				Plaintext: "orik_" + strings.Repeat("ef", 32),
 			}}
 			var stdout, stderr bytes.Buffer
@@ -299,9 +299,9 @@ func TestConsoleIssueWithScopes(t *testing.T) {
 }
 
 func TestConsoleIssueForExistingTenant(t *testing.T) {
-	store := &fakeAdmin{issued: postgres.IssuedAPIKey{
+	store := &fakeAdmin{issued: identitypg.IssuedAPIKey{
 		Tenant:    tenant.Tenant{ID: 3},
-		Key:       postgres.APIKey{ID: 4, TenantID: 3, CreatedAt: time.Unix(0, 0).UTC()},
+		Key:       identitypg.APIKey{ID: 4, TenantID: 3, CreatedAt: time.Unix(0, 0).UTC()},
 		Plaintext: "orik_" + strings.Repeat("cd", 32),
 	}}
 	var stdout, stderr bytes.Buffer
@@ -320,7 +320,7 @@ func TestConsoleIssueForExistingTenant(t *testing.T) {
 }
 
 func TestConsoleTenantShowAndSet(t *testing.T) {
-	limits := postgres.TenantLimits{ID: 7, Name: "acme", LinkUsage: 3, LinkQuota: 1000, RateLimit: 10}
+	limits := identitypg.TenantLimits{ID: 7, Name: "acme", LinkUsage: 3, LinkQuota: 1000, RateLimit: 10}
 	store := &fakeAdmin{limits: limits}
 	open := func(context.Context) (adminStore, io.Closer, error) {
 		return store, io.NopCloser(nil), nil
@@ -491,7 +491,7 @@ func TestConsoleLinkCacheNotUpdated(t *testing.T) {
 func TestConsoleKeyAndTenantDoNotOpenLinkStore(t *testing.T) {
 	t.Setenv("REDIS_URL", "")
 	store := &fakeAdmin{
-		limits: postgres.TenantLimits{ID: 1, Name: "acme"},
+		limits: identitypg.TenantLimits{ID: 1, Name: "acme"},
 		invitation: identity.IssuedInvitation{
 			Invitation: identity.Invitation{ID: 1, TenantID: 1, Email: "alice@example.com", Role: identity.RoleOwner, CreatedAt: time.Unix(0, 0).UTC()},
 			Token:      "orii_test",
@@ -655,29 +655,29 @@ func TestConsoleMemberInvite(t *testing.T) {
 }
 
 type fakeAdmin struct {
-	params       postgres.IssueAPIKeyParams
-	issued       postgres.IssuedAPIKey
-	keys         []postgres.APIKey
+	params       identitypg.IssueAPIKeyParams
+	issued       identitypg.IssuedAPIKey
+	keys         []identitypg.APIKey
 	listed       int64
 	revoked      int64
-	limits       postgres.TenantLimits
+	limits       identitypg.TenantLimits
 	shown        int64
 	setTenant    int64
-	setParams    postgres.SetTenantLimitsParams
-	inviteParams postgres.CreateInvitationParams
+	setParams    identitypg.SetTenantLimitsParams
+	inviteParams identitypg.CreateInvitationParams
 	invitation   identity.IssuedInvitation
 	inviteErr    error
 	lastMeta     audit.Meta
 	hasMeta      bool
 }
 
-func (f *fakeAdmin) IssueAPIKey(ctx context.Context, p postgres.IssueAPIKeyParams) (postgres.IssuedAPIKey, error) {
+func (f *fakeAdmin) IssueAPIKey(ctx context.Context, p identitypg.IssueAPIKeyParams) (identitypg.IssuedAPIKey, error) {
 	f.lastMeta, f.hasMeta = audit.MetaFrom(ctx)
 	f.params = p
 	return f.issued, nil
 }
 
-func (f *fakeAdmin) ListAPIKeys(_ context.Context, tenantID int64) ([]postgres.APIKey, error) {
+func (f *fakeAdmin) ListAPIKeys(_ context.Context, tenantID int64) ([]identitypg.APIKey, error) {
 	f.listed = tenantID
 	return f.keys, nil
 }
@@ -688,19 +688,19 @@ func (f *fakeAdmin) RevokeAPIKey(ctx context.Context, keyID int64) error {
 	return nil
 }
 
-func (f *fakeAdmin) GetTenantLimits(_ context.Context, tenantID int64) (postgres.TenantLimits, error) {
+func (f *fakeAdmin) GetTenantLimits(_ context.Context, tenantID int64) (identitypg.TenantLimits, error) {
 	f.shown = tenantID
 	return f.limits, nil
 }
 
-func (f *fakeAdmin) SetTenantLimits(ctx context.Context, tenantID int64, p postgres.SetTenantLimitsParams) (postgres.TenantLimits, error) {
+func (f *fakeAdmin) SetTenantLimits(ctx context.Context, tenantID int64, p identitypg.SetTenantLimitsParams) (identitypg.TenantLimits, error) {
 	f.lastMeta, f.hasMeta = audit.MetaFrom(ctx)
 	f.setTenant = tenantID
 	f.setParams = p
 	return f.limits, nil
 }
 
-func (f *fakeAdmin) CreateInvitation(ctx context.Context, p postgres.CreateInvitationParams) (identity.IssuedInvitation, error) {
+func (f *fakeAdmin) CreateInvitation(ctx context.Context, p identitypg.CreateInvitationParams) (identity.IssuedInvitation, error) {
 	f.lastMeta, f.hasMeta = audit.MetaFrom(ctx)
 	f.inviteParams = p
 	return f.invitation, f.inviteErr

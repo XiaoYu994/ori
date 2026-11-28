@@ -133,6 +133,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		nil,
 		coreWorkerModule{
 			store:               store,
+			identity:            store,
 			jobs:                store,
 			idempotency:         store,
 			audit:               store,
@@ -253,6 +254,7 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 		logger,
 		coreWorkerModule{
 			store:               store,
+			identity:            store,
 			jobs:                store,
 			idempotency:         store,
 			audit:               store,
@@ -349,19 +351,23 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 	}{
 		{
 			name:    "nil core store",
-			modules: []WorkerModule{coreWorkerModule{jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{identity: store, jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+		},
+		{
+			name:    "nil identity store",
+			modules: []WorkerModule{coreWorkerModule{store: store, jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil job store",
-			modules: []WorkerModule{coreWorkerModule{store: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil idempotency store",
-			modules: []WorkerModule{coreWorkerModule{store: store, jobs: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, jobs: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil audit store",
-			modules: []WorkerModule{coreWorkerModule{store: store, jobs: store, idempotency: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, jobs: store, idempotency: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil otp cleaner",

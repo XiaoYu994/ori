@@ -4,10 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 
 	"ori/internal/identity"
 )
+
+const maxReturnToBytes = 256
 
 // AuthFlowKind 标识登录插件的前端交互形态，避免前端按提供方名称硬编码。
 type AuthFlowKind string
@@ -72,7 +75,8 @@ type AuthMethod interface {
 	RegisterRoutes(tk AuthToolkit)
 }
 
-func validAuthMethodID(id string) bool {
+// ValidAuthMethodID 校验登录插件 ID 格式（1–32 字节小写字母/数字/连字符/下划线）。
+func ValidAuthMethodID(id string) bool {
 	if id == "" || len(id) > 32 || strings.TrimSpace(id) != id {
 		return false
 	}
@@ -85,4 +89,32 @@ func validAuthMethodID(id string) bool {
 		}
 	}
 	return true
+}
+
+/*
+ValidateReturnTo 只允许空串或站内前端相对路径，防止开放重定向攻击。
+拒绝协议相对路径（//evil.com）、反斜杠、控制字符，以及指向 /api/ 或 /r/ 的路径。
+*/
+func ValidateReturnTo(raw string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	if len(raw) > maxReturnToBytes || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return "", false
+	}
+	for i := range len(raw) {
+		c := raw[i]
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return "", false
+		}
+	}
+	pathOnly := raw
+	if idx := strings.IndexAny(pathOnly, "?#"); idx >= 0 {
+		pathOnly = pathOnly[:idx]
+	}
+	cleanPath := path.Clean(pathOnly)
+	if cleanPath == "/api" || strings.HasPrefix(cleanPath, "/api/") || cleanPath == "/r" || strings.HasPrefix(cleanPath, "/r/") {
+		return "", false
+	}
+	return raw, true
 }

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"ori/internal/httpx"
 	"ori/internal/identity"
@@ -242,13 +243,13 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 	case errors.Is(err, identity.ErrOTPCooldown):
 		e := httpx.NewAPIError(http.StatusTooManyRequests, CodeOTPCooldown, identity.ErrOTPCooldown.Error())
 		if d, ok := identity.OTPRetryAfter(err); ok {
-			e = e.WithDetails(map[string]any{"retry_after": retryAfterSeconds(d)})
+			e = e.WithDetails(map[string]any{"retry_after": RetryAfterSeconds(d)})
 		}
 		return e, true
 	case errors.Is(err, identity.ErrOTPRateLimited):
 		e := httpx.NewAPIError(http.StatusTooManyRequests, CodeOTPRateLimited, identity.ErrOTPRateLimited.Error())
 		if d, ok := identity.OTPRetryAfter(err); ok {
-			e = e.WithDetails(map[string]any{"retry_after": retryAfterSeconds(d)})
+			e = e.WithDetails(map[string]any{"retry_after": RetryAfterSeconds(d)})
 		}
 		return e, true
 	case errors.Is(err, identity.ErrInvalidOTPChannel), errors.Is(err, identity.ErrInvalidSessionTTL):
@@ -331,4 +332,12 @@ func mapLinkValidationError(verr *link.ValidationError) *httpx.APIError {
 		code = CodeInvalidTagColor
 	}
 	return httpx.NewAPIError(http.StatusBadRequest, code, verr.Error()).WithField(verr.Field)
+}
+
+// RetryAfterSeconds 把限流或冷却剩余时长向上取整为至少 1 秒的 Retry-After 秒数。
+func RetryAfterSeconds(d time.Duration) int {
+	if d <= 0 {
+		return 1
+	}
+	return max(int((d+time.Second-1)/time.Second), 1)
 }

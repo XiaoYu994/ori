@@ -16,6 +16,7 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 )
 
 /*
@@ -35,7 +36,7 @@ func TestHTTPListCursorRoundTrip(t *testing.T) {
 	setTodayClicks(t, store, tenantID, second.ID, 2)
 	setTodayClicks(t, store, tenantID, third.ID, 9)
 
-	issued, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
+	issued, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
 	if err != nil {
 		t.Fatalf("IssueAPIKey: %v", err)
 	}
@@ -73,7 +74,7 @@ func TestHTTPRejectsExpiredAndRevokedAPIKeys(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 	handler := newConsoleHandler(store)
 
-	expired, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
+	expired, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
 	if err != nil {
 		t.Fatalf("IssueAPIKey: %v", err)
 	}
@@ -83,11 +84,11 @@ func TestHTTPRejectsExpiredAndRevokedAPIKeys(t *testing.T) {
 	}
 	assertUnauthorizedCreate(t, handler, expired.Plaintext)
 
-	revoked, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
+	revoked, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
 	if err != nil {
 		t.Fatalf("IssueAPIKey: %v", err)
 	}
-	if err := store.RevokeAPIKey(ctx, revoked.Key.ID); err != nil {
+	if err := identitypg.NewStore(store.db).RevokeAPIKey(ctx, revoked.Key.ID); err != nil {
 		t.Fatalf("RevokeAPIKey: %v", err)
 	}
 	assertUnauthorizedCreate(t, handler, revoked.Plaintext)
@@ -96,7 +97,7 @@ func TestHTTPRejectsExpiredAndRevokedAPIKeys(t *testing.T) {
 		t.Fatalf("links = %d, want 0 after rejected creates", n)
 	}
 
-	valid, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
+	valid, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{TenantID: tenantID, Scopes: identity.AllAPIKeyScopes()})
 	if err != nil {
 		t.Fatalf("IssueAPIKey: %v", err)
 	}
@@ -123,21 +124,21 @@ func TestHTTPAPIKeyScopesEnforced(t *testing.T) {
 		t.Fatalf("disable rate limit: %v", err)
 	}
 
-	readOnly, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{
+	readOnly, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{
 		TenantID: tenantID,
 		Scopes:   []identity.Perm{identity.PermLinksRead},
 	})
 	if err != nil {
 		t.Fatalf("IssueAPIKey readOnly: %v", err)
 	}
-	statsOnly, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{
+	statsOnly, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{
 		TenantID: tenantID,
 		Scopes:   []identity.Perm{identity.PermStatsRead},
 	})
 	if err != nil {
 		t.Fatalf("IssueAPIKey statsOnly: %v", err)
 	}
-	writeOnly, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{
+	writeOnly, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{
 		TenantID: tenantID,
 		Scopes:   []identity.Perm{identity.PermLinksWrite},
 	})
@@ -216,7 +217,7 @@ func (statsScopeStubModule) RegisterRoutes(r console.RouteRegistrar) {
 func newConsoleHandler(store *Store) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := console.New(logger, store, 5*time.Second, prometheus.NewRegistry(), console.Options{
-		Keys:       store,
+		Keys:       identitypg.NewStore(store.db),
 		Authorizer: identity.NewMapAuthorizer(),
 		Modules:    []console.Module{statsScopeStubModule{}},
 	})

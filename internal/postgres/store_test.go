@@ -14,9 +14,11 @@ import (
 	"ori/internal/analytics"
 	"ori/internal/audit"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/idgen"
 	"ori/internal/link"
 	"ori/internal/risk"
+	"ori/internal/tenant"
 	"ori/internal/webhook"
 )
 
@@ -24,12 +26,19 @@ func testAuditCtx(ctx context.Context) context.Context {
 	return audit.WithMeta(ctx, audit.SystemMeta("test"))
 }
 
+func permsToStrings(perms []identity.Perm) []string {
+	out := make([]string, len(perms))
+	for i, p := range perms {
+		out[i] = string(p)
+	}
+	return out
+}
+
 func allBuiltinTestTxHooks() []StoreOption {
 	return []StoreOption{
 		WithTxHooks(
 			risk.ScanHook(),
 			webhook.FanoutHook(),
-			InvitationEmailHook(),
 			analytics.PurgeHook(),
 		),
 	}
@@ -279,7 +288,7 @@ func TestStoreContextCanceled(t *testing.T) {
 	if _, err := store.GetByCode(ctx, "missing"); !errors.Is(err, context.Canceled) {
 		t.Errorf("GetByCode error = %v, want context.Canceled", err)
 	}
-	if _, err := store.Authenticate(ctx, "orik_"+strings.Repeat("ab", 32)); !errors.Is(err, context.Canceled) {
+	if _, err := identitypg.NewStore(store.db).Authenticate(ctx, "orik_"+strings.Repeat("ab", 32)); !errors.Is(err, context.Canceled) {
 		t.Errorf("Authenticate error = %v, want context.Canceled", err)
 	}
 }
@@ -299,7 +308,7 @@ func TestAuthenticate(t *testing.T) {
 		t.Fatalf("insert api key: %v", err)
 	}
 
-	got, err := store.Authenticate(ctx, plaintext)
+	got, err := identitypg.NewStore(store.db).Authenticate(ctx, plaintext)
 	if err != nil {
 		t.Fatalf("Authenticate: %v", err)
 	}
@@ -314,10 +323,10 @@ func TestAuthenticate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("APIKeyToken.Generate: %v", err)
 	}
-	if _, err := store.Authenticate(ctx, other); !errors.Is(err, identity.ErrUnauthenticated) {
+	if _, err := identitypg.NewStore(store.db).Authenticate(ctx, other); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Errorf("unknown key error = %v, want ErrUnauthenticated", err)
 	}
-	if _, err := store.Authenticate(ctx, "not-a-key"); !errors.Is(err, identity.ErrUnauthenticated) {
+	if _, err := identitypg.NewStore(store.db).Authenticate(ctx, "not-a-key"); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Errorf("malformed key error = %v, want ErrUnauthenticated", err)
 	}
 }
@@ -368,15 +377,15 @@ SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = $1)`, index).Scan(&exi
 	}
 
 	// 数据库本身没有外键：直接 SQL 写入孤儿 tenant_id 仍能落库；
-	// 但应用层 Store.Create 必须拦截不存在的租户并返回 ErrTenantNotFound，不产生孤儿链接或任务。
+	// 但应用层 Store.Create 必须拦截不存在的租户并返回 tenant.ErrNotFound，不产生孤儿链接或任务。
 	missingTenant := tenantID + 1_000_000
 	orphan := mustLink(t, "https://example.com/no-tenant", missingTenant)
-	if err := store.Create(ctx, orphan); !errors.Is(err, ErrTenantNotFound) {
-		t.Fatalf("Create with missing tenant err = %v, want ErrTenantNotFound", err)
+	if err := store.Create(ctx, orphan); !errors.Is(err, tenant.ErrNotFound) {
+		t.Fatalf("Create with missing tenant err = %v, want tenant.ErrNotFound", err)
 	}
 	zeroTenant := mustLink(t, "https://example.com/zero-tenant", 0)
-	if err := store.Create(ctx, zeroTenant); !errors.Is(err, ErrTenantNotFound) {
-		t.Fatalf("Create with zero tenant err = %v, want ErrTenantNotFound", err)
+	if err := store.Create(ctx, zeroTenant); !errors.Is(err, tenant.ErrNotFound) {
+		t.Fatalf("Create with zero tenant err = %v, want tenant.ErrNotFound", err)
 	}
 	var orphanJobs int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs`).Scan(&orphanJobs); err != nil {

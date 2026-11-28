@@ -25,6 +25,7 @@ import (
 	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/identity/identityapi"
 	"ori/internal/identity/oauth"
 	"ori/internal/logx"
 	"ori/internal/postgres"
@@ -99,6 +100,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		console 不跳转，不启动 ClickRecorder。
 	*/
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	identityStore := newConfiguredIdentityStore(db, storeFeatures)
 	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	auditStore := auditpg.NewStore(db)
 	idemStore := consolepg.NewIdempotencyStore(db)
@@ -129,7 +131,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		eventSub = broker
 	}
 
-	authMethods, err := initAuthMethods(cfg, pgStore, cliOpts.allowTestHosts, logger)
+	authMethods, err := initAuthMethods(cfg, identityStore, cliOpts.allowTestHosts, logger)
 	if err != nil {
 		return err
 	}
@@ -154,14 +156,14 @@ func runServe(cliOpts serveCLIOptions) error {
 		未配置任何用户登录方式时无法产生会话，不挂载这些模块以保持最小暴露面。
 	*/
 	if len(authMethods) > 0 {
-		sessions = pgStore
-		identityBinder = pgStore
+		sessions = identityStore
+		identityBinder = identityStore
 		modules = append(modules,
-			console.NewAccountModule(pgStore, pgStore),
-			console.NewOrgsModule(pgStore, pgStore),
-			console.NewMembersModule(pgStore),
-			console.NewInvitationsModule(pgStore, pgStore),
-			console.NewAPIKeysModule(pgStore),
+			identityapi.NewAccountModule(identityStore, identityStore),
+			identityapi.NewOrgsModule(identityStore, identityStore),
+			identityapi.NewMembersModule(identityStore),
+			identityapi.NewInvitationsModule(identityStore, identityStore),
+			identityapi.NewAPIKeysModule(identityStore),
 			auditapi.NewModule(auditStore),
 		)
 	}
@@ -195,9 +197,9 @@ func runServe(cliOpts serveCLIOptions) error {
 		"enabled_auth_methods", enabledAuthMethods,
 	)
 
-	// 鉴权、会话和成员管理都直接用 pgStore，缓存不参与身份与成员校验。
+	// 鉴权、会话和成员管理都直接用 identityStore，缓存不参与身份与成员校验。
 	srv := console.New(logger, store, cfg.RequestTimeout, registry, console.Options{
-		Keys:              pgStore,
+		Keys:              identityStore,
 		Authorizer:        identity.NewMapAuthorizer(),
 		Sessions:          sessions,
 		IdentityBinder:    identityBinder,
@@ -257,7 +259,7 @@ func runServe(cliOpts serveCLIOptions) error {
 /*
 initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 邮箱 OTP / 手机号 OTP）。
 */
-func initAuthMethods(cfg ConsoleConfig, otpStore console.OTPStore, allowTestHosts []string, logger *slog.Logger) ([]console.AuthMethod, error) {
+func initAuthMethods(cfg ConsoleConfig, otpStore identityapi.OTPStore, allowTestHosts []string, logger *slog.Logger) ([]console.AuthMethod, error) {
 	var methods []console.AuthMethod
 	if cfg.OIDC.Enabled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -271,7 +273,7 @@ func initAuthMethods(cfg ConsoleConfig, otpStore console.OTPStore, allowTestHost
 		if err != nil {
 			return nil, fmt.Errorf("init oidc provider: %w", err)
 		}
-		m, err := console.NewOAuthAuthMethod("oidc", provider)
+		m, err := identityapi.NewOAuthAuthMethod("oidc", provider)
 		if err != nil {
 			return nil, fmt.Errorf("init oidc auth method: %w", err)
 		}
@@ -287,7 +289,7 @@ func initAuthMethods(cfg ConsoleConfig, otpStore console.OTPStore, allowTestHost
 		if err != nil {
 			return nil, fmt.Errorf("init github provider: %w", err)
 		}
-		m, err := console.NewOAuthAuthMethod("github", provider)
+		m, err := identityapi.NewOAuthAuthMethod("github", provider)
 		if err != nil {
 			return nil, fmt.Errorf("init github auth method: %w", err)
 		}

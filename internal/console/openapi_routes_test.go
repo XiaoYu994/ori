@@ -24,12 +24,98 @@ import (
 	"ori/internal/console"
 	"ori/internal/events"
 	"ori/internal/identity"
+	"ori/internal/identity/identityapi"
 	"ori/internal/link"
+	"ori/internal/mailer"
 	"ori/internal/safehttp"
+	"ori/internal/sms"
 	"ori/internal/sse"
 	"ori/internal/tenant"
 	"ori/internal/webhook"
 )
+
+type contractIdentityStore struct{}
+
+func (contractIdentityStore) CreateOrgForUser(context.Context, int64, string, int) (identity.CreatedOrg, error) {
+	return identity.CreatedOrg{}, nil
+}
+func (contractIdentityStore) ListMembers(context.Context, int64) ([]identity.Member, error) {
+	return nil, nil
+}
+func (contractIdentityStore) UpdateMemberRole(context.Context, identity.UpdateMemberRoleParams) (identity.Member, error) {
+	return identity.Member{}, nil
+}
+func (contractIdentityStore) RemoveMember(context.Context, identity.RemoveMemberParams) error {
+	return nil
+}
+func (contractIdentityStore) ListInvitations(context.Context, int64) ([]identity.Invitation, error) {
+	return nil, nil
+}
+func (contractIdentityStore) CreateOrgInvitation(context.Context, identity.CreateInvitationParams) (identity.IssuedInvitation, error) {
+	return identity.IssuedInvitation{}, nil
+}
+func (contractIdentityStore) RevokeInvitation(context.Context, identity.RevokeInvitationParams) error {
+	return nil
+}
+func (contractIdentityStore) PreviewInvitation(context.Context, string, int64) (identity.InvitationPreview, error) {
+	return identity.InvitationPreview{}, nil
+}
+func (contractIdentityStore) AcceptInvitation(context.Context, identity.AcceptInvitationParams) (identity.AcceptedInvitation, error) {
+	return identity.AcceptedInvitation{}, nil
+}
+func (contractIdentityStore) ListOrgAPIKeys(context.Context, int64) ([]identity.APIKeyInfo, error) {
+	return nil, nil
+}
+func (contractIdentityStore) IssueOrgAPIKey(context.Context, identity.IssueOrgAPIKeyParams) (identity.IssuedOrgAPIKey, error) {
+	return identity.IssuedOrgAPIKey{}, nil
+}
+func (contractIdentityStore) RevokeOrgAPIKey(context.Context, int64, int64) error { return nil }
+func (contractIdentityStore) UpdateUserProfile(context.Context, int64, string) (identity.User, error) {
+	return identity.User{}, nil
+}
+func (contractIdentityStore) ListUserIdentities(context.Context, int64) ([]identity.UserIdentity, error) {
+	return nil, nil
+}
+func (contractIdentityStore) UnlinkUserIdentity(context.Context, int64, int64) (identity.UserIdentity, error) {
+	return identity.UserIdentity{}, nil
+}
+func (contractIdentityStore) ListUserSessions(context.Context, int64) ([]identity.ActiveSession, error) {
+	return nil, nil
+}
+func (contractIdentityStore) RevokeUserSession(context.Context, int64, int64) error { return nil }
+func (contractIdentityStore) RevokeOtherUserSessions(context.Context, int64, int64) (int64, error) {
+	return 0, nil
+}
+func (contractIdentityStore) BindIdentityToUser(context.Context, int64, identity.ExternalIdentity) (identity.BindIdentityResult, error) {
+	return identity.BindIdentityResult{}, nil
+}
+func (contractIdentityStore) CreateOTPChallenge(context.Context, identity.OTPChallengeParams) (int64, error) {
+	return 0, nil
+}
+func (contractIdentityStore) DeleteUnsentOTPChallenge(context.Context, int64) error { return nil }
+func (contractIdentityStore) VerifyOTPChallenge(context.Context, identity.OTPChannel, string, string) error {
+	return nil
+}
+
+type contractOAuthClient struct{}
+
+func (contractOAuthClient) AuthCodeURL(string, string, string) string {
+	return "https://idp.example.com/auth"
+}
+func (contractOAuthClient) Exchange(context.Context, string, string, string) (identity.ExternalIdentity, error) {
+	return identity.ExternalIdentity{}, nil
+}
+func (contractOAuthClient) RequiresNonce() bool   { return false }
+func (contractOAuthClient) SecureCookies() bool   { return false }
+func (contractOAuthClient) FlowCookieKey() []byte { return []byte("0123456789abcdef0123456789abcdef") }
+
+type contractMailer struct{}
+
+func (contractMailer) Send(context.Context, mailer.Message) error { return nil }
+
+type contractSMSSender struct{}
+
+func (contractSMSSender) SendOTP(context.Context, sms.Message) error { return nil }
 
 type contractAuditStore struct {
 	events []audit.Event
@@ -237,7 +323,34 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	t.Cleanup(func() { _ = memEvents.Close() })
 	anStore := contractAnalyticsStore{}
 
+	idStore := contractIdentityStore{}
+	sessions := contractAuditSessionStore{}
+	oidcMethod, err := identityapi.NewOAuthAuthMethod("oidc", contractOAuthClient{})
+	if err != nil {
+		t.Fatalf("NewOAuthAuthMethod(oidc): %v", err)
+	}
+	githubMethod, err := identityapi.NewOAuthAuthMethod("github", contractOAuthClient{})
+	if err != nil {
+		t.Fatalf("NewOAuthAuthMethod(github): %v", err)
+	}
+	emailMethod, err := identityapi.NewEmailOTPAuthMethod("email", identityapi.EmailOTPOptions{Store: idStore, Sender: contractMailer{}})
+	if err != nil {
+		t.Fatalf("NewEmailOTPAuthMethod: %v", err)
+	}
+	phoneMethod, err := identityapi.NewPhoneOTPAuthMethod("phone", identityapi.PhoneOTPOptions{Store: idStore, Sender: contractSMSSender{}})
+	if err != nil {
+		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
+	}
+
 	mux := console.NewFullContractMuxForTest(t,
+		sessions,
+		idStore,
+		[]console.AuthMethod{oidcMethod, githubMethod, emailMethod, phoneMethod},
+		identityapi.NewOrgsModule(sessions, idStore),
+		identityapi.NewMembersModule(idStore),
+		identityapi.NewInvitationsModule(sessions, idStore),
+		identityapi.NewAPIKeysModule(idStore),
+		identityapi.NewAccountModule(sessions, idStore),
 		webhook.NewConsoleModule(contractWebhookStore{}, cipher, safehttp.URLValidationOptions{}),
 		sse.NewConsoleModule(memEvents, sse.Options{}),
 		analytics.NewStatsModule(anStore),
@@ -274,7 +387,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	}
 
 	// 2. 反向守门：扫描 internal/console 与已垂直拆出的模块源码中的 Handle("METHOD ...") 声明，防止新增路由漏写 api/openapi.yaml。
-	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi")
+	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi", "../identity/identityapi")
 	for _, pat := range staticRoutes {
 		if _, ok := oaRoutes[pat]; !ok {
 			t.Errorf("registered console route %q is missing from api/openapi.yaml", pat)

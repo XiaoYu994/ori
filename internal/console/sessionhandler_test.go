@@ -4,16 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"ori/internal/identity"
-	"ori/internal/identity/fakegithub"
+	"ori/internal/tenant"
 )
 
 func TestLogout(t *testing.T) {
@@ -22,7 +24,7 @@ func TestLogout(t *testing.T) {
 	t.Run("revokes session and clears cookie", func(t *testing.T) {
 		sessions := &stubSessionStore{}
 		reg := newTestRegistry()
-		srv, _ := newOIDCTestServerWithRegistry(t, "https://console.example.com/api/v1/auth/oidc/callback", sessions, reg)
+		srv := newSessionTestServer(t, true, sessions, reg)
 		handler := srv.Routes()
 
 		req := httptest.NewRequest(http.MethodPost, authLogoutPath, nil)
@@ -55,7 +57,7 @@ func TestLogout(t *testing.T) {
 	t.Run("missing or malformed cookie is idempotent 204 without db call", func(t *testing.T) {
 		for _, val := range []string{"", "bad-token"} {
 			sessions := &stubSessionStore{}
-			srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+			srv := newSessionTestServer(t, false, sessions, newTestRegistry())
 			req := httptest.NewRequest(http.MethodPost, authLogoutPath, nil)
 			if val != "" {
 				req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: val})
@@ -80,7 +82,7 @@ func TestLogout(t *testing.T) {
 			{k: "Origin", v: "https://evil.example"},
 		} {
 			sessions := &stubSessionStore{}
-			srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+			srv := newSessionTestServer(t, false, sessions, newTestRegistry())
 			req := httptest.NewRequest(http.MethodPost, authLogoutPath, nil)
 			req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 			req.Header.Set(hdr.k, hdr.v)
@@ -100,7 +102,7 @@ func TestLogout(t *testing.T) {
 
 	t.Run("duplicate session cookies return 401 without revoking or clearing", func(t *testing.T) {
 		sessions := &stubSessionStore{}
-		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		srv := newSessionTestServer(t, false, sessions, newTestRegistry())
 		req := httptest.NewRequest(http.MethodPost, authLogoutPath, nil)
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "oris_" + strings.Repeat("ab", 32)})
@@ -121,7 +123,7 @@ func TestLogout(t *testing.T) {
 		sessions := &stubSessionStore{
 			revokeFn: func(context.Context, string) error { return errors.New("db down") },
 		}
-		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		srv := newSessionTestServer(t, false, sessions, newTestRegistry())
 		req := httptest.NewRequest(http.MethodPost, authLogoutPath, nil)
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 		rec := httptest.NewRecorder()
@@ -135,7 +137,7 @@ func TestLogout(t *testing.T) {
 	})
 
 	t.Run("GET logout returns 405", func(t *testing.T) {
-		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", &stubSessionStore{})
+		srv := newSessionTestServer(t, false, &stubSessionStore{}, newTestRegistry())
 		rec := httptest.NewRecorder()
 		srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, authLogoutPath, nil))
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -165,7 +167,7 @@ func TestMe(t *testing.T) {
 			},
 		}
 		reg := newTestRegistry()
-		srv, _ := newOIDCTestServerWithRegistry(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions, reg)
+		srv := newSessionTestServer(t, false, sessions, reg)
 		req := httptest.NewRequest(http.MethodGet, mePath, nil)
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 		req.Header.Set(orgIDHeader, "not-an-org")
@@ -202,7 +204,7 @@ func TestMe(t *testing.T) {
 				}, nil
 			},
 		}
-		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		srv := newSessionTestServer(t, false, sessions, newTestRegistry())
 		req := httptest.NewRequest(http.MethodGet, mePath, nil)
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 		rec := httptest.NewRecorder()
@@ -221,7 +223,7 @@ func TestMe(t *testing.T) {
 				return identity.SessionInfo{}, identity.ErrUnauthenticated
 			},
 		}
-		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		srv := newSessionTestServer(t, false, sessions, newTestRegistry())
 		handler := srv.Routes()
 
 		cases := []struct {
@@ -286,7 +288,7 @@ func TestMe(t *testing.T) {
 				return identity.SessionInfo{}, errors.New("db down")
 			},
 		}
-		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		srv := newSessionTestServer(t, false, sessions, newTestRegistry())
 		req := httptest.NewRequest(http.MethodGet, mePath, nil)
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 		rec := httptest.NewRecorder()
@@ -297,274 +299,125 @@ func TestMe(t *testing.T) {
 	})
 }
 
-func TestGitHubAuthFlows(t *testing.T) {
-	t.Run("standalone github enables /me and logout while leaving oidc 404", func(t *testing.T) {
-		sessions := &stubSessionStore{
-			infoFn: func(_ context.Context, token string) (identity.SessionInfo, error) {
-				return identity.SessionInfo{
-					User:      identity.User{ID: 12, Email: "octocat@example.com", Name: "The Octocat"},
-					ExpiresAt: time.Now().UTC().Add(time.Hour),
-				}, nil
-			},
-		}
-		srv, _ := newGitHubTestServer(t, "http://127.0.0.1:8081/api/v1/auth/github/callback", sessions)
-		handler := srv.Routes()
+type stubSessionStore struct {
+	calls        int
+	lastID       identity.ExternalIdentity
+	lastTTL      time.Duration
+	err          error
+	nextSess     int64
+	authFn       func(ctx context.Context, token string, orgID int64) (identity.Principal, error)
+	infoFn       func(ctx context.Context, token string) (identity.SessionInfo, error)
+	revokeFn     func(ctx context.Context, token string) error
+	revokedToken string
+	revokeCalls  int
+}
 
-		for _, path := range []string{oidcLoginPath, oidcCallbackPath} {
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-			if rec.Code != http.StatusNotFound {
-				t.Errorf("GET %s without OIDC = %d, want 404", path, rec.Code)
-			}
-		}
+func (s *stubSessionStore) AuthenticateSessionForOrg(ctx context.Context, token string, orgID int64) (identity.Principal, error) {
+	if s.authFn != nil {
+		return s.authFn(ctx, token, orgID)
+	}
+	return identity.Principal{}, identity.ErrUnauthenticated
+}
 
-		// 只配 GitHub 时登出与 /me 照常启用。
-		token, _, err := identity.SessionToken.Generate()
-		if err != nil {
-			t.Fatalf("SessionToken.Generate: %v", err)
-		}
-		meRec := httptest.NewRecorder()
-		meReq := httptest.NewRequest(http.MethodGet, mePath, nil)
-		meReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
-		handler.ServeHTTP(meRec, meReq)
-		if meRec.Code != http.StatusOK {
-			t.Fatalf("GET /me = %d, want 200, body = %s", meRec.Code, meRec.Body.String())
-		}
+func (s *stubSessionStore) CreateSessionForIdentity(_ context.Context, id identity.ExternalIdentity, ttl time.Duration) (identity.IssuedSession, error) {
+	s.calls++
+	s.lastID = id
+	s.lastTTL = ttl
+	if s.err != nil {
+		return identity.IssuedSession{}, s.err
+	}
+	s.nextSess++
+	token, _, err := identity.SessionToken.Generate()
+	if err != nil {
+		return identity.IssuedSession{}, err
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	return identity.IssuedSession{
+		User:         identity.User{ID: 100, Email: id.Email, Name: id.Name, CreatedAt: now},
+		Session:      identity.Session{ID: s.nextSess, UserID: 100, CreatedAt: now, ExpiresAt: now.Add(ttl)},
+		Token:        token,
+		CookieMaxAge: ttl,
+	}, nil
+}
 
-		logoutRec := httptest.NewRecorder()
-		logoutReq := httptest.NewRequest(http.MethodPost, authLogoutPath, nil)
-		logoutReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
-		handler.ServeHTTP(logoutRec, logoutReq)
-		if logoutRec.Code != http.StatusNoContent {
-			t.Fatalf("POST /logout = %d, want 204", logoutRec.Code)
-		}
+func (s *stubSessionStore) GetSessionInfo(ctx context.Context, token string) (identity.SessionInfo, error) {
+	if s.infoFn != nil {
+		return s.infoFn(ctx, token)
+	}
+	return identity.SessionInfo{}, identity.ErrUnauthenticated
+}
+
+func (s *stubSessionStore) RevokeSession(ctx context.Context, token string) error {
+	s.revokeCalls++
+	s.revokedToken = token
+	if s.revokeFn != nil {
+		return s.revokeFn(ctx, token)
+	}
+	return nil
+}
+
+func newSessionTestServer(t *testing.T, secure bool, sessions SessionStore, reg *prometheus.Registry) *Server {
+	t.Helper()
+	return New(selfServiceLogger(), &stubStore{}, 5*time.Second, reg, Options{
+		Authorizer:  identity.NewMapAuthorizer(),
+		Sessions:    sessions,
+		AuthMethods: []AuthMethod{stubRedirectAuthMethod{id: "oidc", secure: secure}},
 	})
+}
 
-	t.Run("login redirect sets ori_github_flow cookie without nonce", func(t *testing.T) {
-		for _, tc := range []struct {
-			name        string
-			redirectURL string
-			wantSecure  bool
-		}{
-			{name: "http", redirectURL: "http://127.0.0.1:8081/api/v1/auth/github/callback", wantSecure: false},
-			{name: "https", redirectURL: "https://console.example.com/api/v1/auth/github/callback", wantSecure: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				srv, fake := newGitHubTestServer(t, tc.redirectURL, &stubSessionStore{})
-				rec := httptest.NewRecorder()
-				srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-				if rec.Code != http.StatusFound {
-					t.Fatalf("status = %d, want 302", rec.Code)
-				}
-				loc, err := url.Parse(rec.Header().Get("Location"))
-				if err != nil {
-					t.Fatalf("parse Location: %v", err)
-				}
-				if !strings.HasPrefix(loc.String(), fake.AuthURL()+"?") {
-					t.Fatalf("Location = %q, want prefix %q", loc.String(), fake.AuthURL()+"?")
-				}
-				q := loc.Query()
-				if q.Get("client_id") != "gh-console" || q.Get("redirect_uri") != tc.redirectURL || q.Get("scope") != "read:user user:email" ||
-					q.Get("state") == "" || q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256" || q.Has("nonce") {
-					t.Fatalf("github authorize query = %v", q)
-				}
-				flowCookie := findCookie(rec.Result().Cookies(), GitHubFlowCookieName)
-				if flowCookie == nil || !flowCookie.HttpOnly || flowCookie.SameSite != http.SameSiteLaxMode ||
-					flowCookie.Path != githubCallbackPath || flowCookie.MaxAge != int(flowCookieTTL/time.Second) || flowCookie.Secure != tc.wantSecure {
-					t.Fatalf("flowCookie = %+v, want HttpOnly/Lax/Path=%s/MaxAge=600/Secure=%v", flowCookie, githubCallbackPath, tc.wantSecure)
-				}
-			})
+func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
+	for _, c := range cookies {
+		if c.Name == name {
+			return c
 		}
-	})
+	}
+	return nil
+}
 
-	t.Run("callback success creates session and clears flow cookie", func(t *testing.T) {
-		sessions := &stubSessionStore{}
-		reg := newTestRegistry()
-		srv, fake := newGitHubTestServerWithRegistry(t, "https://console.example.com/api/v1/auth/github/callback", sessions, reg)
-		fake.SetUser(fakegithub.User{
-			ID:     202601,
-			Login:  "octo-dev",
-			Name:   "Octo Dev",
-			Emails: []fakegithub.Email{{Email: "octo@example.com", Primary: true, Verified: true}},
-		})
-		handler := srv.Routes()
+func selfServiceLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
 
-		loginRec := httptest.NewRecorder()
-		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), GitHubFlowCookieName)
-		cbURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
+type selfServiceSessionStore struct {
+	userID int64
+	role   identity.Role
+	orgID  int64
+}
 
-		// 验证 HEAD 回调返回 405 且不消费一次性流程。
-		headReq := httptest.NewRequest(http.MethodHead, cbURL.RequestURI(), nil)
-		headReq.AddCookie(flowCookie)
-		headRec := httptest.NewRecorder()
-		handler.ServeHTTP(headRec, headReq)
-		if headRec.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("HEAD callback = %d, want 405", headRec.Code)
-		}
+func (s *selfServiceSessionStore) CreateSessionForIdentity(context.Context, identity.ExternalIdentity, time.Duration) (identity.IssuedSession, error) {
+	return identity.IssuedSession{}, nil
+}
 
-		cbReq := httptest.NewRequest(http.MethodGet, cbURL.RequestURI(), nil)
-		cbReq.AddCookie(flowCookie)
-		cbRec := httptest.NewRecorder()
-		handler.ServeHTTP(cbRec, cbReq)
-		if cbRec.Code != http.StatusOK {
-			t.Fatalf("GET callback = %d, want 200, body = %s", cbRec.Code, cbRec.Body.String())
-		}
-		wantID := identity.ExternalIdentity{
-			Issuer:        identity.GitHubIssuer,
-			Subject:       "202601",
-			Email:         "octo@example.com",
-			EmailVerified: true,
-			Name:          "Octo Dev",
-		}
-		if sessions.calls != 1 || sessions.lastID != wantID {
-			t.Fatalf("sessions calls=%d lastID=%+v, want %+v", sessions.calls, sessions.lastID, wantID)
-		}
-		sessCookie := findCookie(cbRec.Result().Cookies(), SessionCookieName)
-		if sessCookie == nil || !identity.SessionToken.Valid(sessCookie.Value) || !sessCookie.Secure {
-			t.Fatalf("sessCookie = %+v, want valid Secure session cookie", sessCookie)
-		}
-		clearedFlow := findCookie(cbRec.Result().Cookies(), GitHubFlowCookieName)
-		if clearedFlow == nil || clearedFlow.MaxAge >= 0 || clearedFlow.Path != githubCallbackPath {
-			t.Fatalf("clearedFlow = %+v, want deleted cookie", clearedFlow)
-		}
-		if got := httpRequestCount(t, reg, "GET "+githubLoginPath, http.MethodGet, http.StatusFound); got != 1 {
-			t.Errorf("github login metric = %v, want 1", got)
-		}
-		if got := httpRequestCount(t, reg, "GET "+githubCallbackPath, http.MethodGet, http.StatusOK); got != 1 {
-			t.Errorf("github callback metric = %v, want 1", got)
-		}
-	})
+func (s *selfServiceSessionStore) GetSessionInfo(context.Context, string) (identity.SessionInfo, error) {
+	return identity.SessionInfo{
+		User:      identity.User{ID: s.userID, Email: "owner@example.com", Name: "Owner"},
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
+	}, nil
+}
 
-	t.Run("cross provider flow cookie replay is rejected without clearing", func(t *testing.T) {
-		sessions := &stubSessionStore{}
-		srv, _, _ := newDualAuthTestServer(t, sessions)
-		handler := srv.Routes()
+func (s *selfServiceSessionStore) RevokeSession(context.Context, string) error { return nil }
 
-		oidcLoginRec := httptest.NewRecorder()
-		handler.ServeHTTP(oidcLoginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		oidcCookie := findCookie(oidcLoginRec.Result().Cookies(), OIDCFlowCookieName)
-		oidcLoc, _ := url.Parse(oidcLoginRec.Header().Get("Location"))
+func (s *selfServiceSessionStore) AuthenticateSessionForOrg(_ context.Context, _ string, orgID int64) (identity.Principal, error) {
+	if s.orgID != 0 && orgID != s.orgID {
+		return identity.Principal{}, tenant.ErrNotFound
+	}
+	return identity.Principal{
+		Tenant:    tenant.Tenant{ID: orgID},
+		ActorKind: identity.ActorUser,
+		ActorID:   s.userID,
+		Role:      s.role,
+	}, nil
+}
 
-		ghLoginRec := httptest.NewRecorder()
-		handler.ServeHTTP(ghLoginRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-		ghCookie := findCookie(ghLoginRec.Result().Cookies(), GitHubFlowCookieName)
-		ghLoc, _ := url.Parse(ghLoginRec.Header().Get("Location"))
+type selfServiceAPIKeyAuth struct {
+	scopes []identity.Perm
+}
 
-		// OIDC Cookie 重放进 GitHub 回调：即使两者 secret 相同，purpose 前缀不同也会拒绝。
-		reqToGH := httptest.NewRequest(http.MethodGet, githubCallbackPath+"?code=abc&state="+url.QueryEscape(oidcLoc.Query().Get("state")), nil)
-		reqToGH.AddCookie(&http.Cookie{Name: GitHubFlowCookieName, Value: oidcCookie.Value})
-		recToGH := httptest.NewRecorder()
-		handler.ServeHTTP(recToGH, reqToGH)
-		if recToGH.Code != http.StatusBadRequest {
-			t.Fatalf("OIDC cookie on GitHub callback = %d, want 400", recToGH.Code)
-		}
-		if cleared := findCookie(recToGH.Result().Cookies(), GitHubFlowCookieName); cleared != nil {
-			t.Fatalf("OIDC cookie replay unexpectedly cleared GitHub flow cookie: %+v", cleared)
-		}
-
-		// GitHub Cookie 重放进 OIDC 回调：既过不了 HMAC 校验，也缺 nonce。
-		reqToOIDC := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state="+url.QueryEscape(ghLoc.Query().Get("state")), nil)
-		reqToOIDC.AddCookie(&http.Cookie{Name: OIDCFlowCookieName, Value: ghCookie.Value})
-		recToOIDC := httptest.NewRecorder()
-		handler.ServeHTTP(recToOIDC, reqToOIDC)
-		if recToOIDC.Code != http.StatusBadRequest {
-			t.Fatalf("GitHub cookie on OIDC callback = %d, want 400", recToOIDC.Code)
-		}
-		if cleared := findCookie(recToOIDC.Result().Cookies(), OIDCFlowCookieName); cleared != nil {
-			t.Fatalf("GitHub cookie replay unexpectedly cleared OIDC flow cookie: %+v", cleared)
-		}
-		if sessions.calls != 0 {
-			t.Fatalf("sessions.calls = %d, want 0", sessions.calls)
-		}
-	})
-
-	t.Run("error mappings and state mismatch preserve flow cookie", func(t *testing.T) {
-		sessions := &stubSessionStore{}
-		srv, fake := newGitHubTestServer(t, "http://127.0.0.1:8081/api/v1/auth/github/callback", sessions)
-		handler := srv.Routes()
-
-		// state 不符返回 400 且不删除正在进行的流程 Cookie。
-		loginRec := httptest.NewRecorder()
-		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), GitHubFlowCookieName)
-		cbURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
-
-		badStateReq := httptest.NewRequest(http.MethodGet, githubCallbackPath+"?code=abc&state=wrong", nil)
-		badStateReq.AddCookie(flowCookie)
-		badStateRec := httptest.NewRecorder()
-		handler.ServeHTTP(badStateRec, badStateReq)
-		if badStateRec.Code != http.StatusBadRequest || findCookie(badStateRec.Result().Cookies(), GitHubFlowCookieName) != nil {
-			t.Fatalf("state mismatch = %d, cookies = %+v", badStateRec.Code, badStateRec.Result().Cookies())
-		}
-
-		// 紧接着同一份有效回调仍然能成功。
-		okReq := httptest.NewRequest(http.MethodGet, cbURL.RequestURI(), nil)
-		okReq.AddCookie(flowCookie)
-		okRec := httptest.NewRecorder()
-		handler.ServeHTTP(okRec, okReq)
-		if okRec.Code != http.StatusOK {
-			t.Fatalf("valid callback after mismatch = %d, want 200", okRec.Code)
-		}
-
-		errorCases := []struct {
-			name       string
-			tamper     fakegithub.Tamper
-			query      func(state string) string
-			wantStatus int
-		}{
-			{
-				name: "provider error param returns 401",
-				query: func(state string) string {
-					return fmt.Sprintf("%s?error=access_denied&state=%s", githubCallbackPath, url.QueryEscape(state))
-				},
-				wantStatus: http.StatusUnauthorized,
-			},
-			{
-				name:       "missing code returns 400",
-				query:      func(state string) string { return githubCallbackPath + "?state=" + url.QueryEscape(state) },
-				wantStatus: http.StatusBadRequest,
-			},
-			{
-				name:       "bad_verification_code returns 401",
-				tamper:     fakegithub.Tamper{TokenError: "bad_verification_code"},
-				wantStatus: http.StatusUnauthorized,
-			},
-			{
-				name:       "incorrect_client_credentials returns 502",
-				tamper:     fakegithub.Tamper{TokenError: "incorrect_client_credentials"},
-				wantStatus: http.StatusBadGateway,
-			},
-			{
-				name:       "user api 500 returns 502",
-				tamper:     fakegithub.Tamper{UserStatus: http.StatusInternalServerError},
-				wantStatus: http.StatusBadGateway,
-			},
-		}
-		for _, tc := range errorCases {
-			t.Run(tc.name, func(t *testing.T) {
-				fake.SetTamper(tc.tamper)
-				t.Cleanup(func() { fake.SetTamper(fakegithub.Tamper{}) })
-
-				lRec := httptest.NewRecorder()
-				handler.ServeHTTP(lRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-				fCookie := findCookie(lRec.Result().Cookies(), GitHubFlowCookieName)
-				loc, _ := url.Parse(lRec.Header().Get("Location"))
-
-				var reqURI string
-				if tc.query != nil {
-					reqURI = tc.query(loc.Query().Get("state"))
-				} else {
-					reqURI = runAuthorizeAtFake(t, loc.String()).RequestURI()
-				}
-				cReq := httptest.NewRequest(http.MethodGet, reqURI, nil)
-				cReq.AddCookie(fCookie)
-				cRec := httptest.NewRecorder()
-				handler.ServeHTTP(cRec, cReq)
-				if cRec.Code != tc.wantStatus {
-					t.Fatalf("status = %d, want %d, body = %s", cRec.Code, tc.wantStatus, cRec.Body.String())
-				}
-			})
-		}
-	})
+func (a selfServiceAPIKeyAuth) Authenticate(_ context.Context, _ string) (identity.Principal, error) {
+	return identity.Principal{
+		Tenant:    tenant.Tenant{ID: 1},
+		ActorKind: identity.ActorAPIKey,
+		ActorID:   99,
+		Scopes:    a.scopes,
+	}, nil
 }

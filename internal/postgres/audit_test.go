@@ -13,6 +13,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/audit/auditpg"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/link"
 )
 
@@ -23,7 +24,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 
 	// 1. CLI 新建租户并签发 API Key：同时写 org.create 与 apikey.issue，且绝不泄露明文或哈希。
 	opCtx := audit.WithMeta(ctx, audit.OperatorMeta(""))
-	issuedNewOrg, err := store.IssueAPIKey(opCtx, IssueAPIKeyParams{
+	issuedNewOrg, err := identitypg.NewStore(store.db).IssueAPIKey(opCtx, identitypg.IssueAPIKeyParams{
 		Name:       "Audit New Org",
 		ExternalID: "ext-audit-org",
 		Scopes:     identity.AllAPIKeyScopes(),
@@ -34,7 +35,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	tenant2 := issuedNewOrg.Tenant.ID
 
 	// 通过管理员接口在 tenant1 中初始化 owner 与待邀请用户。
-	ownerIssued, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+	ownerIssued, err := identitypg.NewStore(store.db).CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer:        "https://dex.example",
 		Subject:       "audit-owner",
 		Email:         "owner-audit@example.com",
@@ -46,7 +47,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 	ownerID := ownerIssued.User.ID
 
-	issuedOwnerInv, err := store.CreateInvitation(opCtx, CreateInvitationParams{
+	issuedOwnerInv, err := identitypg.NewStore(store.db).CreateInvitation(opCtx, identitypg.CreateInvitationParams{
 		TenantID: tenant1,
 		Email:    "owner-audit@example.com",
 		Role:     identity.RoleOwner,
@@ -57,7 +58,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	invOwner := issuedOwnerInv.Invitation
 	// owner 再次登录兑现邀请：写 invitation.redeem。
 	redeemCtx := audit.WithMeta(ctx, audit.SystemMeta("req-redeem-1"))
-	if _, err := store.CreateSessionForIdentity(redeemCtx, identity.ExternalIdentity{
+	if _, err := identitypg.NewStore(store.db).CreateSessionForIdentity(redeemCtx, identity.ExternalIdentity{
 		Issuer:        "https://dex.example",
 		Subject:       "audit-owner",
 		Email:         "owner-audit@example.com",
@@ -69,7 +70,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 
 	// 2. owner 自助新建第三个组织：org.create (actor=user)。
 	userCtx := audit.WithMeta(ctx, audit.UserMeta(ownerID, "req-user-1"))
-	createdOrg, err := store.CreateOrgForUser(userCtx, ownerID, "Self Audit Org", 10)
+	createdOrg, err := identitypg.NewStore(store.db).CreateOrgForUser(userCtx, ownerID, "Self Audit Org", 10)
 	if err != nil {
 		t.Fatalf("CreateOrgForUser: %v", err)
 	}
@@ -77,7 +78,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	// 3. 租户配额修改：tenant.limits_update。
 	newQuota := int64(2500)
 	newRate := 50
-	if _, err := store.SetTenantLimits(opCtx, tenant1, SetTenantLimitsParams{
+	if _, err := identitypg.NewStore(store.db).SetTenantLimits(opCtx, tenant1, identitypg.SetTenantLimitsParams{
 		LinkQuota: &newQuota,
 		RateLimit: &newRate,
 	}); err != nil {
@@ -85,7 +86,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 
 	// 4. 邀请创建、撤销与兑现（member）。
-	issuedPendingInv, err := store.CreateOrgInvitation(userCtx, identity.CreateInvitationParams{
+	issuedPendingInv, err := identitypg.NewStore(store.db).CreateOrgInvitation(userCtx, identity.CreateInvitationParams{
 		TenantID:  tenant1,
 		Email:     "pending-revoke@example.com",
 		Role:      identity.RoleMember,
@@ -95,7 +96,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 		t.Fatalf("CreateOrgInvitation pending: %v", err)
 	}
 	invPending := issuedPendingInv.Invitation
-	if err := store.RevokeInvitation(userCtx, identity.RevokeInvitationParams{
+	if err := identitypg.NewStore(store.db).RevokeInvitation(userCtx, identity.RevokeInvitationParams{
 		TenantID:     tenant1,
 		InvitationID: invPending.ID,
 		ActorRole:    identity.RoleOwner,
@@ -103,7 +104,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 		t.Fatalf("RevokeInvitation: %v", err)
 	}
 
-	if _, err := store.CreateOrgInvitation(userCtx, identity.CreateInvitationParams{
+	if _, err := identitypg.NewStore(store.db).CreateOrgInvitation(userCtx, identity.CreateInvitationParams{
 		TenantID:  tenant1,
 		Email:     "member-audit@example.com",
 		Role:      identity.RoleMember,
@@ -111,7 +112,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateOrgInvitation member: %v", err)
 	}
-	memberIssued, err := store.CreateSessionForIdentity(audit.WithMeta(ctx, audit.SystemMeta("req-redeem-2")), identity.ExternalIdentity{
+	memberIssued, err := identitypg.NewStore(store.db).CreateSessionForIdentity(audit.WithMeta(ctx, audit.SystemMeta("req-redeem-2")), identity.ExternalIdentity{
 		Issuer:        "https://dex.example",
 		Subject:       "audit-member",
 		Email:         "member-audit@example.com",
@@ -124,7 +125,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	memberID := memberIssued.User.ID
 
 	// 5. 成员改角色与移出组织：member.role_update、member.remove。
-	if _, err := store.UpdateMemberRole(userCtx, identity.UpdateMemberRoleParams{
+	if _, err := identitypg.NewStore(store.db).UpdateMemberRole(userCtx, identity.UpdateMemberRoleParams{
 		TenantID:     tenant1,
 		ActorUserID:  ownerID,
 		TargetUserID: memberID,
@@ -132,7 +133,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateMemberRole: %v", err)
 	}
-	if err := store.RemoveMember(userCtx, identity.RemoveMemberParams{
+	if err := identitypg.NewStore(store.db).RemoveMember(userCtx, identity.RemoveMemberParams{
 		TenantID:     tenant1,
 		ActorUserID:  ownerID,
 		TargetUserID: memberID,
@@ -141,7 +142,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 
 	// 6. API Key 签发与吊销：apikey.issue、apikey.revoke。
-	issuedOrgKey, err := store.IssueOrgAPIKey(userCtx, identity.IssueOrgAPIKeyParams{
+	issuedOrgKey, err := identitypg.NewStore(store.db).IssueOrgAPIKey(userCtx, identity.IssueOrgAPIKeyParams{
 		TenantID:  tenant1,
 		CreatedBy: ownerID,
 		Scopes:    []identity.Perm{identity.PermLinksRead, identity.PermLinksWrite},
@@ -149,7 +150,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssueOrgAPIKey: %v", err)
 	}
-	if err := store.RevokeOrgAPIKey(userCtx, tenant1, issuedOrgKey.Key.ID); err != nil {
+	if err := identitypg.NewStore(store.db).RevokeOrgAPIKey(userCtx, tenant1, issuedOrgKey.Key.ID); err != nil {
 		t.Fatalf("RevokeOrgAPIKey: %v", err)
 	}
 
@@ -315,7 +316,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 
 	// 9. 失败的变更操作与幂等空操作绝不产生审计日志。
 	beforeCount := len(events1)
-	if _, err := store.UpdateMemberRole(userCtx, identity.UpdateMemberRoleParams{
+	if _, err := identitypg.NewStore(store.db).UpdateMemberRole(userCtx, identity.UpdateMemberRoleParams{
 		TenantID:     tenant1,
 		ActorUserID:  ownerID,
 		TargetUserID: ownerID,
@@ -323,10 +324,10 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("noop UpdateMemberRole err = %v, want nil", err)
 	}
-	if err := store.RevokeOrgAPIKey(userCtx, tenant1, issuedOrgKey.Key.ID); !errors.Is(err, identity.ErrAPIKeyRevoked) {
-		t.Fatalf("repeat revoke api key err = %v, want ErrAPIKeyRevoked", err)
+	if err := identitypg.NewStore(store.db).RevokeOrgAPIKey(userCtx, tenant1, issuedOrgKey.Key.ID); !errors.Is(err, identity.ErrAPIKeyRevoked) {
+		t.Fatalf("repeat revoke api key err = %v, want identitypg.ErrAPIKeyRevoked", err)
 	}
-	if err := store.RemoveMember(userCtx, identity.RemoveMemberParams{
+	if err := identitypg.NewStore(store.db).RemoveMember(userCtx, identity.RemoveMemberParams{
 		TenantID:     tenant1,
 		ActorUserID:  ownerID,
 		TargetUserID: ownerID,
@@ -334,7 +335,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 		t.Fatalf("remove last owner err = %v, want ErrLastOwner", err)
 	}
 	zeroQuota := int64(0)
-	if _, err := store.SetTenantLimits(opCtx, tenant1, SetTenantLimitsParams{LinkQuota: &zeroQuota}); err != nil {
+	if _, err := identitypg.NewStore(store.db).SetTenantLimits(opCtx, tenant1, identitypg.SetTenantLimitsParams{LinkQuota: &zeroQuota}); err != nil {
 		t.Fatalf("set zero quota: %v", err)
 	}
 	if err := store.Create(apiKeyCtx, mustLink(t, "https://example.com/over-quota", tenant1)); !errors.Is(err, link.ErrQuotaExceeded) {
@@ -365,7 +366,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 	if err := store.Create(opCtx, seeded); err != nil {
 		t.Fatalf("seed link: %v", err)
 	}
-	issuedKey, err := store.IssueAPIKey(opCtx, IssueAPIKeyParams{
+	issuedKey, err := identitypg.NewStore(store.db).IssueAPIKey(opCtx, identitypg.IssueAPIKeyParams{
 		TenantID: tenantID,
 		Name:     "",
 		Scopes:   identity.AllAPIKeyScopes(),
@@ -373,7 +374,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed api key: %v", err)
 	}
-	issuedFailClosedInv, err := store.CreateInvitation(opCtx, CreateInvitationParams{
+	issuedFailClosedInv, err := identitypg.NewStore(store.db).CreateInvitation(opCtx, identitypg.CreateInvitationParams{
 		TenantID: tenantID,
 		Email:    "pending-failclosed@example.com",
 		Role:     identity.RoleMember,
@@ -412,21 +413,21 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 			return err
 		}},
 		{"SetTenantLimits", func(ctx context.Context) error {
-			_, err := store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{LinkQuota: &quota})
+			_, err := identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{LinkQuota: &quota})
 			return err
 		}},
 		{"IssueAPIKey", func(ctx context.Context) error {
-			_, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{Name: "Should Not Create", Scopes: identity.AllAPIKeyScopes()})
+			_, err := identitypg.NewStore(store.db).IssueAPIKey(ctx, identitypg.IssueAPIKeyParams{Name: "Should Not Create", Scopes: identity.AllAPIKeyScopes()})
 			return err
 		}},
 		{"RevokeAPIKey", func(ctx context.Context) error {
-			return store.RevokeAPIKey(ctx, issuedKey.Key.ID)
+			return identitypg.NewStore(store.db).RevokeAPIKey(ctx, issuedKey.Key.ID)
 		}},
 		{"RevokeAPIKeyForTenant", func(ctx context.Context) error {
-			return store.RevokeAPIKeyForTenant(ctx, tenantID, issuedKey.Key.ID)
+			return identitypg.NewStore(store.db).RevokeAPIKeyForTenant(ctx, tenantID, issuedKey.Key.ID)
 		}},
 		{"CreateInvitation", func(ctx context.Context) error {
-			_, err := store.CreateInvitation(ctx, CreateInvitationParams{
+			_, err := identitypg.NewStore(store.db).CreateInvitation(ctx, identitypg.CreateInvitationParams{
 				TenantID: tenantID,
 				Email:    "blocked-invite@example.com",
 				Role:     identity.RoleMember,
@@ -434,7 +435,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 			return err
 		}},
 		{"RevokeInvitation", func(ctx context.Context) error {
-			return store.RevokeInvitation(ctx, identity.RevokeInvitationParams{
+			return identitypg.NewStore(store.db).RevokeInvitation(ctx, identity.RevokeInvitationParams{
 				TenantID:     tenantID,
 				InvitationID: inv.ID,
 				ActorRole:    identity.RoleOwner,
@@ -451,7 +452,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 	}
 
 	// 非法 Meta（哪怕带有显式 userID 的路径）也必须 fail-closed 拒绝。
-	ownerSess, err := store.CreateSessionForIdentity(bareCtx, identity.ExternalIdentity{
+	ownerSess, err := identitypg.NewStore(store.db).CreateSessionForIdentity(bareCtx, identity.ExternalIdentity{
 		Issuer:        "https://dex.example",
 		Subject:       "failclosed-owner",
 		Email:         "failclosed-owner@example.com",
@@ -468,7 +469,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 	}
 	for i, badMeta := range invalidMetas {
 		badCtx := audit.WithMeta(bareCtx, badMeta)
-		if _, err := store.CreateOrgForUser(badCtx, ownerSess.User.ID, "Bad Org", 5); !errors.Is(err, audit.ErrMissingMeta) {
+		if _, err := identitypg.NewStore(store.db).CreateOrgForUser(badCtx, ownerSess.User.ID, "Bad Org", 5); !errors.Is(err, audit.ErrMissingMeta) {
 			t.Fatalf("case %d CreateOrgForUser(badMeta) err = %v, want audit.ErrMissingMeta", i, err)
 		}
 	}

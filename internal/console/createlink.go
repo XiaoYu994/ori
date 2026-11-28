@@ -39,7 +39,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		case IsJSONFieldError(err, "tag_ids"):
 			apiErr = InvalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		default:
-			apiErr = decodeExpiresAtError(err)
+			apiErr = DecodeExpiresAtError(err)
 		}
 		httpx.WriteAPIError(s.logger, r.Context(), w, apiErr)
 		return

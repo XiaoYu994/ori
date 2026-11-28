@@ -149,9 +149,12 @@ func cleanupBatchTask(name string, interval, retention time.Duration, fn retenti
 }
 
 type coreCleanupStore interface {
+	CleanupTrashedLinks(ctx context.Context, retention time.Duration, limit int) (int64, error)
+}
+
+type identityCleanupStore interface {
 	CleanupExpiredSessionsByExpiry(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupRevokedSessions(ctx context.Context, retention time.Duration, limit int) (int64, error)
-	CleanupTrashedLinks(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupExpiredInvitationsByExpiry(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupRevokedInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupSupersededInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
@@ -173,6 +176,7 @@ type auditPartitionStore interface {
 
 type coreWorkerModule struct {
 	store                coreCleanupStore
+	identity             identityCleanupStore
 	jobs                 jobCleanupStore
 	idempotency          idempotencyCleanupStore
 	audit                auditPartitionStore
@@ -191,6 +195,9 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	if m.store == nil {
 		return errors.New("core cleanup store is nil")
 	}
+	if m.identity == nil {
+		return errors.New("identity cleanup store is nil")
+	}
 	if m.jobs == nil {
 		return errors.New("job cleanup store is nil")
 	}
@@ -204,8 +211,8 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		_, err := m.audit.EnsureAuditPartitions(ctx, time.Now().UTC(), partitionMonthsAhead)
 		return err
 	})
-	r.Periodic(cleanupBatchTask("sessions.cleanup_expired", m.cleanupInterval, m.sessionRetention, m.store.CleanupExpiredSessionsByExpiry))
-	r.Periodic(cleanupBatchTask("sessions.cleanup_revoked", m.cleanupInterval, m.sessionRetention, m.store.CleanupRevokedSessions))
+	r.Periodic(cleanupBatchTask("sessions.cleanup_expired", m.cleanupInterval, m.sessionRetention, m.identity.CleanupExpiredSessionsByExpiry))
+	r.Periodic(cleanupBatchTask("sessions.cleanup_revoked", m.cleanupInterval, m.sessionRetention, m.identity.CleanupRevokedSessions))
 	r.Periodic(cleanupBatchTask("jobs.cleanup_done", m.cleanupInterval, m.doneJobRetention, m.jobs.CleanupDoneJobs))
 	r.Periodic(cleanupBatchTask("jobs.cleanup_dead", m.cleanupInterval, m.deadJobRetention, m.jobs.CleanupDeadJobs))
 	r.Periodic(cleanupBatchTask("links.cleanup_trashed", m.cleanupInterval, m.trashedLinkRetention, m.store.CleanupTrashedLinks))
@@ -215,9 +222,9 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		Run: func(ctx context.Context) (int64, error) {
 			var total int64
 			for _, fn := range []retentionCleanupFunc{
-				m.store.CleanupExpiredInvitationsByExpiry,
-				m.store.CleanupRevokedInvitations,
-				m.store.CleanupSupersededInvitations,
+				m.identity.CleanupExpiredInvitationsByExpiry,
+				m.identity.CleanupRevokedInvitations,
+				m.identity.CleanupSupersededInvitations,
 			} {
 				n, err := drainRetentionBatches(ctx, m.invitationRetention, fn)
 				total += n

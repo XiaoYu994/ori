@@ -28,9 +28,9 @@ const (
 )
 
 /*
-decodeExpiresAtError 把带 expires_at 字段的 JSON 解码错误收口为字段级结构化错误。
+DecodeExpiresAtError 把带 expires_at 字段的 JSON 解码错误收口为字段级结构化错误。
 */
-func decodeExpiresAtError(err error) *httpx.APIError {
+func DecodeExpiresAtError(err error) *httpx.APIError {
 	if IsJSONFieldError(err, "expires_at") {
 		return InvalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
 	}

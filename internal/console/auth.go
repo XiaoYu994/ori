@@ -137,7 +137,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		return
 	}
 
-	cookies := sessionCookies(r)
+	cookies := SessionCookies(r)
 	if len(cookies) == 0 {
 		s.writeUnauthorized(r, w)
 		return
@@ -163,7 +163,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		return
 	}
 
-	p, err := s.sessions.AuthenticateSessionForOrg(withRequestSessionMeta(r), cookie.Value, orgID)
+	p, err := s.sessions.AuthenticateSessionForOrg(WithRequestSessionMeta(r), cookie.Value, orgID)
 	if errors.Is(err, identity.ErrUnauthenticated) {
 		s.writeSessionUnauthorized(r, w)
 		return
@@ -266,10 +266,10 @@ func (s *Server) writeSessionUnauthorized(r *http.Request, w http.ResponseWriter
 }
 
 /*
-sessionCookies 返回请求里全部的 ori_session。
+SessionCookies 返回请求里全部的 ori_session。
 net/http 的 Request.Cookie 只给第一份，Cookie 投毒时不够用。
 */
-func sessionCookies(r *http.Request) []*http.Cookie {
+func SessionCookies(r *http.Request) []*http.Cookie {
 	var cookies []*http.Cookie
 	for _, c := range r.Cookies() {
 		if c.Name == SessionCookieName {

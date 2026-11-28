@@ -213,7 +213,7 @@ func openStore(ctx context.Context, configPath string) (adminStore, io.Closer, e
 	if err != nil {
 		return nil, nil, err
 	}
-	return newConfiguredPostgresStore(db, features), db, nil
+	return newConfiguredIdentityStore(db, features), db, nil
 }
 
 /*

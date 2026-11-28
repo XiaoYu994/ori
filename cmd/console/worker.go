@@ -25,6 +25,7 @@ import (
 	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/job"
 	"ori/internal/job/jobpg"
 	"ori/internal/logx"
@@ -124,6 +125,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	logger.Info("worker features configured", "enabled_features", enabledFeatures, "disabled_features", disabledFeatures)
 
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	identityStore := identitypg.NewStore(db)
 	jobStore := jobpg.NewStore(db)
 	auditStore := auditpg.NewStore(db)
 	idemStore := consolepg.NewIdempotencyStore(db)
@@ -148,6 +150,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		logger,
 		coreWorkerModule{
 			store:                pgStore,
+			identity:             identityStore,
 			jobs:                 jobStore,
 			idempotency:          idemStore,
 			audit:                auditStore,
@@ -160,7 +163,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 			auditRetentionDays:   cfg.AuditRetentionDays,
 		},
 		otpWorkerModule{
-			cleaner:         pgStore,
+			cleaner:         identityStore,
 			cleanupInterval: cfg.CleanupInterval,
 			retention:       identity.DefaultOTPRetention,
 		},
@@ -199,7 +202,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		},
 		emailWorkerModule{
 			smtp:             cfg.SMTP,
-			store:            pgStore,
+			store:            identityStore,
 			consolePublicURL: cfg.ConsolePublicURL,
 			logger:           logger,
 		},

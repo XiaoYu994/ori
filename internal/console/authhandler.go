@@ -62,7 +62,7 @@ func newAuthHandler(logger *slog.Logger, methods []AuthMethod, sessions SessionM
 			continue
 		}
 		desc := m.Descriptor()
-		if !validAuthMethodID(desc.ID) {
+		if !ValidAuthMethodID(desc.ID) {
 			panic(fmt.Sprintf("console: invalid auth method id %q", desc.ID))
 		}
 		if desc.Kind == "" {
@@ -117,8 +117,8 @@ func (h *authHandler) registerRoutes(mux *http.ServeMux, wrap func(http.Handler)
 		m.RegisterRoutes(tk)
 	}
 	if h.sessions != nil {
-		mux.Handle("POST "+authLogoutPath, wrap(noStore(requireCSRF(h.logger, h.csrf)(http.HandlerFunc(h.handleLogout)))))
-		mux.Handle("GET "+mePath, wrap(requireSession(h.logger, h.sessions, nil, sessionGuardOptions{writeAction: false})(http.HandlerFunc(h.handleMe))))
+		mux.Handle("POST "+authLogoutPath, wrap(NoStore(RequireCSRF(h.logger, h.csrf)(http.HandlerFunc(h.handleLogout)))))
+		mux.Handle("GET "+mePath, wrap(RequireSession(h.logger, h.sessions, nil, SessionGuardOptions{WriteAction: false})(http.HandlerFunc(h.handleMe))))
 	}
 }
 
@@ -146,18 +146,18 @@ func (h *authHandler) logoutSecureCookies() bool {
 }
 
 type loginResponse struct {
-	User      loginUserResponse `json:"user"`
+	User      LoginUserResponse `json:"user"`
 	ExpiresAt time.Time         `json:"expires_at"`
 }
 
-type loginUserResponse struct {
+type LoginUserResponse struct {
 	ID    int64  `json:"id"`
 	Email string `json:"email"`
 	Name  string `json:"name"`
 }
 
 type meResponse struct {
-	User          loginUserResponse `json:"user"`
+	User          LoginUserResponse `json:"user"`
 	ExpiresAt     time.Time         `json:"expires_at"`
 	Organizations []meOrgResponse   `json:"organizations"`
 }
@@ -190,7 +190,7 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 		return
 	}
 
-	auditCtx := audit.WithMeta(withRequestSessionMeta(r), audit.SystemMeta(httpx.RequestIDFrom(r.Context())))
+	auditCtx := audit.WithMeta(WithRequestSessionMeta(r), audit.SystemMeta(httpx.RequestIDFrom(r.Context())))
 	issued, err := h.sessions.CreateSessionForIdentity(auditCtx, id, h.sessionTTL)
 	if err != nil {
 		httpx.HandleStoreError(h.logger, w, r, "create session", err)
@@ -203,7 +203,7 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, loginResponse{
-		User: loginUserResponse{
+		User: LoginUserResponse{
 			ID:    issued.User.ID,
 			Email: issued.User.Email,
 			Name:  issued.User.Name,
@@ -245,7 +245,7 @@ func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cookies := sessionCookies(r)
+	cookies := SessionCookies(r)
 	if len(cookies) > 1 {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 		return
@@ -295,7 +295,7 @@ func (h *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, meResponse{
-		User: loginUserResponse{
+		User: LoginUserResponse{
 			ID:    info.User.ID,
 			Email: info.User.Email,
 			Name:  info.User.Name,

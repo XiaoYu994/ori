@@ -16,7 +16,9 @@ import (
 
 	"ori/internal/config"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/postgres"
+	"ori/internal/tenant"
 )
 
 /*
@@ -66,7 +68,7 @@ func TestConsoleKeyCommandsUseDatabase(t *testing.T) {
 		t.Fatalf("scoped key scopes = %q, want links:read,stats:read", gotScopes)
 	}
 	scopedPlaintext := parseField(t, stdout.String(), "api_key")
-	gotPrincipal, err := postgres.NewStore(db).Authenticate(ctx, scopedPlaintext)
+	gotPrincipal, err := identitypg.NewStore(db).Authenticate(ctx, scopedPlaintext)
 	if err != nil {
 		t.Fatalf("Authenticate scoped key: %v", err)
 	}
@@ -99,7 +101,7 @@ func TestConsoleKeyCommandsUseDatabase(t *testing.T) {
 	if stdout.String() != "revoked: "+strconv.FormatInt(keyID, 10)+"\n" {
 		t.Fatalf("revoke stdout = %q", stdout.String())
 	}
-	if _, err := postgres.NewStore(db).Authenticate(ctx, plaintext); !errors.Is(err, identity.ErrUnauthenticated) {
+	if _, err := identitypg.NewStore(db).Authenticate(ctx, plaintext); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("Authenticate after revoke error = %v, want ErrUnauthenticated", err)
 	}
 }
@@ -152,16 +154,16 @@ func TestConsoleMemberInviteUsesDatabase(t *testing.T) {
 	stdout.Reset()
 	err = run([]string{"member", "invite", "--tenant", strconv.FormatInt(tenantID, 10), "--email", email, "--role", "viewer"},
 		&stdout, &stderr, openTestStore, failLinkOpen(t))
-	if !errors.Is(err, postgres.ErrInvitationPending) {
+	if !errors.Is(err, identitypg.ErrInvitationPending) {
 		t.Fatalf("duplicate invite err = %v, want ErrInvitationPending", err)
 	}
 	err = run([]string{"member", "invite", "--tenant", "999999999", "--email", email, "--role", "viewer"},
 		&stdout, &stderr, openTestStore, failLinkOpen(t))
-	if !errors.Is(err, postgres.ErrTenantNotFound) {
+	if !errors.Is(err, tenant.ErrNotFound) {
 		t.Fatalf("missing tenant invite err = %v, want ErrTenantNotFound", err)
 	}
 
-	store := postgres.NewStore(db)
+	store := identitypg.NewStore(db)
 	sub := "sub-invite-" + suffix
 	unverified, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer:        "http://127.0.0.1:5556/dex",

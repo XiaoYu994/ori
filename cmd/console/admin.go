@@ -11,8 +11,8 @@ import (
 
 	"ori/internal/cache"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/link"
-	"ori/internal/postgres"
 )
 
 // errUsage 表示参数不对。main 用它选择退出码 2，并且不再重复打印错误。
@@ -59,12 +59,12 @@ func writeUsage(w io.Writer) {
 
 // adminStore 是运维命令用到的存储能力。接口放在使用方，测试用替身替换数据库。
 type adminStore interface {
-	IssueAPIKey(ctx context.Context, p postgres.IssueAPIKeyParams) (postgres.IssuedAPIKey, error)
-	ListAPIKeys(ctx context.Context, tenantID int64) ([]postgres.APIKey, error)
+	IssueAPIKey(ctx context.Context, p identitypg.IssueAPIKeyParams) (identitypg.IssuedAPIKey, error)
+	ListAPIKeys(ctx context.Context, tenantID int64) ([]identitypg.APIKey, error)
 	RevokeAPIKey(ctx context.Context, keyID int64) error
-	GetTenantLimits(ctx context.Context, tenantID int64) (postgres.TenantLimits, error)
-	SetTenantLimits(ctx context.Context, tenantID int64, p postgres.SetTenantLimitsParams) (postgres.TenantLimits, error)
-	CreateInvitation(ctx context.Context, p postgres.CreateInvitationParams) (identity.IssuedInvitation, error)
+	GetTenantLimits(ctx context.Context, tenantID int64) (identitypg.TenantLimits, error)
+	SetTenantLimits(ctx context.Context, tenantID int64, p identitypg.SetTenantLimitsParams) (identitypg.TenantLimits, error)
+	CreateInvitation(ctx context.Context, p identitypg.CreateInvitationParams) (identity.IssuedInvitation, error)
 }
 
 /*
@@ -275,7 +275,7 @@ func parseIssue(args []string, stderr io.Writer) (command, error) {
 		return nil, fmt.Errorf("parse key-name: %w", err)
 	}
 
-	params := postgres.IssueAPIKeyParams{
+	params := identitypg.IssueAPIKeyParams{
 		TenantID:   *tenantID,
 		Name:       *name,
 		KeyName:    normalizedKeyName,
@@ -406,7 +406,7 @@ func parseTenantSet(args []string, stderr io.Writer) (command, error) {
 		return nil, errUsage
 	}
 
-	params := postgres.SetTenantLimitsParams{}
+	params := identitypg.SetTenantLimitsParams{}
 	if set["link-quota"] {
 		params.LinkQuota = linkQuota
 	}
@@ -449,7 +449,7 @@ func parseMemberInvite(args []string, stderr io.Writer) (command, error) {
 			return nil, fmt.Errorf("parse email: %w", err)
 		}
 	}
-	params := postgres.CreateInvitationParams{
+	params := identitypg.CreateInvitationParams{
 		TenantID: *tenantID,
 		Email:    normalizedEmail,
 		Role:     role,
@@ -488,7 +488,7 @@ func printInvitation(w io.Writer, issued identity.IssuedInvitation) error {
 	return err
 }
 
-func printTenantLimits(w io.Writer, limits postgres.TenantLimits) error {
+func printTenantLimits(w io.Writer, limits identitypg.TenantLimits) error {
 	if _, err := fmt.Fprint(w, "id\tname\tlink_usage\tlink_quota\trate_limit_per_second\n"); err != nil {
 		return err
 	}
@@ -497,7 +497,7 @@ func printTenantLimits(w io.Writer, limits postgres.TenantLimits) error {
 	return err
 }
 
-func printIssued(w io.Writer, issued postgres.IssuedAPIKey) error {
+func printIssued(w io.Writer, issued identitypg.IssuedAPIKey) error {
 	if _, err := fmt.Fprintf(w, "tenant_id: %d\nkey_id: %d\n", issued.Tenant.ID, issued.Key.ID); err != nil {
 		return err
 	}
@@ -518,7 +518,7 @@ func printIssued(w io.Writer, issued postgres.IssuedAPIKey) error {
 	return err
 }
 
-func printKeys(w io.Writer, keys []postgres.APIKey) error {
+func printKeys(w io.Writer, keys []identitypg.APIKey) error {
 	if _, err := fmt.Fprint(w, "id\ttenant_id\tname\tcreated_at\tlast_used_at\texpires_at\trevoked_at\tscopes\n"); err != nil {
 		return err
 	}

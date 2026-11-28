@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ori/internal/console"
+	"ori/internal/identity/identityapi"
 	"ori/internal/mailer"
 	"ori/internal/sms"
 )
@@ -22,7 +23,7 @@ provider 为空时返回 nil，表示关闭手机号验证码登录。
 */
 func initPhoneOTPAuthMethod(
 	cfg PhoneOTPConfig,
-	store console.OTPStore,
+	store identityapi.OTPStore,
 	allowTestHosts []string,
 	logger *slog.Logger,
 ) (console.AuthMethod, error) {
@@ -54,7 +55,7 @@ func initPhoneOTPAuthMethod(
 		return nil, fmt.Errorf("unsupported phone_otp provider %q", cfg.Provider)
 	}
 
-	method, err := console.NewPhoneOTPAuthMethod("phone", console.PhoneOTPOptions{
+	method, err := identityapi.NewPhoneOTPAuthMethod("phone", identityapi.PhoneOTPOptions{
 		Store:         store,
 		Sender:        sender,
 		TTL:           cfg.TTL,
@@ -79,7 +80,7 @@ provider 为空时返回 nil，表示关闭邮箱验证码登录；provider="smt
 func initEmailOTPAuthMethod(
 	cfg EmailOTPConfig,
 	smtpCfg mailer.SMTPConfig,
-	store console.OTPStore,
+	store identityapi.OTPStore,
 	logger *slog.Logger,
 ) (console.AuthMethod, error) {
 	if !cfg.Enabled() {
@@ -104,7 +105,7 @@ func initEmailOTPAuthMethod(
 		return nil, fmt.Errorf("unsupported email_otp provider %q", cfg.Provider)
 	}
 
-	method, err := console.NewEmailOTPAuthMethod("email", console.EmailOTPOptions{
+	method, err := identityapi.NewEmailOTPAuthMethod("email", identityapi.EmailOTPOptions{
 		Store:         store,
 		Sender:        sender,
 		TTL:           cfg.TTL,

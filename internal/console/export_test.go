@@ -1,7 +1,6 @@
 package console
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -13,18 +12,6 @@ import (
 	"ori/internal/identity"
 	"ori/internal/memorystore"
 )
-
-type contractMemberStore struct{}
-
-func (contractMemberStore) ListMembers(context.Context, int64) ([]identity.Member, error) {
-	return nil, nil
-}
-func (contractMemberStore) UpdateMemberRole(context.Context, identity.UpdateMemberRoleParams) (identity.Member, error) {
-	return identity.Member{}, nil
-}
-func (contractMemberStore) RemoveMember(context.Context, identity.RemoveMemberParams) error {
-	return nil
-}
 
 // LoadOpenAPISpecForTest 读取 api/openapi.yaml 供 console_test 包契约测试复用。
 func LoadOpenAPISpecForTest(t *testing.T) map[string]any {
@@ -47,30 +34,15 @@ func ValidateSchemaForTest(t *testing.T, schemas map[string]any, rawSchema map[s
 	validateSchema(t, schemas, rawSchema, val, path)
 }
 
-// NewFullContractMuxForTest 构造挂载全部内建路由、登录方式与额外业务模块的测试路由表，供跨包契约测试校验。
-func NewFullContractMuxForTest(t *testing.T, extraModules ...Module) *http.ServeMux {
+// NewFullContractMuxForTest 构造挂载全部核心路由、额外登录方式与业务模块的测试路由表，供跨包契约测试校验。
+func NewFullContractMuxForTest(t *testing.T, sessions SessionStore, binder IdentityBinder, extraAuth []AuthMethod, extraModules ...Module) *http.ServeMux {
 	t.Helper()
-	sessions := &selfServiceSessionStore{userID: 1, role: identity.RoleOwner, orgID: 1}
-	oidcMethod := mustOAuthMethod(t, "oidc", selfServiceOIDC{})
-	githubMethod := mustOAuthMethod(t, "github", selfServiceOIDC{})
-	otpStore := &stubOTPStore{}
-	emailMethod, err := NewEmailOTPAuthMethod("email", EmailOTPOptions{Store: otpStore, Sender: &stubEmailOTPMailer{}})
-	if err != nil {
-		t.Fatalf("NewEmailOTPAuthMethod: %v", err)
+	if sessions == nil {
+		sessions = &selfServiceSessionStore{userID: 1, role: identity.RoleOwner, orgID: 1}
 	}
-	phoneMethod, err := NewPhoneOTPAuthMethod("phone", PhoneOTPOptions{Store: otpStore, Sender: &stubSMSSender{}})
-	if err != nil {
-		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
-	}
-
 	admin := &stubAdmin{}
 
 	modules := []Module{
-		NewOrgsModule(sessions, &fakeOrgStore{}),
-		NewMembersModule(contractMemberStore{}),
-		NewInvitationsModule(sessions, &fakeInvitationStore{}),
-		NewAPIKeysModule(&fakeAPIKeyStore{}),
-		NewAccountModule(sessions, &stubAccountStore{}),
 		NewTagsModule(&stubTagStore{}),
 	}
 	modules = append(modules, extraModules...)
@@ -79,8 +51,8 @@ func NewFullContractMuxForTest(t *testing.T, extraModules ...Module) *http.Serve
 		Keys:           tenantKey{testAPIKey: {ID: 1}},
 		Authorizer:     identity.NewMapAuthorizer(),
 		Sessions:       sessions,
-		IdentityBinder: &stubIdentityBinder{},
-		AuthMethods:    []AuthMethod{oidcMethod, githubMethod, emailMethod, phoneMethod},
+		IdentityBinder: binder,
+		AuthMethods:    extraAuth,
 		Idempotency:    newFakeIdempotencyStore(),
 		Modules:        modules,
 	})

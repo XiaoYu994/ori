@@ -120,19 +120,13 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 		Keys:            tenantKey{testAPIKey: {ID: 1}},
 		Authorizer:      identity.NewMapAuthorizer(),
 		Sessions:        sessions,
-		IdentityBinder:  &stubIdentityBinder{},
-		AuthMethods:     []AuthMethod{mustOAuthMethod(t, "oidc", selfServiceOIDC{})},
+		AuthMethods:     []AuthMethod{stubRedirectAuthMethod{id: "oidc"}},
 		Idempotency:     idemStore,
 		RiskScanEnabled: true,
 		PublicBaseURL:   "https://s.example.com",
 		Modules: []Module{
 			NewTagsModule(&stubTagStore{
 				items: []link.Tag{{ID: 1, TenantID: 1, Name: "promo", Color: link.TagColorMint, LinkCount: 1, CreatedAt: now, UpdatedAt: now}},
-			}),
-			NewOrgsModule(sessions, &fakeOrgStore{
-				createFn: func(_ context.Context, _ int64, name string, _ int) (identity.CreatedOrg, error) {
-					return identity.CreatedOrg{ID: 9, Name: name, Role: identity.RoleOwner, CreatedAt: now}, nil
-				},
 			}),
 		},
 	})

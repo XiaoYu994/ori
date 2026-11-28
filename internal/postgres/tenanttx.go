@@ -8,16 +8,8 @@ import (
 	"ori/internal/pgtx"
 )
 
-func applyTenantRLSContext(ctx context.Context, tx *sql.Tx, tenantID int64) error {
-	return pgtx.ApplyTenantRLSContext(ctx, tx, tenantID)
-}
-
 func requireAuditMeta(ctx context.Context) (string, sql.NullInt64, string, error) {
 	return pgtx.RequireAuditMeta(ctx)
-}
-
-func requireAuditMetaOrUser(ctx context.Context, userID int64) (string, sql.NullInt64, string, error) {
-	return pgtx.RequireAuditMetaOrUser(ctx, userID)
 }
 
 func insertAuditLogTx(

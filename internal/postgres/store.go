@@ -20,6 +20,7 @@ import (
 	"ori/internal/pgdb"
 	"ori/internal/pgredirect"
 	"ori/internal/pgtx"
+	"ori/internal/tenant"
 )
 
 const (
@@ -69,18 +70,41 @@ var (
 	// Open 打开 PostgreSQL 连接池并确认能连上。
 	Open = pgdb.Open
 
-	isUniqueViolation           = pgdb.IsUniqueViolation
 	isUniqueConstraintViolation = pgdb.IsUniqueConstraintViolation
-	isConstraintViolation       = pgdb.IsConstraintViolation
 	nullTimeUTC                 = pgdb.NullTimeUTC
 )
 
 /*
-Store 是短链核心、身份与租户域的 PostgreSQL 仓储实现（阶段过渡中），
-隐式实现 redirector.LinkStore、console.LinkStore、click.Store、
-console.APIKeyAuthenticator、console.SessionStore、console.MemberStore、
-console.OrgStore、console.InvitationStore、console.APIKeyStore、
-console.AccountStore、console.IdentityBinder 以及 cmd/console 运维命令所需的存储能力。
+StoreOption 配置 PostgreSQL Store 的可选行为与事务内扩展钩子。
+默认 NewStore(db) 不自动挂载可选外围钩子，由各进程组合根按启用模块显式传入。
+*/
+type StoreOption func(*Store)
+
+// WithTxHooks 注册事务内领域事件钩子，按传入顺序在同一数据库事务内执行；nil 钩子会被忽略。
+func WithTxHooks(hooks ...pgtx.TxHook) StoreOption {
+	return func(s *Store) {
+		for _, h := range hooks {
+			if h != nil {
+				s.txHooks = append(s.txHooks, h)
+			}
+		}
+	}
+}
+
+// WithAnalytics 控制读路径与更新返回是否关联 link_clicks_daily 统计表（默认 true）。
+func WithAnalytics(enabled bool) StoreOption {
+	return func(s *Store) {
+		s.analyticsEnabled = enabled
+	}
+}
+
+func (s *Store) dispatchTxHooks(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
+	return pgtx.DispatchHooks(ctx, tx, s.txHooks, ev)
+}
+
+/*
+Store 是短链核心与标签域的 PostgreSQL 仓储实现（阶段过渡中），
+隐式实现 redirector.LinkStore、console.LinkStore、console.TagStore 与 click.Store。
 */
 type Store struct {
 	*pgredirect.Store
@@ -115,7 +139,7 @@ Create 生成随机短码，在同一个租户事务内完成占本月配额、�
 */
 func (s *Store) Create(ctx context.Context, l *link.Link) error {
 	if l.TenantID <= 0 {
-		return ErrTenantNotFound
+		return tenant.ErrNotFound
 	}
 	title, err := link.ValidateTitle(l.Title)
 	if err != nil {
@@ -248,7 +272,7 @@ func claimLinkQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64) error {
 		return err
 	}
 	if !exists {
-		return ErrTenantNotFound
+		return tenant.ErrNotFound
 	}
 	if exceeded {
 		return link.ErrQuotaExceeded

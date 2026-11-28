@@ -145,6 +145,40 @@ func (m *metaCaptureStore) Create(ctx context.Context, l *link.Link) error {
 	return m.stubStore.Create(ctx, l)
 }
 
+type stubUserConsoleModule struct {
+	calls *int
+}
+
+func (m stubUserConsoleModule) Name() string { return "user_console_probe" }
+
+func (m stubUserConsoleModule) RegisterRoutes(r RouteRegistrar) {
+	hit := func(w http.ResponseWriter, _ *http.Request) {
+		*m.calls++
+		w.WriteHeader(http.StatusOK)
+	}
+	r.Mux.Handle("GET "+APIV1Prefix+"/probe-user", r.UserConsole(identity.PermMembersRead, hit))
+	r.Mux.Handle("POST "+APIV1Prefix+"/probe-user", r.UserConsole(identity.PermMembersWrite, hit))
+	r.Mux.Handle("DELETE "+APIV1Prefix+"/probe-user/{id}", r.UserConsole(identity.PermAPIKeysWrite, hit))
+}
+
+type stubSessionWriteModule struct {
+	sessions SessionManager
+	onCall   func(ctx context.Context)
+}
+
+func (m stubSessionWriteModule) Name() string { return "session_write_probe" }
+
+func (m stubSessionWriteModule) RegisterRoutes(r RouteRegistrar) {
+	r.Mux.Handle("POST "+APIV1Prefix+"/probe-session-write", r.IPRateLimit(
+		RequireSession(r.Logger, m.sessions, r.CSRF, SessionGuardOptions{WriteAction: true})(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if m.onCall != nil {
+				m.onCall(req.Context())
+			}
+			w.WriteHeader(http.StatusCreated)
+		})),
+	))
+}
+
 func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	spy := &middlewareSpyStore{}
@@ -155,11 +189,7 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 		Keys:       middlewareAPIKeyAuth{},
 		Authorizer: middlewareAllowAllAuthorizer{},
 		Sessions:   sess,
-		Modules: []Module{
-			NewMembersModule(spy),
-			NewInvitationsModule(sess, spy),
-			NewAPIKeysModule(spy),
-		},
+		Modules:    []Module{stubUserConsoleModule{calls: &spy.calls}},
 	}).Routes()
 
 	routes := []struct {
@@ -167,15 +197,9 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/v1/members", ""},
-		{http.MethodPatch, "/api/v1/members/2", `{"role":"member"}`},
-		{http.MethodDelete, "/api/v1/members/2", ""},
-		{http.MethodGet, "/api/v1/invitations", ""},
-		{http.MethodPost, "/api/v1/invitations", `{"role":"member"}`},
-		{http.MethodDelete, "/api/v1/invitations/2", ""},
-		{http.MethodGet, "/api/v1/api-keys", ""},
-		{http.MethodPost, "/api/v1/api-keys", `{"scopes":["links:read"]}`},
-		{http.MethodDelete, "/api/v1/api-keys/2", ""},
+		{http.MethodGet, "/api/v1/probe-user", ""},
+		{http.MethodPost, "/api/v1/probe-user", `{}`},
+		{http.MethodDelete, "/api/v1/probe-user/2", ""},
 	}
 
 	for _, rt := range routes {
@@ -205,19 +229,18 @@ func TestAuditMetaPropagationInMiddlewareAndOrgCreate(t *testing.T) {
 	capture := &metaCaptureStore{}
 	var orgMeta audit.Meta
 	var hasOrgMeta bool
-	orgs := &fakeOrgStore{
-		createFn: func(ctx context.Context, _ int64, name string, _ int) (identity.CreatedOrg, error) {
-			orgMeta, hasOrgMeta = audit.MetaFrom(ctx)
-			return identity.CreatedOrg{ID: 42, Name: name, Role: identity.RoleOwner, CreatedAt: time.Now().UTC()}, nil
-		},
-	}
 
 	sess := &selfServiceSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1}
 	h := New(selfServiceLogger(), capture, 2*time.Second, prometheus.NewRegistry(), Options{
 		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sess,
-		Modules:    []Module{NewOrgsModule(sess, orgs)},
+		Modules: []Module{stubSessionWriteModule{
+			sessions: sess,
+			onCall: func(ctx context.Context) {
+				orgMeta, hasOrgMeta = audit.MetaFrom(ctx)
+			},
+		}},
 	}).Routes()
 
 	// 会话创建短链：ActorUser + ActorID=7 + 服务端签发 RequestID（忽略伪造 X-Request-ID）。
@@ -256,8 +279,8 @@ func TestAuditMetaPropagationInMiddlewareAndOrgCreate(t *testing.T) {
 		t.Fatalf("api key create audit meta = (%+v, %v), want RequestID=%q", capture.createMeta, capture.hasMeta, keyReqID)
 	}
 
-	// 自助建组织：ActorUser + ActorID=7 + 服务端签发 RequestID。
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/orgs", strings.NewReader(`{"name":"Meta Org"}`))
+	// 纯用户会话写请求（RequireSession WriteAction）：ActorUser + ActorID=7 + 服务端签发 RequestID。
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/probe-session-write", strings.NewReader(`{}`))
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
 	req.Header.Set("X-Request-ID", "req-org-create")
 	rec = httptest.NewRecorder()
@@ -278,7 +301,7 @@ func TestRequireSessionCanceledContextZeroSideEffects(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	sess := &middlewareCountingSessionMgr{}
 	nextCalls := 0
-	mw := requireSession(logger, sess, http.NewCrossOriginProtection(), sessionGuardOptions{writeAction: true})(
+	mw := RequireSession(logger, sess, http.NewCrossOriginProtection(), SessionGuardOptions{WriteAction: true})(
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			nextCalls++
 		}),

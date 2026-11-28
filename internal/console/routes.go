@@ -22,7 +22,7 @@ Routes 返回管理进程的路由：能力发现、已注册 AuthMethod 与会�
 每个管理路由单独包：ServeMux 没有路由组，套在 /api/v1/ 前缀上的中间件不会被更具体的路由继承。
 */
 func (s *Server) registerRoutes(mux *http.ServeMux) {
-	mux.Handle("GET "+capabilitiesPath, s.ipRateLimit(noStore(http.HandlerFunc(s.handleCapabilities))))
+	mux.Handle("GET "+capabilitiesPath, s.ipRateLimit(NoStore(http.HandlerFunc(s.handleCapabilities))))
 	if s.auth != nil {
 		s.auth.registerRoutes(mux, s.ipRateLimit)
 	}
@@ -122,11 +122,11 @@ func (s *Server) streamConsoleRoute(perm identity.Perm, h http.HandlerFunc) http
 
 // userConsoleRoute 在 consoleRoute 基础上叠加 Cache-Control: no-store 与仅允许会话用户的纵深防御。
 func (s *Server) userConsoleRoute(perm identity.Perm, h http.HandlerFunc) http.Handler {
-	return noStore(s.consoleRoute(perm, requireUser(s.logger)(h).ServeHTTP))
+	return NoStore(s.consoleRoute(perm, requireUser(s.logger)(h).ServeHTTP))
 }
 
 func (s *Server) noStoreCSRFRoute(h http.HandlerFunc) http.Handler {
-	return s.ipRateLimit(noStore(requireCSRF(s.logger, s.csrf)(h)))
+	return s.ipRateLimit(NoStore(RequireCSRF(s.logger, s.csrf)(h)))
 }
 
 func (s *Server) idempotencyRoute(scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {

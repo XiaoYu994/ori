@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"ori/internal/identity/invitejob"
 	"ori/internal/job"
 	"ori/internal/mailer"
 )
@@ -15,7 +16,7 @@ smtp.host 为空时仅注册 invitation.email 的 disabledSkipHandler。
 */
 type emailWorkerModule struct {
 	smtp             mailer.SMTPConfig
-	store            invitationEmailStore
+	store            invitejob.EmailTargetStore
 	consolePublicURL string
 	logger           *slog.Logger
 }
@@ -40,6 +41,6 @@ func (m emailWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	if m.logger != nil {
 		m.logger.Info("invitation email sender enabled", "host", m.smtp.Host, "port", m.smtp.Port, "tls_mode", m.smtp.TLSMode)
 	}
-	r.Handle(job.KindInvitationEmail, newInvitationEmailHandler(m.store, sender, m.consolePublicURL, m.logger))
+	r.Handle(job.KindInvitationEmail, invitejob.NewHandler(m.store, sender, m.consolePublicURL, m.logger))
 	return nil
 }

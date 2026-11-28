@@ -139,15 +139,36 @@ func TestCustomDirectAuthMethodIssuesSession(t *testing.T) {
 	}
 }
 
+type stubRedirectAuthMethod struct {
+	id     string
+	kind   AuthFlowKind
+	secure bool
+}
+
+func (m stubRedirectAuthMethod) Descriptor() AuthMethodDescriptor {
+	kind := m.kind
+	if kind == "" {
+		kind = AuthFlowRedirect
+	}
+	return AuthMethodDescriptor{
+		ID:       m.id,
+		Kind:     kind,
+		LoginURL: APIV1Prefix + "/auth/" + m.id + "/login",
+	}
+}
+
+func (m stubRedirectAuthMethod) SecureCookies() bool        { return m.secure }
+func (m stubRedirectAuthMethod) RegisterRoutes(AuthToolkit) {}
+
 func TestAuthMethodAndModuleDuplicatePanics(t *testing.T) {
-	if _, err := NewOAuthAuthMethod("OIDC", selfServiceOIDC{}); err == nil {
-		t.Error("NewOAuthAuthMethod accepted uppercase id, want error")
+	if ValidAuthMethodID("OIDC") {
+		t.Error("ValidAuthMethodID accepted uppercase id, want false")
 	}
-	if _, err := NewOAuthAuthMethod("a/b", selfServiceOIDC{}); err == nil {
-		t.Error("NewOAuthAuthMethod accepted slash id, want error")
+	if ValidAuthMethodID("a/b") {
+		t.Error("ValidAuthMethodID accepted slash id, want false")
 	}
-	m1 := mustOAuthMethod(t, "oidc", selfServiceOIDC{})
-	m2 := mustOAuthMethod(t, "oidc", selfServiceOIDC{})
+	m1 := stubRedirectAuthMethod{id: "oidc"}
+	m2 := stubRedirectAuthMethod{id: "oidc"}
 
 	t.Run("duplicate auth method panics", func(t *testing.T) {
 		defer func() {
@@ -183,7 +204,7 @@ func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
 	srv := New(selfServiceLogger(), &stubStore{}, time.Second, prometheus.NewRegistry(), Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		AuthMethods: []AuthMethod{
-			mustOAuthMethod(t, "oidc", selfServiceOIDC{}),
+			stubRedirectAuthMethod{id: "oidc"},
 			&stubPhoneOTPMethod{},
 		},
 		Modules: []Module{
@@ -313,52 +334,6 @@ func TestAnalyticsDisabledOmitsClickFieldsAndRejectsClickSort(t *testing.T) {
 	statsRec := doAdminRequest(t, h, http.MethodGet, "/api/v1/links/AbC123xy/stats", "")
 	if statsRec.Code != http.StatusNotFound {
 		t.Errorf("GET /stats when analytics disabled = %d, want 404", statsRec.Code)
-	}
-}
-
-type trackingOAuthClient struct {
-	selfServiceOIDC
-	exchangeCalls int
-}
-
-func (c *trackingOAuthClient) Exchange(ctx context.Context, code, codeVerifier, expectedNonce string) (identity.ExternalIdentity, error) {
-	c.exchangeCalls++
-	return c.selfServiceOIDC.Exchange(ctx, code, codeVerifier, expectedNonce)
-}
-
-func TestOAuthAuthMethodIsolatesFlowCookieByID(t *testing.T) {
-	sharedClient := &trackingOAuthClient{}
-	methodA := mustOAuthMethod(t, "oidc-a", sharedClient)
-	methodB := mustOAuthMethod(t, "oidc-b", sharedClient)
-	sessions := &stubSessionStore{}
-
-	srv := New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
-		Authorizer:  identity.NewMapAuthorizer(),
-		Sessions:    sessions,
-		AuthMethods: []AuthMethod{methodA, methodB},
-	})
-	h := srv.Routes()
-
-	loginRec := httptest.NewRecorder()
-	h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc-a/login", nil))
-	if loginRec.Code != http.StatusFound {
-		t.Fatalf("GET oidc-a/login = %d, want 302", loginRec.Code)
-	}
-	cookieA := findCookie(loginRec.Result().Cookies(), "ori_oidc-a_flow")
-	if cookieA == nil {
-		t.Fatal("missing ori_oidc-a_flow cookie")
-	}
-
-	// 将 oidc-a 签发的流程 Cookie 改名重放到共享同一底层 Client 密钥的 oidc-b 回调，必须验签失败且不调 Exchange。
-	replayReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc-b/callback?code=c1&state=any", nil)
-	replayReq.AddCookie(&http.Cookie{Name: "ori_oidc-b_flow", Value: cookieA.Value})
-	replayRec := httptest.NewRecorder()
-	h.ServeHTTP(replayRec, replayReq)
-	if replayRec.Code != http.StatusBadRequest {
-		t.Fatalf("replayed callback to oidc-b = %d, want 400", replayRec.Code)
-	}
-	if sharedClient.exchangeCalls != 0 || sessions.calls != 0 {
-		t.Fatalf("unexpected side effects on cross-method cookie replay: exchange=%d sessions=%d", sharedClient.exchangeCalls, sessions.calls)
 	}
 }
 

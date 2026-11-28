@@ -13,6 +13,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/link"
 	"ori/internal/pgdb"
+	"ori/internal/tenant"
 )
 
 const (
@@ -143,7 +144,7 @@ func (s *Store) CreateTag(ctx context.Context, tenantID int64, rawName string, r
 		return nil, fmt.Errorf("create tag: %w", err)
 	}
 	if tenantID <= 0 {
-		return nil, ErrTenantNotFound
+		return nil, tenant.ErrNotFound
 	}
 
 	var created link.Tag
@@ -151,7 +152,7 @@ func (s *Store) CreateTag(ctx context.Context, tenantID int64, rawName string, r
 		var dummyID int64
 		if err := tx.QueryRowContext(ctx, lockTenantForTagCreateSQL, tenantID).Scan(&dummyID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return ErrTenantNotFound
+				return tenant.ErrNotFound
 			}
 			return fmt.Errorf("create tag: lock tenant: %w", err)
 		}

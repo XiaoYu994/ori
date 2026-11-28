@@ -15,6 +15,8 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
+	"ori/internal/identity/invitejob"
 	"ori/internal/job"
 	"ori/internal/job/jobpg"
 	"ori/internal/link"
@@ -104,7 +106,7 @@ func TestLinkCreateAndUpdateEnqueueRiskScanAtomically(t *testing.T) {
 
 	// 配额不足时回滚，不留孤儿任务。
 	zero := int64(0)
-	if _, err := store.SetTenantLimits(ctx, tenantID, SetTenantLimitsParams{LinkQuota: &zero}); err != nil {
+	if _, err := identitypg.NewStore(store.db).SetTenantLimits(ctx, tenantID, identitypg.SetTenantLimitsParams{LinkQuota: &zero}); err != nil {
 		t.Fatalf("SetTenantLimits: %v", err)
 	}
 	overQuota := mustLink(t, "https://example.com/over-quota", tenantID)
@@ -168,25 +170,25 @@ func TestCleanupExpiredSessions(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 
 	// CleanupExpiredSessions 拆分清理过期会话与已吊销超保留期会话，并遵守 limit 上限。
-	activeSess, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+	activeSess, err := identitypg.NewStore(store.db).CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer: "https://dex.example", Subject: "sub-active", Email: "a@example.com", EmailVerified: true,
 	}, time.Hour)
 	if err != nil {
 		t.Fatalf("CreateSessionForIdentity active: %v", err)
 	}
-	oldExpiredSess, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+	oldExpiredSess, err := identitypg.NewStore(store.db).CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer: "https://dex.example", Subject: "sub-old", Email: "b@example.com", EmailVerified: true,
 	}, time.Hour)
 	if err != nil {
 		t.Fatalf("CreateSessionForIdentity old: %v", err)
 	}
-	oldRevokedSess, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+	oldRevokedSess, err := identitypg.NewStore(store.db).CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer: "https://dex.example", Subject: "sub-revoked-old", Email: "c@example.com", EmailVerified: true,
 	}, 24*time.Hour)
 	if err != nil {
 		t.Fatalf("CreateSessionForIdentity old revoked: %v", err)
 	}
-	recentRevokedSess, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+	recentRevokedSess, err := identitypg.NewStore(store.db).CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer: "https://dex.example", Subject: "sub-revoked-recent", Email: "d@example.com", EmailVerified: true,
 	}, 24*time.Hour)
 	if err != nil {
@@ -209,14 +211,14 @@ func TestCleanupExpiredSessions(t *testing.T) {
 		t.Fatalf("set recent revoked session: %v", err)
 	}
 
-	deletedSess, err := store.CleanupExpiredSessions(ctx, 7*24*time.Hour, 1)
+	deletedSess, err := identitypg.NewStore(store.db).CleanupExpiredSessions(ctx, 7*24*time.Hour, 1)
 	if err != nil {
 		t.Fatalf("CleanupExpiredSessions limit=1: %v", err)
 	}
 	if deletedSess != 1 {
 		t.Errorf("deletedSess (limit=1) = %d, want 1", deletedSess)
 	}
-	deletedSess2, err := store.CleanupExpiredSessions(ctx, 7*24*time.Hour, 100)
+	deletedSess2, err := identitypg.NewStore(store.db).CleanupExpiredSessions(ctx, 7*24*time.Hour, 100)
 	if err != nil {
 		t.Fatalf("CleanupExpiredSessions remaining: %v", err)
 	}
@@ -230,7 +232,7 @@ func TestCleanupExpiredSessions(t *testing.T) {
 	if keptSessions != 2 {
 		t.Errorf("remaining sessions = %d, want 2 (active + recent revoked)", keptSessions)
 	}
-	if _, err := store.GetSessionInfo(ctx, activeSess.Token); err != nil {
+	if _, err := identitypg.NewStore(store.db).GetSessionInfo(ctx, activeSess.Token); err != nil {
 		t.Errorf("active session should remain valid: %v", err)
 	}
 }
@@ -240,26 +242,26 @@ func TestCleanupInvitations(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 
 	// 分别清理超期未接受、已撤销、被取代的老记录，保留活跃待兑现邀请。
-	activeInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+	activeInv, err := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook())).CreateInvitation(ctx, identitypg.CreateInvitationParams{
 		TenantID: tenantID, Email: "active-inv@example.com", Role: identity.RoleMember,
 	})
 	if err != nil {
 		t.Fatalf("CreateInvitation active: %v", err)
 	}
 	future := time.Now().Add(time.Hour)
-	expiredInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+	expiredInv, err := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook())).CreateInvitation(ctx, identitypg.CreateInvitationParams{
 		TenantID: tenantID, Email: "expired-inv@example.com", Role: identity.RoleMember, ExpiresAt: &future,
 	})
 	if err != nil {
 		t.Fatalf("CreateInvitation expired: %v", err)
 	}
-	revokedInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+	revokedInv, err := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook())).CreateInvitation(ctx, identitypg.CreateInvitationParams{
 		TenantID: tenantID, Email: "revoked-inv@example.com", Role: identity.RoleMember,
 	})
 	if err != nil {
 		t.Fatalf("CreateInvitation revoked: %v", err)
 	}
-	supersededInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+	supersededInv, err := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook())).CreateInvitation(ctx, identitypg.CreateInvitationParams{
 		TenantID: tenantID, Email: "superseded-inv@example.com", Role: identity.RoleMember,
 	})
 	if err != nil {
@@ -282,15 +284,15 @@ func TestCleanupInvitations(t *testing.T) {
 	}
 
 	retention := 30 * 24 * time.Hour
-	nExp, err := store.CleanupExpiredInvitationsByExpiry(ctx, retention, 100)
+	nExp, err := identitypg.NewStore(store.db).CleanupExpiredInvitationsByExpiry(ctx, retention, 100)
 	if err != nil || nExp != 1 {
 		t.Fatalf("CleanupExpiredInvitationsByExpiry = (%d, %v), want (1, nil)", nExp, err)
 	}
-	nRev, err := store.CleanupRevokedInvitations(ctx, retention, 100)
+	nRev, err := identitypg.NewStore(store.db).CleanupRevokedInvitations(ctx, retention, 100)
 	if err != nil || nRev != 1 {
 		t.Fatalf("CleanupRevokedInvitations = (%d, %v), want (1, nil)", nRev, err)
 	}
-	nSup, err := store.CleanupSupersededInvitations(ctx, retention, 100)
+	nSup, err := identitypg.NewStore(store.db).CleanupSupersededInvitations(ctx, retention, 100)
 	if err != nil || nSup != 1 {
 		t.Fatalf("CleanupSupersededInvitations = (%d, %v), want (1, nil)", nSup, err)
 	}
@@ -346,7 +348,7 @@ func TestCrossDomainEnqueueTraceparent(t *testing.T) {
 	if err := store.PermanentDelete(tracedCtx, tenantID, l.Code); err != nil {
 		t.Fatalf("PermanentDelete link: %v", err)
 	}
-	if _, err := store.CreateInvitation(tracedCtx, CreateInvitationParams{
+	if _, err := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook())).CreateInvitation(tracedCtx, identitypg.CreateInvitationParams{
 		TenantID: tenantID,
 		Email:    "traced-invite@example.com",
 		Role:     identity.RoleMember,

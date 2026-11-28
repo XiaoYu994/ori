@@ -7,6 +7,8 @@ import (
 
 	"ori/internal/analytics"
 	"ori/internal/config"
+	"ori/internal/identity/identitypg"
+	"ori/internal/identity/invitejob"
 	"ori/internal/pgtx"
 	"ori/internal/postgres"
 	"ori/internal/risk"
@@ -115,9 +117,6 @@ func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *postgres.Store {
 	if f.Webhooks {
 		hooks = append(hooks, webhook.FanoutHook())
 	}
-	if f.Email {
-		hooks = append(hooks, postgres.InvitationEmailHook())
-	}
 	if f.Analytics {
 		hooks = append(hooks, analytics.PurgeHook())
 	}
@@ -125,4 +124,12 @@ func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *postgres.Store {
 		postgres.WithAnalytics(f.Analytics),
 		postgres.WithTxHooks(hooks...),
 	)
+}
+
+func newConfiguredIdentityStore(db *sql.DB, f StoreFeatures) *identitypg.Store {
+	var hooks []pgtx.TxHook
+	if f.Email {
+		hooks = append(hooks, invitejob.InvitationEmailHook())
+	}
+	return identitypg.NewStore(db, identitypg.WithTxHooks(hooks...))
 }
