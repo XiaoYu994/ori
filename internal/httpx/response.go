@@ -7,13 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"syscall"
-
-	"ori/internal/logx"
 )
-
-type errorResponse struct {
-	Error string `json:"error"`
-}
 
 // IsClientGone 报告请求是否因客户端断开而被取消，这时响应已经没人接收，handler 直接返回，不要记成服务端错误。
 func IsClientGone(logger *slog.Logger, r *http.Request) bool {
@@ -33,7 +27,9 @@ func WriteJSON(logger *slog.Logger, ctx context.Context, w http.ResponseWriter, 
 	data, err := json.Marshal(v)
 	if err != nil {
 		logger.ErrorContext(ctx, "marshal JSON response", "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"code":"` + CodeInternalError + `","message":"internal error"}` + "\n"))
 		return
 	}
 
@@ -55,10 +51,9 @@ func isClientDisconnect(ctx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
 
-// WriteError 统一输出 {"error": msg} 格式的 JSON 错误响应，并在请求宽事件里记录 err_msg。
-func WriteError(logger *slog.Logger, ctx context.Context, w http.ResponseWriter, status int, msg string) {
-	logx.SetError(ctx, msg)
-	WriteJSON(logger, ctx, w, status, errorResponse{Error: msg})
+// WriteError 统一输出 {"code": code, "message": msg} 格式的 JSON 错误响应，并在请求宽事件里记录 code。
+func WriteError(logger *slog.Logger, ctx context.Context, w http.ResponseWriter, status int, code, msg string) {
+	WriteAPIError(logger, ctx, w, NewAPIError(status, code, msg))
 }
 
 /*
@@ -85,16 +80,16 @@ func HandleStoreError(logger *slog.Logger, w http.ResponseWriter, r *http.Reques
 	if errors.Is(err, context.DeadlineExceeded) {
 		args := append([]any{"op", op, "err", err}, attrs...)
 		logger.WarnContext(r.Context(), "request timed out", args...)
-		WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, "request timed out")
+		WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, CodeRequestTimeout, "request timed out")
 		return
 	}
 	if temp, ok := errors.AsType[temporaryError](err); ok && temp.Temporary() {
 		args := append([]any{"op", op, "err", err}, attrs...)
 		logger.WarnContext(r.Context(), "store overloaded", args...)
-		WriteError(logger, r.Context(), w, http.StatusServiceUnavailable, "service temporarily overloaded")
+		WriteError(logger, r.Context(), w, http.StatusServiceUnavailable, CodeServiceOverloaded, "service temporarily overloaded")
 		return
 	}
 	args := append([]any{"err", err}, attrs...)
 	logger.ErrorContext(r.Context(), op, args...)
-	WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+	WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 }

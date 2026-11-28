@@ -29,7 +29,7 @@ export PATH := $(shell go env GOPATH)/bin:$(PATH)
 
 .PHONY: help install-air check-air install-lint install-hooks run-redirector run-console run-worker build clean console migrate test test-unit cover vet lint fmt fmt-check mod-check docker-version-check shellcheck vulncheck check arch-check verify selfcheck \
 	test-db test-integration smoke deps-up up stack tracing prometheus prometheus-config down psql redis-cli \
-	web-install web-dev web-build web-fmt web-fmt-check web-lint web-test web-check
+	web-install web-gen-api web-dev web-build web-fmt web-fmt-check web-lint web-test web-check
 
 help: ## 列出所有命令
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
@@ -340,6 +340,8 @@ redis-cli: ## 进入 Redis 命令行
 web-install: ## 安装最小前端控制台依赖（需要 Node.js 与 pnpm）
 	pnpm --dir web install
 
+web-gen-api: ## 从 api/openapi.yaml 生成前端 OpenAPI TypeScript 类型定义
+	pnpm --dir web run gen:api
 
 web-dev: ## 启动前端开发服务器（同源代理到 console 与 redirector）
 	VITE_CONSOLE_ORIGIN=http://127.0.0.1:$(console_port) VITE_REDIRECTOR_ORIGIN=http://127.0.0.1:$(redirector_port) pnpm --dir web dev

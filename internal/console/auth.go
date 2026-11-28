@@ -51,7 +51,7 @@ func principalOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *htt
 	p, ok := principalFrom(r.Context())
 	if !ok {
 		logger.ErrorContext(r.Context(), "missing principal in request context")
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return identity.Principal{}, false
 	}
 	return p, true
@@ -81,7 +81,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	if s.keys == nil {
 		s.logger.ErrorContext(r.Context(), "authenticate api key", "err", errors.New("api key authenticator is nil"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 
@@ -101,7 +101,7 @@ func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, next
 	}
 	if !identity.ValidAPIKeyPrincipal(p) {
 		s.logger.ErrorContext(r.Context(), "authenticate api key", "err", errors.New("invalid api key principal"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 	auditCtx := audit.WithMeta(r.Context(), audit.APIKeyMeta(p.ActorID, httpx.RequestIDFrom(r.Context())))
@@ -119,7 +119,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 
 	if s.keys == nil && s.sessions == nil {
 		s.logger.ErrorContext(r.Context(), "authenticate request", "err", errors.New("no authenticator configured"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 	// 没配会话存储时只剩 API Key。401 仍广告 Bearer，方便只使用密钥的客户端。
@@ -150,7 +150,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 
 	orgID, msg, ok := parseOrgIDHeader(r.Header)
 	if !ok {
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, msg)
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidOrgHeader, msg)
 		return
 	}
 
@@ -160,7 +160,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		return
 	}
 	if errors.Is(err, identity.ErrOrgNotFound) {
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusNotFound, identity.ErrOrgNotFound.Error())
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusNotFound, CodeOrgNotFound, identity.ErrOrgNotFound.Error())
 		return
 	}
 	if err != nil {
@@ -169,7 +169,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 	}
 	if !identity.ValidUserPrincipal(p) {
 		s.logger.ErrorContext(r.Context(), "authenticate session", "err", errors.New("invalid user principal"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 	auditCtx := audit.WithMeta(r.Context(), audit.UserMeta(p.ActorID, httpx.RequestIDFrom(r.Context())))
@@ -188,7 +188,7 @@ func checkCrossOrigin(logger *slog.Logger, csrf *http.CrossOriginProtection, w h
 			"path", r.URL.Path,
 			"err", err,
 		)
-		httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, "cross-origin request rejected")
+		httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, CodeCSRFRejected, "cross-origin request rejected")
 		return false
 	}
 	return true
@@ -229,7 +229,7 @@ func (s *Server) requirePerm(perm identity.Perm, next http.Handler) http.Handler
 		}
 		if s.authz == nil {
 			s.logger.ErrorContext(r.Context(), "authorize request", "err", errors.New("authorizer is nil"))
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+			httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 			return
 		}
 		p, ok := principalOrInternalError(s.logger, w, r)
@@ -237,7 +237,7 @@ func (s *Server) requirePerm(perm identity.Perm, next http.Handler) http.Handler
 			return
 		}
 		if !s.authz.Can(p, perm) {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusForbidden, "forbidden")
+			httpx.WriteError(s.logger, r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -255,7 +255,7 @@ writeSessionUnauthorized 是会话失败。
 不广告 Bearer，否则客户端可能丢掉 Cookie、改走存着的 API Key。
 */
 func (s *Server) writeSessionUnauthorized(r *http.Request, w http.ResponseWriter) {
-	httpx.WriteError(s.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
+	httpx.WriteError(s.logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 }
 
 /*

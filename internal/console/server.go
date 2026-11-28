@@ -3,7 +3,6 @@ package console
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -66,6 +65,8 @@ type Options struct {
 	AuthMethods []AuthMethod
 	// Modules 是启用的可选 HTTP 业务模块（orgs、members、invitations、api_keys、audit、webhooks、analytics 等）。
 	Modules []Module
+	// Idempotency 非空时为 POST /links、POST /tags、POST /orgs 开启 Idempotency-Key 去重与响应重放（ADR 0043）。
+	Idempotency IdempotencyStore
 	// RiskScanEnabled 与 EmailEnabled 用于在 /api/v1/capabilities 报告非 HTTP 后台特性状态。
 	RiskScanEnabled bool
 	EmailEnabled    bool
@@ -96,6 +97,7 @@ type Server struct {
 	auth            *authHandler
 	modules         []Module
 	moduleSet       map[string]struct{}
+	idempotency     IdempotencyStore
 	riskScanEnabled bool
 	emailEnabled    bool
 	web             http.Handler
@@ -119,6 +121,7 @@ type serverDeps struct {
 	identityBinder    IdentityBinder
 	authMethods       []AuthMethod
 	modules           []Module
+	idempotency       IdempotencyStore
 	riskScanEnabled   bool
 	emailEnabled      bool
 	webDistDir        string
@@ -150,6 +153,7 @@ func New(logger *slog.Logger, store LinkStore, requestTimeout time.Duration, reg
 		identityBinder:    opts.IdentityBinder,
 		authMethods:       opts.AuthMethods,
 		modules:           opts.Modules,
+		idempotency:       opts.Idempotency,
 		riskScanEnabled:   opts.RiskScanEnabled,
 		emailEnabled:      opts.EmailEnabled,
 		webDistDir:        opts.WebDistDir,
@@ -200,6 +204,7 @@ func newServer(d serverDeps) *Server {
 		auth:            auth,
 		modules:         modules,
 		moduleSet:       moduleSet,
+		idempotency:     d.idempotency,
 		riskScanEnabled: d.riskScanEnabled,
 		emailEnabled:    d.emailEnabled,
 		web:             web,
@@ -236,16 +241,5 @@ func (s *Server) handleAdminStoreError(w http.ResponseWriter, r *http.Request, o
 }
 
 func handleAdminStoreError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, code string) {
-	switch {
-	case errors.Is(err, link.ErrNotFound):
-		writeLinkNotFound(logger, r, w)
-	case errors.Is(err, link.ErrBanned):
-		httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, link.ErrBanned.Error())
-	case errors.Is(err, link.ErrVersionConflict):
-		httpx.WriteError(logger, r.Context(), w, http.StatusConflict, link.ErrVersionConflict.Error())
-	case errors.Is(err, link.ErrInvalidTagIDs):
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, link.ErrInvalidTagIDs.Error())
-	default:
-		httpx.HandleStoreError(logger, w, r, op, err, "code", code)
-	}
+	writeMappedError(logger, w, r, op, err, "code", code)
 }

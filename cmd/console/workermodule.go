@@ -157,6 +157,7 @@ type coreCleanupStore interface {
 	CleanupExpiredInvitationsByExpiry(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupRevokedInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupSupersededInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
+	CleanupExpiredIdempotencyKeys(ctx context.Context, limit int) (int64, error)
 	EnsureAuditPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error)
 	DropExpiredAuditPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error)
 }
@@ -204,6 +205,13 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 				}
 			}
 			return total, nil
+		},
+	})
+	r.Periodic(job.PeriodicTask{
+		Name:     "idempotency_keys.cleanup",
+		Interval: m.cleanupInterval,
+		Run: func(ctx context.Context) (int64, error) {
+			return drainCleanupBatches(ctx, cleanupBatchLimit, maxCleanupBatchesPerTick, m.store.CleanupExpiredIdempotencyKeys)
 		},
 	})
 	r.Periodic(job.PeriodicTask{

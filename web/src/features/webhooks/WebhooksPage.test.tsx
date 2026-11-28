@@ -50,7 +50,7 @@ describe('WebhooksPage', () => {
       const url = String(input);
       if (url === '/api/v1/capabilities') {
         if (failCapabilities) {
-          return jsonResponse({ error: 'service unavailable' }, 503);
+          return jsonResponse({ code: 'SERVICE_OVERLOADED', message: 'service unavailable' }, 503);
         }
         return jsonResponse({
           auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],

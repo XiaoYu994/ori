@@ -78,12 +78,7 @@ export function BindEmailOTPDialog({
       toast.success('验证码已发送，请查收邮件');
       codeInputRef.current?.focus();
     } catch (err) {
-      if (
-        err instanceof APIError &&
-        err.status === 429 &&
-        err.rawMessage === 'otp cooldown active' &&
-        err.retryAfter
-      ) {
+      if (err instanceof APIError && err.code === 'OTP_COOLDOWN' && err.retryAfter) {
         const retryAfter = err.retryAfter;
         setCooldown((prev) => Math.max(prev, retryAfter));
       }

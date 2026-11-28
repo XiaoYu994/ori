@@ -1,0 +1,131 @@
+import { useState } from 'react';
+import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ENDPOINTS } from '@/lib/endpoints';
+import { jsonResponse, renderWithOrg } from '@/test/test-utils';
+import { LinkFormDialog } from './LinkFormDialog';
+
+function renderLinkDialog() {
+  function Harness() {
+    const [open, setOpen] = useState(true);
+    return <LinkFormDialog orgId={1} open={open} onOpenChange={setOpen} />;
+  }
+  return renderWithOrg(<Harness />, { orgId: 1, role: 'owner' });
+}
+
+describe('LinkFormDialog (Zod + RHF + server field + dirty confirm + Idempotency-Key)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('validates invalid URL locally, binds server field errors inline, and reuses Idempotency-Key on retry', async () => {
+    const user = userEvent.setup();
+    const postKeys: string[] = [];
+    let linkAttempt = 0;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (url === ENDPOINTS.tags.listCreate) {
+        return jsonResponse({ items: [] });
+      }
+      if (url === ENDPOINTS.links.listCreate && init?.method === 'POST') {
+        const headers = (init.headers ?? {}) as Record<string, string>;
+        postKeys.push(headers['Idempotency-Key'] ?? '');
+        linkAttempt += 1;
+        if (linkAttempt === 1) {
+          return jsonResponse({ code: 'INTERNAL_ERROR', message: 'internal error' }, 500);
+        }
+        if (linkAttempt === 2) {
+          return jsonResponse(
+            { code: 'INVALID_TITLE', message: 'link: invalid title', details: { field: 'title' } },
+            400,
+          );
+        }
+        return jsonResponse(
+          {
+            code: 'AbCd1234',
+            url: 'https://example.com/ok',
+            title: '好标题',
+            version: 1,
+            status: 'active',
+            created_at: '2026-11-28T10:00:00Z',
+          },
+          201,
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderLinkDialog();
+
+    const urlInput = await screen.findByLabelText('目标网址');
+    await user.type(urlInput, 'ftp://bad.example');
+    await user.click(screen.getByRole('button', { name: '生成短链' }));
+
+    expect(await screen.findByText('请输入有效的 http 或 https 目标地址')).toBeInTheDocument();
+    expect(
+      fetchSpy.mock.calls.some(
+        ([u, i]) => String(u) === ENDPOINTS.links.listCreate && i?.method === 'POST',
+      ),
+    ).toBe(false);
+
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://example.com/ok');
+    const titleInput = screen.getByLabelText('标题 / 备注（可选）');
+    await user.type(titleInput, '坏标题');
+
+    // 第 1 次 500 后不变草稿重试 -> 复用相同 Idempotency-Key；第 2 次服务端返回 title 字段级错误。
+    await user.click(screen.getByRole('button', { name: '生成短链' }));
+    expect(await screen.findByText('服务暂时不可用，请稍后重试')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '生成短链' }));
+    await waitFor(() => {
+      expect(titleInput).toHaveAttribute('aria-invalid', 'true');
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('标题格式无效');
+    expect(postKeys[0]).toBeTruthy();
+    expect(postKeys[1]).toBe(postKeys[0]);
+
+    // 修改 title 后重试 -> 自动轮换新 Idempotency-Key 并成功生成。
+    await user.clear(titleInput);
+    await user.type(titleInput, '好标题');
+    await user.click(screen.getByRole('button', { name: '生成短链' }));
+    expect(await screen.findByText('短链已生成')).toBeInTheDocument();
+    expect(postKeys[2]).toBeTruthy();
+    expect(postKeys[2]).not.toBe(postKeys[0]);
+  });
+
+  it('guards dirty close with ConfirmDialog', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: { analytics: false, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (url === ENDPOINTS.tags.listCreate) {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderLinkDialog();
+    await user.type(await screen.findByLabelText('目标网址'), 'https://example.com/draft');
+    await user.click(screen.getByRole('button', { name: '取消' }));
+
+    expect(await screen.findByText('放弃未保存的更改？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认放弃' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('目标网址')).not.toBeInTheDocument();
+    });
+  });
+});

@@ -176,7 +176,7 @@ func TestHTTPAPIKeyScopesEnforced(t *testing.T) {
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d, body = %s", rec.Code, tt.wantStatus, rec.Body.String())
 			}
-			if tt.wantStatus == http.StatusForbidden && rec.Body.String() != `{"error":"forbidden"}` {
+			if tt.wantStatus == http.StatusForbidden && rec.Body.String() != `{"code":"FORBIDDEN","message":"forbidden"}` {
 				t.Errorf("body = %q, want forbidden", rec.Body.String())
 			}
 			if tt.wantStatus == http.StatusNoContent && rec.Body.Len() != 0 {

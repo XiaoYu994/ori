@@ -155,7 +155,7 @@ func TestHTTPMetricsRecordsRouteAndStatus(t *testing.T) {
 			handler := srv.Handler(func(mux *http.ServeMux) {
 				mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, r *http.Request) {
 					if r.PathValue("id") == "missing" {
-						WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, "not found")
+						WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, CodeNotFound, "not found")
 						return
 					}
 					http.Redirect(w, r, "https://example.com", http.StatusFound)

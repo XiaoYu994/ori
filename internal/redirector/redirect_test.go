@@ -95,7 +95,7 @@ func TestRedirectNotFound(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
-	if got, want := rec.Body.String(), `{"error":"link not found"}`; got != want {
+	if got, want := rec.Body.String(), `{"code":"LINK_NOT_FOUND","message":"link not found"}`; got != want {
 		t.Errorf("body = %q, want %q", got, want)
 	}
 }

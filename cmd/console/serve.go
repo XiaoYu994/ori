@@ -169,6 +169,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		IdentityBinder:    identityBinder,
 		AuthMethods:       authMethods,
 		Modules:           modules,
+		Idempotency:       pgStore,
 		RiskScanEnabled:   cfg.Features.RiskScan,
 		EmailEnabled:      cfg.EmailEnabled,
 		WebDistDir:        cfg.WebDistDir,

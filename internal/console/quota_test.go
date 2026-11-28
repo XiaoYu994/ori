@@ -36,7 +36,7 @@ func TestCreateQuotaExceeded(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
 	}
-	if got, want := rec.Body.String(), `{"error":"link quota exceeded"}`; got != want {
+	if got, want := rec.Body.String(), `{"code":"LINK_QUOTA_EXCEEDED","message":"link quota exceeded"}`; got != want {
 		t.Errorf("body = %q, want %q", got, want)
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {

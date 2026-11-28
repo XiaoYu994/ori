@@ -84,7 +84,7 @@ func (h *auditHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	opts, err := parseAuditListOptions(r, p.Tenant.ID)
 	if err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, err.Error())
+		writeMappedError(h.logger, w, r, "parse audit list", err)
 		return
 	}
 	pageLimit := opts.Limit - 1
@@ -118,7 +118,7 @@ func parseAuditListOptions(r *http.Request, tenantID int64) (audit.ListOptions, 
 	if raw := query.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 || n > maxListLimit {
-			return audit.ListOptions{}, badRequestError("invalid limit")
+			return audit.ListOptions{}, invalidRequestError("invalid limit")
 		}
 		pageLimit = n
 	}
@@ -127,7 +127,7 @@ func parseAuditListOptions(r *http.Request, tenantID int64) (audit.ListOptions, 
 	if raw := query.Get("action"); raw != "" {
 		action = audit.Action(raw)
 		if !action.Valid() {
-			return audit.ListOptions{}, badRequestError("invalid action")
+			return audit.ListOptions{}, invalidRequestError("invalid action")
 		}
 	}
 
@@ -135,7 +135,7 @@ func parseAuditListOptions(r *http.Request, tenantID int64) (audit.ListOptions, 
 	if raw := query.Get("cursor"); raw != "" {
 		id, ok := parsePositiveInt64(raw)
 		if !ok {
-			return audit.ListOptions{}, badRequestError("invalid cursor")
+			return audit.ListOptions{}, invalidRequestError("invalid cursor")
 		}
 		cursor = &audit.ListCursor{ID: id}
 	}

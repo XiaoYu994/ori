@@ -120,13 +120,13 @@ func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	}
 	var req sendEmailOTPRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, otpDecodeMessage(err, "email", identity.ErrInvalidEmail.Error()))
+		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
 		return
 	}
 
 	email, err := identity.NormalizeEmail(req.Email)
 	if err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidEmail.Error())
+		writeMappedError(logger, w, r, "normalize email otp target", err)
 		return
 	}
 
@@ -150,17 +150,17 @@ func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 	}
 	var req verifyEmailOTPRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, otpDecodeMessage(err, "email", identity.ErrInvalidEmail.Error()))
+		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 
 	email, err := identity.NormalizeEmail(req.Email)
 	if err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidEmail.Error())
+		writeMappedError(logger, w, r, "normalize email otp target", err)
 		return "", "", identity.ExternalIdentity{}, false
 	}
 	if !identity.ValidOTPCode(req.Code) {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrOTPInvalid.Error())
+		httpx.WriteAPIError(logger, r.Context(), w, invalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 

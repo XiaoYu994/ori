@@ -489,7 +489,8 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
 	-X POST -H 'Content-Type: application/json' \
 	-d '{"url":"https://example.com/no-key"}' "$CONSOLE_BASE/api/v1/links")
 assert_eq "$status" 401 '没有 API Key 的创建'
-grep -q '"unauthorized"' "$TMP/body" || fail '401 响应体不是 unauthorized'
+grep -q '"code":"UNAUTHORIZED"' "$TMP/body" || fail "401 响应体缺少 UNAUTHORIZED: $(cat "$TMP/body")"
+! grep -q '"error":' "$TMP/body" || fail "401 响应体不应含旧 error 字段: $(cat "$TMP/body")"
 
 echo 'smoke: create'
 url="https://example.com/smoke-$$-$(date +%s)"
@@ -510,6 +511,35 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	-A 'smoke-client-a' "$REDIRECTOR_BASE/r/$code")
 assert_eq "$status" 302 'GET /r/{code} 状态码'
 assert_eq "$(header Location)" "$url" '跳转 Location'
+
+echo 'smoke: idempotency key'
+idem_key="smoke-idem-$$-$(date +%s)"
+idem_payload="{\"url\":\"https://example.com/idem-$$\"}"
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H "Authorization: Bearer $SMOKE_API_KEY" -H 'Content-Type: application/json' \
+	-H "Idempotency-Key: $idem_key" -d "$idem_payload" "$CONSOLE_BASE/api/v1/links")
+assert_eq "$status" 201 '首次携带 Idempotency-Key 创建短链'
+idem_first_loc=$(header Location)
+case "$idem_first_loc" in
+	/r/*) ;;
+	*) fail "幂等创建 Location 格式不对: $idem_first_loc" ;;
+esac
+idem_first_code=${idem_first_loc#/r/}
+assert_eq "$(header Idempotency-Replayed)" '' '首次幂等创建不应带 Idempotency-Replayed'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H "Authorization: Bearer $SMOKE_API_KEY" -H 'Content-Type: application/json' \
+	-H "Idempotency-Key: $idem_key" -d "$idem_payload" "$CONSOLE_BASE/api/v1/links")
+assert_eq "$status" 201 '同 Idempotency-Key 同载荷重放状态码'
+assert_eq "$(header Idempotency-Replayed)" 'true' '同 Idempotency-Key 重放应返回 Idempotency-Replayed: true'
+assert_eq "$(header Location)" "$idem_first_loc" '重放响应 Location 应与首次一致'
+grep -q "\"code\":\"$idem_first_code\"" "$TMP/body" || fail "重放响应短码不一致: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H "Authorization: Bearer $SMOKE_API_KEY" -H 'Content-Type: application/json' \
+	-H "Idempotency-Key: $idem_key" -d '{"url":"https://example.com/idem-different"}' "$CONSOLE_BASE/api/v1/links")
+assert_eq "$status" 422 '同 Idempotency-Key 不同载荷应返回 422'
+grep -q '"code":"IDEMPOTENCY_KEY_REUSED"' "$TMP/body" || fail "422 幂等键冲突响应体不对: $(cat "$TMP/body")"
 
 echo 'smoke: route isolation'
 status=$(request "$CONSOLE_BASE" GET "/r/$code")
@@ -556,7 +586,8 @@ grep -q '"status":"banned"' "$TMP/body" || fail '封禁后详情的 status 不�
 grep -q '"ban_reason":"phishing"' "$TMP/body" || fail '封禁后详情里没有 ban_reason'
 status=$(request "$CONSOLE_BASE" PATCH "/api/v1/links/$code" '{"url":"https://example.com/banned"}')
 assert_eq "$status" 403 '被封禁链接的 PATCH'
-grep -q '"link is banned"' "$TMP/body" || fail '被封禁链接 PATCH 的响应体不是 link is banned'
+grep -q '"code":"LINK_BANNED"' "$TMP/body" || fail "被封禁链接 PATCH 的响应体不对: $(cat "$TMP/body")"
+grep -q '"message":' "$TMP/body" || fail "被封禁链接 PATCH 的响应体缺少 message: $(cat "$TMP/body")"
 status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$code")
 assert_eq "$status" 403 '被封禁链接的 DELETE'
 ./bin/console link unban --code "$code" || fail 'console link unban 失败'
@@ -567,12 +598,15 @@ assert_eq "$status" 302 '解封后跳转'
 echo 'smoke: not found'
 status=$(request "$REDIRECTOR_BASE" GET "/r/$(random_code)")
 assert_eq "$status" 404 '不存在的短码'
-grep -q '"error"' "$TMP/body" || fail '404 响应体不是 JSON error'
+grep -q '"code":"LINK_NOT_FOUND"' "$TMP/body" || fail "404 响应体缺少 LINK_NOT_FOUND: $(cat "$TMP/body")"
+grep -q '"message":' "$TMP/body" || fail "404 响应体缺少 message: $(cat "$TMP/body")"
 
 echo 'smoke: invalid url'
 status=$(request "$CONSOLE_BASE" POST /api/v1/links '{"url":"ftp://example.com"}')
 assert_eq "$status" 400 '非法 URL'
-grep -q '"error"' "$TMP/body" || fail '400 响应体不是 JSON error'
+grep -q '"code":"INVALID_URL"' "$TMP/body" || fail "400 响应体缺少 INVALID_URL: $(cat "$TMP/body")"
+grep -q '"field":"url"' "$TMP/body" || fail "400 响应体缺少 field=url: $(cat "$TMP/body")"
+! grep -q '"error":' "$TMP/body" || fail "400 响应体不应含旧 error 字段: $(cat "$TMP/body")"
 
 echo 'smoke: admin list and detail'
 status=$(request "$CONSOLE_BASE" GET "/api/v1/links?limit=10")
@@ -604,7 +638,7 @@ status=$(request_as "$readonly_key" "$CONSOLE_BASE" GET "/api/v1/links/$code")
 assert_eq "$status" 200 'links:read 密钥查询详情'
 status=$(request_as "$readonly_key" "$CONSOLE_BASE" POST /api/v1/links '{"url":"https://example.com/scoped-deny"}')
 assert_eq "$status" 403 'links:read 密钥创建链接应被拒绝'
-grep -q '"forbidden"' "$TMP/body" || fail "无权限响应体不对: $(cat "$TMP/body")"
+grep -q '"code":"FORBIDDEN"' "$TMP/body" || fail "无权限响应体不对: $(cat "$TMP/body")"
 status=$(request_as "$readonly_key" "$CONSOLE_BASE" GET "/api/v1/links/$code/stats")
 assert_eq "$status" 403 'links:read 密钥查询统计应被拒绝'
 write_out=$(./bin/console key issue --tenant "$smoke_tenant_id" --scope links:write) || fail '签发只写 API Key 失败'
@@ -718,7 +752,7 @@ psql_cmd "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
 	|| fail '设置冒烟租户配额失败'
 status=$(request "$CONSOLE_BASE" POST /api/v1/links '{"url":"https://example.com/over-quota"}')
 assert_eq "$status" 403 '超过本月链接配额'
-grep -q '"link quota exceeded"' "$TMP/body" || fail "配额不足的响应体不对: $(cat "$TMP/body")"
+grep -q '"code":"LINK_QUOTA_EXCEEDED"' "$TMP/body" || fail "配额不足的响应体不对: $(cat "$TMP/body")"
 
 status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$expired_code")
 assert_eq "$status" 204 '删除链接'
@@ -756,7 +790,7 @@ grep -q '"version":2' "$TMP/body" || fail "PATCH 后 version 不是 2: $(cat "$T
 
 status=$(request "$CONSOLE_BASE" PATCH "/api/v1/links/$collab_code" '{"url":"https://example.com/stale","expected_version":1}')
 assert_eq "$status" 409 '过期 expected_version 返回 409 Conflict'
-grep -q '"link version conflict"' "$TMP/body" || fail "409 响应体不对: $(cat "$TMP/body")"
+grep -q '"code":"LINK_VERSION_CONFLICT"' "$TMP/body" || fail "409 响应体不对: $(cat "$TMP/body")"
 
 status=$(request "$CONSOLE_BASE" GET '/api/v1/links?q=A3Collab-v2')
 assert_eq "$status" 200 '按标题搜索列表状态码'
@@ -889,7 +923,7 @@ status=$(request "$CONSOLE_BASE" POST /api/v1/links '{"url":"https://example.com
 assert_eq "$status" 201 '限流前的第一次创建'
 status=$(request "$CONSOLE_BASE" POST /api/v1/links '{"url":"https://example.com/rate-limit-2"}')
 assert_eq "$status" 429 '超过速率限制'
-grep -q '"rate limit exceeded"' "$TMP/body" || fail "限流的响应体不对: $(cat "$TMP/body")"
+grep -q '"code":"RATE_LIMIT_EXCEEDED"' "$TMP/body" || fail "限流的响应体不对: $(cat "$TMP/body")"
 retry_after=$(header Retry-After)
 case "$retry_after" in
 	''|*[!0-9]*) fail "Retry-After 不是整数秒: '$retry_after'" ;;
@@ -971,7 +1005,7 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	-d '{"url":"https://example.com/smoke-csrf"}' \
 	"$CONSOLE_BASE/api/v1/links")
 assert_eq "$status" 403 '跨站携带会话 Cookie 创建短链应被拒绝'
-grep -q '"cross-origin request rejected"' "$TMP/body" || fail "跨站拒绝响应体不对: $(cat "$TMP/body")"
+grep -q '"code":"CSRF_REJECTED"' "$TMP/body" || fail "跨站拒绝响应体不对: $(cat "$TMP/body")"
 
 echo 'smoke: tenant self-service'
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
@@ -1114,7 +1148,7 @@ assert_eq "$status" 204 'POST /api/v1/auth/logout 状态码'
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-b "$TMP/oidc_cookies_before_logout.txt" "$CONSOLE_BASE/api/v1/me")
 assert_eq "$status" 401 '登出后重放会话访问 /api/v1/me'
-grep -q '"unauthorized"' "$TMP/body" || fail "登出后 /me 响应体不是 unauthorized: $(cat "$TMP/body")"
+grep -q '"code":"UNAUTHORIZED"' "$TMP/body" || fail "登出后 /me 响应体不是 UNAUTHORIZED: $(cat "$TMP/body")"
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-X POST -H 'Content-Type: application/json' \
@@ -1123,7 +1157,7 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	-d '{"url":"https://example.com/after-logout"}' \
 	"$CONSOLE_BASE/api/v1/links")
 assert_eq "$status" 401 '登出后重放会话创建短链'
-grep -q '"unauthorized"' "$TMP/body" || fail "登出后创建短链响应体不是 unauthorized: $(cat "$TMP/body")"
+grep -q '"code":"UNAUTHORIZED"' "$TMP/body" || fail "登出后创建短链响应体不是 UNAUTHORIZED: $(cat "$TMP/body")"
 
 echo 'smoke: phone otp login and session'
 status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' "$CONSOLE_BASE/api/v1/capabilities")

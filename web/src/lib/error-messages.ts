@@ -1,105 +1,101 @@
+import type { components } from './openapi.generated';
+
+export type ErrorCode = components['schemas']['ErrorCode'];
+
 /*
-  将后端英文哨兵错误统一映射为面向终端用户的中文提示（前后端契约仍保持英文稳定值，方便 API 客户端程序化判断）。
+  通过 api/openapi.yaml 生成的 ErrorCode 编译期穷举映射表（ADR 0042、ADR 0043）。
+  后端新增错误码时若前端漏填，tsc --noEmit 会立即报错拦截，避免依赖英文文案字符串匹配。
 */
-const EXACT_MESSAGES: Record<string, string> = {
-  unauthorized: '登录状态已失效，请重新登录',
-  forbidden: '你当前的角色没有执行此操作的权限',
-  'not found': '目标资源不存在',
-  'link not found': '短链不存在或已被删除',
-  'organization not found': '组织不存在，或你已不再是该组织成员',
-  'member not found': '该成员已不在当前组织中',
-  'invitation not found': '该邀请记录不存在',
-  'api key not found': '该 API Key 不存在',
-  'webhook not found': '该 Webhook 订阅不存在',
-  'webhook limit exceeded': '当前组织 Webhook 订阅数量已达上限（最多 5 条）',
-  'invalid webhook url': '请输入有效的 http/https 回调地址（禁止内网、回环及非白名单端口）',
-  'invalid webhook description': 'Webhook 备注不能超过 200 字节且不能包含控制字符',
-  'invalid webhook events': '请至少选择一个有效的订阅事件',
-  'link is banned': '该短链因触发安全风控已被平台封禁，无法修改或删除',
-  'link version conflict': '该短链刚刚已被其他成员更新，请先拉取最新内容再决定是否覆盖',
-  'invalid title': '标题格式无效，不能包含控制字符且最多 200 字节',
-  'invalid expected_version': '版本号参数无效，请刷新页面后重试',
-  'tag not found': '该标签不存在或已被删除',
-  'tag name already exists': '同组织下已存在同名标签（不区分大小写）',
-  'tag limit exceeded': '当前组织标签数量已达上限（最多 100 个）',
-  'one or more tags not found': '部分所选标签不存在或已失效，请刷新后重试',
-  'invalid tag id': '标签筛选条件无效，请刷新页面后重试',
-  'invalid tag_id': '标签筛选条件无效，请刷新页面后重试',
-  'invalid tag_ids': '所选标签无效或数量超过上限（最多 10 个）',
-  'invalid tag_mode': '多标签匹配模式无效',
-  'invalid name': '标签名称不能为空、包含控制字符或超过 50 字节',
-  'invalid color': '所选标签配色不受支持',
-  'link quota exceeded': '本月短链创建配额已用完，将于下月 1 日自动重置',
-  'rate limit exceeded': '操作过于频繁，请稍候片刻再试',
-  'organization limit exceeded': '你作为所有者创建的组织数量已达上限（最多 10 个）',
-  'organization must have at least one owner': '为避免组织无人管理，至少需要保留一位所有者',
-  'pending invitation already exists': '该邮箱已有待加入的邀请，请先撤销旧邀请再重新发起',
-  'invitation is no longer pending': '该邀请已被接受、撤销或已过期，无法再次撤销',
-  'invitation is invalid or unavailable': '该邀请链接无效、已被使用或已撤销',
-  'invitation has expired': '该邀请链接已过期，请联系组织管理员重新发起',
-  'invitation email does not match your verified account email':
-    '当前账号的已验证邮箱与该邀请指定邮箱不一致',
-  'api key already revoked': '该 API Key 此前已被吊销',
-  'invalid url': '请输入有效的 http 或 https 链接地址',
-  'invalid email': '请输入格式正确的邮箱地址',
-  'invalid phone': '请输入包含国家区号的手机号（如 +8613800138000）',
-  'invalid verification code': '验证码错误或已过期，请检查后重试',
-  'otp cooldown active': '验证码发送过于频繁，请等待冷却结束后再试',
-  'otp rate limit exceeded': '发码次数已达上限，请稍后再试',
-  'sms provider unavailable': '短信服务暂时不可用，请稍后重试',
-  'email provider unavailable': '邮件服务暂时不可用，请稍后重试',
-  'invalid user name': '昵称不能为空、超过 100 字节或包含控制字符',
-  'user not found': '当前用户账号不存在或已被移除',
-  'identity already bound to another account':
-    '该登录方式已绑定到平台内的其他账号，不能重复绑定或自动合并',
-  'identity not found': '该登录凭据不存在或不属于当前账号',
-  'account must keep at least one login method': '为防止账号锁死，至少需要保留一种登录方式',
-  'session not found': '该设备会话已下线、过期或不存在',
-  'cannot revoke current session; use logout instead':
-    '不能在此踢出当前正在使用的设备，请点击右上角“退出”',
-  'invalid identity id': '登录凭据编号无效',
-  'invalid session id': '设备会话编号无效',
-  'invalid role': '所选组织角色无效',
-  'invalid organization name': '组织名称不能为空且不能超过 100 字节',
-  'invalid api key name': 'API Key 名称不能超过 100 字节且不能包含控制字符',
-  'invalid api key scope': '请至少选择一个有效的权限范围',
-  'invalid action': '所选审计动作筛选条件无效',
-  'invalid status': '所选短链状态筛选条件无效',
-  'invalid q': '搜索关键词不能超过 200 字节且不能包含控制字符',
-  'invalid cursor': '分页游标无效，请刷新页面后重试',
-  'invalid expires_at': '过期时间格式无效，请重新选择',
-  'expires_at must be in the future': '过期时间必须晚于当前时间',
-  'cross-origin request rejected': '请求来源校验未通过，请刷新页面后重试',
-  'request timed out': '请求超时，请检查网络后重试',
-  'invalid response format': '服务返回了无法解析的响应，请刷新页面或稍后重试',
-  'internal error': '服务暂时不可用，请稍后重试',
+export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {
+  ANALYTICS_DISABLED: '当前组织暂未开启访问统计功能',
+  API_KEY_NOT_FOUND: '该 API Key 不存在',
+  API_KEY_REVOKED: '该 API Key 此前已被吊销',
+  AUTHENTICATION_FAILED: '身份验证失败，请重新登录',
+  CANNOT_REVOKE_CURRENT_SESSION: '不能在此踢出当前正在使用的设备，请点击右上角“退出”',
+  CONFLICT: '请求冲突，请刷新页面后重试',
+  CSRF_REJECTED: '请求来源校验未通过，请刷新页面后重试',
+  FORBIDDEN: '你当前的角色没有执行此操作的权限',
+  IDEMPOTENCY_IN_PROGRESS: '相同请求正在处理中，请稍候切勿重复提交',
+  IDEMPOTENCY_KEY_REUSED: '该幂等请求已绑定其他提交内容，请修改后重试',
+  IDENTITY_ALREADY_BOUND: '该登录方式已绑定到平台内的其他账号，不能重复绑定或自动合并',
+  IDENTITY_NOT_FOUND: '该登录凭据不存在或不属于当前账号',
+  INTERNAL_ERROR: '服务暂时不可用，请稍后重试',
+  INVALID_API_KEY_NAME: 'API Key 名称不能超过 100 字节且不能包含控制字符',
+  INVALID_API_KEY_SCOPE: '请至少选择一个有效的权限范围',
+  INVALID_EMAIL: '请输入格式正确的邮箱地址',
+  INVALID_EXPECTED_VERSION: '版本号参数无效，请刷新页面后重试',
+  INVALID_EXPIRES_AT: '过期时间无效或早于当前时间，请重新选择',
+  INVALID_EXTERNAL_IDENTITY: '外部身份信息无效，无法完成登录或绑定',
+  INVALID_IDEMPOTENCY_KEY: '请求幂等标识无效，请刷新页面后重试',
+  INVALID_LOGIN_STATE: '登录状态已失效，请重新发起登录',
+  INVALID_ORG_HEADER: '请先选择有效的当前组织',
+  INVALID_ORG_NAME: '组织名称不能为空且不能超过 100 字节',
+  INVALID_PHONE: '请输入包含国家区号的手机号（如 +8613800138000）',
+  INVALID_REQUEST: '请求参数无效，请检查输入后重试',
+  INVALID_RETURN_TO: '登录回调跳转地址不合法',
+  INVALID_ROLE: '所选组织角色无效',
+  INVALID_TAG_COLOR: '所选标签配色不受支持',
+  INVALID_TAG_IDS: '所选标签不存在、无效或数量超过上限（最多 10 个）',
+  INVALID_TAG_NAME: '标签名称不能为空、包含控制字符或超过 50 字节',
+  INVALID_TITLE: '标题格式无效，不能包含控制字符且最多 200 字节',
+  INVALID_URL: '请输入有效的 http 或 https 链接地址',
+  INVALID_USER_NAME: '昵称不能为空、超过 100 字节或包含控制字符',
+  INVALID_WEBHOOK_DESCRIPTION: 'Webhook 备注不能超过 200 字节且不能包含控制字符',
+  INVALID_WEBHOOK_EVENTS: '请至少选择一个有效的订阅事件',
+  INVALID_WEBHOOK_URL: '请输入有效的 http/https 回调地址（禁止内网、回环及非白名单端口）',
+  INVITATION_EMAIL_MISMATCH: '当前账号的已验证邮箱与该邀请指定邮箱不一致',
+  INVITATION_EXPIRED: '该邀请链接已过期，请联系组织管理员重新发起',
+  INVITATION_INVALID: '该邀请链接无效、已被使用或已撤销',
+  INVITATION_NOT_FOUND: '该邀请记录不存在',
+  INVITATION_NOT_PENDING: '该邀请已被接受、撤销或已过期，无法再次撤销',
+  INVITATION_PENDING: '该邮箱已有待加入的邀请，请先撤销旧邀请再重新发起',
+  LAST_IDENTITY_REQUIRED: '为防止账号锁死，至少需要保留一种登录方式',
+  LAST_OWNER_REQUIRED: '为避免组织无人管理，至少需要保留一位所有者',
+  LINK_BANNED: '该短链因触发安全风控已被平台封禁，无法修改或删除',
+  LINK_NOT_FOUND: '短链不存在或已被删除',
+  LINK_QUOTA_EXCEEDED: '本月短链创建配额已用完，将于下月 1 日自动重置',
+  LINK_VERSION_CONFLICT: '该短链刚刚已被其他成员更新，请先拉取最新内容再决定是否覆盖',
+  MEMBER_FORBIDDEN: '当前角色无权操作该成员',
+  MEMBER_NOT_FOUND: '该成员已不在当前组织中',
+  METHOD_NOT_ALLOWED: '不支持的请求方式',
+  MISSING_AUTHORIZATION_CODE: '缺少第三方授权码，请重新发起登录',
+  NOT_FOUND: '目标资源不存在',
+  OTP_COOLDOWN: '验证码发送过于频繁，请等待冷却结束后再试',
+  OTP_INVALID: '验证码错误或已过期，请检查后重试',
+  OTP_RATE_LIMITED: '发码次数已达上限，请稍后再试',
+  ORG_LIMIT_EXCEEDED: '你作为所有者创建的组织数量已达上限（最多 10 个）',
+  ORG_NOT_FOUND: '组织不存在，或你已不再是该组织成员',
+  PAYLOAD_TOO_LARGE: '提交内容过长，请精简后再试',
+  PROVIDER_UNAVAILABLE: '外部验证或通知服务暂时不可用，请稍后重试',
+  RATE_LIMIT_EXCEEDED: '操作过于频繁，请稍候片刻再试',
+  REQUEST_TIMEOUT: '请求超时，请检查网络后重试',
+  SERVICE_OVERLOADED: '当前访问人数较多，请稍后再试',
+  SESSION_NOT_FOUND: '该设备会话已下线、过期或不存在',
+  TAG_CONFLICT: '同组织下已存在同名标签（不区分大小写）',
+  TAG_LIMIT_EXCEEDED: '当前组织标签数量已达上限（最多 100 个）',
+  TAG_NOT_FOUND: '该标签不存在或已被删除',
+  UNAUTHORIZED: '登录状态已失效，请重新登录',
+  WEBHOOK_LIMIT_EXCEEDED: '当前组织 Webhook 订阅数量已达上限（最多 5 条）',
+  WEBHOOK_NOT_FOUND: '该 Webhook 订阅不存在',
 };
 
-export function translateAPIError(raw: string, status?: number): string {
-  const key = raw.trim().toLowerCase();
-  if (Object.hasOwn(EXACT_MESSAGES, key)) {
-    const exact = EXACT_MESSAGES[key];
-    if (exact !== undefined) return exact;
+export function isKnownErrorCode(code: string | undefined): code is ErrorCode {
+  return code !== undefined && Object.hasOwn(ERROR_CODE_MESSAGES, code);
+}
+
+export function translateAPIError(raw: string, status?: number, code?: string): string {
+  if (isKnownErrorCode(code)) {
+    return ERROR_CODE_MESSAGES[code];
   }
-  if (key.includes('expires_at') && key.includes('future')) {
-    return '过期时间必须晚于当前时间';
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'invalid response format') {
+    return '服务返回了无法解析的响应，请刷新页面或稍后重试';
   }
-  if (key.includes('invalid url') || key.includes('url is required')) {
-    return '请输入有效的 http 或 https 链接地址';
-  }
-  if (key.includes('title:')) {
-    return '标题格式无效，不能包含控制字符且最多 200 字节';
-  }
-  if (key.includes('invalid name:')) {
-    return '标签名称不能为空、包含控制字符或超过 50 字节';
-  }
-  if (key.includes('invalid color:')) {
-    return '所选标签配色不受支持';
-  }
-  if (key.includes('invalid tag_ids:')) {
-    return '所选标签无效或数量超过上限（最多 10 个）';
-  }
-  if (key === 'failed to fetch' || key.includes('networkerror') || key.includes('load failed')) {
+  if (
+    normalized === 'failed to fetch' ||
+    normalized.includes('networkerror') ||
+    normalized.includes('load failed')
+  ) {
     return '网络连接失败，请检查网络或服务状态后重试';
   }
   if (status === 400) return '请求参数无效，请检查输入后重试';
@@ -107,6 +103,7 @@ export function translateAPIError(raw: string, status?: number): string {
   if (status === 403) return '你当前的角色没有执行此操作的权限';
   if (status === 404) return '请求的资源不存在或已被移除';
   if (status === 409) return '数据版本已更新，请刷新最新内容后重试';
+  if (status === 422) return '提交内容与已有幂等请求不一致，请刷新页面后重试';
   if (status === 429) return '操作过于频繁，请稍候片刻再试';
   if (status !== undefined && status >= 500) return '服务暂时不可用，请稍后重试';
   return '请求失败，请稍后重试';

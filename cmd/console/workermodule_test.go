@@ -33,6 +33,7 @@ type stubWorkerStore struct {
 	auditCalls      int
 	whClean         int
 	otpClean        int
+	idemClean       int
 	banCalls        int
 	whReads         int
 	emailReads      int
@@ -60,6 +61,10 @@ func (s *stubWorkerStore) CleanupRevokedInvitations(context.Context, time.Durati
 	return 0, nil
 }
 func (s *stubWorkerStore) CleanupSupersededInvitations(context.Context, time.Duration, int) (int64, error) {
+	return 0, nil
+}
+func (s *stubWorkerStore) CleanupExpiredIdempotencyKeys(context.Context, int) (int64, error) {
+	s.idemClean++
 	return 0, nil
 }
 func (s *stubWorkerStore) EnsureAuditPartitions(context.Context, time.Time, int) (int, error) {
@@ -208,14 +213,14 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	names := make([]string, 0, len(periodic))
 	for _, p := range periodic {
 		names = append(names, p.Name)
-		if p.Name == "otp.cleanup" || p.Name == "stats_partitions.maintain" {
+		if p.Name == "otp.cleanup" || p.Name == "stats_partitions.maintain" || p.Name == "idempotency_keys.cleanup" {
 			if _, err := p.Run(context.Background()); err != nil {
 				t.Fatalf("%s: %v", p.Name, err)
 			}
 		}
 	}
-	if store.otpClean != 1 || store.hourlyDropCalls != 1 {
-		t.Fatalf("periodic calls = otp:%d hourlyDrop:%d, want 1/1", store.otpClean, store.hourlyDropCalls)
+	if store.otpClean != 1 || store.hourlyDropCalls != 1 || store.idemClean != 1 {
+		t.Fatalf("periodic calls = otp:%d hourlyDrop:%d idem:%d, want 1/1/1", store.otpClean, store.hourlyDropCalls, store.idemClean)
 	}
 	for _, want := range []string{
 		"sessions.cleanup_expired",
@@ -224,6 +229,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		"jobs.cleanup_dead",
 		"links.cleanup_trashed",
 		"invitations.cleanup",
+		"idempotency_keys.cleanup",
 		"audit_partitions.maintain",
 		"otp.cleanup",
 		"webhooks.cleanup_deliveries",

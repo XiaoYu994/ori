@@ -70,6 +70,7 @@ export interface CreateLinkInput {
   title?: string;
   expires_at?: string | null;
   tag_ids?: number[];
+  idempotencyKey?: string;
 }
 
 export interface UpdateLinkInput {
@@ -156,11 +157,19 @@ export function useTags(orgId: number) {
 export function useCreateTag(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { name: string; color?: TagColor }) =>
+    mutationFn: ({
+      idempotencyKey,
+      ...body
+    }: {
+      name: string;
+      color?: TagColor;
+      idempotencyKey?: string;
+    }) =>
       apiRequest<Tag>(ENDPOINTS.tags.listCreate, {
         method: 'POST',
         orgId,
-        body: payload,
+        body,
+        idempotencyKey,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
@@ -372,11 +381,12 @@ export function useLinkStats(orgId: number, code: string, range: StatsRange, ena
 export function useCreateLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: CreateLinkInput) =>
+    mutationFn: ({ idempotencyKey, ...body }: CreateLinkInput) =>
       apiRequest<AdminLink>(ENDPOINTS.links.listCreate, {
         method: 'POST',
         orgId,
-        body: payload,
+        body,
+        idempotencyKey,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });

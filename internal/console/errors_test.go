@@ -1,0 +1,190 @@
+package console
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/logx"
+	"ori/internal/webhook"
+)
+
+func TestAllErrorCodesSortedUniqueAndValid(t *testing.T) {
+	codes := AllErrorCodes()
+	if len(codes) == 0 {
+		t.Fatal("AllErrorCodes() returned empty slice")
+	}
+	if !slices.IsSorted(codes) {
+		t.Fatalf("AllErrorCodes() is not sorted: %v", codes)
+	}
+	for i, c := range codes {
+		if c == "" {
+			t.Fatalf("AllErrorCodes()[%d] is empty", i)
+		}
+		if i > 0 && codes[i-1] == c {
+			t.Fatalf("duplicate error code %q", c)
+		}
+		for _, r := range c {
+			if (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' {
+				t.Fatalf("error code %q must be SCREAMING_SNAKE_CASE", c)
+			}
+		}
+	}
+}
+
+func TestMapDomainErrorAndFieldDetails(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+		wantField  string
+	}{
+		{
+			name:       "link validation url",
+			err:        &link.ValidationError{Field: "url", Reason: "url is required"},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidURL,
+			wantField:  "url",
+		},
+		{
+			name:       "link validation tag_ids",
+			err:        &link.ValidationError{Field: "tag_ids", Reason: "too many tags"},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidTagIDs,
+			wantField:  "tag_ids",
+		},
+		{
+			name:       "tag conflict sets name field",
+			err:        fmt.Errorf("rename tag: %w", link.ErrTagConflict),
+			wantStatus: http.StatusConflict,
+			wantCode:   CodeTagConflict,
+			wantField:  "name",
+		},
+		{
+			name:       "invalid email sets email field",
+			err:        identity.ErrInvalidEmail,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidEmail,
+			wantField:  "email",
+		},
+		{
+			name:       "invalid webhook events sets events field",
+			err:        webhook.ErrInvalidEvents,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidWebhookEvents,
+			wantField:  "events",
+		},
+		{
+			name:       "org not found",
+			err:        identity.ErrOrgNotFound,
+			wantStatus: http.StatusNotFound,
+			wantCode:   CodeOrgNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mapped, ok := mapDomainError(tt.err)
+			if !ok {
+				t.Fatalf("mapDomainError(%v) = false, want true", tt.err)
+			}
+			if mapped.Status != tt.wantStatus {
+				t.Errorf("status = %d, want %d", mapped.Status, tt.wantStatus)
+			}
+			if mapped.Code != tt.wantCode {
+				t.Errorf("code = %q, want %q", mapped.Code, tt.wantCode)
+			}
+			gotField, _ := mapped.Details["field"].(string)
+			if gotField != tt.wantField {
+				t.Errorf("details.field = %q, want %q", gotField, tt.wantField)
+			}
+		})
+	}
+}
+
+func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
+	t.Run("5xx APIError logs cause internally and hides it from JSON body", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger, _ := logx.New(&logBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelError, Service: "console"})
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/links", nil)
+		rec := httptest.NewRecorder()
+		apiErr := httpx.NewAPIError(http.StatusInternalServerError, CodeInternalError, "internal error").
+			WithCause(errors.New("secret postgres dsn"))
+
+		writeMappedError(logger, rec, req, "create link", apiErr)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if body["code"] != CodeInternalError || body["message"] != "internal error" {
+			t.Errorf("body = %#v, want code=%q message=%q", body, CodeInternalError, "internal error")
+		}
+		if _, hasLegacyError := body["error"]; hasLegacyError {
+			t.Errorf("response unexpectedly contains legacy error key: %#v", body)
+		}
+		if strings.Contains(rec.Body.String(), "secret postgres dsn") {
+			t.Errorf("response leaked internal cause: %s", rec.Body.String())
+		}
+		if !strings.Contains(logBuf.String(), "secret postgres dsn") {
+			t.Errorf("expected internal log to record cause, got: %s", logBuf.String())
+		}
+	})
+
+	t.Run("explicit APIError override preserves status code and field", func(t *testing.T) {
+		logger := slog.New(slog.DiscardHandler)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+		rec := httptest.NewRecorder()
+
+		writeMappedError(
+			logger, rec, req, "login",
+			invalidFieldError(CodeInvalidEmail, "please enter a valid work email", "email"),
+		)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+		var body struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if body.Code != CodeInvalidEmail || body.Message != "please enter a valid work email" || body.Details["field"] != "email" {
+			t.Errorf("body = %+v", body)
+		}
+	})
+
+	t.Run("context deadline exceeded maps to 504 REQUEST_TIMEOUT", func(t *testing.T) {
+		logger := slog.New(slog.DiscardHandler)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/links", nil)
+		rec := httptest.NewRecorder()
+
+		writeMappedError(logger, rec, req, "list links", fmt.Errorf("query: %w", context.DeadlineExceeded))
+
+		if rec.Code != http.StatusGatewayTimeout {
+			t.Fatalf("status = %d, want 504", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), `"code":"REQUEST_TIMEOUT"`) {
+			t.Errorf("body = %s, want REQUEST_TIMEOUT", rec.Body.String())
+		}
+	})
+}

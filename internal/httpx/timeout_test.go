@@ -97,7 +97,7 @@ func TestHandleStoreErrorResponses(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", rec.Code)
 		}
-		if got, want := rec.Body.String(), `{"error":"service temporarily overloaded"}`; got != want {
+		if got, want := rec.Body.String(), `{"code":"SERVICE_OVERLOADED","message":"service temporarily overloaded"}`; got != want {
 			t.Errorf("body = %q, want %q", got, want)
 		}
 	})

@@ -53,7 +53,7 @@ describe('LinkStatsPage', () => {
       const url = String(input);
       if (url === '/api/v1/capabilities') {
         if (failCapabilities) {
-          return jsonResponse({ error: 'bad gateway' }, 502);
+          return jsonResponse({ code: 'PROVIDER_UNAVAILABLE', message: 'bad gateway' }, 502);
         }
         return jsonResponse({
           auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
@@ -232,10 +232,10 @@ describe('LinkStatsPage', () => {
           });
         }
         if (url === '/api/v1/links/AbC12345') {
-          return jsonResponse({ error: 'link not found' }, 404);
+          return jsonResponse({ code: 'LINK_NOT_FOUND', message: 'link not found' }, 404);
         }
         if (url.startsWith('/api/v1/links/AbC12345/stats')) {
-          return jsonResponse({ error: 'link not found' }, 404);
+          return jsonResponse({ code: 'LINK_NOT_FOUND', message: 'link not found' }, 404);
         }
         throw new Error(`unexpected fetch: ${url}`);
       });
@@ -265,7 +265,7 @@ describe('LinkStatsPage', () => {
       }
       if (url === '/api/v1/links/AbC12345') {
         if (failDetail) {
-          return jsonResponse({ error: 'internal error' }, 500);
+          return jsonResponse({ code: 'INTERNAL_ERROR', message: 'internal error' }, 500);
         }
         return jsonResponse({
           code: 'AbC12345',

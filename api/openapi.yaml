@@ -1,0 +1,2608 @@
+openapi: "3.1.0"
+info:
+  title: Ori API
+  version: 1.0.0
+  description: >
+    Single source of truth for Ori public redirector, operational probes,
+    and console v1 APIs (ADR 0042, ADR 0043).
+servers:
+  - url: /
+    description: Console / API base
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: "Organization API key (`Authorization: Bearer orik_<64-hex>`)."
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: ori_session
+      description: HttpOnly session cookie paired with `X-Org-ID` on tenant-scoped console routes.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Optional visible-ASCII client key (1..128 bytes) enabling 2xx replay without duplicating writes or quota deductions.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    OrgID:
+      name: X-Org-ID
+      in: header
+      required: false
+      description: Positive target organization ID required when authenticating via `ori_session`.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+  headers:
+    Location:
+      description: Target redirect URL or created resource path.
+      schema:
+        type: string
+    ETag:
+      description: Resource version tag (`"v<N>"`).
+      schema:
+        type: string
+    RetryAfter:
+      description: Suggested delay in whole seconds before retrying.
+      schema:
+        type: string
+    IdempotencyReplayed:
+      description: Set to `"true"` when the 2xx response was replayed from an earlier completed idempotency record.
+      schema:
+        type: string
+        enum: ["true"]
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - ANALYTICS_DISABLED
+        - API_KEY_NOT_FOUND
+        - API_KEY_REVOKED
+        - AUTHENTICATION_FAILED
+        - CANNOT_REVOKE_CURRENT_SESSION
+        - CONFLICT
+        - CSRF_REJECTED
+        - FORBIDDEN
+        - IDEMPOTENCY_IN_PROGRESS
+        - IDEMPOTENCY_KEY_REUSED
+        - IDENTITY_ALREADY_BOUND
+        - IDENTITY_NOT_FOUND
+        - INTERNAL_ERROR
+        - INVALID_API_KEY_NAME
+        - INVALID_API_KEY_SCOPE
+        - INVALID_EMAIL
+        - INVALID_EXPECTED_VERSION
+        - INVALID_EXPIRES_AT
+        - INVALID_EXTERNAL_IDENTITY
+        - INVALID_IDEMPOTENCY_KEY
+        - INVALID_LOGIN_STATE
+        - INVALID_ORG_HEADER
+        - INVALID_ORG_NAME
+        - INVALID_PHONE
+        - INVALID_REQUEST
+        - INVALID_RETURN_TO
+        - INVALID_ROLE
+        - INVALID_TAG_COLOR
+        - INVALID_TAG_IDS
+        - INVALID_TAG_NAME
+        - INVALID_TITLE
+        - INVALID_URL
+        - INVALID_USER_NAME
+        - INVALID_WEBHOOK_DESCRIPTION
+        - INVALID_WEBHOOK_EVENTS
+        - INVALID_WEBHOOK_URL
+        - INVITATION_EMAIL_MISMATCH
+        - INVITATION_EXPIRED
+        - INVITATION_INVALID
+        - INVITATION_NOT_FOUND
+        - INVITATION_NOT_PENDING
+        - INVITATION_PENDING
+        - LAST_IDENTITY_REQUIRED
+        - LAST_OWNER_REQUIRED
+        - LINK_BANNED
+        - LINK_NOT_FOUND
+        - LINK_QUOTA_EXCEEDED
+        - LINK_VERSION_CONFLICT
+        - MEMBER_FORBIDDEN
+        - MEMBER_NOT_FOUND
+        - METHOD_NOT_ALLOWED
+        - MISSING_AUTHORIZATION_CODE
+        - NOT_FOUND
+        - OTP_COOLDOWN
+        - OTP_INVALID
+        - OTP_RATE_LIMITED
+        - ORG_LIMIT_EXCEEDED
+        - ORG_NOT_FOUND
+        - PAYLOAD_TOO_LARGE
+        - PROVIDER_UNAVAILABLE
+        - RATE_LIMIT_EXCEEDED
+        - REQUEST_TIMEOUT
+        - SERVICE_OVERLOADED
+        - SESSION_NOT_FOUND
+        - TAG_CONFLICT
+        - TAG_LIMIT_EXCEEDED
+        - TAG_NOT_FOUND
+        - UNAUTHORIZED
+        - WEBHOOK_LIMIT_EXCEEDED
+        - WEBHOOK_NOT_FOUND
+    ErrorDetails:
+      type: object
+      additionalProperties: true
+      properties:
+        field:
+          type: string
+        retry_after:
+          type: integer
+        current_version:
+          type: integer
+    ErrorResponse:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+        details:
+          $ref: "#/components/schemas/ErrorDetails"
+    LinkStatus:
+      type: string
+      enum: [active, expired, disabled, banned]
+    BanReason:
+      type: string
+      enum: [phishing, malware, adult, gambling, drugs, spam, other]
+    TagColor:
+      type: string
+      enum: [slate, yellow, mint, peach, sky, rose, violet]
+    OrgRole:
+      type: string
+      enum: [owner, admin, member, viewer]
+    APIKeyScope:
+      type: string
+      enum: ["links:read", "links:write", "stats:read"]
+    WebhookEvent:
+      type: string
+      enum:
+        - link.created
+        - link.updated
+        - link.deleted
+        - link.banned
+        - link.unbanned
+    AuditAction:
+      type: string
+      enum:
+        - org.create
+        - tenant.limits_update
+        - link.create
+        - link.update
+        - link.delete
+        - link.restore
+        - link.purge
+        - link.ban
+        - link.unban
+        - tag.create
+        - tag.update
+        - tag.delete
+        - member.role_update
+        - member.remove
+        - invitation.create
+        - invitation.revoke
+        - invitation.redeem
+        - apikey.issue
+        - apikey.revoke
+        - webhook.create
+        - webhook.update
+        - webhook.delete
+        - webhook.rotate_secret
+        - webhook.test
+        - webhook.auto_disable
+    AuthFlowKind:
+      type: string
+      enum: [redirect, phone_otp, email_otp]
+    AuthMethodDescriptor:
+      type: object
+      required: [id, kind]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/AuthFlowKind"
+        login_url:
+          type: string
+        link_url:
+          type: string
+        send_code_url:
+          type: string
+        verify_code_url:
+          type: string
+        bind_url:
+          type: string
+    FeatureCapabilities:
+      type: object
+      required: [analytics, webhooks, risk_scan, email]
+      additionalProperties: false
+      properties:
+        analytics:
+          type: boolean
+        webhooks:
+          type: boolean
+        risk_scan:
+          type: boolean
+        email:
+          type: boolean
+    CapabilitiesResponse:
+      type: object
+      required: [auth_methods, features]
+      additionalProperties: false
+      properties:
+        auth_methods:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuthMethodDescriptor"
+        features:
+          $ref: "#/components/schemas/FeatureCapabilities"
+        public_base_url:
+          type: string
+    LoginUserResponse:
+      type: object
+      required: [id, email, name]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        email:
+          type: string
+        name:
+          type: string
+    LoginResponse:
+      type: object
+      required: [user, expires_at]
+      additionalProperties: false
+      properties:
+        user:
+          $ref: "#/components/schemas/LoginUserResponse"
+        expires_at:
+          type: string
+          format: date-time
+    MeOrgResponse:
+      type: object
+      required: [id, name, role, link_usage, link_quota]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        link_usage:
+          type: integer
+          format: int64
+        link_quota:
+          type: integer
+          format: int64
+    MeResponse:
+      type: object
+      required: [user, expires_at, organizations]
+      additionalProperties: false
+      properties:
+        user:
+          $ref: "#/components/schemas/LoginUserResponse"
+        expires_at:
+          type: string
+          format: date-time
+        organizations:
+          type: array
+          items:
+            $ref: "#/components/schemas/MeOrgResponse"
+    StartOAuthLinkResponse:
+      type: object
+      required: [authorize_url]
+      additionalProperties: false
+      properties:
+        authorize_url:
+          type: string
+    SendOTPResponse:
+      type: object
+      required: [expires_in, cooldown_seconds]
+      additionalProperties: false
+      properties:
+        expires_in:
+          type: integer
+        cooldown_seconds:
+          type: integer
+    SendEmailOTPRequest:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+    VerifyEmailOTPRequest:
+      type: object
+      required: [email, code]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+        code:
+          type: string
+    SendPhoneOTPRequest:
+      type: object
+      required: [phone]
+      additionalProperties: false
+      properties:
+        phone:
+          type: string
+    VerifyPhoneOTPRequest:
+      type: object
+      required: [phone, code]
+      additionalProperties: false
+      properties:
+        phone:
+          type: string
+        code:
+          type: string
+    UpdateAccountProfileRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+    UpdateAccountProfileResponse:
+      type: object
+      required: [user]
+      additionalProperties: false
+      properties:
+        user:
+          $ref: "#/components/schemas/LoginUserResponse"
+    AccountIdentityResponse:
+      type: object
+      required: [id, provider, issuer, label, email, email_verified, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        provider:
+          type: string
+        issuer:
+          type: string
+        label:
+          type: string
+        email:
+          type: string
+        email_verified:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    ListAccountIdentitiesResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountIdentityResponse"
+    BindIdentityResponse:
+      type: object
+      required: [identity, already_bound]
+      additionalProperties: false
+      properties:
+        identity:
+          $ref: "#/components/schemas/AccountIdentityResponse"
+        already_bound:
+          type: boolean
+    AccountSessionResponse:
+      type: object
+      required: [id, device, os, browser, last_ip, current, created_at, last_seen_at, expires_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        device:
+          type: string
+        os:
+          type: string
+        browser:
+          type: string
+        last_ip:
+          type: string
+        current:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        last_seen_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    ListAccountSessionsResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountSessionResponse"
+    RevokeOtherSessionsResponse:
+      type: object
+      required: [revoked_count]
+      additionalProperties: false
+      properties:
+        revoked_count:
+          type: integer
+          format: int64
+    LinkCreatorResponse:
+      type: object
+      required: [id]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        email:
+          type: string
+    LinkTagResponse:
+      type: object
+      required: [id, name, color]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        color:
+          $ref: "#/components/schemas/TagColor"
+    LinkResponse:
+      type: object
+      required: [code, url, version, status, created_at]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        url:
+          type: string
+        title:
+          type: string
+        version:
+          type: integer
+        status:
+          $ref: "#/components/schemas/LinkStatus"
+        expires_at:
+          type: string
+          format: date-time
+        disabled_at:
+          type: string
+          format: date-time
+        deleted_at:
+          type: string
+          format: date-time
+        banned_at:
+          type: string
+          format: date-time
+        ban_reason:
+          $ref: "#/components/schemas/BanReason"
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          $ref: "#/components/schemas/LinkCreatorResponse"
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/LinkTagResponse"
+        clicks:
+          type: integer
+          format: int64
+        clicks_today:
+          type: integer
+          format: int64
+        last_clicked_at:
+          type: string
+          format: date-time
+    ListLinksResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/LinkResponse"
+        next_cursor:
+          type: string
+    CreateLinkRequest:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+        title:
+          type: string
+        expires_at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        tag_ids:
+          type: array
+          maxItems: 10
+          items:
+            type: integer
+            format: int64
+    UpdateLinkRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+        title:
+          type: string
+        expires_at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        disabled:
+          type: boolean
+        tag_ids:
+          type: array
+          maxItems: 10
+          items:
+            type: integer
+            format: int64
+        expected_version:
+          type: integer
+          minimum: 1
+    TagResponse:
+      type: object
+      required: [id, name, color, link_count, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        color:
+          $ref: "#/components/schemas/TagColor"
+        link_count:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ListTagsResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagResponse"
+    CreateTagRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        color:
+          $ref: "#/components/schemas/TagColor"
+    UpdateTagRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        color:
+          $ref: "#/components/schemas/TagColor"
+    StatsDayResponse:
+      type: object
+      required: [day, clicks, bot_clicks]
+      additionalProperties: false
+      properties:
+        day:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+        bot_clicks:
+          type: integer
+          format: int64
+    StatsHourResponse:
+      type: object
+      required: [hour, clicks, bot_clicks]
+      additionalProperties: false
+      properties:
+        hour:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+        bot_clicks:
+          type: integer
+          format: int64
+    StatsVisitorsResponse:
+      type: object
+      required: [day, visitors]
+      additionalProperties: false
+      properties:
+        day:
+          type: string
+        visitors:
+          type: integer
+          format: int64
+    StatsReferrerResponse:
+      type: object
+      required: [referrer, clicks]
+      additionalProperties: false
+      properties:
+        referrer:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+    StatsCountryResponse:
+      type: object
+      required: [country, clicks]
+      additionalProperties: false
+      properties:
+        country:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+    StatsDeviceResponse:
+      type: object
+      required: [device, clicks]
+      additionalProperties: false
+      properties:
+        device:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+    StatsOSResponse:
+      type: object
+      required: [os, clicks]
+      additionalProperties: false
+      properties:
+        os:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+    StatsBrowserResponse:
+      type: object
+      required: [browser, clicks]
+      additionalProperties: false
+      properties:
+        browser:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+    StatsTriggerResponse:
+      type: object
+      required: [trigger, clicks]
+      additionalProperties: false
+      properties:
+        trigger:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+    LinkStatsResponse:
+      type: object
+      required:
+        - code
+        - granularity
+        - total_clicks
+        - range_clicks
+        - range_bot_clicks
+        - from
+        - to
+        - referrers
+        - countries
+        - devices
+        - os
+        - browsers
+        - triggers
+        - daily_visitors
+        - unique_visitors
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        granularity:
+          type: string
+          enum: [day, hour]
+        total_clicks:
+          type: integer
+          format: int64
+        last_clicked_at:
+          type: string
+          format: date-time
+        range_clicks:
+          type: integer
+          format: int64
+        range_bot_clicks:
+          type: integer
+          format: int64
+        from:
+          type: string
+        to:
+          type: string
+        clicks:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsDayResponse"
+        hourly_clicks:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsHourResponse"
+        referrers:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsReferrerResponse"
+        countries:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsCountryResponse"
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsDeviceResponse"
+        os:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsOSResponse"
+        browsers:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsBrowserResponse"
+        triggers:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsTriggerResponse"
+        daily_visitors:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsVisitorsResponse"
+        unique_visitors:
+          type: integer
+          format: int64
+    CreateOrgRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+    CreateOrgResponse:
+      type: object
+      required: [id, name, role, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        created_at:
+          type: string
+          format: date-time
+    MemberResponse:
+      type: object
+      required: [user_id, email, name, role, joined_at]
+      additionalProperties: false
+      properties:
+        user_id:
+          type: integer
+          format: int64
+        email:
+          type: string
+        name:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        joined_at:
+          type: string
+          format: date-time
+    ListMembersResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MemberResponse"
+    UpdateMemberRoleRequest:
+      type: object
+      required: [role]
+      additionalProperties: false
+      properties:
+        role:
+          $ref: "#/components/schemas/OrgRole"
+    InvitationResponse:
+      type: object
+      required: [id, email, role, status, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        email:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        status:
+          type: string
+          enum: [pending, accepted, revoked, expired]
+        invited_by:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        accepted_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+    CreatedInvitationResponse:
+      type: object
+      required: [id, email, role, status, created_at, invite_token]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        email:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        status:
+          type: string
+          enum: [pending, accepted, revoked, expired]
+        invited_by:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        accepted_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        invite_token:
+          type: string
+    ListInvitationsResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InvitationResponse"
+    CreateInvitationRequest:
+      type: object
+      required: [role]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        expires_at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+    InvitationTokenRequest:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+    InvitationPreviewResponse:
+      type: object
+      required: [organization_name, role, requires_email, expired]
+      additionalProperties: false
+      properties:
+        organization_id:
+          type: integer
+          format: int64
+        organization_name:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        requires_email:
+          type: boolean
+        masked_email:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        expired:
+          type: boolean
+        already_accepted_by_me:
+          type: boolean
+    AcceptInvitationResponse:
+      type: object
+      required: [organization_id, organization_name, role, already_member]
+      additionalProperties: false
+      properties:
+        organization_id:
+          type: integer
+          format: int64
+        organization_name:
+          type: string
+        role:
+          $ref: "#/components/schemas/OrgRole"
+        already_member:
+          type: boolean
+    APIKeyResponse:
+      type: object
+      required: [id, scopes, status, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            $ref: "#/components/schemas/APIKeyScope"
+        status:
+          type: string
+          enum: [active, expired, revoked]
+        created_by:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+    ListAPIKeysResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/APIKeyResponse"
+    IssueAPIKeyRequest:
+      type: object
+      required: [scopes]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            $ref: "#/components/schemas/APIKeyScope"
+        expires_at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+    IssueAPIKeyResponse:
+      type: object
+      required: [id, scopes, status, created_at, api_key]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            $ref: "#/components/schemas/APIKeyScope"
+        status:
+          type: string
+          enum: [active, expired, revoked]
+        created_by:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+        api_key:
+          type: string
+    AuditLogResponse:
+      type: object
+      required: [id, actor_kind, action, target_type, target_id, metadata, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        actor_kind:
+          type: string
+          enum: [user, api_key, operator, system]
+        actor_id:
+          type: integer
+          format: int64
+        actor_email:
+          type: string
+        actor_name:
+          type: string
+        action:
+          $ref: "#/components/schemas/AuditAction"
+        target_type:
+          type: string
+        target_id:
+          type: string
+        request_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+    ListAuditLogsResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLogResponse"
+        next_cursor:
+          type: string
+    WebhookResponse:
+      type: object
+      required: [id, url, events, secret_prefix, enabled, consecutive_failures, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        url:
+          type: string
+        description:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookEvent"
+        secret_prefix:
+          type: string
+        enabled:
+          type: boolean
+        consecutive_failures:
+          type: integer
+        disabled_reason:
+          type: string
+        disabled_at:
+          type: string
+          format: date-time
+        created_by:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ListWebhooksResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookResponse"
+    WebhookWithSecretResponse:
+      type: object
+      required: [id, url, events, secret_prefix, enabled, consecutive_failures, created_at, updated_at, secret]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        url:
+          type: string
+        description:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookEvent"
+        secret_prefix:
+          type: string
+        enabled:
+          type: boolean
+        consecutive_failures:
+          type: integer
+        disabled_reason:
+          type: string
+        disabled_at:
+          type: string
+          format: date-time
+        created_by:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        secret:
+          type: string
+    CreateWebhookRequest:
+      type: object
+      required: [url, events]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+        description:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookEvent"
+    UpdateWebhookRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+        description:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookEvent"
+        enabled:
+          type: boolean
+    TestWebhookResponse:
+      type: object
+      required: [job_id, delivery_id]
+      additionalProperties: false
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        delivery_id:
+          type: string
+    WebhookDeliveryResponse:
+      type: object
+      required: [id, webhook_id, job_id, delivery_id, event, attempt, status, duration_ms, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        webhook_id:
+          type: integer
+          format: int64
+        job_id:
+          type: integer
+          format: int64
+        delivery_id:
+          type: string
+        event:
+          type: string
+        attempt:
+          type: integer
+        status:
+          type: string
+          enum: [success, retry, failed]
+        http_status:
+          type: integer
+        duration_ms:
+          type: integer
+        error_message:
+          type: string
+        response_snippet:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ListWebhookDeliveriesResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookDeliveryResponse"
+        next_cursor:
+          type: string
+  responses:
+    BadRequest:
+      description: Client input validation or malformed request error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permissions, quota exceeded, banned link, or CSRF rejection
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource does not exist or is inaccessible to current tenant
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Optimistic version conflict, resource limit/duplicate, or in-progress idempotency lease
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Gone:
+      description: Resource expired
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnprocessableEntity:
+      description: Idempotency-Key reused with different request payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Process alive (`ok`)
+          content:
+            text/plain:
+              schema:
+                type: string
+  /readyz:
+    get:
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Ready (`ok`)
+          content:
+            text/plain:
+              schema:
+                type: string
+        "503":
+          description: Unavailable (`unavailable`)
+          content:
+            text/plain:
+              schema:
+                type: string
+  /metrics:
+    get:
+      summary: Prometheus metrics endpoint
+      responses:
+        "200":
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+  /r/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Public short link redirect
+      responses:
+        "302":
+          description: Redirects to destination URL
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Origin concurrency saturated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "504":
+          description: Request timed out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    head:
+      summary: Public short link redirect probe (no click recorded)
+      responses:
+        "302":
+          description: Redirects to destination URL
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/capabilities:
+    get:
+      summary: Discover enabled console auth methods and feature flags
+      responses:
+        "200":
+          description: Console runtime capabilities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilitiesResponse"
+  /api/v1/auth/oidc/login:
+    get:
+      summary: Initiate OIDC Authorization Code + PKCE login redirect
+      parameters:
+        - name: return_to
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to identity provider
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /api/v1/auth/oidc/callback:
+    get:
+      summary: Handle OIDC provider callback and issue session or bind identity
+      responses:
+        "200":
+          description: Authenticated session user summary (when no `return_to`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "302":
+          description: Redirect to `return_to` or `/settings/account`
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          description: Identity provider unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/oidc/link:
+    post:
+      summary: Start authenticated OIDC identity binding flow
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Authorize URL for client navigation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartOAuthLinkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/auth/github/login:
+    get:
+      summary: Initiate GitHub OAuth 2.0 + PKCE login redirect
+      parameters:
+        - name: return_to
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to GitHub
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /api/v1/auth/github/callback:
+    get:
+      summary: Handle GitHub callback and issue session or bind identity
+      responses:
+        "200":
+          description: Authenticated session user summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "302":
+          description: Redirect to `return_to` or `/settings/account`
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          description: Identity provider unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/github/link:
+    post:
+      summary: Start authenticated GitHub identity binding flow
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Authorize URL for client navigation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartOAuthLinkResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/auth/email/send-code:
+    post:
+      summary: Send email one-time verification code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendEmailOTPRequest"
+      responses:
+        "200":
+          description: Challenge dispatched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SendOTPResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/auth/email/verify:
+    post:
+      summary: Verify email OTP code and issue session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailOTPRequest"
+      responses:
+        "200":
+          description: Authenticated session summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/email/bind:
+    post:
+      summary: Verify email OTP code and bind email identity to logged-in user
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailOTPRequest"
+      responses:
+        "200":
+          description: Identity bound
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BindIdentityResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/auth/phone/send-code:
+    post:
+      summary: Send SMS one-time verification code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendPhoneOTPRequest"
+      responses:
+        "200":
+          description: Challenge dispatched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SendOTPResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/auth/phone/verify:
+    post:
+      summary: Verify SMS OTP code and issue session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyPhoneOTPRequest"
+      responses:
+        "200":
+          description: Authenticated session summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/phone/bind:
+    post:
+      summary: Verify SMS OTP code and bind phone identity to logged-in user
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyPhoneOTPRequest"
+      responses:
+        "200":
+          description: Identity bound
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BindIdentityResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke current server session and clear cookie
+      security:
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Logged out
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/me:
+    get:
+      summary: Fetch current session user and accessible organizations
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Current user and organization list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/account/profile:
+    patch:
+      summary: Update current user display name
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccountProfileRequest"
+      responses:
+        "200":
+          description: Updated user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateAccountProfileResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/account/identities:
+    get:
+      summary: List external login identities linked to current user
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Bound identities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAccountIdentitiesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/account/identities/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    delete:
+      summary: Unlink an external identity from current user
+      security:
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Unlinked
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/account/sessions:
+    get:
+      summary: List active sessions of current user
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Active sessions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAccountSessionsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      summary: Revoke all other sessions except current
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Other sessions revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevokeOtherSessionsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/account/sessions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    delete:
+      summary: Revoke another session by ID
+      security:
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Revoked
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/orgs:
+    post:
+      summary: Create a new organization with current user as owner
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrgRequest"
+      responses:
+        "201":
+          description: Organization created
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateOrgResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+  /api/v1/members:
+    get:
+      summary: List members of active organization
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/OrgID"
+      responses:
+        "200":
+          description: Organization members
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListMembersResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/members/{user_id}:
+    parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    patch:
+      summary: Update member role in active organization
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMemberRoleRequest"
+      responses:
+        "200":
+          description: Member updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      summary: Remove member from active organization
+      security:
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Removed
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/invitations:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: List invitations in active organization
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Organization invitations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListInvitationsResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Issue an organization invitation (one-time plaintext token)
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInvitationRequest"
+      responses:
+        "201":
+          description: Invitation created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedInvitationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/invitations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    delete:
+      summary: Revoke a pending organization invitation
+      security:
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Revoked
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/invitations/preview:
+    post:
+      summary: Preview sanitized invitation metadata
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InvitationTokenRequest"
+      responses:
+        "200":
+          description: Invitation preview
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationPreviewResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/invitations/accept:
+    post:
+      summary: Accept an organization invitation
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InvitationTokenRequest"
+      responses:
+        "200":
+          description: Invitation redeemed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AcceptInvitationResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "410":
+          $ref: "#/components/responses/Gone"
+  /api/v1/api-keys:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: List API key metadata for active organization
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: API keys
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAPIKeysResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Issue an organization API key (one-time plaintext key)
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueAPIKeyRequest"
+      responses:
+        "201":
+          description: API key issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueAPIKeyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/api-keys/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    delete:
+      summary: Revoke an organization API key
+      security:
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Revoked
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/audit-logs:
+    get:
+      summary: Query paginated organization audit logs
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/OrgID"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: action
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditAction"
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAuditLogsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/webhooks:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: List webhook subscriptions
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Webhooks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListWebhooksResponse"
+    post:
+      summary: Create webhook subscription (one-time plaintext signing secret)
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWebhookRequest"
+      responses:
+        "201":
+          description: Webhook created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookWithSecretResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/webhooks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    patch:
+      summary: Update webhook subscription
+      security:
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWebhookRequest"
+      responses:
+        "200":
+          description: Updated webhook
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete webhook subscription
+      security:
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/webhooks/{id}/rotate-secret:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    post:
+      summary: Rotate webhook signing secret (one-time plaintext secret)
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Secret rotated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookWithSecretResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/webhooks/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    post:
+      summary: Enqueue a test ping webhook delivery
+      security:
+        - SessionCookie: []
+      responses:
+        "202":
+          description: Ping job queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestWebhookResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/webhooks/{id}/deliveries:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+    get:
+      summary: List delivery attempts for a webhook subscription
+      security:
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Delivery log
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListWebhookDeliveriesResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/tags:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: List tags of active organization
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Tags
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListTagsResponse"
+    post:
+      summary: Create a link tag
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTagRequest"
+      responses:
+        "201":
+          description: Tag created
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+  /api/v1/tags/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    patch:
+      summary: Update tag name or color
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTagRequest"
+      responses:
+        "200":
+          description: Updated tag
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      summary: Delete a tag without deleting linked short links
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/links:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: List active or trashed links of active organization
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: trashed
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [id, clicks, clicks_today]
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/LinkStatus"
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: tag_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: tag_mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, any]
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated links
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLinksResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Create a new short link
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLinkRequest"
+      responses:
+        "201":
+          description: Short link created
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/links/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: Get single short link details
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Link details
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Partially update link URL, title, expiration, status, tags, or optimistic version
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLinkRequest"
+      responses:
+        "200":
+          description: Updated link (when `links:read` granted)
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkResponse"
+        "204":
+          description: Updated (write-only API key)
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      summary: Soft-delete link into 30-day trash
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Moved to trash
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/links/{code}/restore:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/OrgID"
+    post:
+      summary: Restore link from 30-day trash
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Restored link (when `links:read` granted)
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkResponse"
+        "204":
+          description: Restored (write-only API key)
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/links/{code}/permanent:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/OrgID"
+    delete:
+      summary: Permanently purge a trashed link
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "204":
+          description: Purged permanently
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/links/{code}/stats:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: "#/components/parameters/OrgID"
+      - name: granularity
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [day, hour]
+      - name: from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+    get:
+      summary: Get click analytics and dimension breakdowns for a link
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Analytics summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkStatsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"

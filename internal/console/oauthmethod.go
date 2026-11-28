@@ -164,7 +164,7 @@ func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, lo
 
 	returnTo, ok := ValidateReturnTo(r.URL.Query().Get("return_to"))
 	if !ok {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, "invalid return_to")
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidReturnTo, "invalid return_to")
 		return
 	}
 
@@ -202,7 +202,7 @@ func (m *OAuthAuthMethod) issueFlowCookieAndAuthURL(w http.ResponseWriter, r *ht
 		oidcFlow, err := identity.NewOIDCFlow()
 		if err != nil {
 			logger.ErrorContext(r.Context(), "start external login", "provider", m.id, "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 			return "", false
 		}
 		flow = authFlowCookie{
@@ -215,7 +215,7 @@ func (m *OAuthAuthMethod) issueFlowCookieAndAuthURL(w http.ResponseWriter, r *ht
 		oauthFlow, err := identity.NewOAuthFlow()
 		if err != nil {
 			logger.ErrorContext(r.Context(), "start external login", "provider", m.id, "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 			return "", false
 		}
 		flow = authFlowCookie{
@@ -233,7 +233,7 @@ func (m *OAuthAuthMethod) issueFlowCookieAndAuthURL(w http.ResponseWriter, r *ht
 	cookieVal, err := encodeFlowCookie(flow, spec.key)
 	if err != nil {
 		logger.ErrorContext(r.Context(), "encode flow cookie", "provider", m.id, "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return "", false
 	}
 
@@ -260,14 +260,14 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 	w.Header().Set("Cache-Control", "no-store")
 	flow, ok := m.readFlowCookie(r, spec)
 	if !ok {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, "invalid login state")
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidLoginState, "invalid login state")
 		return
 	}
 
 	q := r.URL.Query()
 	state := q.Get("state")
 	if subtle.ConstantTimeCompare([]byte(state), []byte(flow.State)) != 1 {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, "invalid login state")
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidLoginState, "invalid login state")
 		return
 	}
 	// state 已经对上，这次回调消费掉流程 Cookie。对不上的请求不能删，否则跨站访问会清掉正在进行的登录。
@@ -280,13 +280,13 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 
 	if authErr := q.Get("error"); authErr != "" {
 		logger.WarnContext(r.Context(), "identity provider returned error", "provider", m.id, "provider_error", authErr)
-		httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "authentication failed")
+		httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeAuthenticationFailed, "authentication failed")
 		return
 	}
 
 	code := q.Get("code")
 	if code == "" {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, "missing authorization code")
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeMissingAuthorizationCode, "missing authorization code")
 		return
 	}
 
@@ -454,16 +454,16 @@ func handleProviderError(logger *slog.Logger, w http.ResponseWriter, r *http.Req
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		logger.WarnContext(r.Context(), "auth callback timed out", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, "request timed out")
+		httpx.WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, CodeRequestTimeout, "request timed out")
 	case errors.Is(err, identity.ErrAuthFailed):
 		logger.WarnContext(r.Context(), "external authentication failed", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "authentication failed")
+		httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeAuthenticationFailed, "authentication failed")
 	case errors.Is(err, identity.ErrProviderUnavailable):
 		logger.ErrorContext(r.Context(), "identity provider unavailable", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadGateway, "identity provider unavailable")
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadGateway, CodeProviderUnavailable, "identity provider unavailable")
 	default:
 		logger.ErrorContext(r.Context(), "auth callback error", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 	}
 }
 
@@ -475,7 +475,7 @@ ServeMux 的 "GET /..." 模式会同时匹配 HEAD；只读查询端点允许 HE
 func requireGetOnly(logger *slog.Logger, w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		httpx.WriteError(logger, r.Context(), w, http.StatusMethodNotAllowed, "method not allowed")
+		httpx.WriteError(logger, r.Context(), w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
 		return false
 	}
 	return true

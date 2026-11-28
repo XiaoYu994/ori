@@ -82,7 +82,9 @@
 
 ### 阶段 B：API 契约化、写幂等、检索 / 分区调优与分布式限流
 
-#### 闭环 B1：OpenAPI 3.1 单一契约源 + `Idempotency-Key` 写幂等闭环
+#### [已完成] 闭环 B1：OpenAPI 3.1 单一契约源 + `Idempotency-Key` 写幂等闭环
+
+> **已于闭环 B1 落地**（见 [ADR 0042](adr/0042-api-error-model-and-envelope-policy.md)、[ADR 0043](adr/0043-openapi-contract-and-idempotency-keys.md)、[api/openapi.yaml](../api/openapi.yaml) 与迁移 `026`）：全站错误体统一为扁平 `{code, message, details?}`（保留 2xx 扁平资源响应）；`POST /api/v1/links`、`/api/v1/tags` 与 `/api/v1/orgs` 接入 `Idempotency-Key` 持久化状态机（一次性明文秘钥签发/轮换/邀请接口按 ADR 0043 有意排除，避免缓存明文）；前端已完成 `openapi-typescript` 类型生成、`zod` + `react-hook-form` 表单校验、服务端 `details.field` 标红及脏表单关闭守卫。
 
 * **解决的断点**：前后端接口与类型靠人肉对齐；高并发/弱网重试 `POST /api/v1/links` 或建组织/签发密钥等写请求会重复扣配额或产生重复资源。
 * **完整业务流程**：

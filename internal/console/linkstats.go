@@ -127,7 +127,7 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 
 	opts, err := parseStatsOptions(r, time.Now().UTC())
 	if err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, err.Error())
+		writeMappedError(h.logger, w, r, "parse link stats", err)
 		return
 	}
 
@@ -166,7 +166,7 @@ func parseStatsGranularity(raw string) (link.StatsGranularity, error) {
 	case string(link.StatsGranularityHour):
 		return link.StatsGranularityHour, nil
 	default:
-		return "", badRequestError("invalid granularity")
+		return "", invalidRequestError("invalid granularity")
 	}
 }
 
@@ -187,10 +187,10 @@ func parseDailyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, time
 		from = to.AddDate(0, 0, -defaultStatsDays)
 	}
 	if !from.Before(to) {
-		return time.Time{}, time.Time{}, badRequestError("from must be before to")
+		return time.Time{}, time.Time{}, invalidRequestError("from must be before to")
 	}
 	if to.Sub(from) > maxStatsRange {
-		return time.Time{}, time.Time{}, badRequestError("range must not exceed 90 days")
+		return time.Time{}, time.Time{}, invalidRequestError("range must not exceed 90 days")
 	}
 	return from, to, nil
 }
@@ -212,10 +212,10 @@ func parseHourlyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, tim
 		from = to.Add(-defaultStatsHours * time.Hour)
 	}
 	if !from.Before(to) {
-		return time.Time{}, time.Time{}, badRequestError("from must be before to")
+		return time.Time{}, time.Time{}, invalidRequestError("from must be before to")
 	}
 	if to.Sub(from) > maxStatsHourlyRange {
-		return time.Time{}, time.Time{}, badRequestError("range must not exceed 168 hours")
+		return time.Time{}, time.Time{}, invalidRequestError("range must not exceed 168 hours")
 	}
 	return from, to, nil
 }
@@ -230,7 +230,7 @@ func parseAlignedTimeParam(raw, name string, align func(time.Time) time.Time) (t
 	}
 	at, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return time.Time{}, false, badRequestError("invalid " + name)
+		return time.Time{}, false, invalidRequestError("invalid " + name)
 	}
 	return align(at), true, nil
 }

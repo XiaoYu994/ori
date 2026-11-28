@@ -357,8 +357,16 @@ func TestDecodeStrictAndFieldErrorMapping(t *testing.T) {
 			if err == nil {
 				t.Fatalf("decodeStrict(%s) = nil, want error", tt.body)
 			}
-			if got := expiresAtDecodeMessage(err); got != tt.wantMsg {
-				t.Errorf("expiresAtDecodeMessage(%v) = %q, want %q", err, got, tt.wantMsg)
+			got := decodeExpiresAtError(err)
+			if got.Message != tt.wantMsg {
+				t.Errorf("decodeExpiresAtError(%v).Message = %q, want %q", err, got.Message, tt.wantMsg)
+			}
+			wantCode := CodeInvalidRequest
+			if tt.wantMsg == "invalid expires_at" {
+				wantCode = CodeInvalidExpiresAt
+			}
+			if got.Code != wantCode {
+				t.Errorf("decodeExpiresAtError(%v).Code = %q, want %q", err, got.Code, wantCode)
 			}
 		})
 	}

@@ -188,14 +188,28 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		); err != nil {
 			t.Fatalf("seed delivery %s: %v", suffix, err)
 		}
+		if _, err := store.db.ExecContext(ctx,
+			`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at)
+			 VALUES ('tenant', $1, $1, 'POST /api/v1/links', decode(repeat($2, 32), 'hex'), decode(repeat($2, 32), 'hex'), 'in_progress', now() + interval '1 hour')`,
+			tid, suffix,
+		); err != nil {
+			t.Fatalf("seed idempotency_key %s: %v", suffix, err)
+		}
 		return linkID, tagID, keyID, invID, whID
 	}
 
 	linkAID, tagAID, keyAID, invAID, webhookAID = seedTenant(tenantA, userA, "aa")
 	linkBID, tagBID, keyBID, invBID, webhookBID = seedTenant(tenantB, userB, "bb")
+	if _, err := store.db.ExecContext(ctx,
+		`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at)
+		 VALUES ('user', $1, NULL, 'POST /api/v1/orgs', decode(repeat('cc', 32), 'hex'), decode(repeat('cc', 32), 'hex'), 'in_progress', now() + interval '1 hour')`,
+		userA,
+	); err != nil {
+		t.Fatalf("seed user-scoped idempotency_key: %v", err)
+	}
 
 	err := store.withTenantTx(ctx, tenantA, nil, func(tx *sql.Tx) error {
-		// 1. 故意不写 WHERE tenant_id：11 张受保护表都只能读出 tenantA 自己的行。
+		// 1. 故意不写 WHERE tenant_id：12 张受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
 		expectedCounts := map[string]int{
 			"tenants":            1,
 			"links":              1,
@@ -208,6 +222,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			"audit_logs":         1,
 			"webhooks":           1,
 			"webhook_deliveries": 1,
+			"idempotency_keys":   1,
 		}
 		for table, wantCount := range expectedCounts {
 			total, tenantsSeen := countTableRowsTx(t, ctx, tx, table)
@@ -230,6 +245,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			{"delete memberships B", `DELETE FROM memberships WHERE user_id = $1`, []any{userB}},
 			{"delete invitations B", `DELETE FROM invitations WHERE id = $1`, []any{invBID}},
 			{"update webhooks B", `UPDATE webhooks SET url = 'https://evil.example' WHERE id = $1`, []any{webhookBID}},
+			{"delete idempotency_keys B", `DELETE FROM idempotency_keys WHERE tenant_id = $1`, []any{tenantB}},
 		}
 		for _, tc := range zeroUpdates {
 			res, err := tx.ExecContext(ctx, tc.sql, tc.args...)
@@ -260,6 +276,10 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			`INSERT INTO webhooks (tenant_id, url, events, secret_ciphertext, secret_prefix) VALUES ($1, 'https://evil.example', ARRAY['link.created'], decode(repeat('ab', 40), 'hex'), 'whsec_test02')`, tenantB)
 		execExpectDenied(t, ctx, tx, "insert webhook_deliveries B",
 			`INSERT INTO webhook_deliveries (tenant_id, webhook_id, job_id, delivery_id, event, attempt, status, duration_ms) VALUES ($1, $2, 999, 'dlv_evil', 'link.created', 1, 'success', 5)`, tenantB, webhookBID)
+		execExpectDenied(t, ctx, tx, "insert idempotency_keys B",
+			`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at) VALUES ('tenant', $1, $1, 'POST /api/v1/links', decode(repeat('dd', 32), 'hex'), decode(repeat('dd', 32), 'hex'), 'in_progress', now() + interval '1 hour')`, tenantB)
+		execExpectDenied(t, ctx, tx, "insert user idempotency_key as tenant role",
+			`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at) VALUES ('user', $1, NULL, 'POST /api/v1/orgs', decode(repeat('ee', 32), 'hex'), decode(repeat('ee', 32), 'hex'), 'in_progress', now() + interval '1 hour')`, userA)
 
 		execExpectDenied(t, ctx, tx, "steal link tenant_id", `UPDATE links SET tenant_id = $1 WHERE id = $2`, tenantB, linkAID)
 		execExpectDenied(t, ctx, tx, "steal tag tenant_id", `UPDATE tags SET tenant_id = $1 WHERE id = $2`, tenantB, tagAID)
@@ -268,6 +288,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		execExpectDenied(t, ctx, tx, "steal membership tenant_id", `UPDATE memberships SET tenant_id = $1 WHERE user_id = $2`, tenantB, userA)
 		execExpectDenied(t, ctx, tx, "steal invitation tenant_id", `UPDATE invitations SET tenant_id = $1 WHERE id = $2`, tenantB, invAID)
 		execExpectDenied(t, ctx, tx, "steal webhook tenant_id", `UPDATE webhooks SET tenant_id = $1 WHERE id = $2`, tenantB, webhookAID)
+		execExpectDenied(t, ctx, tx, "steal idempotency tenant_id", `UPDATE idempotency_keys SET scope_id = $1, tenant_id = $1 WHERE tenant_id = $2`, tenantB, tenantA)
 
 		// 4. 最小权限矩阵：audit_logs / webhook_deliveries 不可改删，sessions / user_identities 不可读，link_clicks_hourly / link_clicks_daily 只读。
 		var hourlyCnt int
@@ -355,6 +376,12 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO audit_logs (tenant_id, actor_kind, action, target_type, target_id, request_id, metadata) VALUES ($1, 'system', 'link.create', 'link', 'rlsfail1', 'req-1', '{}'::jsonb)`, tenantA); err != nil {
 		t.Fatalf("seed audit: %v", err)
 	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at) VALUES ('tenant', $1, $1, 'POST /api/v1/links', decode(repeat('ff', 32), 'hex'), decode(repeat('ff', 32), 'hex'), 'in_progress', now() + interval '1 hour')`, tenantA); err != nil {
+		t.Fatalf("seed tenant idempotency_key: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at) VALUES ('user', 1, NULL, 'POST /api/v1/orgs', decode(repeat('ef', 32), 'hex'), decode(repeat('ef', 32), 'hex'), 'in_progress', now() + interval '1 hour')`); err != nil {
+		t.Fatalf("seed user idempotency_key: %v", err)
+	}
 
 	for _, emptyFirst := range []bool{false, true} {
 		tx, err := store.db.BeginTx(ctx, nil)
@@ -372,7 +399,7 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 			}
 		}
 
-		for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
+		for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys"} {
 			total, _ := countTableRowsTx(t, ctx, tx, table)
 			if total != 0 {
 				_ = tx.Rollback()
@@ -614,7 +641,7 @@ func TestWithTenantTxGuardrails(t *testing.T) {
 		t.Fatalf("withTenantTx(canceled) callback calls = %d, want 0", calls)
 	}
 
-	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
+	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys"} {
 		var rlsEnabled, rlsForced bool
 		if err := store.db.QueryRowContext(ctx,
 			`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)`,

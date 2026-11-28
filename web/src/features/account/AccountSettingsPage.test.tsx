@@ -235,7 +235,13 @@ describe('AccountSettingsPage', () => {
       if (url === '/api/v1/auth/email/bind' && init?.method === 'POST') {
         if (rejectEmailConflict) {
           rejectEmailConflict = false;
-          return jsonResponse({ error: 'identity already bound to another account' }, 409);
+          return jsonResponse(
+            {
+              code: 'IDENTITY_ALREADY_BOUND',
+              message: 'identity already bound to another account',
+            },
+            409,
+          );
         }
         const added = {
           id: 3,
@@ -342,7 +348,7 @@ describe('AccountSettingsPage', () => {
         return jsonResponse(fullCapabilities);
       }
       if (url === ENDPOINTS.account.identities) {
-        return new Response(JSON.stringify({ error: 'internal error' }), {
+        return new Response(JSON.stringify({ code: 'INTERNAL_ERROR', message: 'internal error' }), {
           status: 500,
           headers: {
             'Content-Type': 'application/json',

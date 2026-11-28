@@ -279,10 +279,10 @@ func TestCanonicalLogLineEnrichmentAndGrading(t *testing.T) {
 			wantLevel: "WARN",
 			handle: func(srv *Server, w http.ResponseWriter, r *http.Request) {
 				logx.SetActor(r.Context(), 9, "user", 3)
-				WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, "forbidden")
+				WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 			},
 			check: func(t *testing.T, entry map[string]any) {
-				if entry["err_msg"] != "forbidden" || entry["actor"] != "user:3" || entry["tenant_id"] != float64(9) {
+				if entry["err_msg"] != CodeForbidden || entry["actor"] != "user:3" || entry["tenant_id"] != float64(9) {
 					t.Errorf("403 entry = %+v", entry)
 				}
 			},
@@ -292,10 +292,10 @@ func TestCanonicalLogLineEnrichmentAndGrading(t *testing.T) {
 			wantLevel: "WARN",
 			handle: func(srv *Server, w http.ResponseWriter, r *http.Request) {
 				logx.SetRateLimited(r.Context(), 5)
-				WriteError(srv.Logger(), r.Context(), w, http.StatusTooManyRequests, "rate limit exceeded")
+				WriteError(srv.Logger(), r.Context(), w, http.StatusTooManyRequests, CodeRateLimitExceeded, "rate limit exceeded")
 			},
 			check: func(t *testing.T, entry map[string]any) {
-				if entry["retry_after"] != float64(5) || entry["err_msg"] != "rate limit exceeded" {
+				if entry["retry_after"] != float64(5) || entry["err_msg"] != CodeRateLimitExceeded {
 					t.Errorf("429 entry = %+v", entry)
 				}
 			},
@@ -305,7 +305,7 @@ func TestCanonicalLogLineEnrichmentAndGrading(t *testing.T) {
 			treat404AsInfo: false,
 			wantLevel:      "WARN",
 			handle: func(srv *Server, w http.ResponseWriter, r *http.Request) {
-				WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, "link not found")
+				WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, CodeNotFound, "link not found")
 			},
 		},
 		{
@@ -313,14 +313,14 @@ func TestCanonicalLogLineEnrichmentAndGrading(t *testing.T) {
 			treat404AsInfo: true,
 			wantLevel:      "INFO",
 			handle: func(srv *Server, w http.ResponseWriter, r *http.Request) {
-				WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, "link not found")
+				WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, CodeNotFound, "link not found")
 			},
 		},
 		{
 			name:      "500 error level",
 			wantLevel: "ERROR",
 			handle: func(srv *Server, w http.ResponseWriter, r *http.Request) {
-				WriteError(srv.Logger(), r.Context(), w, http.StatusInternalServerError, "internal error")
+				WriteError(srv.Logger(), r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 			},
 		},
 		{
@@ -377,13 +377,13 @@ func TestAccessLogSamplingRetainsErrorsAndSlowRequests(t *testing.T) {
 	handler := srv.Handler(func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /ok", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 		mux.HandleFunc("GET /missing", func(w http.ResponseWriter, r *http.Request) {
-			WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, "link not found")
+			WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, CodeNotFound, "link not found")
 		})
 		mux.HandleFunc("GET /forbidden", func(w http.ResponseWriter, r *http.Request) {
-			WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, "forbidden")
+			WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 		})
 		mux.HandleFunc("GET /boom", func(w http.ResponseWriter, r *http.Request) {
-			WriteError(srv.Logger(), r.Context(), w, http.StatusInternalServerError, "internal error")
+			WriteError(srv.Logger(), r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		})
 		mux.HandleFunc("GET /slow", func(w http.ResponseWriter, _ *http.Request) {
 			time.Sleep(5 * time.Millisecond)

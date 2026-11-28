@@ -26,7 +26,7 @@ func sessionInfoOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *h
 	info, ok := sessionInfoFrom(r.Context())
 	if !ok {
 		logger.ErrorContext(r.Context(), "missing session info in request context")
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return identity.SessionInfo{}, false
 	}
 	return info, true
@@ -71,7 +71,7 @@ func requireUser(logger *slog.Logger) func(http.Handler) http.Handler {
 				return
 			}
 			if p.ActorKind != identity.ActorUser {
-				httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, "forbidden")
+				httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -98,19 +98,19 @@ func requireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 			w.Header().Set("Cache-Control", "no-store")
 			if sessions == nil {
 				logger.ErrorContext(r.Context(), "authenticate session", "err", errors.New("session manager is nil"))
-				httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+				httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 				return
 			}
 
 			var cookies []*http.Cookie
 			if opts.writeAction {
 				if r.Header.Get("Authorization") != "" {
-					httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
+					httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 					return
 				}
 				cookies = sessionCookies(r)
 				if len(cookies) == 0 {
-					httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
+					httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 					return
 				}
 				if !checkCrossOrigin(logger, csrf, w, r) {
@@ -121,14 +121,14 @@ func requireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 			}
 
 			if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
-				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
+				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 				return
 			}
 
 			reqCtx := withRequestSessionMeta(r)
 			info, err := sessions.GetSessionInfo(reqCtx, cookies[0].Value)
 			if errors.Is(err, identity.ErrUnauthenticated) {
-				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
+				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 				return
 			}
 			if err != nil {

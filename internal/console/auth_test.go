@@ -239,7 +239,7 @@ func TestRequirePerm(t *testing.T) {
 			principal:  &identity.Principal{Tenant: tenant.Tenant{ID: 1}, ActorKind: identity.ActorUser, Role: identity.RoleViewer},
 			perm:       identity.PermLinksWrite,
 			wantStatus: http.StatusForbidden,
-			wantBody:   `{"error":"forbidden"}`,
+			wantBody:   `{"code":"FORBIDDEN","message":"forbidden"}`,
 		},
 		{
 			name:       "member can write links",
@@ -255,7 +255,7 @@ func TestRequirePerm(t *testing.T) {
 			principal:  &identity.Principal{Tenant: tenant.Tenant{ID: 1}, ActorKind: identity.ActorUser, Role: identity.RoleMember},
 			perm:       identity.PermMembersWrite,
 			wantStatus: http.StatusForbidden,
-			wantBody:   `{"error":"forbidden"}`,
+			wantBody:   `{"code":"FORBIDDEN","message":"forbidden"}`,
 		},
 		{
 			name:       "admin can write members",
@@ -287,21 +287,21 @@ func TestRequirePerm(t *testing.T) {
 			principal:  &identity.Principal{Tenant: tenant.Tenant{ID: 1}, ActorKind: identity.ActorAPIKey, Scopes: []identity.Perm{identity.PermLinksRead}},
 			perm:       identity.PermLinksWrite,
 			wantStatus: http.StatusForbidden,
-			wantBody:   `{"error":"forbidden"}`,
+			wantBody:   `{"code":"FORBIDDEN","message":"forbidden"}`,
 		},
 		{
 			name:       "missing principal fails closed with 500",
 			authz:      identity.NewMapAuthorizer(),
 			perm:       identity.PermLinksRead,
 			wantStatus: http.StatusInternalServerError,
-			wantBody:   `{"error":"internal error"}`,
+			wantBody:   `{"code":"INTERNAL_ERROR","message":"internal error"}`,
 		},
 		{
 			name:       "nil authorizer fails closed with 500",
 			principal:  &identity.Principal{Tenant: tenant.Tenant{ID: 1}, ActorKind: identity.ActorUser, Role: identity.RoleOwner},
 			perm:       identity.PermLinksRead,
 			wantStatus: http.StatusInternalServerError,
-			wantBody:   `{"error":"internal error"}`,
+			wantBody:   `{"code":"INTERNAL_ERROR","message":"internal error"}`,
 		},
 		{
 			name:       "custom authorizer deny skips next",
@@ -309,7 +309,7 @@ func TestRequirePerm(t *testing.T) {
 			principal:  &identity.Principal{Tenant: tenant.Tenant{ID: 1}, ActorKind: identity.ActorUser, Role: identity.RoleOwner},
 			perm:       identity.PermLinksRead,
 			wantStatus: http.StatusForbidden,
-			wantBody:   `{"error":"forbidden"}`,
+			wantBody:   `{"code":"FORBIDDEN","message":"forbidden"}`,
 		},
 	}
 
@@ -611,7 +611,7 @@ func TestConsoleRouteAPIKeyScopes(t *testing.T) {
 				if rt.name == "update" && want == http.StatusOK && !strings.Contains(rec.Body.String(), `"url":"https://example.com"`) {
 					t.Errorf("body = %s, want updated link", rec.Body.String())
 				}
-				if want == http.StatusForbidden && rec.Body.String() != `{"error":"forbidden"}` {
+				if want == http.StatusForbidden && rec.Body.String() != `{"code":"FORBIDDEN","message":"forbidden"}` {
 					t.Errorf("body = %q, want forbidden", rec.Body.String())
 				}
 			})

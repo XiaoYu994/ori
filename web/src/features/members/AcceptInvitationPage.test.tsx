@@ -47,7 +47,7 @@ describe('AcceptInvitationPage', () => {
   it('shows missing token notice without calling preview API', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       if (String(input) === ENDPOINTS.auth.me) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       throw new Error(`unexpected fetch: ${String(input)}`);
     });
@@ -64,10 +64,13 @@ describe('AcceptInvitationPage', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === ENDPOINTS.invitations.preview) {
-        return jsonResponse({ error: 'invitation is invalid or unavailable' }, 404);
+        return jsonResponse(
+          { code: 'INVITATION_INVALID', message: 'invitation is invalid or unavailable' },
+          404,
+        );
       }
       if (url === ENDPOINTS.auth.me) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       throw new Error(`unexpected fetch: ${url}`);
     });
@@ -90,7 +93,7 @@ describe('AcceptInvitationPage', () => {
         });
       }
       if (url === ENDPOINTS.auth.me) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       throw new Error(`unexpected fetch: ${url}`);
     });
@@ -114,7 +117,7 @@ describe('AcceptInvitationPage', () => {
         });
       }
       if (url === ENDPOINTS.auth.me) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       throw new Error(`unexpected fetch: ${url}`);
     });
@@ -203,7 +206,10 @@ describe('AcceptInvitationPage', () => {
       }
       if (url === ENDPOINTS.invitations.accept && init?.method === 'POST') {
         return jsonResponse(
-          { error: 'invitation email does not match your verified account email' },
+          {
+            code: 'INVITATION_EMAIL_MISMATCH',
+            message: 'invitation email does not match your verified account email',
+          },
           403,
         );
       }

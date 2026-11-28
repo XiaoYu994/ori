@@ -1,38 +1,46 @@
-import { translateAPIError } from './error-messages';
+import { type ErrorCode, translateAPIError } from './error-messages';
 
 /*
   api-client 是零业务路径依赖的通用同源 HTTP 客户端（类比 Go 的 internal/httpx）。
   - 始终携带 credentials: 'same-origin'，自动附带 HttpOnly 会话 Cookie；
   - 支持 AbortSignal 与默认请求超时，切换组织、卸载或弱网挂起时及时收敛；
-  - 提取 X-Request-ID 与 Retry-After，保障故障可观测性与限流反馈；
+  - 解析统一 {code, message, details} 错误模型、X-Request-ID 与 Retry-After，支持可选 Idempotency-Key；
   - 是否跳过全局 401 回跳由调用方通过 skipAuthRedirect 显式声明，底层绝不写死业务路径字符串。
 */
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
 export interface APIErrorDetails {
+  code?: ErrorCode | string;
+  details?: Record<string, unknown>;
   requestId?: string;
   retryAfter?: number;
 }
 
 export class APIError extends Error {
   readonly status: number;
+  readonly code?: ErrorCode | string;
   readonly rawMessage: string;
+  readonly details?: Record<string, unknown>;
+  readonly field?: string;
   readonly requestId?: string;
   readonly retryAfter?: number;
 
-  constructor(status: number, rawMessage: string, details?: APIErrorDetails) {
-    const baseMessage = translateAPIError(rawMessage, status);
+  constructor(status: number, rawMessage: string, opts?: APIErrorDetails) {
+    const baseMessage = translateAPIError(rawMessage, status, opts?.code);
     const fullMessage =
-      status === 429 && details?.retryAfter && details.retryAfter > 0
-        ? `${baseMessage}（约 ${details.retryAfter} 秒后可重试）`
+      status === 429 && opts?.retryAfter && opts.retryAfter > 0
+        ? `${baseMessage}（约 ${opts.retryAfter} 秒后可重试）`
         : baseMessage;
     super(fullMessage);
     this.name = 'APIError';
     this.status = status;
+    this.code = opts?.code;
     this.rawMessage = rawMessage;
-    this.requestId = details?.requestId;
-    this.retryAfter = details?.retryAfter;
+    this.details = opts?.details;
+    this.field = typeof opts?.details?.field === 'string' ? opts.details.field : undefined;
+    this.requestId = opts?.requestId;
+    this.retryAfter = opts?.retryAfter;
   }
 }
 
@@ -47,11 +55,19 @@ export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   orgId?: number;
   body?: unknown;
+  idempotencyKey?: string;
   signal?: AbortSignal;
   // 传 0 可禁用默认超时；缺省使用 DEFAULT_REQUEST_TIMEOUT_MS。
   timeoutMs?: number;
   // 为 true 时收到 401 不触发全局登出跳转（例如 /me 初始探测或登出端点自身）。
   skipAuthRedirect?: boolean;
+}
+
+export function createIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 function parseRetryAfter(raw: string | null): number | undefined {
@@ -65,6 +81,9 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
   const headers: Record<string, string> = {};
   if (opts.orgId !== undefined) {
     headers['X-Org-ID'] = String(opts.orgId);
+  }
+  if (opts.idempotencyKey) {
+    headers['Idempotency-Key'] = opts.idempotencyKey;
   }
 
   let body: string | undefined;
@@ -112,7 +131,7 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
     text = await res.text();
   } catch (err) {
     if (timedOut) {
-      throw new APIError(408, 'request timed out');
+      throw new APIError(408, 'request timed out', { code: 'REQUEST_TIMEOUT' });
     }
     throw err;
   } finally {
@@ -139,16 +158,22 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
   }
 
   if (!res.ok) {
-    const rawMessage =
-      parsed && typeof parsed === 'object' && 'error' in parsed && typeof parsed.error === 'string'
-        ? parsed.error
-        : `HTTP ${res.status}`;
+    const obj =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined;
+    const code = typeof obj?.code === 'string' ? obj.code : undefined;
+    const rawMessage = typeof obj?.message === 'string' ? obj.message : `HTTP ${res.status}`;
+    const details =
+      obj?.details && typeof obj.details === 'object' && !Array.isArray(obj.details)
+        ? (obj.details as Record<string, unknown>)
+        : undefined;
 
     if (res.status === 401 && !opts.skipAuthRedirect && onUnauthorized) {
       onUnauthorized();
     }
 
-    throw new APIError(res.status, rawMessage, { requestId, retryAfter });
+    throw new APIError(res.status, rawMessage, { code, details, requestId, retryAfter });
   }
 
   if (parseFailed) {
@@ -166,4 +191,8 @@ export function getErrorMessage(err: unknown): string {
 
 export function getErrorRequestId(err: unknown): string | undefined {
   return err instanceof APIError ? err.requestId : undefined;
+}
+
+export function getErrorField(err: unknown): string | undefined {
+  return err instanceof APIError ? err.field : undefined;
 }

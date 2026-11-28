@@ -138,7 +138,7 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 	}
 	var req createInvitationRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, expiresAtDecodeMessage(err))
+		httpx.WriteAPIError(h.logger, r.Context(), w, decodeExpiresAtError(err))
 		return
 	}
 
@@ -147,17 +147,17 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 		var err error
 		email, err = identity.NormalizeEmail(req.Email)
 		if err != nil {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidEmail.Error())
+			writeMappedError(h.logger, w, r, "normalize invitation email", err)
 			return
 		}
 	}
 	role := identity.Role(req.Role)
 	if !role.Valid() {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidRole.Error())
+		writeMappedError(h.logger, w, r, "validate invitation role", identity.ErrInvalidRole)
 		return
 	}
 	if !identity.CanAssignMemberRole(p.Role, role) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 		return
 	}
 
@@ -169,7 +169,7 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 		ExpiresAt: req.ExpiresAt,
 	})
 	if err != nil {
-		h.handleInvitationError(w, r, "create invitation", err)
+		writeMappedError(h.logger, w, r, "create invitation", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, createdInvitationResponse{
@@ -187,13 +187,13 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !identity.CanManageMembers(p.Role) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 		return
 	}
 
 	invID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid invitation id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid invitation id")
 		return
 	}
 
@@ -202,7 +202,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 		InvitationID: invID,
 		ActorRole:    p.Role,
 	}); err != nil {
-		h.handleInvitationError(w, r, "revoke invitation", err)
+		writeMappedError(h.logger, w, r, "revoke invitation", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -221,7 +221,7 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 	}
 	if h.invitations == nil {
 		h.logger.ErrorContext(r.Context(), "preview invitation", "err", errors.New("invitation store is not configured"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 
@@ -231,11 +231,11 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 	}
 	var req invitationTokenRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, decodeErrorMessage(err))
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, decodeErrorMessage(err))
 		return
 	}
 	if !identity.InvitationToken.Valid(req.Token) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrInvitationInvalid.Error())
+		writeMappedError(h.logger, w, r, "preview invitation", identity.ErrInvitationInvalid)
 		return
 	}
 
@@ -255,7 +255,7 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 
 	preview, err := h.invitations.PreviewInvitation(r.Context(), req.Token, viewerUserID)
 	if err != nil {
-		h.handleInvitationError(w, r, "preview invitation", err)
+		writeMappedError(h.logger, w, r, "preview invitation", err)
 		return
 	}
 	resp := invitationPreviewResponse{
@@ -284,7 +284,7 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 	}
 	if h.invitations == nil {
 		h.logger.ErrorContext(r.Context(), "accept invitation", "err", errors.New("invitation store is not configured"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 	info, ok := sessionInfoOrInternalError(h.logger, w, r)
@@ -298,11 +298,11 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 	}
 	var req invitationTokenRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, decodeErrorMessage(err))
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, decodeErrorMessage(err))
 		return
 	}
 	if !identity.InvitationToken.Valid(req.Token) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrInvitationInvalid.Error())
+		writeMappedError(h.logger, w, r, "accept invitation", identity.ErrInvitationInvalid)
 		return
 	}
 
@@ -312,7 +312,7 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 		MaxOwnedOrgs: h.maxOwned,
 	})
 	if err != nil {
-		h.handleInvitationError(w, r, "accept invitation", err)
+		writeMappedError(h.logger, w, r, "accept invitation", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, acceptInvitationResponse{
@@ -321,35 +321,4 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 		Role:             string(accepted.Role),
 		AlreadyMember:    accepted.AlreadyMember,
 	})
-}
-
-func (h *invitationHandler) handleInvitationError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	switch {
-	case errors.Is(err, identity.ErrInvalidEmail):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidEmail.Error())
-	case errors.Is(err, identity.ErrInvalidRole):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidRole.Error())
-	case errors.Is(err, identity.ErrInvitationExpiresNotFuture):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvitationExpiresNotFuture.Error())
-	case errors.Is(err, identity.ErrUnauthenticated):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-	case errors.Is(err, identity.ErrMemberForbidden):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
-	case errors.Is(err, identity.ErrInvitationEmailMismatch):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, identity.ErrInvitationEmailMismatch.Error())
-	case errors.Is(err, identity.ErrInvitationNotFound), errors.Is(err, identity.ErrOrgNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrInvitationNotFound.Error())
-	case errors.Is(err, identity.ErrInvitationInvalid):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrInvitationInvalid.Error())
-	case errors.Is(err, identity.ErrInvitationPending):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrInvitationPending.Error())
-	case errors.Is(err, identity.ErrInvitationNotPending):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrInvitationNotPending.Error())
-	case errors.Is(err, identity.ErrOrgLimitExceeded):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrOrgLimitExceeded.Error())
-	case errors.Is(err, identity.ErrInvitationExpired):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusGone, identity.ErrInvitationExpired.Error())
-	default:
-		httpx.HandleStoreError(h.logger, w, r, op, err)
-	}
 }

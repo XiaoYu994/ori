@@ -41,7 +41,9 @@ describe('OnboardingPage', () => {
   });
 
   it('redirects to /login when initial /me returns 401', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401),
+    );
 
     renderOnboarding();
 
@@ -54,13 +56,16 @@ describe('OnboardingPage', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       if (String(input) === ENDPOINTS.auth.me) {
         if (fail) {
-          return new Response(JSON.stringify({ error: 'internal error' }), {
-            status: 500,
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Request-ID': 'req-me-500',
+          return new Response(
+            JSON.stringify({ code: 'INTERNAL_ERROR', message: 'internal error' }),
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Request-ID': 'req-me-500',
+              },
             },
-          });
+          );
         }
         return jsonResponse({
           user: { id: 1, email: 'new@example.com', name: 'Newbie' },
@@ -93,7 +98,7 @@ describe('OnboardingPage', () => {
             organizations: [],
           });
         }
-        return jsonResponse({ error: 'internal error' }, 500);
+        return jsonResponse({ code: 'INTERNAL_ERROR', message: 'internal error' }, 500);
       }
       throw new Error(`unexpected fetch: ${String(input)}`);
     });
@@ -162,7 +167,7 @@ describe('OnboardingPage', () => {
         });
       }
       if (url === ENDPOINTS.orgs.listCreate && init?.method === 'POST') {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       throw new Error(`unexpected fetch: ${url}`);
     });

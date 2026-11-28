@@ -71,7 +71,9 @@ describe('AuthGuard', () => {
   });
 
   it('redirects unauthenticated org route to /login with encoded return_to', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401),
+    );
 
     renderWithGuard('/orgs/2/members?tab=invitations');
 
@@ -125,7 +127,7 @@ describe('AuthGuard', () => {
         });
       }
       if (url === ENDPOINTS.members.list) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       throw new Error(`unexpected fetch: ${url}`);
     });
@@ -154,7 +156,7 @@ describe('AuthGuard', () => {
             ],
           });
         }
-        return jsonResponse({ error: 'internal error' }, 500);
+        return jsonResponse({ code: 'INTERNAL_ERROR', message: 'internal error' }, 500);
       }
       throw new Error(`unexpected fetch: ${url}`);
     });
@@ -228,7 +230,9 @@ describe('AuthGuard', () => {
   });
 
   it('redirects unauthenticated UserRouteGuard route to /login with return_to', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401),
+    );
 
     renderWithGuard(ROUTE_PATTERNS.accountSettings);
 

@@ -79,7 +79,7 @@ func TestRateLimitRejectsWithRetryAfter(t *testing.T) {
 		if rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("second request = %d, want %d", rec.Code, http.StatusTooManyRequests)
 		}
-		if got, want := rec.Body.String(), `{"error":"rate limit exceeded"}`; got != want {
+		if got, want := rec.Body.String(), `{"code":"RATE_LIMIT_EXCEEDED","message":"rate limit exceeded"}`; got != want {
 			t.Errorf("body = %q, want %q", got, want)
 		}
 		retryAfter, err := strconv.Atoi(rec.Header().Get("Retry-After"))

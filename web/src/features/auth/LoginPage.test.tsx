@@ -46,7 +46,7 @@ describe('LoginPage', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/v1/me') {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       if (url === '/api/v1/capabilities') {
         return jsonResponse({
@@ -106,7 +106,7 @@ describe('LoginPage', () => {
             organizations: [],
           });
         }
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       if (url === '/api/v1/capabilities') {
         return jsonResponse({
@@ -221,7 +221,7 @@ describe('LoginPage', () => {
             organizations: [],
           });
         }
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       if (url === '/api/v1/capabilities') {
         return jsonResponse({
@@ -327,17 +327,20 @@ describe('LoginPage', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/v1/me') {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
       }
       if (url === '/api/v1/capabilities') {
         if (fail) {
-          return new Response(JSON.stringify({ error: 'internal error' }), {
-            status: 500,
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Request-ID': 'req-cap-500',
+          return new Response(
+            JSON.stringify({ code: 'INTERNAL_ERROR', message: 'internal error' }),
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Request-ID': 'req-cap-500',
+              },
             },
-          });
+          );
         }
         return jsonResponse({
           auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],

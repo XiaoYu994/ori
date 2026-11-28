@@ -12,17 +12,22 @@ export interface CreatedOrg {
   created_at: string;
 }
 
-export function postCreateOrg(name: string): Promise<CreatedOrg> {
+export type CreateOrgInput = string | { name: string; idempotencyKey?: string };
+
+export function postCreateOrg(input: CreateOrgInput): Promise<CreatedOrg> {
+  const name = typeof input === 'string' ? input : input.name;
+  const idempotencyKey = typeof input === 'string' ? undefined : input.idempotencyKey;
   return apiRequest<CreatedOrg>(ENDPOINTS.orgs.listCreate, {
     method: 'POST',
     body: { name },
+    idempotencyKey,
   });
 }
 
 export function useCreateOrg() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) => postCreateOrg(name),
+    mutationFn: (input: CreateOrgInput) => postCreateOrg(input),
     onSuccess: (created) => {
       /*
         先同步把新组织写入 authKeys.me 缓存，再触发后台 invalidate 校准。

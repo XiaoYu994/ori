@@ -41,8 +41,16 @@ type RouteRegistrar struct {
 	Console     func(perm identity.Perm, h http.HandlerFunc) http.Handler
 	UserConsole func(perm identity.Perm, h http.HandlerFunc) http.Handler
 	NoStoreCSRF func(h http.HandlerFunc) http.Handler
+	Idempotency func(scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
 	CSRF        *http.CrossOriginProtection
 	Logger      *slog.Logger
+}
+
+func wrapModuleIdempotency(r RouteRegistrar, scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {
+	if r.Idempotency == nil {
+		return h
+	}
+	return r.Idempotency(scope, routePattern, h)
 }
 
 // Module 是管理进程可选 HTTP 业务模块的统一插件接口（2 个方法，ADR 0029）。
@@ -88,7 +96,7 @@ func (m *orgsModule) Name() string { return ModuleOrgs }
 
 func (m *orgsModule) RegisterRoutes(r RouteRegistrar) {
 	h := newOrgHandler(r.Logger, m.orgs)
-	r.Mux.Handle("POST "+apiV1Prefix+"/orgs", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(h.handleCreate))))
+	r.Mux.Handle("POST "+apiV1Prefix+"/orgs", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(wrapModuleIdempotency(r, identity.IdempotencyScopeUser, "POST "+apiV1Prefix+"/orgs", h.handleCreate)))))
 }
 
 type membersModule struct {
@@ -275,7 +283,7 @@ func (m *tagsModule) Name() string { return ModuleTags }
 func (m *tagsModule) RegisterRoutes(r RouteRegistrar) {
 	h := newTagHandler(r.Logger, m.tags)
 	r.Mux.Handle("GET "+apiV1Prefix+"/tags", r.Console(identity.PermLinksRead, h.handleList))
-	r.Mux.Handle("POST "+apiV1Prefix+"/tags", r.Console(identity.PermLinksWrite, h.handleCreate))
+	r.Mux.Handle("POST "+apiV1Prefix+"/tags", r.Console(identity.PermLinksWrite, wrapModuleIdempotency(r, identity.IdempotencyScopeTenant, "POST "+apiV1Prefix+"/tags", h.handleCreate)))
 	r.Mux.Handle("PATCH "+apiV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleUpdate))
 	r.Mux.Handle("DELETE "+apiV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleDelete))
 }

@@ -50,12 +50,12 @@ func DebugHandler(level *slog.LevelVar) http.Handler {
 		mux.HandleFunc("PUT /debug/log/level", func(w http.ResponseWriter, r *http.Request) {
 			raw, ok := readLogLevelInput(r)
 			if !ok {
-				writeLogLevelJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+				writeLogLevelJSON(w, http.StatusBadRequest, APIError{Code: CodeInvalidRequest, Message: "invalid request body"})
 				return
 			}
 			var next slog.Level
 			if raw == "" || next.UnmarshalText([]byte(raw)) != nil {
-				writeLogLevelJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid log level"})
+				writeLogLevelJSON(w, http.StatusBadRequest, APIError{Code: CodeInvalidRequest, Message: "invalid log level"})
 				return
 			}
 			level.Set(next)

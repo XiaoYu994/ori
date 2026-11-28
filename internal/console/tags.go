@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -78,7 +77,7 @@ func (h *tagHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.tags.ListTags(r.Context(), p.Tenant.ID)
 	if err != nil {
-		h.handleTagError(w, r, "list tags", err)
+		writeMappedError(h.logger, w, r, "list tags", err)
 		return
 	}
 	resp := listTagsResponse{Items: make([]tagResponse, 0, len(items))}
@@ -102,32 +101,33 @@ func (h *tagHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	var req createTagRequest
 	if err := decodeStrict(body, &req); err != nil {
-		if isJSONFieldError(err, "name") {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid name")
-			return
+		var apiErr *httpx.APIError
+		switch {
+		case isJSONFieldError(err, "name"):
+			apiErr = invalidFieldError(CodeInvalidTagName, "invalid name", "name")
+		case isJSONFieldError(err, "color"):
+			apiErr = invalidFieldError(CodeInvalidTagColor, "invalid color", "color")
+		default:
+			apiErr = invalidRequestError(decodeErrorMessage(err))
 		}
-		if isJSONFieldError(err, "color") {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid color")
-			return
-		}
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, decodeErrorMessage(err))
+		httpx.WriteAPIError(h.logger, r.Context(), w, apiErr)
 		return
 	}
 
 	name, err := link.ValidateTagName(req.Name)
 	if err != nil {
-		h.handleTagError(w, r, "validate tag name", err)
+		writeMappedError(h.logger, w, r, "validate tag name", err)
 		return
 	}
 	color, err := link.ValidateTagColor(req.Color)
 	if err != nil {
-		h.handleTagError(w, r, "validate tag color", err)
+		writeMappedError(h.logger, w, r, "validate tag color", err)
 		return
 	}
 
 	created, err := h.tags.CreateTag(r.Context(), p.Tenant.ID, name, color)
 	if err != nil {
-		h.handleTagError(w, r, "create tag", err)
+		writeMappedError(h.logger, w, r, "create tag", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, newTagResponse(*created))
@@ -143,7 +143,7 @@ func (h *tagHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	tagID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid tag id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid tag id")
 		return
 	}
 	body, ok := readSmallRequestBody(h.logger, w, r)
@@ -152,21 +152,13 @@ func (h *tagHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := decodeUpdateTagRequest(body)
 	if err != nil {
-		if verr, ok := errors.AsType[*link.ValidationError](err); ok {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
-			return
-		}
-		if bad, ok := errors.AsType[badRequestError](err); ok {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, string(bad))
-			return
-		}
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, decodeErrorMessage(err))
+		writeMappedError(h.logger, w, r, "decode update tag", err)
 		return
 	}
 
 	updated, err := h.tags.UpdateTag(r.Context(), p.Tenant.ID, tagID, u)
 	if err != nil {
-		h.handleTagError(w, r, "update tag", err)
+		writeMappedError(h.logger, w, r, "update tag", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newTagResponse(*updated))
@@ -182,11 +174,11 @@ func (h *tagHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	tagID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid tag id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid tag id")
 		return
 	}
 	if err := h.tags.DeleteTag(r.Context(), p.Tenant.ID, tagID); err != nil {
-		h.handleTagError(w, r, "delete tag", err)
+		writeMappedError(h.logger, w, r, "delete tag", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -195,16 +187,16 @@ func (h *tagHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 func decodeUpdateTagRequest(body []byte) (link.TagUpdate, error) {
 	var req updateTagRequest
 	if err := decodeStrict(body, &req); err != nil {
-		return link.TagUpdate{}, err
+		return link.TagUpdate{}, invalidRequestError(decodeErrorMessage(err))
 	}
 	var out link.TagUpdate
 	if req.Name != nil {
 		if string(bytes.TrimSpace(req.Name)) == "null" {
-			return link.TagUpdate{}, badRequestError("invalid name")
+			return link.TagUpdate{}, invalidFieldError(CodeInvalidTagName, "invalid name", "name")
 		}
 		var raw string
 		if err := json.Unmarshal(req.Name, &raw); err != nil {
-			return link.TagUpdate{}, badRequestError("invalid name")
+			return link.TagUpdate{}, invalidFieldError(CodeInvalidTagName, "invalid name", "name")
 		}
 		valid, err := link.ValidateTagName(raw)
 		if err != nil {
@@ -214,11 +206,11 @@ func decodeUpdateTagRequest(body []byte) (link.TagUpdate, error) {
 	}
 	if req.Color != nil {
 		if string(bytes.TrimSpace(req.Color)) == "null" {
-			return link.TagUpdate{}, badRequestError("invalid color")
+			return link.TagUpdate{}, invalidFieldError(CodeInvalidTagColor, "invalid color", "color")
 		}
 		var raw string
 		if err := json.Unmarshal(req.Color, &raw); err != nil || raw == "" {
-			return link.TagUpdate{}, badRequestError("invalid color")
+			return link.TagUpdate{}, invalidFieldError(CodeInvalidTagColor, "invalid color", "color")
 		}
 		valid, err := link.ValidateTagColor(raw)
 		if err != nil {
@@ -227,24 +219,7 @@ func decodeUpdateTagRequest(body []byte) (link.TagUpdate, error) {
 		out.Color = &valid
 	}
 	if out.Empty() {
-		return link.TagUpdate{}, badRequestError("at least one of name or color is required")
+		return link.TagUpdate{}, invalidRequestError("at least one of name or color is required")
 	}
 	return out, nil
-}
-
-func (h *tagHandler) handleTagError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	switch {
-	case errors.Is(err, link.ErrTagNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, link.ErrTagNotFound.Error())
-	case errors.Is(err, link.ErrTagConflict):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, link.ErrTagConflict.Error())
-	case errors.Is(err, link.ErrTagLimitExceeded):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, link.ErrTagLimitExceeded.Error())
-	default:
-		if verr, ok := errors.AsType[*link.ValidationError](err); ok {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
-			return
-		}
-		httpx.HandleStoreError(h.logger, w, r, op, err)
-	}
 }

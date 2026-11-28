@@ -9,7 +9,7 @@ export interface QueryClientOptions {
 function isOrgAccessDenied(error: unknown): boolean {
   if (!(error instanceof APIError)) return false;
   if (error.status === 403) return true;
-  return error.status === 404 && error.rawMessage === 'organization not found';
+  return error.code === 'ORG_NOT_FOUND';
 }
 
 /*

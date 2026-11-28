@@ -52,7 +52,7 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.orgs == nil {
 		h.logger.ErrorContext(r.Context(), "create org", "err", errors.New("org store is not configured"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 	info, ok := sessionInfoOrInternalError(h.logger, w, r)
@@ -66,22 +66,19 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	var req createOrgRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, orgDecodeMessage(err))
+		var apiErr *httpx.APIError
+		if isJSONFieldError(err, "name") {
+			apiErr = invalidFieldError(CodeInvalidOrgName, identity.ErrInvalidOrgName.Error(), "name")
+		} else {
+			apiErr = invalidRequestError(decodeErrorMessage(err))
+		}
+		httpx.WriteAPIError(h.logger, r.Context(), w, apiErr)
 		return
 	}
 
 	created, err := h.orgs.CreateOrgForUser(r.Context(), info.User.ID, req.Name, h.maxOwned)
 	if err != nil {
-		switch {
-		case errors.Is(err, identity.ErrInvalidOrgName):
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidOrgName.Error())
-		case errors.Is(err, identity.ErrOrgLimitExceeded):
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrOrgLimitExceeded.Error())
-		case errors.Is(err, identity.ErrUnauthenticated):
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		default:
-			httpx.HandleStoreError(h.logger, w, r, "create org", err)
-		}
+		writeMappedError(h.logger, w, r, "create org", err)
 		return
 	}
 
@@ -91,11 +88,4 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Role:      string(created.Role),
 		CreatedAt: created.CreatedAt.UTC(),
 	})
-}
-
-func orgDecodeMessage(err error) string {
-	if isJSONFieldError(err, "name") {
-		return identity.ErrInvalidOrgName.Error()
-	}
-	return decodeErrorMessage(err)
 }

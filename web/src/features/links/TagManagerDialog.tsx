@@ -1,6 +1,9 @@
-import { type FormEvent, useState } from 'react';
+import { useState } from 'react';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { Check, Pencil, Plus, Tag as TagIcon, Trash2, X } from 'lucide-react';
+import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
+import { z } from 'zod';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Button } from '@/components/ui/button';
@@ -16,24 +19,27 @@ import { Input, Label } from '@/components/ui/input';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_TAG_NAME_BYTES, MAX_TAGS_PER_TENANT } from '@/lib/constants';
+import { applyServerFieldError, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
+import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import { type Tag, type TagColor, useCreateTag, useDeleteTag, useTags, useUpdateTag } from './api';
 import { TAG_COLOR_META, TAG_COLOR_OPTIONS } from './tag-colors';
 import { TagBadge } from './TagBadge';
 
-const utf8Encoder = new TextEncoder();
+const tagColorSchema = z.enum(['slate', 'yellow', 'mint', 'peach', 'sky', 'rose', 'violet']);
 
-function validateTagNameInput(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return '标签名称不能为空';
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return '标签名称不能包含控制字符';
-  }
-  if (utf8Encoder.encode(trimmed).length > MAX_TAG_NAME_BYTES) {
-    return `标签名称长度不能超过 ${MAX_TAG_NAME_BYTES} 字节`;
-  }
-  return null;
-}
+const tagFormSchema = z.object({
+  name: z
+    .string()
+    .refine((v) => v.trim().length > 0, '标签名称不能为空')
+    .refine((v) => !hasControlChars(v.trim()), '标签名称不能包含控制字符')
+    .refine(
+      (v) => utf8ByteLength(v.trim()) <= MAX_TAG_NAME_BYTES,
+      `标签名称长度不能超过 ${MAX_TAG_NAME_BYTES} 字节`,
+    ),
+  color: tagColorSchema,
+});
+
+type TagFormValues = z.infer<typeof tagFormSchema>;
 
 interface TagManagerDialogProps {
   orgId: number;
@@ -55,29 +61,94 @@ export function TagManagerDialog({
   const deleteTag = useDeleteTag(orgId);
   const busy = createTag.isPending || updateTag.isPending || deleteTag.isPending;
 
+  return (
+    <TagManagerDialogShell
+      orgId={orgId}
+      open={open}
+      onOpenChange={onOpenChange}
+      writable={writable}
+      createTag={createTag}
+      updateTag={updateTag}
+      deleteTag={deleteTag}
+      busy={busy}
+      onTagDeleted={onTagDeleted}
+    />
+  );
+}
+
+interface TagManagerDialogShellProps {
+  orgId: number;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  writable: boolean;
+  createTag: ReturnType<typeof useCreateTag>;
+  updateTag: ReturnType<typeof useUpdateTag>;
+  deleteTag: ReturnType<typeof useDeleteTag>;
+  busy: boolean;
+  onTagDeleted?: (tagId: number) => void;
+}
+
+function TagManagerDialogShell({
+  orgId,
+  open,
+  onOpenChange,
+  writable,
+  createTag,
+  updateTag,
+  deleteTag,
+  busy,
+  onTagDeleted,
+}: TagManagerDialogShellProps) {
+  const [hasUnsaved, setHasUnsaved] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen && busy) return;
+    if (!nextOpen && hasUnsaved) {
+      setConfirmDiscard(true);
+      return;
+    }
+    if (!nextOpen) {
+      setHasUnsaved(false);
+    }
     onOpenChange(nextOpen);
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-lg">
-        {open && (
-          <TagManagerInner
-            key={`tags-${orgId}`}
-            orgId={orgId}
-            writable={writable}
-            createTag={createTag}
-            updateTag={updateTag}
-            deleteTag={deleteTag}
-            busy={busy}
-            onTagDeleted={onTagDeleted}
-            onClose={() => onOpenChange(false)}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <DialogContent className="max-w-lg">
+          {open && (
+            <TagManagerInner
+              key={`tags-${orgId}`}
+              orgId={orgId}
+              writable={writable}
+              createTag={createTag}
+              updateTag={updateTag}
+              deleteTag={deleteTag}
+              busy={busy}
+              onTagDeleted={onTagDeleted}
+              onDirtyChange={setHasUnsaved}
+              onRequestClose={() => handleOpenChange(false)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        title="放弃未保存的标签修改？"
+        description="标签输入区仍有尚未提交的内容，关闭后修改将会丢失。"
+        confirmLabel="确认放弃"
+        cancelLabel="继续编辑"
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          setHasUnsaved(false);
+          onOpenChange(false);
+        }}
+      />
+    </>
   );
 }
 
@@ -89,7 +160,8 @@ interface TagManagerInnerProps {
   deleteTag: ReturnType<typeof useDeleteTag>;
   busy: boolean;
   onTagDeleted?: (tagId: number) => void;
-  onClose: () => void;
+  onDirtyChange: (dirty: boolean) => void;
+  onRequestClose: () => void;
 }
 
 function TagManagerInner({
@@ -100,66 +172,90 @@ function TagManagerInner({
   deleteTag,
   busy,
   onTagDeleted,
-  onClose,
+  onDirtyChange,
+  onRequestClose,
 }: TagManagerInnerProps) {
   const tagsQuery = useTags(orgId);
   const tags = tagsQuery.data ?? [];
 
-  const [newName, setNewName] = useState('');
-  const [newColor, setNewColor] = useState<TagColor>('yellow');
   const [formError, setFormError] = useState<string | null>(null);
-
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editColor, setEditColor] = useState<TagColor>('slate');
+  const [editingTag, setEditingTag] = useState<Tag | null>(null);
   const [deletingTag, setDeletingTag] = useState<Tag | null>(null);
+  const createIdem = useDraftIdempotencyKey();
+
+  const createForm = useForm<TagFormValues>({
+    resolver: zodResolver(tagFormSchema),
+    defaultValues: { name: '', color: 'yellow' },
+  });
+
+  const editForm = useForm<TagFormValues>({
+    resolver: zodResolver(tagFormSchema),
+    defaultValues: { name: '', color: 'slate' },
+  });
+
+  const createColor = createForm.watch('color');
+  const editName = editForm.watch('name');
+  const editColor = editForm.watch('color');
+
+  function syncDirty(
+    nextCreateDirty = createForm.formState.isDirty,
+    nextEditing = editingTag,
+    nextEditDirty = editForm.formState.isDirty,
+  ) {
+    onDirtyChange(nextCreateDirty || (nextEditing !== null && nextEditDirty));
+  }
 
   const limitReached = tags.length >= MAX_TAGS_PER_TENANT;
 
-  async function handleCreate(e: FormEvent) {
-    e.preventDefault();
-    const errMsg = validateTagNameInput(newName);
-    if (errMsg) {
-      setFormError(errMsg);
-      return;
-    }
+  async function onCreateSubmit(values: TagFormValues) {
+    const trimmed = values.name.trim();
     setFormError(null);
     try {
-      const created = await createTag.mutateAsync({ name: newName.trim(), color: newColor });
-      setNewName('');
+      const created = await createTag.mutateAsync({
+        name: trimmed,
+        color: values.color,
+        idempotencyKey: createIdem.getKey(`${trimmed}:${values.color}`),
+      });
+      createIdem.reset();
+      createForm.reset({ name: '', color: values.color });
+      syncDirty(false, editingTag, editForm.formState.isDirty);
       toast.success(`已创建标签 #${created.name}`);
     } catch (err) {
-      setFormError(getErrorMessage(err));
+      setFormError(applyServerFieldError(err, createForm.setError, ['name', 'color']));
     }
   }
 
   function startEdit(tag: Tag) {
-    setEditingId(tag.id);
-    setEditName(tag.name);
-    setEditColor(tag.color);
+    setEditingTag(tag);
+    editForm.reset({ name: tag.name, color: tag.color });
     setFormError(null);
+    onDirtyChange(createForm.formState.isDirty);
   }
 
-  async function handleSaveEdit(tag: Tag) {
-    const errMsg = validateTagNameInput(editName);
-    if (errMsg) {
-      setFormError(errMsg);
-      return;
-    }
+  function cancelEdit() {
+    setEditingTag(null);
+    editForm.reset({ name: '', color: 'slate' });
     setFormError(null);
+    onDirtyChange(createForm.formState.isDirty);
+  }
+
+  async function onEditSubmit(tag: Tag, values: TagFormValues) {
+    setFormError(null);
+    const trimmed = values.name.trim();
     try {
-      const trimmed = editName.trim();
       const updated = await updateTag.mutateAsync({
         tagId: tag.id,
         payload: {
           ...(trimmed !== tag.name ? { name: trimmed } : {}),
-          ...(editColor !== tag.color ? { color: editColor } : {}),
+          ...(values.color !== tag.color ? { color: values.color } : {}),
         },
       });
-      setEditingId(null);
+      setEditingTag(null);
+      editForm.reset({ name: '', color: 'slate' });
+      onDirtyChange(createForm.formState.isDirty);
       toast.success(`已更新标签 #${updated.name}`);
     } catch (err) {
-      setFormError(getErrorMessage(err));
+      setFormError(applyServerFieldError(err, editForm.setError, ['name', 'color']));
     }
   }
 
@@ -171,7 +267,9 @@ function TagManagerInner({
       await deleteTag.mutateAsync(deletedId);
       onTagDeleted?.(deletedId);
       toast.success(`已删除标签 #${deletedName}`);
-      if (editingId === deletedId) setEditingId(null);
+      if (editingTag?.id === deletedId) {
+        cancelEdit();
+      }
       setDeletingTag(null);
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -193,7 +291,7 @@ function TagManagerInner({
 
       {writable && (
         <form
-          onSubmit={handleCreate}
+          onSubmit={createForm.handleSubmit(onCreateSubmit)}
           noValidate
           className="space-y-3 rounded-xl border border-ink/40 bg-paper-warm/50 p-3"
         >
@@ -204,11 +302,19 @@ function TagManagerInner({
               </Label>
               <Input
                 id="new-tag-name"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
                 disabled={busy || limitReached}
                 placeholder={limitReached ? '组织标签已达上限' : '例如：春季大促 / 官网导航'}
                 className="h-8 text-xs"
+                aria-invalid={Boolean(createForm.formState.errors.name)}
+                {...createForm.register('name', {
+                  onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+                    setFormError(null);
+                    onDirtyChange(
+                      e.target.value.length > 0 ||
+                        (editingTag !== null && editForm.formState.isDirty),
+                    );
+                  },
+                })}
               />
             </div>
             <Button
@@ -222,15 +328,20 @@ function TagManagerInner({
               新建标签
             </Button>
           </div>
+          {createForm.formState.errors.name?.message && (
+            <p role="alert" className="text-xs font-medium text-stamp-red">
+              {createForm.formState.errors.name.message}
+            </p>
+          )}
 
           <div
             className="flex flex-wrap items-center gap-1.5"
             role="group"
             aria-label="选择标签颜色"
           >
-            {TAG_COLOR_OPTIONS.map((color) => {
+            {TAG_COLOR_OPTIONS.map((color: TagColor) => {
               const meta = TAG_COLOR_META[color];
-              const selected = newColor === color;
+              const selected = createColor === color;
               return (
                 <button
                   key={color}
@@ -238,7 +349,7 @@ function TagManagerInner({
                   title={meta.label}
                   aria-label={`选择颜色 ${meta.label}`}
                   aria-pressed={selected}
-                  onClick={() => setNewColor(color)}
+                  onClick={() => createForm.setValue('color', color, { shouldDirty: false })}
                   className={cn(
                     'inline-flex size-6 items-center justify-center rounded-full border transition-transform cursor-pointer',
                     meta.swatchClass,
@@ -271,27 +382,39 @@ function TagManagerInner({
           </p>
         ) : (
           tags.map((tag) => {
-            const isEditing = editingId === tag.id;
+            const isEditing = editingTag?.id === tag.id;
             return (
               <div
                 key={tag.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2"
               >
                 {isEditing ? (
-                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  <form
+                    onSubmit={editForm.handleSubmit((vals) => onEditSubmit(tag, vals))}
+                    noValidate
+                    className="flex min-w-0 flex-1 flex-col gap-2"
+                  >
                     <div className="flex items-center gap-2">
                       <Input
                         aria-label={`编辑标签 ${tag.name} 名称`}
-                        value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
+                        aria-invalid={Boolean(editForm.formState.errors.name)}
                         className="h-7 flex-1 text-xs"
+                        {...editForm.register('name', {
+                          onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+                            setFormError(null);
+                            onDirtyChange(
+                              createForm.formState.isDirty ||
+                                e.target.value !== tag.name ||
+                                editColor !== tag.color,
+                            );
+                          },
+                        })}
                       />
                       <Button
-                        type="button"
+                        type="submit"
                         size="sm"
                         variant="highlight"
                         disabled={busy || (editName.trim() === tag.name && editColor === tag.color)}
-                        onClick={() => void handleSaveEdit(tag)}
                         className="h-7 px-2 text-xs"
                       >
                         <Check className="size-3" />
@@ -302,18 +425,20 @@ function TagManagerInner({
                         size="sm"
                         variant="ghost"
                         disabled={busy}
-                        onClick={() => {
-                          setEditingId(null);
-                          setFormError(null);
-                        }}
+                        onClick={cancelEdit}
                         className="h-7 px-2 text-xs"
                       >
                         <X className="size-3" />
                         取消
                       </Button>
                     </div>
+                    {editForm.formState.errors.name?.message && (
+                      <p role="alert" className="text-xs font-medium text-stamp-red">
+                        {editForm.formState.errors.name.message}
+                      </p>
+                    )}
                     <div className="flex items-center gap-1.5">
-                      {TAG_COLOR_OPTIONS.map((color) => {
+                      {TAG_COLOR_OPTIONS.map((color: TagColor) => {
                         const meta = TAG_COLOR_META[color];
                         const selected = editColor === color;
                         return (
@@ -322,7 +447,14 @@ function TagManagerInner({
                             type="button"
                             aria-label={`编辑颜色 ${meta.label}`}
                             aria-pressed={selected}
-                            onClick={() => setEditColor(color)}
+                            onClick={() => {
+                              editForm.setValue('color', color, { shouldDirty: true });
+                              onDirtyChange(
+                                createForm.formState.isDirty ||
+                                  editName !== tag.name ||
+                                  color !== tag.color,
+                              );
+                            }}
                             className={cn(
                               'inline-flex size-5 items-center justify-center rounded-full border cursor-pointer',
                               meta.swatchClass,
@@ -334,7 +466,7 @@ function TagManagerInner({
                         );
                       })}
                     </div>
-                  </div>
+                  </form>
                 ) : (
                   <>
                     <div className="flex min-w-0 items-center gap-2">
@@ -378,7 +510,7 @@ function TagManagerInner({
       </div>
 
       <DialogFooter>
-        <Button variant="outline" disabled={busy} onClick={onClose}>
+        <Button type="button" variant="outline" disabled={busy} onClick={onRequestClose}>
           关闭
         </Button>
       </DialogFooter>

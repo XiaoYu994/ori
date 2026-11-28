@@ -101,13 +101,19 @@ func (h *accountHandler) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	}
 	var req updateAccountProfileRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, profileDecodeMessage(err))
+		var apiErr *httpx.APIError
+		if isJSONFieldError(err, "name") {
+			apiErr = invalidFieldError(CodeInvalidUserName, identity.ErrInvalidUserName.Error(), "name")
+		} else {
+			apiErr = invalidRequestError(decodeErrorMessage(err))
+		}
+		httpx.WriteAPIError(h.logger, r.Context(), w, apiErr)
 		return
 	}
 
 	updated, err := h.store.UpdateUserProfile(r.Context(), info.User.ID, req.Name)
 	if err != nil {
-		h.handleAccountStoreError(w, r, "update account profile", err)
+		writeMappedError(h.logger, w, r, "update account profile", err)
 		return
 	}
 
@@ -156,7 +162,7 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 
 	identityID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid identity id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid identity id")
 		return
 	}
 
@@ -169,7 +175,7 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 				"identity_id", identityID,
 			)
 		}
-		h.handleAccountStoreError(w, r, "unlink user identity", err)
+		writeMappedError(h.logger, w, r, "unlink user identity", err)
 		return
 	}
 
@@ -228,16 +234,16 @@ func (h *accountHandler) handleRevokeSession(w http.ResponseWriter, r *http.Requ
 
 	sessionID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid session id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid session id")
 		return
 	}
 	if sessionID == info.SessionID {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrCannotRevokeCurrentSession.Error())
+		writeMappedError(h.logger, w, r, "revoke user session", identity.ErrCannotRevokeCurrentSession)
 		return
 	}
 
 	if err := h.store.RevokeUserSession(r.Context(), info.User.ID, sessionID); err != nil {
-		h.handleAccountStoreError(w, r, "revoke user session", err)
+		writeMappedError(h.logger, w, r, "revoke user session", err)
 		return
 	}
 
@@ -260,7 +266,7 @@ func (h *accountHandler) handleRevokeOtherSessions(w http.ResponseWriter, r *htt
 
 	revokedCount, err := h.store.RevokeOtherUserSessions(r.Context(), info.User.ID, info.SessionID)
 	if err != nil {
-		h.handleAccountStoreError(w, r, "revoke other user sessions", err)
+		writeMappedError(h.logger, w, r, "revoke other user sessions", err)
 		return
 	}
 
@@ -272,32 +278,6 @@ func (h *accountHandler) handleRevokeOtherSessions(w http.ResponseWriter, r *htt
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, revokeOtherSessionsResponse{
 		RevokedCount: revokedCount,
 	})
-}
-
-func (h *accountHandler) handleAccountStoreError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	switch {
-	case errors.Is(err, identity.ErrInvalidUserName):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidUserName.Error())
-	case errors.Is(err, identity.ErrUserNotFound), errors.Is(err, identity.ErrUnauthenticated):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-	case errors.Is(err, identity.ErrIdentityNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrIdentityNotFound.Error())
-	case errors.Is(err, identity.ErrSessionNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrSessionNotFound.Error())
-	case errors.Is(err, identity.ErrLastIdentity):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrLastIdentity.Error())
-	case errors.Is(err, identity.ErrIdentityAlreadyBound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrIdentityAlreadyBound.Error())
-	default:
-		httpx.HandleStoreError(h.logger, w, r, op, err)
-	}
-}
-
-func profileDecodeMessage(err error) string {
-	if isJSONFieldError(err, "name") {
-		return identity.ErrInvalidUserName.Error()
-	}
-	return decodeErrorMessage(err)
 }
 
 func compareAccountSessions(a, b accountSessionResponse) int {

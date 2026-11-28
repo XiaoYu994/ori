@@ -1,7 +1,6 @@
 package console
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,7 +40,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	analyticsEnabled := s.hasModule(ModuleAnalytics)
 	opts, err := parseListOptions(r, p.Tenant.ID, analyticsEnabled)
 	if err != nil {
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, err.Error())
+		writeMappedError(s.logger, w, r, "parse list links", err)
 		return
 	}
 	pageLimit := opts.Limit - 1
@@ -49,11 +48,7 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	// 多要一条用来判断有没有下一页，不额外查询总数。
 	items, err := s.admin.List(r.Context(), opts)
 	if err != nil {
-		if errors.Is(err, link.ErrAnalyticsDisabled) {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, link.ErrAnalyticsDisabled.Error())
-			return
-		}
-		httpx.HandleStoreError(s.logger, w, r, "list links", err)
+		writeMappedError(s.logger, w, r, "list links", err)
 		return
 	}
 
@@ -79,7 +74,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 	if raw := query.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 || n > maxListLimit {
-			return link.ListOptions{}, badRequestError("invalid limit")
+			return link.ListOptions{}, invalidRequestError("invalid limit")
 		}
 		pageLimit = n
 	}
@@ -92,7 +87,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		case "false", "0":
 			trashed = false
 		default:
-			return link.ListOptions{}, badRequestError("invalid trashed")
+			return link.ListOptions{}, invalidRequestError("invalid trashed")
 		}
 	}
 
@@ -103,32 +98,32 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 			sort = link.SortID
 		case link.SortClicks, link.SortClicksToday:
 			if trashed {
-				return link.ListOptions{}, badRequestError("sort is not supported for trashed links")
+				return link.ListOptions{}, invalidRequestError("sort is not supported for trashed links")
 			}
 			if !analyticsEnabled {
-				return link.ListOptions{}, badRequestError(link.ErrAnalyticsDisabled.Error())
+				return link.ListOptions{}, link.ErrAnalyticsDisabled
 			}
 			sort = link.Sort(raw)
 		default:
-			return link.ListOptions{}, badRequestError("invalid sort")
+			return link.ListOptions{}, invalidRequestError("invalid sort")
 		}
 	}
 
 	var status link.Status
 	if raw := query.Get("status"); raw != "" {
 		if trashed {
-			return link.ListOptions{}, badRequestError("status is not supported for trashed links")
+			return link.ListOptions{}, invalidRequestError("status is not supported for trashed links")
 		}
 		s := link.Status(raw)
 		if !s.Valid() {
-			return link.ListOptions{}, badRequestError("invalid status")
+			return link.ListOptions{}, invalidRequestError("invalid status")
 		}
 		status = s
 	}
 
 	q, err := link.NormalizeSearchQuery(query.Get("q"))
 	if err != nil {
-		return link.ListOptions{}, badRequestError("invalid q")
+		return link.ListOptions{}, invalidRequestError("invalid q")
 	}
 
 	tagIDs, err := parseListTagIDs(query["tag_id"])
@@ -140,7 +135,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 	if raw := query.Get("tag_mode"); raw != "" {
 		m := link.TagMatchMode(raw)
 		if !m.Valid() {
-			return link.ListOptions{}, badRequestError("invalid tag_mode")
+			return link.ListOptions{}, invalidRequestError("invalid tag_mode")
 		}
 		tagMode = m
 	}
@@ -176,14 +171,14 @@ func parseListTagIDs(rawValues []string) ([]int64, error) {
 		for _, part := range parts {
 			id, ok := parsePositiveInt64(part)
 			if !ok {
-				return nil, badRequestError("invalid tag_id")
+				return nil, invalidRequestError("invalid tag_id")
 			}
 			ids = append(ids, id)
 		}
 	}
 	norm, err := link.NormalizeTagIDs(ids, link.MaxTagFilterIDs)
 	if err != nil {
-		return nil, badRequestError("invalid tag_id")
+		return nil, invalidRequestError("invalid tag_id")
 	}
 	return norm, nil
 }
@@ -217,15 +212,15 @@ func decodeListCursor(raw string, trashed bool, sort link.Sort) (*link.ListCurso
 	if trashed {
 		tsPart, idPart, ok := strings.Cut(raw, ":")
 		if !ok {
-			return nil, badRequestError("invalid cursor")
+			return nil, invalidRequestError("invalid cursor")
 		}
 		tsNano, ok := parseNonNegative(tsPart)
 		if !ok || tsNano <= 0 {
-			return nil, badRequestError("invalid cursor")
+			return nil, invalidRequestError("invalid cursor")
 		}
 		id, ok := parseNonNegative(idPart)
 		if !ok || id <= 0 {
-			return nil, badRequestError("invalid cursor")
+			return nil, invalidRequestError("invalid cursor")
 		}
 		deletedAt := time.Unix(0, tsNano).UTC()
 		return &link.ListCursor{ID: id, DeletedAt: &deletedAt}, nil
@@ -235,29 +230,29 @@ func decodeListCursor(raw string, trashed bool, sort link.Sort) (*link.ListCurso
 	case link.SortID:
 		id, ok := parseNonNegative(raw)
 		if !ok || id <= 0 {
-			return nil, badRequestError("invalid cursor")
+			return nil, invalidRequestError("invalid cursor")
 		}
 		return &link.ListCursor{ID: id}, nil
 
 	case link.SortClicks, link.SortClicksToday:
 		keyPart, idPart, ok := strings.Cut(raw, ":")
 		if !ok {
-			return nil, badRequestError("invalid cursor")
+			return nil, invalidRequestError("invalid cursor")
 		}
 		key, ok := parseNonNegative(keyPart)
 		if !ok {
-			return nil, badRequestError("invalid cursor")
+			return nil, invalidRequestError("invalid cursor")
 		}
 		id, ok := parseNonNegative(idPart)
 		if !ok || id <= 0 {
-			return nil, badRequestError("invalid cursor")
+			return nil, invalidRequestError("invalid cursor")
 		}
 		if sort == link.SortClicks {
 			return &link.ListCursor{ID: id, Clicks: key}, nil
 		}
 		return &link.ListCursor{ID: id, ClicksToday: key}, nil
 	}
-	return nil, badRequestError("invalid sort")
+	return nil, invalidRequestError("invalid sort")
 }
 
 // parseNonNegative 只接受纯数字的十进制非负整数，拒绝符号、空白和溢出。

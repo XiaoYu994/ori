@@ -43,7 +43,7 @@ func (m *stubPhoneOTPMethod) RegisterRoutes(tk AuthToolkit) {
 			Code  string `json:"code"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Phone == "" || body.Code != "123456" {
-			httpx.WriteError(tk.Logger, r.Context(), w, http.StatusUnauthorized, "invalid verification code")
+			httpx.WriteError(tk.Logger, r.Context(), w, http.StatusUnauthorized, CodeOTPInvalid, "invalid verification code")
 			return
 		}
 		m.verifiedCalls++

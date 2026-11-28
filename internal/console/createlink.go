@@ -1,7 +1,6 @@
 package console
 
 import (
-	"errors"
 	"net/http"
 	"time"
 
@@ -33,49 +32,35 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 	req, err := decodeCreateRequest(body)
 	if err != nil {
-		if isJSONFieldError(err, "title") {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, "invalid title")
-			return
+		var apiErr *httpx.APIError
+		switch {
+		case isJSONFieldError(err, "title"):
+			apiErr = invalidFieldError(CodeInvalidTitle, "invalid title", "title")
+		case isJSONFieldError(err, "tag_ids"):
+			apiErr = invalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
+		default:
+			apiErr = decodeExpiresAtError(err)
 		}
-		if isJSONFieldError(err, "tag_ids") {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, "invalid tag_ids")
-			return
-		}
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, expiresAtDecodeMessage(err))
+		httpx.WriteAPIError(s.logger, r.Context(), w, apiErr)
 		return
 	}
 
 	l, err := link.NewLink(req.URL, req.ExpiresAt)
 	if err != nil {
-		if verr, ok := errors.AsType[*link.ValidationError](err); ok {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
-			return
-		}
-		s.logger.ErrorContext(r.Context(), "new link", "err", err)
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		writeMappedError(s.logger, w, r, "new link", err)
 		return
 	}
 
 	title, err := link.ValidateTitle(req.Title)
 	if err != nil {
-		if verr, ok := errors.AsType[*link.ValidationError](err); ok {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
-			return
-		}
-		s.logger.ErrorContext(r.Context(), "validate title", "err", err)
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		writeMappedError(s.logger, w, r, "validate title", err)
 		return
 	}
 	l.Title = title
 
 	tagIDs, err := link.NormalizeTagIDs(req.TagIDs, link.MaxTagsPerLink)
 	if err != nil {
-		if verr, ok := errors.AsType[*link.ValidationError](err); ok {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
-			return
-		}
-		s.logger.ErrorContext(r.Context(), "validate tag_ids", "err", err)
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		writeMappedError(s.logger, w, r, "validate tag_ids", err)
 		return
 	}
 	l.TagIDs = tagIDs
@@ -92,19 +77,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.Create(r.Context(), l); err != nil {
-		/*
-			配额是租户策略，不是存储故障：403 告诉调用方链接本身没问题，本月额度用完了，删除链接也换不回来。
-			用哨兵错误的文本，不把存储层包了一层的内部前缀暴露给客户端。
-		*/
-		if errors.Is(err, link.ErrQuotaExceeded) {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusForbidden, link.ErrQuotaExceeded.Error())
-			return
-		}
-		if errors.Is(err, link.ErrInvalidTagIDs) {
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, link.ErrInvalidTagIDs.Error())
-			return
-		}
-		httpx.HandleStoreError(s.logger, w, r, "create link", err)
+		writeMappedError(s.logger, w, r, "create link", err)
 		return
 	}
 

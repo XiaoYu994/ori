@@ -3,6 +3,8 @@ import { jsonResponse } from '@/test/test-utils';
 import {
   APIError,
   apiRequest,
+  createIdempotencyKey,
+  getErrorField,
   getErrorMessage,
   getErrorRequestId,
   setUnauthorizedHandler,
@@ -15,14 +17,18 @@ describe('apiRequest', () => {
     vi.restoreAllMocks();
   });
 
-  it('sends credentials, X-Org-ID header, and JSON body', async () => {
+  it('sends credentials, X-Org-ID, Idempotency-Key, and JSON body', async () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(jsonResponse({ ok: true }, 200));
 
+    const idemKey = createIdempotencyKey();
+    expect(idemKey.length).toBeGreaterThanOrEqual(8);
+
     const result = await apiRequest<{ ok: boolean }>(ENDPOINTS.links.listCreate, {
       method: 'POST',
       orgId: 42,
+      idempotencyKey: idemKey,
       body: { url: 'https://example.com' },
     });
 
@@ -34,6 +40,7 @@ describe('apiRequest', () => {
         credentials: 'same-origin',
         headers: {
           'X-Org-ID': '42',
+          'Idempotency-Key': idemKey,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ url: 'https://example.com' }),
@@ -52,10 +59,12 @@ describe('apiRequest', () => {
     expect(result).toBeUndefined();
   });
 
-  it('triggers onUnauthorized on 401 by default and translates APIError', async () => {
+  it('triggers onUnauthorized on 401 by default and parses structured APIError with field details', async () => {
     const onUnauthorized = vi.fn();
     setUnauthorizedHandler(onUnauthorized);
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401),
+    );
 
     let caught: unknown;
     try {
@@ -68,18 +77,52 @@ describe('apiRequest', () => {
     expect(caught).toBeInstanceOf(APIError);
     const apiErr = caught as APIError;
     expect(apiErr.status).toBe(401);
+    expect(apiErr.code).toBe('UNAUTHORIZED');
     expect(apiErr.rawMessage).toBe('unauthorized');
     expect(apiErr.message).toBe('登录状态已失效，请重新登录');
     expect(getErrorMessage(apiErr)).toBe('登录状态已失效，请重新登录');
   });
 
+  it('extracts details.field into APIError.field and getErrorField', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse(
+        {
+          code: 'INVALID_URL',
+          message: 'link: invalid url: scheme must be http or https',
+          details: { field: 'url' },
+        },
+        400,
+      ),
+    );
+
+    let caught: unknown;
+    try {
+      await apiRequest(ENDPOINTS.links.listCreate, {
+        method: 'POST',
+        orgId: 1,
+        body: { url: 'ftp://bad' },
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(APIError);
+    const apiErr = caught as APIError;
+    expect(apiErr.code).toBe('INVALID_URL');
+    expect(apiErr.field).toBe('url');
+    expect(getErrorField(apiErr)).toBe('url');
+  });
+
   it('does not trigger onUnauthorized when skipAuthRedirect is true', async () => {
     const onUnauthorized = vi.fn();
     setUnauthorizedHandler(onUnauthorized);
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401),
+    );
 
     await expect(apiRequest(ENDPOINTS.auth.me, { skipAuthRedirect: true })).rejects.toMatchObject({
       status: 401,
+      code: 'UNAUTHORIZED',
       rawMessage: 'unauthorized',
     });
 
@@ -97,14 +140,17 @@ describe('apiRequest', () => {
 
   it('extracts X-Request-ID and Retry-After headers into APIError', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ error: 'rate limit exceeded' }), {
-        status: 429,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Request-ID': 'req-429-xyz',
-          'Retry-After': '12',
+      new Response(
+        JSON.stringify({ code: 'RATE_LIMIT_EXCEEDED', message: 'rate limit exceeded' }),
+        {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Request-ID': 'req-429-xyz',
+            'Retry-After': '12',
+          },
         },
-      }),
+      ),
     );
 
     let caught: unknown;
@@ -117,6 +163,7 @@ describe('apiRequest', () => {
     expect(caught).toBeInstanceOf(APIError);
     const apiErr = caught as APIError;
     expect(apiErr.status).toBe(429);
+    expect(apiErr.code).toBe('RATE_LIMIT_EXCEEDED');
     expect(apiErr.requestId).toBe('req-429-xyz');
     expect(apiErr.retryAfter).toBe(12);
     expect(apiErr.message).toContain('约 12 秒后可重试');

@@ -79,7 +79,7 @@ func (l *ipRateLimiter) allow(ip string) (retryAfter time.Duration, allowed bool
 /*
 rateLimit 按租户限制管理 API 的请求速率。
 它必须套在 authenticate 里面：要等鉴权把租户写进 context 才能按租户取桶。
-超限返回 429 和 Retry-After（整数秒，至少 1），错误体和其他接口一样是 {"error":"..."}。
+超限返回 429 和 Retry-After（整数秒，至少 1），错误体和其他接口一样是 {"code":"...","message":"..."}。
 */
 func (s *Server) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -122,5 +122,5 @@ func (s *Server) writeRateLimited(w http.ResponseWriter, r *http.Request, counte
 	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
 	logx.SetRateLimited(r.Context(), seconds)
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	httpx.WriteError(s.logger, r.Context(), w, http.StatusTooManyRequests, "rate limit exceeded")
+	httpx.WriteError(s.logger, r.Context(), w, http.StatusTooManyRequests, CodeRateLimitExceeded, "rate limit exceeded")
 }

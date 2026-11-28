@@ -3,7 +3,6 @@ package console
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
@@ -51,7 +50,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	update, err := decodeUpdateRequest(body)
 	if err != nil {
-		s.writeDecodeError(w, r, err)
+		writeMappedError(s.logger, w, r, "decode update link", err)
 		return
 	}
 
@@ -84,14 +83,14 @@ decodeUpdateRequest 解析 PATCH 语义：
 func decodeUpdateRequest(body []byte) (link.Update, error) {
 	var req updateLinkRequest
 	if err := decodeStrict(body, &req); err != nil {
-		return link.Update{}, err
+		return link.Update{}, invalidRequestError(decodeErrorMessage(err))
 	}
 
 	var update link.Update
 	if req.URL != nil {
 		var raw string
 		if err := json.Unmarshal(req.URL, &raw); err != nil {
-			return link.Update{}, badRequestError("invalid url")
+			return link.Update{}, invalidFieldError(CodeInvalidURL, "invalid url", "url")
 		}
 		valid, err := link.ValidateURL(raw)
 		if err != nil {
@@ -102,11 +101,11 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 
 	if req.Title != nil {
 		if string(bytes.TrimSpace(req.Title)) == "null" {
-			return link.Update{}, badRequestError("invalid title")
+			return link.Update{}, invalidFieldError(CodeInvalidTitle, "invalid title", "title")
 		}
 		var raw string
 		if err := json.Unmarshal(req.Title, &raw); err != nil {
-			return link.Update{}, badRequestError("invalid title")
+			return link.Update{}, invalidFieldError(CodeInvalidTitle, "invalid title", "title")
 		}
 		valid, err := link.ValidateTitle(raw)
 		if err != nil {
@@ -121,11 +120,11 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		} else {
 			var raw string
 			if err := json.Unmarshal(req.ExpiresAt, &raw); err != nil {
-				return link.Update{}, badRequestError("invalid expires_at")
+				return link.Update{}, invalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
 			}
 			at, err := time.Parse(time.RFC3339, raw)
 			if err != nil {
-				return link.Update{}, badRequestError("invalid expires_at")
+				return link.Update{}, invalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
 			}
 			expires, err := link.ValidateExpiresAt(&at)
 			if err != nil {
@@ -138,22 +137,22 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	if req.Disabled != nil {
 		// encoding/json 把 null 解进 bool 时返回 nil 并保持零值，必须显式区分。
 		if string(bytes.TrimSpace(req.Disabled)) == "null" {
-			return link.Update{}, badRequestError("invalid disabled")
+			return link.Update{}, invalidFieldError(CodeInvalidRequest, "invalid disabled", "disabled")
 		}
 		var raw bool
 		if err := json.Unmarshal(req.Disabled, &raw); err != nil {
-			return link.Update{}, badRequestError("invalid disabled")
+			return link.Update{}, invalidFieldError(CodeInvalidRequest, "invalid disabled", "disabled")
 		}
 		update.Disabled = &raw
 	}
 
 	if req.TagIDs != nil {
 		if string(bytes.TrimSpace(req.TagIDs)) == "null" {
-			return link.Update{}, badRequestError("invalid tag_ids")
+			return link.Update{}, invalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		}
 		var raw []int64
 		if err := json.Unmarshal(req.TagIDs, &raw); err != nil {
-			return link.Update{}, badRequestError("invalid tag_ids")
+			return link.Update{}, invalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		}
 		norm, err := link.NormalizeTagIDs(raw, link.MaxTagsPerLink)
 		if err != nil {
@@ -167,30 +166,17 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 
 	if req.ExpectedVersion != nil {
 		if string(bytes.TrimSpace(req.ExpectedVersion)) == "null" {
-			return link.Update{}, badRequestError("invalid expected_version")
+			return link.Update{}, invalidFieldError(CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
 		}
 		var ver int
 		if err := json.Unmarshal(req.ExpectedVersion, &ver); err != nil || ver <= 0 {
-			return link.Update{}, badRequestError("invalid expected_version")
+			return link.Update{}, invalidFieldError(CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
 		}
 		update.ExpectedVersion = &ver
 	}
 
 	if update.Empty() {
-		return link.Update{}, badRequestError("at least one of url, title, expires_at, disabled or tag_ids is required")
+		return link.Update{}, invalidRequestError("at least one of url, title, expires_at, disabled or tag_ids is required")
 	}
 	return update, nil
-}
-
-// writeDecodeError 把字段校验、语义错误和 JSON 语法错误分别映射成客户端短句。
-func (s *Server) writeDecodeError(w http.ResponseWriter, r *http.Request, err error) {
-	if verr, ok := errors.AsType[*link.ValidationError](err); ok {
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
-		return
-	}
-	if bad, ok := errors.AsType[badRequestError](err); ok {
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, string(bad))
-		return
-	}
-	httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, decodeErrorMessage(err))
 }

@@ -28,13 +28,14 @@ const (
 )
 
 /*
-badRequestError 的文本就是要返回给客户端的短句。
-解码时已经能判断的错误（例如 PATCH 什么都没改）用它，
-不用再经过 decodeErrorMessage 的 JSON 语法映射。
+decodeExpiresAtError 把带 expires_at 字段的 JSON 解码错误收口为字段级结构化错误。
 */
-type badRequestError string
-
-func (e badRequestError) Error() string { return string(e) }
+func decodeExpiresAtError(err error) *httpx.APIError {
+	if isJSONFieldError(err, "expires_at") {
+		return invalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
+	}
+	return invalidRequestError(decodeErrorMessage(err))
+}
 
 /*
 decodeStrict 按严格模式解码单个 JSON 值：
@@ -54,24 +55,14 @@ func isJSONFieldError(err error, field string) bool {
 	return serr.JSONPointer == jsontext.Pointer("/"+field)
 }
 
-/*
-decodeErrorMessage 把通用 JSON 解码错误收成给客户端的短句。
-未知字段返回字段名（防止 expires_at 拼错成 expire_at 时静默忽略），其余语法与类型错统一收成 invalid JSON body。
-需要按字段返回专属提示的接口先用 isJSONFieldError 映射，再回落到这里。
-*/
+// decodeErrorMessage 把通用 JSON 解码错误收成给客户端的短句。
+// 未知字段返回字段名（防止 expires_at 拼错成 expire_at 时静默忽略），其余语法与类型错统一收成 invalid JSON body。
+// 需要按字段返回专属提示的接口先用 isJSONFieldError 映射，再回落到这里。
 func decodeErrorMessage(err error) string {
 	if serr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && errors.Is(serr.Err, jsonv2.ErrUnknownName) {
 		return fmt.Sprintf("unknown field %q", serr.JSONPointer.LastToken())
 	}
 	return "invalid JSON body"
-}
-
-// expiresAtDecodeMessage 供带 expires_at 字段的请求复用：把 expires_at 的格式或类型错统一报成 invalid expires_at。
-func expiresAtDecodeMessage(err error) string {
-	if isJSONFieldError(err, "expires_at") {
-		return "invalid expires_at"
-	}
-	return decodeErrorMessage(err)
 }
 
 /*
@@ -94,21 +85,21 @@ func readSmallRequestBody(logger *slog.Logger, w http.ResponseWriter, r *http.Re
 			return nil, false
 		}
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			httpx.WriteError(logger, r.Context(), w, http.StatusRequestEntityTooLarge, "request body too large")
+			httpx.WriteError(logger, r.Context(), w, http.StatusRequestEntityTooLarge, CodePayloadTooLarge, "request body too large")
 			return nil, false
 		}
 		if errors.Is(err, http.ErrBodyReadAfterClose) {
 			logger.ErrorContext(r.Context(), "read request body", "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 			return nil, false
 		}
 		if isReadBodyTimeout(r.Context(), err) {
 			logger.WarnContext(r.Context(), "read request body timed out", "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusRequestTimeout, "request timed out")
+			httpx.WriteError(logger, r.Context(), w, http.StatusRequestTimeout, CodeRequestTimeout, "request timed out")
 			return nil, false
 		}
 		logger.WarnContext(r.Context(), "read request body", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, "read request body")
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "read request body")
 		return nil, false
 	}
 	return body, true

@@ -454,13 +454,14 @@ func TestBannedLinkForbidden(t *testing.T) {
 				t.Fatalf("status = %d, want 403, body = %s", rec.Code, rec.Body.String())
 			}
 			var resp struct {
-				Error string `json:"error"`
+				Code    string `json:"code"`
+				Message string `json:"message"`
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 				t.Fatalf("decode: %v", err)
 			}
-			if resp.Error != "link is banned" {
-				t.Errorf("error = %q, want %q", resp.Error, "link is banned")
+			if resp.Code != CodeLinkBanned || resp.Message != "link is banned" {
+				t.Errorf("resp = %+v, want code=%q message=%q", resp, CodeLinkBanned, "link is banned")
 			}
 		})
 	}

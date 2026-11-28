@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -102,7 +101,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 
 	targetUserID, ok := parsePositiveInt64(r.PathValue("user_id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid user_id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid user_id")
 		return
 	}
 
@@ -112,17 +111,23 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 	}
 	var req updateMemberRoleRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, memberRoleDecodeMessage(err))
+		var apiErr *httpx.APIError
+		if isJSONFieldError(err, "role") {
+			apiErr = invalidFieldError(CodeInvalidRole, "invalid role", "role")
+		} else {
+			apiErr = invalidRequestError(decodeErrorMessage(err))
+		}
+		httpx.WriteAPIError(h.logger, r.Context(), w, apiErr)
 		return
 	}
 
 	newRole := identity.Role(req.Role)
 	if !newRole.Valid() {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid role")
+		httpx.WriteAPIError(h.logger, r.Context(), w, invalidFieldError(CodeInvalidRole, "invalid role", "role"))
 		return
 	}
 	if !identity.CanAssignMemberRole(p.Role, newRole) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 		return
 	}
 
@@ -133,7 +138,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 		NewRole:      newRole,
 	})
 	if err != nil {
-		h.handleMemberError(w, r, "update member role", err, targetUserID)
+		writeMappedError(h.logger, w, r, "update member role", err, "target_user_id", targetUserID)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newMemberResponse(updated))
@@ -152,13 +157,13 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !identity.CanManageMembers(p.Role) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 		return
 	}
 
 	targetUserID, ok := parsePositiveInt64(r.PathValue("user_id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid user_id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid user_id")
 		return
 	}
 
@@ -167,32 +172,8 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 		ActorUserID:  p.ActorID,
 		TargetUserID: targetUserID,
 	}); err != nil {
-		h.handleMemberError(w, r, "remove member", err, targetUserID)
+		writeMappedError(h.logger, w, r, "remove member", err, "target_user_id", targetUserID)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func memberRoleDecodeMessage(err error) string {
-	if isJSONFieldError(err, "role") {
-		return "invalid role"
-	}
-	return decodeErrorMessage(err)
-}
-
-func (h *memberHandler) handleMemberError(w http.ResponseWriter, r *http.Request, op string, err error, targetUserID int64) {
-	switch {
-	case errors.Is(err, identity.ErrMemberNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrMemberNotFound.Error())
-	case errors.Is(err, identity.ErrOrgNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrOrgNotFound.Error())
-	case errors.Is(err, identity.ErrMemberForbidden):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, identity.ErrMemberForbidden.Error())
-	case errors.Is(err, identity.ErrLastOwner):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrLastOwner.Error())
-	case errors.Is(err, identity.ErrInvalidRole):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidRole.Error())
-	default:
-		httpx.HandleStoreError(h.logger, w, r, op, err, "target_user_id", targetUserID)
-	}
 }

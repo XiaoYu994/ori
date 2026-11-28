@@ -119,13 +119,13 @@ func (m *PhoneOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	}
 	var req sendPhoneOTPRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, otpDecodeMessage(err, "phone", identity.ErrInvalidPhone.Error()))
+		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "phone", CodeInvalidPhone, identity.ErrInvalidPhone.Error()))
 		return
 	}
 
 	phone, err := identity.NormalizePhone(req.Phone)
 	if err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidPhone.Error())
+		writeMappedError(logger, w, r, "normalize phone otp target", err)
 		return
 	}
 
@@ -153,17 +153,17 @@ func (m *PhoneOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 	}
 	var req verifyPhoneOTPRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, otpDecodeMessage(err, "phone", identity.ErrInvalidPhone.Error()))
+		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "phone", CodeInvalidPhone, identity.ErrInvalidPhone.Error()))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 
 	phone, err := identity.NormalizePhone(req.Phone)
 	if err != nil {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidPhone.Error())
+		writeMappedError(logger, w, r, "normalize phone otp target", err)
 		return "", "", identity.ExternalIdentity{}, false
 	}
 	if !identity.ValidOTPCode(req.Code) {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrOTPInvalid.Error())
+		httpx.WriteAPIError(logger, r.Context(), w, invalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 

@@ -397,7 +397,7 @@ describe('LinksPage', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/v1/capabilities') {
-        return jsonResponse({ error: 'internal error' }, 500);
+        return jsonResponse({ code: 'INTERNAL_ERROR', message: 'internal error' }, 500);
       }
       return jsonResponse({
         items: [
@@ -554,7 +554,10 @@ describe('LinksPage', () => {
           serverVersion = 2;
           serverUrl = 'https://example.com/teammate';
           serverTitle = '队友已改';
-          return jsonResponse({ error: 'link version conflict' }, 409);
+          return jsonResponse(
+            { code: 'LINK_VERSION_CONFLICT', message: 'link version conflict' },
+            409,
+          );
         }
         serverUrl = body.url ?? serverUrl;
         serverTitle = body.title ?? serverTitle;

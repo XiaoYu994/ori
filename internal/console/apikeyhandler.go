@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -91,7 +90,7 @@ func (h *apiKeyHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	keys, err := h.apiKeys.ListOrgAPIKeys(r.Context(), p.Tenant.ID)
 	if err != nil {
-		h.handleAPIKeyError(w, r, "list api keys", err)
+		writeMappedError(h.logger, w, r, "list api keys", err)
 		return
 	}
 	now := time.Now().UTC()
@@ -117,13 +116,13 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	var req issueAPIKeyRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, expiresAtDecodeMessage(err))
+		httpx.WriteAPIError(h.logger, r.Context(), w, decodeExpiresAtError(err))
 		return
 	}
 
 	keyName, err := identity.NormalizeAPIKeyName(req.Name)
 	if err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidAPIKeyName.Error())
+		writeMappedError(h.logger, w, r, "validate api key name", err)
 		return
 	}
 
@@ -133,7 +132,7 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	scopes, err := identity.NormalizeAPIKeyScopes(rawScopes)
 	if err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidAPIKeyScope.Error())
+		writeMappedError(h.logger, w, r, "validate api key scopes", err)
 		return
 	}
 
@@ -145,7 +144,7 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: req.ExpiresAt,
 	})
 	if err != nil {
-		h.handleAPIKeyError(w, r, "issue api key", err)
+		writeMappedError(h.logger, w, r, "issue api key", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, issueAPIKeyResponse{
@@ -165,29 +164,12 @@ func (h *apiKeyHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 
 	keyID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid api key id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid api key id")
 		return
 	}
 	if err := h.apiKeys.RevokeOrgAPIKey(r.Context(), p.Tenant.ID, keyID); err != nil {
-		h.handleAPIKeyError(w, r, "revoke api key", err)
+		writeMappedError(h.logger, w, r, "revoke api key", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *apiKeyHandler) handleAPIKeyError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	switch {
-	case errors.Is(err, identity.ErrInvalidAPIKeyName):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidAPIKeyName.Error())
-	case errors.Is(err, identity.ErrInvalidAPIKeyScope):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidAPIKeyScope.Error())
-	case errors.Is(err, identity.ErrExpiresNotFuture):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, identity.ErrExpiresNotFuture.Error())
-	case errors.Is(err, identity.ErrAPIKeyNotFound), errors.Is(err, identity.ErrOrgNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, identity.ErrAPIKeyNotFound.Error())
-	case errors.Is(err, identity.ErrAPIKeyRevoked):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, identity.ErrAPIKeyRevoked.Error())
-	default:
-		httpx.HandleStoreError(h.logger, w, r, op, err)
-	}
 }

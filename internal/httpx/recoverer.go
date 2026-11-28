@@ -41,7 +41,7 @@ func recoverer(logger *slog.Logger) middleware {
 				*/
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = io.WriteString(w, `{"error":"internal error"}`+"\n")
+				_, _ = io.WriteString(w, `{"code":"`+CodeInternalError+`","message":"internal error"}`+"\n")
 			}()
 			next.ServeHTTP(w, r)
 		})

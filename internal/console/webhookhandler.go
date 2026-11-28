@@ -2,7 +2,6 @@ package console
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -171,7 +170,7 @@ func (h *webhookHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.webhooks.ListWebhooks(r.Context(), p.Tenant.ID)
 	if err != nil {
-		h.handleWebhookError(w, r, "list webhooks", err)
+		writeMappedError(h.logger, w, r, "list webhooks", err)
 		return
 	}
 	resp := listWebhooksResponse{Items: make([]webhookResponse, 0, len(items))}
@@ -196,7 +195,7 @@ func (h *webhookHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	var req createWebhookRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, decodeErrorMessage(err))
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, decodeErrorMessage(err))
 		return
 	}
 
@@ -206,12 +205,12 @@ func (h *webhookHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	desc, err := webhook.NormalizeDescription(req.Description)
 	if err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidDescription.Error())
+		writeMappedError(h.logger, w, r, "validate webhook description", err)
 		return
 	}
 	events, err := normalizeRequestEvents(req.Events)
 	if err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidEvents.Error())
+		writeMappedError(h.logger, w, r, "validate webhook events", err)
 		return
 	}
 
@@ -237,7 +236,7 @@ func (h *webhookHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		CreatedBy:        &createdBy,
 	})
 	if err != nil {
-		h.handleWebhookError(w, r, "create webhook", err)
+		writeMappedError(h.logger, w, r, "create webhook", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, webhookWithSecretResponse{
@@ -257,7 +256,7 @@ func (h *webhookHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 	webhookID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid webhook id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid webhook id")
 		return
 	}
 	body, ok := readSmallRequestBody(h.logger, w, r)
@@ -266,11 +265,11 @@ func (h *webhookHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	var req updateWebhookRequest
 	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, decodeErrorMessage(err))
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, decodeErrorMessage(err))
 		return
 	}
 	if req.URL == nil && req.Description == nil && req.Events == nil && req.Enabled == nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "at least one field is required")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "at least one field is required")
 		return
 	}
 
@@ -289,7 +288,7 @@ func (h *webhookHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.Description != nil {
 		desc, err := webhook.NormalizeDescription(*req.Description)
 		if err != nil {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidDescription.Error())
+			writeMappedError(h.logger, w, r, "validate webhook description", err)
 			return
 		}
 		params.Description = &desc
@@ -297,7 +296,7 @@ func (h *webhookHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.Events != nil {
 		events, err := normalizeRequestEvents(*req.Events)
 		if err != nil {
-			httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidEvents.Error())
+			writeMappedError(h.logger, w, r, "validate webhook events", err)
 			return
 		}
 		params.Events = events
@@ -305,7 +304,7 @@ func (h *webhookHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := h.webhooks.UpdateWebhook(r.Context(), params)
 	if err != nil {
-		h.handleWebhookError(w, r, "update webhook", err)
+		writeMappedError(h.logger, w, r, "update webhook", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newWebhookResponse(updated))
@@ -322,11 +321,11 @@ func (h *webhookHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 
 	webhookID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid webhook id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid webhook id")
 		return
 	}
 	if err := h.webhooks.DeleteWebhook(r.Context(), p.Tenant.ID, webhookID); err != nil {
-		h.handleWebhookError(w, r, "delete webhook", err)
+		writeMappedError(h.logger, w, r, "delete webhook", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -343,7 +342,7 @@ func (h *webhookHandler) handleRotateSecret(w http.ResponseWriter, r *http.Reque
 
 	webhookID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid webhook id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid webhook id")
 		return
 	}
 	plainSecret, prefix, err := webhook.GenerateSecret()
@@ -358,7 +357,7 @@ func (h *webhookHandler) handleRotateSecret(w http.ResponseWriter, r *http.Reque
 	}
 	updated, err := h.webhooks.RotateWebhookSecret(r.Context(), p.Tenant.ID, webhookID, ct, prefix)
 	if err != nil {
-		h.handleWebhookError(w, r, "rotate webhook secret", err)
+		writeMappedError(h.logger, w, r, "rotate webhook secret", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, webhookWithSecretResponse{
@@ -378,12 +377,12 @@ func (h *webhookHandler) handleTest(w http.ResponseWriter, r *http.Request) {
 
 	webhookID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid webhook id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid webhook id")
 		return
 	}
 	res, err := h.webhooks.EnqueueWebhookTest(r.Context(), p.Tenant.ID, webhookID)
 	if err != nil {
-		h.handleWebhookError(w, r, "test webhook", err)
+		writeMappedError(h.logger, w, r, "test webhook", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusAccepted, testWebhookResponse{
@@ -403,18 +402,18 @@ func (h *webhookHandler) handleListDeliveries(w http.ResponseWriter, r *http.Req
 
 	webhookID, ok := parsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid webhook id")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid webhook id")
 		return
 	}
 	opts, err := parseWebhookDeliveryListOptions(r, p.Tenant.ID, webhookID)
 	if err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, err.Error())
+		writeMappedError(h.logger, w, r, "parse webhook deliveries", err)
 		return
 	}
 	pageLimit := opts.Limit - 1
 	items, err := h.webhooks.ListWebhookDeliveries(r.Context(), opts)
 	if err != nil {
-		h.handleWebhookError(w, r, "list webhook deliveries", err)
+		writeMappedError(h.logger, w, r, "list webhook deliveries", err)
 		return
 	}
 	hasNext := len(items) > pageLimit
@@ -435,27 +434,10 @@ func (h *webhookHandler) handleListDeliveries(w http.ResponseWriter, r *http.Req
 
 func (h *webhookHandler) validateWebhookURL(w http.ResponseWriter, r *http.Request, raw string) (string, bool) {
 	if _, err := safehttp.ValidateURL(raw, h.urlOpts); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidURL.Error())
+		writeMappedError(h.logger, w, r, "validate webhook url", webhook.ErrInvalidURL)
 		return "", false
 	}
 	return strings.TrimSpace(raw), true
-}
-
-func (h *webhookHandler) handleWebhookError(w http.ResponseWriter, r *http.Request, op string, err error) {
-	switch {
-	case errors.Is(err, webhook.ErrInvalidURL):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidURL.Error())
-	case errors.Is(err, webhook.ErrInvalidDescription):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidDescription.Error())
-	case errors.Is(err, webhook.ErrInvalidEvents):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, webhook.ErrInvalidEvents.Error())
-	case errors.Is(err, webhook.ErrNotFound), errors.Is(err, webhook.ErrTenantNotFound):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, webhook.ErrNotFound.Error())
-	case errors.Is(err, webhook.ErrLimitExceeded):
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusConflict, webhook.ErrLimitExceeded.Error())
-	default:
-		httpx.HandleStoreError(h.logger, w, r, op, err)
-	}
 }
 
 func normalizeRequestEvents(raw []string) ([]webhook.EventType, error) {
@@ -472,7 +454,7 @@ func parseWebhookDeliveryListOptions(r *http.Request, tenantID, webhookID int64)
 	if raw := query.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 || n > maxListLimit {
-			return webhook.DeliveryListOptions{}, badRequestError("invalid limit")
+			return webhook.DeliveryListOptions{}, invalidRequestError("invalid limit")
 		}
 		pageLimit = n
 	}
@@ -481,7 +463,7 @@ func parseWebhookDeliveryListOptions(r *http.Request, tenantID, webhookID int64)
 	if raw := query.Get("cursor"); raw != "" {
 		id, ok := parsePositiveInt64(raw)
 		if !ok {
-			return webhook.DeliveryListOptions{}, badRequestError("invalid cursor")
+			return webhook.DeliveryListOptions{}, invalidRequestError("invalid cursor")
 		}
 		cursor = &webhook.DeliveryListCursor{ID: id}
 	}

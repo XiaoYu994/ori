@@ -45,8 +45,8 @@ func TestRecovererTurnsPanicIntoInternalError(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "internal error") {
-		t.Errorf("body = %q, want internal error", rec.Body.String())
+	if got, want := strings.TrimSpace(rec.Body.String()), `{"code":"INTERNAL_ERROR","message":"internal error"}`; got != want {
+		t.Errorf("body = %q, want %q", got, want)
 	}
 
 	entry := oneLogEntry(t, &buf)

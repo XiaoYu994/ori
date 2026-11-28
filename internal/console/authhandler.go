@@ -96,7 +96,7 @@ func (h *authHandler) registerRoutes(mux *http.ServeMux, wrap func(http.Handler)
 					return
 				}
 				h.logger.ErrorContext(r.Context(), "auth request without session manager")
-				httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+				httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 			}))
 		}
 	}
@@ -180,13 +180,13 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 	}
 	if h.sessions == nil {
 		h.logger.ErrorContext(r.Context(), "issue session", "err", errors.New("session creator is nil"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	returnTo, ok := ValidateReturnTo(opts.ReturnTo)
 	if !ok {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, "invalid return_to")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidReturnTo, "invalid return_to")
 		return
 	}
 
@@ -241,13 +241,13 @@ func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.sessions == nil {
 		h.logger.ErrorContext(r.Context(), "logout", "err", errors.New("session manager is nil"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 
 	cookies := sessionCookies(r)
 	if len(cookies) > 1 {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 		return
 	}
 	if len(cookies) == 1 && identity.SessionToken.Valid(cookies[0].Value) {

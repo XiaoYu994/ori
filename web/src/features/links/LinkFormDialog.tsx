@@ -1,4 +1,5 @@
-import { type FormEvent, type KeyboardEvent, useState } from 'react';
+import { type KeyboardEvent, useState } from 'react';
+import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -9,7 +10,10 @@ import {
   Sparkles,
   Tag as TagIcon,
 } from 'lucide-react';
+import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
+import { z } from 'zod';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
@@ -34,7 +38,9 @@ import { usePublicBaseUrl } from '@/features/auth/api';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_LINK_TITLE_BYTES, MAX_TAG_NAME_BYTES, MAX_TAGS_PER_LINK } from '@/lib/constants';
+import { applyServerFieldError, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
 import { appendQRMarker, buildShortUrl } from '@/lib/short-url';
+import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import {
   type AdminLink,
   fetchLinkDetail,
@@ -49,21 +55,52 @@ import {
 import { TAG_COLOR_META, TAG_COLOR_OPTIONS } from './tag-colors';
 import { TagBadge } from './TagBadge';
 
-const utf8Encoder = new TextEncoder();
-
-function hasControlChar(raw: string): boolean {
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
+function validLinkHTTPURL(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') && utf8ByteLength(raw) <= 2048
+    );
+  } catch {
+    return false;
   }
-  return false;
 }
+
+const linkFormSchema = z.object({
+  url: z
+    .string()
+    .refine(
+      (v) => v.trim().length > 0 && validLinkHTTPURL(v.trim()),
+      '请输入有效的 http 或 https 目标地址',
+    ),
+  title: z
+    .string()
+    .refine((v) => !hasControlChars(v.trim()), '标题不能包含控制字符')
+    .refine(
+      (v) => utf8ByteLength(v.trim()) <= MAX_LINK_TITLE_BYTES,
+      `标题长度不能超过 ${MAX_LINK_TITLE_BYTES} 字节`,
+    ),
+  tag_ids: z
+    .array(z.number().int().positive())
+    .max(MAX_TAGS_PER_LINK, `单条短链最多关联 ${MAX_TAGS_PER_LINK} 个标签`),
+});
+
+type LinkFormValues = z.infer<typeof linkFormSchema>;
 
 function sameTagSelection(a: number[], b: number[]): boolean {
   if (a.length !== b.length) return false;
   const sa = [...a].sort((x, y) => x - y);
   const sb = [...b].sort((x, y) => x - y);
   return sa.every((v, idx) => v === sb[idx]);
+}
+
+function sameExpiration(a: ExpirationSelection, b: ExpirationSelection): boolean {
+  return (
+    a.kind === b.kind &&
+    a.presetHours === b.presetHours &&
+    a.iso === b.iso &&
+    a.customLocal === b.customLocal
+  );
 }
 
 interface LinkFormDialogProps {
@@ -88,29 +125,59 @@ export function LinkFormDialog({ orgId, open, onOpenChange, editingLink }: LinkF
   const createLink = useCreateLink(orgId);
   const updateLink = useUpdateLink(orgId);
   const isPending = createLink.isPending || updateLink.isPending;
+  const [hasUnsaved, setHasUnsaved] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen && isPending) return;
+    if (!nextOpen && hasUnsaved) {
+      setConfirmDiscard(true);
+      return;
+    }
+    if (!nextOpen) {
+      setHasUnsaved(false);
+    }
     onOpenChange(nextOpen);
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent>
-        {open && (
-          <LinkFormInner
-            key={editingLink ? `edit-${editingLink.code}` : 'create-new'}
-            orgId={orgId}
-            editingLink={editingLink ?? null}
-            createLink={createLink}
-            updateLink={updateLink}
-            isPending={isPending}
-            onCancel={() => handleOpenChange(false)}
-            onClose={() => onOpenChange(false)}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <DialogContent>
+          {open && (
+            <LinkFormInner
+              key={editingLink ? `edit-${editingLink.code}` : 'create-new'}
+              orgId={orgId}
+              editingLink={editingLink ?? null}
+              createLink={createLink}
+              updateLink={updateLink}
+              isPending={isPending}
+              onDirtyChange={setHasUnsaved}
+              onCancel={() => handleOpenChange(false)}
+              onClose={() => {
+                setHasUnsaved(false);
+                setConfirmDiscard(false);
+                onOpenChange(false);
+              }}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        title="放弃未保存的更改？"
+        description="当前短链表单包含尚未保存的修改，关闭后输入将会丢失。"
+        confirmLabel="确认放弃"
+        cancelLabel="继续编辑"
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          setHasUnsaved(false);
+          onOpenChange(false);
+        }}
+      />
+    </>
   );
 }
 
@@ -120,6 +187,7 @@ interface LinkFormInnerProps {
   createLink: ReturnType<typeof useCreateLink>;
   updateLink: ReturnType<typeof useUpdateLink>;
   isPending: boolean;
+  onDirtyChange: (dirty: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
 }
@@ -137,6 +205,7 @@ function LinkFormInner({
   createLink,
   updateLink,
   isPending,
+  onDirtyChange,
   onCancel,
   onClose,
 }: LinkFormInnerProps) {
@@ -147,15 +216,18 @@ function LinkFormInner({
   const createTag = useCreateTag(orgId);
   const availableTags = tagsQuery.data ?? [];
 
+  const linkIdem = useDraftIdempotencyKey();
+  const quickTagIdem = useDraftIdempotencyKey();
+
   const [baseLink, setBaseLink] = useState<AdminLink | null>(editingLink);
-  const [url, setUrl] = useState(editingLink?.url ?? '');
-  const [title, setTitle] = useState(editingLink?.title ?? '');
-  const [selectedTagIds, setSelectedTagIds] = useState<number[]>(() =>
-    (editingLink?.tags ?? []).map((t) => t.id),
+  const [initialExpiration, setInitialExpiration] = useState<ExpirationSelection>(() =>
+    createInitialExpiration(isEdit ? 'edit' : 'create', editingLink?.expires_at),
   );
   const [expiration, setExpiration] = useState<ExpirationSelection>(() =>
     createInitialExpiration(isEdit ? 'edit' : 'create', editingLink?.expires_at),
   );
+  const [expiresAtError, setExpiresAtError] = useState<string | null>(null);
+
   const [quickTagOpen, setQuickTagOpen] = useState(false);
   const [quickTagName, setQuickTagName] = useState('');
   const [quickTagColor, setQuickTagColor] = useState<TagColor>('yellow');
@@ -167,18 +239,56 @@ function LinkFormInner({
   const [pullingLatest, setPullingLatest] = useState(false);
   const [createdLink, setCreatedLink] = useState<AdminLink | null>(null);
 
+  const {
+    register,
+    watch,
+    setValue,
+    setError,
+    reset,
+    handleSubmit,
+    formState: { errors, isDirty },
+  } = useForm<LinkFormValues>({
+    resolver: zodResolver(linkFormSchema),
+    defaultValues: {
+      url: editingLink?.url ?? '',
+      title: editingLink?.title ?? '',
+      tag_ids: (editingLink?.tags ?? []).map((t) => t.id),
+    },
+  });
+
+  const url = watch('url');
+  const selectedTagIds = watch('tag_ids');
+
+  function updateDirtyFlag(
+    nextFormDirty: boolean,
+    nextExp: ExpirationSelection,
+    nextCreated = createdLink,
+  ) {
+    if (nextCreated) {
+      onDirtyChange(false);
+      return;
+    }
+    onDirtyChange(nextFormDirty || !sameExpiration(nextExp, initialExpiration));
+  }
+
   function toggleTag(tagId: number) {
     setFormError(null);
-    setSelectedTagIds((prev) => {
-      if (prev.includes(tagId)) {
-        return prev.filter((id) => id !== tagId);
-      }
-      if (prev.length >= MAX_TAGS_PER_LINK) {
-        setFormError(`单条短链最多关联 ${MAX_TAGS_PER_LINK} 个标签`);
-        return prev;
-      }
-      return [...prev, tagId];
-    });
+    if (selectedTagIds.includes(tagId)) {
+      const next = selectedTagIds.filter((id) => id !== tagId);
+      setValue('tag_ids', next, { shouldDirty: true, shouldValidate: true });
+      updateDirtyFlag(true, expiration);
+      return;
+    }
+    if (selectedTagIds.length >= MAX_TAGS_PER_LINK) {
+      setError('tag_ids', {
+        type: 'manual',
+        message: `单条短链最多关联 ${MAX_TAGS_PER_LINK} 个标签`,
+      });
+      return;
+    }
+    const next = [...selectedTagIds, tagId];
+    setValue('tag_ids', next, { shouldDirty: true, shouldValidate: true });
+    updateDirtyFlag(true, expiration);
   }
 
   async function handleQuickCreateTag() {
@@ -187,24 +297,29 @@ function LinkFormInner({
       setQuickTagError('标签名称不能为空');
       return;
     }
-    if (hasControlChar(trimmed)) {
+    if (hasControlChars(trimmed)) {
       setQuickTagError('标签名称不能包含控制字符');
       return;
     }
-    if (utf8Encoder.encode(trimmed).length > MAX_TAG_NAME_BYTES) {
+    if (utf8ByteLength(trimmed) > MAX_TAG_NAME_BYTES) {
       setQuickTagError(`标签名称长度不能超过 ${MAX_TAG_NAME_BYTES} 字节`);
       return;
     }
     setQuickTagError(null);
     try {
-      const created = await createTag.mutateAsync({ name: trimmed, color: quickTagColor });
+      const created = await createTag.mutateAsync({
+        name: trimmed,
+        color: quickTagColor,
+        idempotencyKey: quickTagIdem.getKey(`${trimmed}:${quickTagColor}`),
+      });
+      quickTagIdem.reset();
       setQuickTagName('');
       setQuickTagOpen(false);
-      setSelectedTagIds((prev) =>
-        prev.includes(created.id) || prev.length >= MAX_TAGS_PER_LINK
-          ? prev
-          : [...prev, created.id],
-      );
+      if (!selectedTagIds.includes(created.id) && selectedTagIds.length < MAX_TAGS_PER_LINK) {
+        const nextTags = [...selectedTagIds, created.id];
+        setValue('tag_ids', nextTags, { shouldDirty: true, shouldValidate: true });
+        updateDirtyFlag(true, expiration);
+      }
       toast.success(`已新建并选中标签 #${created.name}`);
     } catch (err) {
       setQuickTagError(getErrorMessage(err));
@@ -224,24 +339,28 @@ function LinkFormInner({
     referenceLink: AdminLink,
   ): UpdateLinkInput | null {
     const trimmedUrl = draft.url.trim();
-    if (!trimmedUrl) {
-      setFormError('请输入有效的 http 或 https 目标地址');
+    if (!trimmedUrl || !validLinkHTTPURL(trimmedUrl)) {
+      setError('url', { type: 'manual', message: '请输入有效的 http 或 https 目标地址' });
       return null;
     }
     const trimmedTitle = draft.title.trim();
-    if (hasControlChar(trimmedTitle)) {
-      setFormError('标题不能包含控制字符');
+    if (hasControlChars(trimmedTitle)) {
+      setError('title', { type: 'manual', message: '标题不能包含控制字符' });
       return null;
     }
-    if (utf8Encoder.encode(trimmedTitle).length > MAX_LINK_TITLE_BYTES) {
-      setFormError(`标题长度不能超过 ${MAX_LINK_TITLE_BYTES} 字节`);
+    if (utf8ByteLength(trimmedTitle) > MAX_LINK_TITLE_BYTES) {
+      setError('title', {
+        type: 'manual',
+        message: `标题长度不能超过 ${MAX_LINK_TITLE_BYTES} 字节`,
+      });
       return null;
     }
     const expResult = resolveExpiration(draft.expiration, referenceLink.expires_at);
     if (expResult.action === 'error') {
-      setFormError(expResult.message);
+      setExpiresAtError(expResult.message);
       return null;
     }
+    setExpiresAtError(null);
     const payload: UpdateLinkInput = {
       url: trimmedUrl,
       title: trimmedTitle,
@@ -268,39 +387,33 @@ function LinkFormInner({
       toast.success(`已更新短链 /r/${code}`);
       onClose();
     } catch (err) {
-      if (err instanceof APIError && err.status === 409) {
+      if (
+        err instanceof APIError &&
+        (err.code === 'LINK_VERSION_CONFLICT' || (err.status === 409 && !err.code))
+      ) {
         setConflictDraft(draft);
         setConflictRefreshed(false);
         setFormError(getErrorMessage(err));
         return;
       }
-      setFormError(getErrorMessage(err));
+      if (err instanceof APIError && err.field === 'expires_at') {
+        setExpiresAtError(err.message);
+        return;
+      }
+      setFormError(applyServerFieldError(err, setError, ['url', 'title', 'tag_ids']));
     }
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    const trimmedUrl = url.trim();
-    if (!trimmedUrl) {
-      setFormError('请输入有效的 http 或 https 目标地址');
-      return;
-    }
-    const trimmedTitle = title.trim();
-    if (hasControlChar(trimmedTitle)) {
-      setFormError('标题不能包含控制字符');
-      return;
-    }
-    if (utf8Encoder.encode(trimmedTitle).length > MAX_LINK_TITLE_BYTES) {
-      setFormError(`标题长度不能超过 ${MAX_LINK_TITLE_BYTES} 字节`);
-      return;
-    }
+  async function onValidSubmit(values: LinkFormValues) {
+    const trimmedUrl = values.url.trim();
+    const trimmedTitle = values.title.trim();
 
     if (isEdit && baseLink) {
       const draft: ConflictDraft = {
         url: trimmedUrl,
         title: trimmedTitle,
         expiration,
-        tagIds: selectedTagIds,
+        tagIds: values.tag_ids,
       };
       const payload = buildValidatedEditPayload(draft, baseLink);
       if (!payload) return;
@@ -310,22 +423,34 @@ function LinkFormInner({
 
     const expResult = resolveExpiration(expiration);
     if (expResult.action === 'error') {
-      setFormError(expResult.message);
+      setExpiresAtError(expResult.message);
       return;
     }
+    setExpiresAtError(null);
     setFormError(null);
+
+    const reqBody = {
+      url: trimmedUrl,
+      ...(trimmedTitle ? { title: trimmedTitle } : {}),
+      ...(expResult.action === 'set' ? { expires_at: expResult.iso } : {}),
+      ...(values.tag_ids.length > 0 ? { tag_ids: values.tag_ids } : {}),
+    };
 
     try {
       const created = await createLink.mutateAsync({
-        url: trimmedUrl,
-        ...(trimmedTitle ? { title: trimmedTitle } : {}),
-        ...(expResult.action === 'set' ? { expires_at: expResult.iso } : {}),
-        ...(selectedTagIds.length > 0 ? { tag_ids: selectedTagIds } : {}),
+        ...reqBody,
+        idempotencyKey: linkIdem.getKey(JSON.stringify(reqBody)),
       });
+      linkIdem.reset();
       toast.success(`已生成短链 /r/${created.code}`);
       setCreatedLink(created);
+      onDirtyChange(false);
     } catch (err) {
-      setFormError(getErrorMessage(err));
+      if (err instanceof APIError && err.field === 'expires_at') {
+        setExpiresAtError(err.message);
+        return;
+      }
+      setFormError(applyServerFieldError(err, setError, ['url', 'title', 'tag_ids']));
     }
   }
 
@@ -333,14 +458,20 @@ function LinkFormInner({
     if (!baseLink) return;
     setPullingLatest(true);
     setFormError(null);
+    setExpiresAtError(null);
     try {
       const latest = await fetchLinkDetail(orgId, baseLink.code);
       queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code), latest);
       setBaseLink(latest);
-      setUrl(latest.url);
-      setTitle(latest.title ?? '');
-      setSelectedTagIds((latest.tags ?? []).map((t) => t.id));
-      setExpiration(createInitialExpiration('edit', latest.expires_at));
+      reset({
+        url: latest.url,
+        title: latest.title ?? '',
+        tag_ids: (latest.tags ?? []).map((t) => t.id),
+      });
+      const nextInitExp = createInitialExpiration('edit', latest.expires_at);
+      setInitialExpiration(nextInitExp);
+      setExpiration(nextInitExp);
+      onDirtyChange(false);
       setConflictRefreshed(true);
     } catch (err) {
       setFormError(getErrorMessage(err));
@@ -368,11 +499,14 @@ function LinkFormInner({
 
   function handleCreateAnother() {
     setCreatedLink(null);
-    setUrl('');
-    setTitle('');
-    setSelectedTagIds([]);
-    setExpiration(createInitialExpiration('create'));
+    linkIdem.reset();
+    reset({ url: '', title: '', tag_ids: [] });
+    const resetExp = createInitialExpiration('create');
+    setInitialExpiration(resetExp);
+    setExpiration(resetExp);
+    setExpiresAtError(null);
     setFormError(null);
+    onDirtyChange(false);
   }
 
   if (createdLink) {
@@ -422,10 +556,10 @@ function LinkFormInner({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={handleCreateAnother}>
+          <Button type="button" variant="outline" onClick={handleCreateAnother}>
             继续创建下一条
           </Button>
-          <Button variant="highlight" onClick={onClose}>
+          <Button type="button" variant="highlight" onClick={onClose}>
             完成
           </Button>
         </DialogFooter>
@@ -449,7 +583,7 @@ function LinkFormInner({
         </DialogDescription>
       </DialogHeader>
 
-      <form className="space-y-4" onSubmit={handleSubmit} noValidate>
+      <form className="space-y-4" onSubmit={handleSubmit(onValidSubmit)} noValidate>
         <div className="space-y-2">
           <Label htmlFor="link-url">目标网址</Label>
           <Input
@@ -458,15 +592,31 @@ function LinkFormInner({
             required
             autoFocus
             placeholder="https://example.com/landing?ref=ori"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            aria-invalid={Boolean(errors.url)}
+            {...register('url', {
+              onChange: () => {
+                setFormError(null);
+                updateDirtyFlag(true, expiration);
+              },
+            })}
           />
+          {errors.url?.message && (
+            <p role="alert" className="text-xs font-medium text-stamp-red">
+              {errors.url.message}
+            </p>
+          )}
           {showHttpsHint && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-ink/30 bg-hl-yellow/35 px-2.5 py-1.5 text-xs text-ink">
               <span>检测到未带协议头，需要补全为 https:// 吗？</span>
               <button
                 type="button"
-                onClick={() => setUrl(`https://${url.trim()}`)}
+                onClick={() => {
+                  setValue('url', `https://${url.trim()}`, {
+                    shouldDirty: true,
+                    shouldValidate: true,
+                  });
+                  updateDirtyFlag(true, expiration);
+                }}
                 className="inline-flex shrink-0 items-center gap-1 rounded-md border border-ink bg-card px-2 py-0.5 font-medium hover:bg-hl-yellow cursor-pointer"
               >
                 <Sparkles className="size-3" />
@@ -482,9 +632,19 @@ function LinkFormInner({
             id="link-title"
             type="text"
             placeholder="例如：2026 春季发布会主落地页"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            aria-invalid={Boolean(errors.title)}
+            {...register('title', {
+              onChange: () => {
+                setFormError(null);
+                updateDirtyFlag(true, expiration);
+              },
+            })}
           />
+          {errors.title?.message && (
+            <p role="alert" className="text-xs font-medium text-stamp-red">
+              {errors.title.message}
+            </p>
+          )}
         </div>
 
         <div className="space-y-2">
@@ -539,6 +699,11 @@ function LinkFormInner({
               暂无可用标签，可点击右侧「新建标签」快速创建。
             </p>
           )}
+          {errors.tag_ids?.message && (
+            <p role="alert" className="text-xs font-medium text-stamp-red">
+              {errors.tag_ids.message}
+            </p>
+          )}
 
           {quickTagOpen && (
             <div className="space-y-2 rounded-xl border border-dashed border-ink/50 bg-paper-warm/60 p-2.5">
@@ -546,7 +711,10 @@ function LinkFormInner({
                 <Input
                   aria-label="快捷新建标签名称"
                   value={quickTagName}
-                  onChange={(e) => setQuickTagName(e.target.value)}
+                  onChange={(e) => {
+                    setQuickTagName(e.target.value);
+                    setQuickTagError(null);
+                  }}
                   onKeyDown={handleQuickTagKeyDown}
                   placeholder="输入标签名，如：大促活动"
                   className="h-7 flex-1 text-xs"
@@ -584,18 +752,33 @@ function LinkFormInner({
                   );
                 })}
               </div>
-              {quickTagError && <p className="text-xs text-stamp-red">{quickTagError}</p>}
+              {quickTagError && (
+                <p role="alert" className="text-xs text-stamp-red">
+                  {quickTagError}
+                </p>
+              )}
             </div>
           )}
         </div>
 
-        <ExpirationPicker
-          id="link-expires"
-          mode={isEdit ? 'edit' : 'create'}
-          initialIso={baseLink?.expires_at}
-          value={expiration}
-          onChange={setExpiration}
-        />
+        <div className="space-y-1.5">
+          <ExpirationPicker
+            id="link-expires"
+            mode={isEdit ? 'edit' : 'create'}
+            initialIso={baseLink?.expires_at}
+            value={expiration}
+            onChange={(next) => {
+              setExpiration(next);
+              setExpiresAtError(null);
+              updateDirtyFlag(isDirty, next);
+            }}
+          />
+          {expiresAtError && (
+            <p role="alert" className="text-xs font-medium text-stamp-red">
+              {expiresAtError}
+            </p>
+          )}
+        </div>
 
         {conflictDraft && (
           <div className="space-y-2.5 rounded-xl border-[1.25px] border-stamp-red/70 bg-red-50/75 p-3 text-xs text-[#991b1b]">
@@ -639,7 +822,7 @@ function LinkFormInner({
         {formError && <ErrorAlert compact message={formError} />}
 
         <DialogFooter>
-          <Button variant="outline" disabled={busy} onClick={onCancel}>
+          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
             取消
           </Button>
           <Button type="submit" variant="highlight" disabled={busy}>

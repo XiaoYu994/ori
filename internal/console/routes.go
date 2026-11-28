@@ -30,13 +30,14 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		Console:     s.consoleRoute,
 		UserConsole: s.userConsoleRoute,
 		NoStoreCSRF: s.noStoreCSRFRoute,
+		Idempotency: s.idempotencyRoute,
 		CSRF:        s.csrf,
 		Logger:      s.logger,
 	}
 	for _, m := range s.modules {
 		m.RegisterRoutes(reg)
 	}
-	mux.Handle("POST "+apiV1Prefix+"/links", s.consoleRoute(identity.PermLinksWrite, s.handleCreate))
+	mux.Handle("POST "+apiV1Prefix+"/links", s.consoleRoute(identity.PermLinksWrite, s.idempotencyRoute(identity.IdempotencyScopeTenant, "POST "+apiV1Prefix+"/links", s.handleCreate)))
 	mux.Handle("GET "+apiV1Prefix+"/links", s.consoleRoute(identity.PermLinksRead, s.handleList))
 	mux.Handle("GET "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksRead, s.handleGet))
 	mux.Handle("PATCH "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleUpdate))
@@ -82,4 +83,8 @@ func (s *Server) userConsoleRoute(perm identity.Perm, h http.HandlerFunc) http.H
 
 func (s *Server) noStoreCSRFRoute(h http.HandlerFunc) http.Handler {
 	return s.ipRateLimit(noStore(requireCSRF(s.logger, s.csrf)(h)))
+}
+
+func (s *Server) idempotencyRoute(scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {
+	return requireIdempotency(s.logger, s.idempotency, scope, routePattern, h)
 }

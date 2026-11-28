@@ -87,7 +87,7 @@ func dispatchOTPChallenge(
 			if retryAfter, ok := identity.OTPRetryAfter(err); ok {
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(retryAfter)))
 			}
-			httpx.WriteError(logger, r.Context(), w, http.StatusTooManyRequests, err.Error())
+			writeMappedError(logger, w, r, "create "+string(channel)+" otp challenge", err)
 			return
 		}
 		httpx.HandleStoreError(logger, w, r, "create "+string(channel)+" otp challenge", err)
@@ -107,11 +107,11 @@ func dispatchOTPChallenge(
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			logger.WarnContext(r.Context(), "send "+string(channel)+" otp timed out", targetLogKey, maskedTarget, "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, "request timed out")
+			httpx.WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, CodeRequestTimeout, "request timed out")
 			return
 		}
 		logger.ErrorContext(r.Context(), "send "+string(channel)+" otp", targetLogKey, maskedTarget, "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadGateway, providerUnavailableMsg)
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadGateway, CodeProviderUnavailable, providerUnavailableMsg)
 		return
 	}
 
@@ -133,11 +133,7 @@ func verifyOTPChallengeAndIssue(
 	secureCookies bool,
 ) {
 	if err := store.VerifyOTPChallenge(r.Context(), channel, target, code); err != nil {
-		if errors.Is(err, identity.ErrOTPInvalid) {
-			httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, identity.ErrOTPInvalid.Error())
-			return
-		}
-		httpx.HandleStoreError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
+		writeMappedError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
 		return
 	}
 
@@ -168,36 +164,25 @@ func verifyOTPChallengeAndBind(
 	}
 	if binder == nil {
 		logger.ErrorContext(r.Context(), "bind "+string(channel)+" identity", "err", errors.New("identity binder is nil"))
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
 	if err := store.VerifyOTPChallenge(r.Context(), channel, target, code); err != nil {
-		if errors.Is(err, identity.ErrOTPInvalid) {
-			httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, identity.ErrOTPInvalid.Error())
-			return
-		}
-		httpx.HandleStoreError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
+		writeMappedError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
 		return
 	}
 
 	res, err := binder.BindIdentityToUser(r.Context(), info.User.ID, id)
 	if err != nil {
-		switch {
-		case errors.Is(err, identity.ErrIdentityAlreadyBound):
+		if errors.Is(err, identity.ErrIdentityAlreadyBound) {
 			logAccountSecurityEvent(
 				logger, r, slog.LevelWarn, "account.identity_bind_conflict",
 				info.User.ID, info.SessionID,
 				"provider", providerID,
 				"target", maskIdentityTarget(id.Issuer, id.Subject, id.Email),
 			)
-			httpx.WriteError(logger, r.Context(), w, http.StatusConflict, identity.ErrIdentityAlreadyBound.Error())
-		case errors.Is(err, identity.ErrUserNotFound), errors.Is(err, identity.ErrUnauthenticated):
-			httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		case errors.Is(err, identity.ErrInvalidExternalIdentity):
-			httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidExternalIdentity.Error())
-		default:
-			httpx.HandleStoreError(logger, w, r, "bind "+string(channel)+" identity", err)
 		}
+		writeMappedError(logger, w, r, "bind "+string(channel)+" identity", err)
 		return
 	}
 
@@ -215,14 +200,14 @@ func verifyOTPChallengeAndBind(
 	})
 }
 
-func otpDecodeMessage(err error, targetField, invalidTargetMsg string) string {
+func otpDecodeError(err error, targetField, targetCode, invalidTargetMsg string) *httpx.APIError {
 	switch {
 	case isJSONFieldError(err, targetField):
-		return invalidTargetMsg
+		return invalidFieldError(targetCode, invalidTargetMsg, targetField)
 	case isJSONFieldError(err, "code"):
-		return identity.ErrOTPInvalid.Error()
+		return invalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code")
 	default:
-		return decodeErrorMessage(err)
+		return invalidRequestError(decodeErrorMessage(err))
 	}
 }
 

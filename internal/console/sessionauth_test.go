@@ -77,7 +77,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			},
 			sessions:      &stubSessionAuth{},
 			wantStatus:    http.StatusBadRequest,
-			wantBody:      `{"error":"X-Org-ID header is required"}`,
+			wantBody:      `{"code":"INVALID_ORG_HEADER","message":"X-Org-ID header is required"}`,
 			wantAuthCalls: 0,
 		},
 		{
@@ -88,7 +88,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			},
 			sessions:      &stubSessionAuth{},
 			wantStatus:    http.StatusBadRequest,
-			wantBody:      `{"error":"X-Org-ID header is required"}`,
+			wantBody:      `{"code":"INVALID_ORG_HEADER","message":"X-Org-ID header is required"}`,
 			wantAuthCalls: 0,
 		},
 		{
@@ -99,7 +99,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			},
 			sessions:      &stubSessionAuth{},
 			wantStatus:    http.StatusBadRequest,
-			wantBody:      `{"error":"invalid X-Org-ID"}`,
+			wantBody:      `{"code":"INVALID_ORG_HEADER","message":"invalid X-Org-ID"}`,
 			wantAuthCalls: 0,
 		},
 		{
@@ -110,7 +110,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			},
 			sessions:      &stubSessionAuth{},
 			wantStatus:    http.StatusBadRequest,
-			wantBody:      `{"error":"invalid X-Org-ID"}`,
+			wantBody:      `{"code":"INVALID_ORG_HEADER","message":"invalid X-Org-ID"}`,
 			wantAuthCalls: 0,
 		},
 		{
@@ -121,7 +121,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			},
 			sessions:      &stubSessionAuth{},
 			wantStatus:    http.StatusBadRequest,
-			wantBody:      `{"error":"invalid X-Org-ID"}`,
+			wantBody:      `{"code":"INVALID_ORG_HEADER","message":"invalid X-Org-ID"}`,
 			wantAuthCalls: 0,
 		},
 		{
@@ -133,7 +133,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			},
 			sessions:      &stubSessionAuth{},
 			wantStatus:    http.StatusBadRequest,
-			wantBody:      `{"error":"invalid X-Org-ID"}`,
+			wantBody:      `{"code":"INVALID_ORG_HEADER","message":"invalid X-Org-ID"}`,
 			wantAuthCalls: 0,
 		},
 		{
@@ -148,7 +148,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 				},
 			},
 			wantStatus:    http.StatusNotFound,
-			wantBody:      `{"error":"organization not found"}`,
+			wantBody:      `{"code":"ORG_NOT_FOUND","message":"organization not found"}`,
 			wantAuthCalls: 1,
 		},
 		{
