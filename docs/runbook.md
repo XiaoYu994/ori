@@ -146,6 +146,9 @@ curl -s localhost:8081/metrics | grep -E '^(go_goroutines|process_|ori_http_|ori
 - `ori_http_*`：HTTP 请求数和耗时。`method` 为 `GET`、`HEAD`、`POST`、`PATCH`、`DELETE`，其余记成 `other`
 - `ori_store_*`：存储操作的耗时和结果（`operation` 为 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`stats`、`ban`、`unban`；`result` 为 `success`、`not_found`、`quota_exceeded`、`banned`、`canceled`、`timeout`、`error`）。redirector 要回源过才出现，console 的 HTTP 进程调过管理接口后出现对应操作；`ban`、`unban` 是装饰器的标签，`console link` 不经过它，也不会出现在 `/metrics` 里
 - `ori_rate_limited_total`：被按租户限流拒绝的管理请求数，没有 label。两个进程都暴露，只有 console 会累加；对照 `ori_http_requests_total{status="429"}` 看是哪个接口
+- `ori_ip_rate_limited_total`：鉴权前按源 IP 限流拒绝的管理请求数，仅 console 累加
+- `ori_ratelimit_fallback_total`：分布式限流因 Redis 故障或超时（200ms）平滑降级为本地令牌桶的次数（`scope` 为 `tenant` 或 `ip`）；`OriRateLimitFallback` 告警据此触发
+- `ori_ratelimit_redis_duration_seconds`：分布式 Redis Lua 限流脚本耗时直方图（`scope` 为 `tenant`/`ip`，`result` 为 `allowed`/`rejected`/`fallback`）
 - `ori_cache_gets_total`：缓存查找结果（`hit`、`miss`、`fallback`）。`hit` 含负缓存。只有 redirector 读取，发生过跳转才出现
 - `ori_cache_shed_total`：回源并发已满被拒绝的请求数，`path` 为 `miss` 或 `fallback`。只有 redirector 有；按请求计数，singleflight 的等待者也各算一次；出现就表示回源上限正在生效
 - `ori_cache_writes_total`：写缓存结果（`success`、`skipped`、`error`）。两个进程都可能写：console 在创建、修改、删除后维护缓存，redirector 回源时写。`skipped` 表示回源的 `SET NX` 没写进去（key 已有更新的值，可能是并发的创建或管理写）
@@ -209,7 +212,7 @@ curl -i -X POST localhost:8081/api/v1/links \
 - **Jaeger UI（http://localhost:16686）**：按 `service=console` / `redirector` / `console-worker` 或直接搜索 `trace_id=4bf92f3577b34da6a3ce929d0e0e4736` 查看 `http -> cache -> singleflight -> store -> pg` 耗时分解；异步 `job.process *` 根 Span 的 `References/Links` 栏会指向入队源请求。
 - **日志与审计联查**：JSON 日志顶层自动附带 `trace_id`、`span_id` 与服务端 `request_id`，可与 `audit_logs.request_id` 互相跳转。详情见 [ADR 0032](adr/0032-opentelemetry-tracing-and-log-correlation.md)。
 
-告警规则在 `deploy/alerts.yml`，`make prometheus` 生成的配置会加载它，每 15 秒评估一次，当前共配置 11 条告警规则：`OriClicksLost`、`OriClickRecorderStopped`（写入协程 panic 停摆）、`OriHigh5xxRate`（>1%）、`OriRedirectHighLatency`（P99 > 200ms）、`OriCacheFallback`、`OriCacheShedding`、`OriJobsBacklog`、`OriJobsDead`、`OriWebhookHighFailureRate`、`OriWebhookAutoDisabled` 与 `OriWorkerDown`。没有接 Alertmanager，不会主动通知，到 http://localhost:9090/alerts 看。
+告警规则在 `deploy/alerts.yml`，`make prometheus` 生成的配置会加载它，每 15 秒评估一次，当前共配置 13 条告警规则：`OriClicksLost`、`OriClickRecorderStopped`（写入协程 panic 停摆）、`OriHigh5xxRate`（>1%）、`OriRedirectHighLatency`（P99 > 200ms）、`OriCacheFallback`、`OriCacheShedding`、`OriRateLimitFallback`（分布式限流降级本地）、`OriJobsBacklog`、`OriJobsDead`、`OriRiskUpstreamErrors`、`OriWebhookHighFailureRate`、`OriWebhookAutoDisabled` 与 `OriWorkerDown`。没有接 Alertmanager，不会主动通知，到 http://localhost:9090/alerts 看。
 
 ## 基线压测（无缓存）
 
@@ -887,9 +890,9 @@ make console ARGS="tenant set --tenant 1 --rate-limit 0"
 - `link_quota` 调到本月 `link_usage` 以下时，本月不能再创建，下月恢复；已有链接不受影响。
 - 要临时放宽只能调高 `link_quota`；没有清零本月用量的命令。
 - 用量不能再从 `links` 重算：删除是硬删除，本月创建后又删掉的链接数不回来，绕过应用直接往 `links` 插行也不会计入。不要手工改 `link_usage` 对账。
-- 限流是进程内令牌桶，速率和突发容量都等于 `rate_limit_per_second`，`0` 关闭。超限返回 429 和 `Retry-After`。
-- 改完库下一次请求就生效，不用重启。console 多副本时每个副本各限各的，实际总量是配置值乘以副本数；扩缩容后按需要调整。
-- 鉴权前按源 IP 设有有界进程内限流（`console.ip_rate_limit` / `console.ip_rate_burst`，默认 `60`/s、突发 `120`，`0` 关闭），配合入口层 nginx `limit_req` 防止大量伪造密钥穿透查询 `api_keys`（[ADR 0024](adr/0024-process-boundary-and-ops-isolation.md)）。
+- 限流模式由 `REDIS_URL` 单一事实来源推导（[ADR 0045](adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)）：配置 `REDIS_URL` 时租户限流与鉴权前 IP 限流均走 Redis Lua GCRA 原子脚本（多副本共享同一限额，超限返回 `429` 和 `Retry-After`，拒收不透支未来令牌）；Redis 故障或单次调用超过 `200ms` 时自动记录 `ori_ratelimit_fallback_total` 并平滑降级到进程内令牌桶；`REDIS_URL` 为空时纯本地模式运行。
+- 改完库下一次请求就生效，不用重启（Redis 键编码为 `<rps>:<burst>|<tat_us>`，参数变化立即满桶生效）。未配置 `REDIS_URL` 或发生 Redis 降级期间，多副本各自独立计算本地桶。
+- 鉴权前按源 IP 限流（`console.ip_rate_limit` / `console.ip_rate_burst`，默认 `60`/s、突发 `120`，`0` 关闭）配合入口层 nginx `limit_req`，防止大量伪造密钥穿透查询 `api_keys`（[ADR 0024](adr/0024-process-boundary-and-ops-isolation.md)）。
 
 ## 最小前端控制台（`web/`）
 
@@ -962,6 +965,102 @@ go test ./internal/postgres -run '^$' \
 - 同语句多 CTE 入队对创建接口几乎无额外成本，不需要为创建路径牺牲事务一致性去换异步入队。
 - `SKIP LOCKED` 抢占并发不应盲目高过 `DB_MAX_OPEN_CONNS`；默认 `WORKER_CONCURRENCY=8` 匹配默认连接池 `10`，并通过按空闲槽位批量抢占减少数据库往返。
 - Redis 作为 fail-open 扫描结果缓存能显著提升重复目标 URL 的消化速度，同时不改变数据库作为任务事实来源的边界。
+
+## 慢依赖混沌演练与 PostgreSQL 线上诊断手册（闭环 B3）
+
+详见 [ADR 0045](adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md) 与 [B3 实测复盘](postmortems/2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md)。
+
+### 1. 复现多副本缓存对比与慢依赖混沌测试
+
+```bash
+set -a; . ./.env; set +a
+# 1. 多副本缓存击穿实测对比（SET NX PX 锁 vs 短 TTL + singleflight）
+go test -v -count=1 ./internal/cache -run TestCompareMultiReplicaStampede -bench BenchmarkMultiReplicaColdMiss -benchmem -benchtime 1s
+
+# 2. 可控 TCP 慢依赖混沌测试（Redis 500ms 卡顿限流降级、缓存降级与 503 舱壁、PG 连接池排队与取消、Webhook 慢响应自动熔断）
+go test -v -race -count=1 ./internal/chaos/...
+```
+
+### 2. `pg_stat_statements` Top SQL 排查
+
+本地默认开发库未预载 `pg_stat_statements` 时，可用一次性容器挂载 `-c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all` 验证；生产建议始终开启：
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+
+-- 1. 按总耗时排查 Top 10（识别高频累计压力与缓存命中率）
+SELECT calls,
+       round(total_exec_time::numeric, 2) AS total_ms,
+       round(mean_exec_time::numeric, 2)  AS mean_ms,
+       rows,
+       shared_blks_hit,
+       shared_blks_read,
+       left(regexp_replace(query, '\s+', ' ', 'g'), 100) AS query_sample
+FROM pg_stat_statements
+ORDER BY total_exec_time DESC
+LIMIT 10;
+
+-- 2. 按物理读（I/O 压力）排查 Top 10
+SELECT calls, shared_blks_read, round(mean_exec_time::numeric, 2) AS mean_ms, left(query, 100)
+FROM pg_stat_statements
+WHERE shared_blks_read > 0
+ORDER BY shared_blks_read DESC
+LIMIT 10;
+
+-- 3. 调优后重置采样窗口
+SELECT pg_stat_statements_reset();
+```
+
+### 3. `pg_locks` + `pg_stat_activity` 阻塞链定位与止血 SOP
+
+遭遇 DDL（如 `CREATE INDEX CONCURRENTLY`、`ALTER TABLE`、分区维护）长时间挂起时，先定位是否被长事务或 `idle in transaction` 阻塞：
+
+```sql
+-- 1. 一条语句定位正在等锁的会话及其阻塞源（含状态与最近执行 SQL）
+SELECT blocked.pid                   AS blocked_pid,
+       now() - blocked.query_start   AS wait_duration,
+       blocked.wait_event_type || '/' || blocked.wait_event AS wait_info,
+       left(blocked.query, 80)       AS blocked_query,
+       blocker.pid                   AS blocker_pid,
+       blocker.state                 AS blocker_state,
+       now() - blocker.xact_start    AS blocker_xact_age,
+       left(blocker.query, 80)       AS blocker_last_query
+FROM pg_stat_activity blocked
+CROSS JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS blocker_pid
+JOIN pg_stat_activity blocker ON blocker.pid = blocker_pid
+ORDER BY wait_duration DESC;
+
+-- 2. 查看阻塞与被阻塞会话持有的具体表锁/行锁
+SELECT pid, locktype, relation::regclass::text AS relation, mode, granted
+FROM pg_locks
+WHERE pid IN (<blocked_pid>, <blocker_pid>)
+ORDER BY pid, granted DESC;
+```
+
+止血原则：
+1. 应用层执行 DDL 或分区维护前必须设短 `SET LOCAL lock_timeout = '3s'`（本仓库分区 DDL 已强制约束，防止待锁 DDL 反向堵死后续全部普通读写）。
+2. 若线上确认 `blocker_state = 'idle in transaction'` 且事务长期不提交，先 `SELECT pg_cancel_backend(<blocker_pid>);`（仅取消活动查询，对空闲事务无效），确认影响可控后使用 `SELECT pg_terminate_backend(<blocker_pid>);` 断开阻塞连接。
+
+### 4. `pgx` Prepared Statement：`Generic Plan` vs `Custom Plan` 诊断
+
+`pgx/v5/stdlib` 默认启用 Statement Cache（`QueryExecModeCacheStatement`）：前 5 次执行由 PostgreSQL 为每次实参生成定制计划（Custom Plan），第 6 次起若成本接近则自动切换为复用通用计划（Generic Plan）。若多租户大表存在严重数据偏斜（例如 99% 流量集中在大租户、1% 在小租户），可通过以下方式诊断：
+
+```sql
+-- 1. 查看当前连接或全库已缓存预编译语句的计划切换次数
+SELECT name, custom_plans, generic_plans, left(statement, 100)
+FROM pg_prepared_statements
+ORDER BY (custom_plans + generic_plans) DESC;
+
+-- 2. 在事务内用同一条 PREPARE 对比自动、定制与强制通用计划差异（测试完自动 ROLLBACK）
+BEGIN;
+SET LOCAL plan_cache_mode = force_generic_plan; -- 可对比 auto / force_custom_plan / force_generic_plan
+PREPARE check_skew (bigint) AS SELECT count(*) FROM links WHERE tenant_id = $1;
+EXPLAIN (ANALYZE, BUFFERS) EXECUTE check_skew(1);
+DEALLOCATE check_skew;
+ROLLBACK;
+```
+
+判断准则：若 `auto` 已持续保留 `custom_plans > 5, generic_plans = 0`，说明优化器识别出成本方差未盲目切换；若发现低频小租户在 `generic_plans > 0` 后出现错误 `Seq Scan`（或大租户误用高回表 `Index Scan`），优先审查索引选择性或采用针对性查询拆分，不随意全局修改 `plan_cache_mode`。
 
 ## 封禁和解封链接
 

@@ -17,6 +17,7 @@ import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react
 import { toast } from 'sonner';
 import { BrandLogo } from '@/components/BrandLogo';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { RateLimitBanner } from '@/components/RateLimitBanner';
 import { StampAvatar } from '@/components/StampAvatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -367,6 +368,7 @@ export function ConsoleLayout() {
           tabIndex={-1}
           className="mx-auto w-full max-w-5xl flex-1 px-4 py-7 outline-none sm:px-8 lg:px-10"
         >
+          <RateLimitBanner className="mb-4" />
           <ErrorBoundary variant="section" resetKey={location.pathname}>
             <Suspense
               fallback={

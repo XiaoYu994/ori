@@ -63,6 +63,15 @@ groups:
           summary: 缓存回源触发并发限流保护（503）
           description: "{{ $labels.path }} 通道回源并发许可耗尽，部分长尾或降级请求返回 503。"
 
+      - alert: OriRateLimitFallback
+        expr: sum by (scope) (rate(ori_ratelimit_fallback_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 分布式限流发生 Redis 降级
+          description: "{{ $labels.scope }} 限流因 Redis 故障或超时降级为本地令牌桶，跨副本一致性暂停，请排查 Redis 延迟与连接池。"
+
       - alert: OriJobsBacklog
         expr: max by (kind) (ori_jobs_oldest_pending_age_seconds) > 300
         for: 2m

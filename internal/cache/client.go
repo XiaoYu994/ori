@@ -61,6 +61,10 @@ func newOptions(redisURL string) (*redis.Options, error) {
 	opts.DialTimeout = 500 * time.Millisecond
 	opts.ReadTimeout = 200 * time.Millisecond
 	opts.WriteTimeout = 200 * time.Millisecond
+	// 启用 ContextTimeoutEnabled 后，cn.deadline 取 min(ctx.Deadline(), now+ReadTimeout)：
+	// 既保留常规请求的 200ms 读超时封顶，又让 <200ms 的 redisrl.OpTimeout 与快过期父 ctx 立即生效，
+	// 避免超时后继续阻塞或重试非幂等 EVALSHA。
+	opts.ContextTimeoutEnabled = true
 	opts.MaxRetries = 1 // 0 表示使用默认的 3 次重试；-1 表示不重试
 	/*
 		DialerRetries 小于等于 0 会被 go-redis 改回默认的 5 次。读超时管不到拨号：

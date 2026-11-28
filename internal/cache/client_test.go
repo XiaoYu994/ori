@@ -89,6 +89,9 @@ func TestNewOptions(t *testing.T) {
 			if opts.WriteTimeout != 200*time.Millisecond {
 				t.Errorf("WriteTimeout = %v, want %v", opts.WriteTimeout, 200*time.Millisecond)
 			}
+			if !opts.ContextTimeoutEnabled {
+				t.Errorf("ContextTimeoutEnabled = false, want true")
+			}
 			if opts.MaxRetries != 1 {
 				t.Errorf("MaxRetries = %d, want 1", opts.MaxRetries)
 			}

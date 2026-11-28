@@ -163,8 +163,8 @@ X-Request-ID: 6f1c0b5e9a2d47c8b3e1d4a607958f12
   {"code":"RATE_LIMIT_EXCEEDED","message":"rate limit exceeded"}
   ```
 
-- 限制是每租户的配置，`rate_limit_per_second` 为 0 表示不限流，`link_quota` 为 0 表示不能创建。console 多副本时每个副本各自限流，实际总量是配置值乘以副本数。
-- 403 和 429 都是租户策略，不是存储故障。403 只能等下个月 1 日 00:00 UTC 重置，或由运维调高配额；删除链接不会返还额度。429 按 `Retry-After` 等待后重试。
+- 限制是每租户的配置，`rate_limit_per_second` 为 0 表示不限流，`link_quota` 为 0 表示不能创建。配置 `REDIS_URL` 时，租户限流与鉴权前按源 IP 限流切换为基于 Redis Lua GCRA 的跨副本分布式原子限流（Redis 故障或超过 200ms 时平滑降级到本地令牌桶并记录 `ori_ratelimit_fallback_total`，[ADR 0045](adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)）；未配置 `REDIS_URL` 时纯本地模式运行。
+- 403 和 429 都是租户策略，不是存储故障。403 只能等下个月 1 日 00:00 UTC 重置，或由运维调高配额；删除链接不会返还额度。429 按 `Retry-After` 等待后重试（控制台 UI 自动呈现倒计时并冷却重试按钮）。
 
 ## 管理接口的链接表示
 
@@ -872,6 +872,8 @@ curl -i localhost:8081/metrics   # console
 - `ori_http_requests_total`、`ori_http_request_duration_seconds`（`method` 为 `GET`、`HEAD`、`POST`、`PATCH`、`DELETE`，其余记成 `other`）
 - `ori_rate_limited_total`（被按租户限流拒绝的管理请求数；没有 label。两个进程都暴露，只有 console 会累加，redirector 恒为 0）
 - `ori_ip_rate_limited_total`（管理面鉴权前按客户端 IP 限流拒绝的请求数；仅 console 暴露，防伪造凭证穿透数据库）
+- `ori_ratelimit_fallback_total`（分布式限流因 Redis 故障或超时平滑降级到本地桶的次数，`scope` 为 `tenant` 或 `ip`；仅 console 累加）
+- `ori_ratelimit_redis_duration_seconds`（分布式 Redis Lua 限流脚本耗时直方图，`scope` 为 `tenant`/`ip`，`result` 为 `allowed`/`rejected`/`fallback`；仅 console 累加）
 - `ori_cache_gets_total`（`result` 为 `hit`、`miss`、`fallback`。负缓存记成 `hit`）
 - `ori_cache_writes_total`（`result` 为 `success`、`skipped`、`error`。创建、修改、删除和回源写缓存都会计数；`skipped` 表示回源的 `SET NX` 发现 key 已有更新的值，可能是并发的创建或管理写。封禁和解封的缓存写入发生在 `console link` 命令里，不进这个进程的 `/metrics`）
 - `ori_cache_operation_duration_seconds`（缓存操作耗时，`operation` 为 `get`、`set`，`result` 取值同上面两个计数器）

@@ -109,7 +109,9 @@
 * **后端关键点**：游标编解码与向后兼容（前端同仓同步迁移，不留兼容壳）；确保复合游标严格单调且零漏行。
 * **前端关键点**：短链详情页新增“操作历史”抽屉/Tab；审计页增加时间范围快捷筛选并同步进 URL SearchParams。
 
-#### 闭环 B3：分布式 Redis Lua 限流与慢依赖故障注入闭环
+#### [已完成] 闭环 B3：分布式 Redis Lua 限流与慢依赖故障注入闭环
+
+> **已于闭环 B3 落地**（见 [ADR 0045](adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)、[B3 复盘](postmortems/2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md) 与 [runbook](runbook.md)）：`console` 租户与鉴权前 IP 限流接入 `internal/ratelimit/redisrl` Redis Lua GCRA（200ms 超时平滑降级本地桶并暴露 `ori_ratelimit_fallback_total`/`OriRateLimitFallback`）；实测确认维持短 TTL + `singleflight` 缓存主路径；新增 `internal/chaos` 可控延迟代理覆盖 Redis/PG/Webhook 慢依赖演练及 `pg_stat_statements`/`pg_locks`/`pgx` 计划切换诊断；前端 `<ErrorAlert>` 与 `<RateLimitBanner>` 实现 `429` + `Retry-After` 实时倒计时与重试冷却。
 
 * **解决的断点**：修复多副本下按租户/按 IP 限流放大 N 倍及单机 `singleflight` 局限；补全系统对“依赖变慢而非断连”的韧性验证。
 * **完整业务流程**：

@@ -34,7 +34,7 @@ ori/
 │   ├── logx/            # 结构化日志底座：根 slog 构造（text 接入 lmittmann/tint 自动识别 TTY/NO_COLOR、json 保持标准库、service 标签、LevelVar）、WithGroup 顶层 context 字段注入（含 request_id/client_request_id/tenant_id/job_id/job_kind/trace_id/span_id）、RequestEvent 宽事件收集槽与敏感信息脱敏（零业务依赖）
 │   ├── tracex/          # OpenTelemetry SDK 与 OTLP/HTTP 导出引导包：全仓唯一持有 otel/sdk 与 exporter，仅由三进程组合根调用，未配置端点时零开销 Noop（ADR 0032）
 │   ├── redirector/      # 公开跳转进程 HTTP 层：GET /r/{code}、点击记录与只读 LinkStore、ClickRecorder 接口
-│   ├── console/         # 管理进程 HTTP 层：核心短链 CRUD、/api/v1/capabilities、两层登录与绑定插件底座（AuthMethod + OAuthAuthMethod + PhoneOTPAuthMethod + EmailOTPAuthMethod + SessionIssuer + IdentityBinder）、console.Module 业务模块（account/orgs/members/invitations/api_keys/audit/webhooks/analytics）、webhandler、鉴权前有界按 IP 限流与按租户限流；定义各消费方 Store/OAuthClient/Authorizer 接口（ADR 0029、ADR 0030、ADR 0037、ADR 0039）
+│   ├── console/         # 管理进程 HTTP 层：核心短链 CRUD、/api/v1/capabilities、两层登录与绑定插件底座（AuthMethod + OAuthAuthMethod + PhoneOTPAuthMethod + EmailOTPAuthMethod + SessionIssuer + IdentityBinder）、console.Module 业务模块（account/orgs/members/invitations/api_keys/audit/webhooks/analytics）、webhandler、鉴权前有界按 IP 限流与按租户限流（配置 REDIS_URL 时走 redisrl 分布式 Lua GCRA 并带本地平滑降级）；定义各消费方 Store/OAuthClient/Authorizer 接口（ADR 0029、ADR 0030、ADR 0037、ADR 0039、ADR 0045）
 │   ├── identity/        # 认证主体（Principal）、API Key 与会话令牌格式/哈希、权限表、MemberScope 与成员规则（零 OAuth/PG 外部库依赖）
 │   │   ├── oauth/       # 外部 OAuth/OIDC 客户端实现（go-oidc、golang.org/x/oauth2）
 │   │   ├── fakegithub/  # 仅测试用：内存版 GitHub OAuth 2.0 与 REST API 提供方（不进入生产二进制）
@@ -45,6 +45,8 @@ ori/
 │   ├── idgen/           # 随机短码生成
 │   ├── job/             # 通用可靠后台任务引擎：Worker Pool、指数退避/自定义 RetryAfter、Lease Reaper、周期清理调度与指标（零 PG/Redis 依赖）
 │   ├── ratelimit/       # 零业务依赖的泛型按 Key 进程内令牌桶限流器：精确 LRU 有界淘汰与分批惰性过期回收（供 console、safehttp 共用）
+│   │   └── redisrl/     # 基于 Redis Lua GCRA 的分布式限流器，Redis 故障/超时自动平滑降级到本地 ratelimit.Limiter（ADR 0045）
+│   ├── chaos/           # 仅测试与演练用：零第三方依赖 TCP 慢依赖延迟代理与 PG 诊断回归测试（make arch-check 禁止 cmd/* 引入）
 │   ├── safehttp/        # 零业务/存储依赖出站安全 HTTP 底座：防 SSRF 拨号校验（含 NAT64/6to4/端口白名单）、禁重定向客户端与基于 ratelimit 的按 host 限速器（供 risk、webhook、console 共用）
 │   ├── risk/            # 异步 URL 风控：基于 safehttp 的分层漏斗（L0 黑白名单/关键词、可选 L1 Safe Browsing、L2 防 SSRF 安全抓取 + HTML 净文本提取、可选 L3 OpenAI 兼容 AI 研判）、带规则指纹的 Redis fail-open 缓存与 link.risk_scan 处理器（ADR 0034）
 │   ├── webhook/         # 租户 Webhook 订阅校验、AES-256-GCM（tenant_id AAD）密文加解密、HMAC-SHA256 签名校验与 webhook.deliver 处理器（含自动熔断与指标）
@@ -84,6 +86,8 @@ identity/oauth -> identity, logx, golang.org/x/oauth2, github.com/coreos/go-oidc
 audit          -> 标准库
 job            -> logx, 标准库、Prometheus、OTel API
 ratelimit      -> 标准库、golang.org/x/time/rate（严格零 internal/* 与业务/HTTP/存储/OTel 依赖，make arch-check 校验）
+ratelimit/redisrl -> ratelimit, go-redis, 标准库（严格零 PG/Prometheus/OAuth/OTel 依赖，make arch-check 校验）
+chaos          -> 标准库（仅测试与演练使用，make arch-check 禁止 cmd/* 引入）
 safehttp       -> ratelimit, 标准库（严格零业务/存储/cache/config/OTel 依赖）
 risk           -> safehttp, cache, audit, job, link, go-redis, golang.org/x/net/html, golang.org/x/time/rate, Prometheus、OTel API
 webhook        -> safehttp, audit, job, 标准库、Prometheus、OTel API
@@ -113,9 +117,9 @@ POST /api/v1/links
   -> observe（客户端 IP 解析 + 访问日志 + HTTP 指标）
   -> recoverer
   -> timeout
-  -> ipRateLimit：鉴权前按客户端 IP 有界令牌桶限流（防 401 穿透数据库），超限 429
+  -> ipRateLimit：鉴权前按客户端 IP 限流（配置 REDIS_URL 时走 Redis Lua GCRA，否则走本地 LRU 令牌桶；Redis 超时自动降级本地），超限 429
   -> authenticate：Authorization 优先走 API Key（忽略 ori_session 和 X-Org-ID）；否则校验唯一的 ori_session、CrossOriginProtection 与 X-Org-ID 成员关系，构造 identity.Principal 并注入 audit.WithMeta 放进 context。会话路径的响应带 Cache-Control: no-store
-  -> rateLimit：按租户的进程内令牌桶，超限 429 + Retry-After
+  -> rateLimit：按租户限流（配置 REDIS_URL 时走 Redis Lua GCRA 跨副本一致限流，故障/超时平滑降级本地桶），超限 429 + Retry-After
   -> requirePerm：通过 Authorizer 检查 Principal 权限，不足返回 403
   -> requireIdempotency（POST /links /tags /orgs，带 Idempotency-Key 时按作用域+Key SHA-256 抢占租约：进行中 409、载荷冲突 422、已完成重放 2xx + Idempotency-Replayed: true，失败自动释放）
   -> handleCreate

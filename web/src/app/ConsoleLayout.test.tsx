@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { resetRateLimit } from '@/lib/rate-limit';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { ConsoleLayout } from './ConsoleLayout';
 import { OrgContext } from './org-context';
@@ -11,6 +12,7 @@ import { ROUTE_PATTERNS } from './routes';
 
 describe('ConsoleLayout', () => {
   afterEach(() => {
+    resetRateLimit();
     vi.restoreAllMocks();
   });
 
@@ -116,5 +118,26 @@ describe('ConsoleLayout', () => {
 
     await user.click(membersNav);
     expect(await screen.findByText('members ok')).toBeInTheDocument();
+  });
+
+  it('displays global rate-limit countdown banner when an API request receives 429', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: 'RATE_LIMIT_EXCEEDED', message: 'rate limit exceeded' }),
+        {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            'Retry-After': '9',
+          },
+        },
+      ),
+    );
+
+    renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+
+    const banner = await screen.findByRole('status');
+    expect(banner).toHaveTextContent('操作过于频繁，请稍候片刻再试');
+    expect(banner).toHaveTextContent('9s');
   });
 });

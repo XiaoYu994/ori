@@ -241,6 +241,21 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/ratelimit/redisrl \
+		ori/internal/ratelimit; \
+	check_absent ./internal/ratelimit/redisrl \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/prometheus/' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2' \
+		'^go\.opentelemetry\.io/'; \
+	check_absent ./cmd/redirector \
+		'^ori/internal/chaos(/|$$)'; \
+	check_absent ./cmd/console \
+		'^ori/internal/chaos(/|$$)'; \
+	check_absent ./cmd/migrate \
+		'^ori/internal/chaos(/|$$)'; \
+	check_internal_allow ./internal/chaos; \
 	check_internal_allow ./internal/mailer; \
 	check_absent ./internal/mailer \
 		'^github\.com/jackc/pgx' \

@@ -12,7 +12,7 @@ import (
 
 	"ori/internal/httpx"
 	"ori/internal/link"
-	"ori/internal/ratelimit"
+	"ori/internal/ratelimit/redisrl"
 )
 
 /*
@@ -82,6 +82,9 @@ type Options struct {
 	// IPRateLimit 与 IPRateBurst 控制鉴权前按源 IP 限流（RPS 与突发容量；<=0 时不启用）。
 	IPRateLimit int
 	IPRateBurst int
+	// RateLimitRedis 非空时租户与 IP 限流器切换为 Redis Lua 分布式模式，失败时自动降级本地桶（ADR 0045）。
+	RateLimitRedis   redisrl.Scripter
+	RateLimitTimeout time.Duration
 }
 
 // Server 持有管理进程核心依赖与已注册的可选模块，复用 httpx 提供的运维端点与通用中间件。
@@ -102,11 +105,13 @@ type Server struct {
 	emailEnabled    bool
 	web             http.Handler
 	publicBaseURL   string
-	limiter         *ratelimit.Limiter[int64]
+	limiter         *redisrl.Limiter[int64]
 	ipLimiter       *ipRateLimiter
-	// rateLimited 与 ipRateLimited 只属于管理 API；在 newServer 里注册一次，不在 Routes 中重复注册。
-	rateLimited   prometheus.Counter
-	ipRateLimited prometheus.Counter
+	// 限流指标只属于管理 API；在 newServer 里注册一次，不在 Routes 中重复注册。
+	rateLimited            prometheus.Counter
+	ipRateLimited          prometheus.Counter
+	rateLimitFallback      *prometheus.CounterVec
+	rateLimitRedisDuration *prometheus.HistogramVec
 }
 
 // serverDeps 是 newServer 的参数，避免一长串容易错位的位置参数。
@@ -131,6 +136,8 @@ type serverDeps struct {
 	trustedProxyCIDRs []netip.Prefix
 	ipRateLimit       int
 	ipRateBurst       int
+	rateLimitRedis    redisrl.Scripter
+	rateLimitTimeout  time.Duration
 	requestTimeout    time.Duration
 	registry          *prometheus.Registry
 }
@@ -163,6 +170,8 @@ func New(logger *slog.Logger, store LinkStore, requestTimeout time.Duration, reg
 		trustedProxyCIDRs: opts.TrustedProxyCIDRs,
 		ipRateLimit:       opts.IPRateLimit,
 		ipRateBurst:       opts.IPRateBurst,
+		rateLimitRedis:    opts.RateLimitRedis,
+		rateLimitTimeout:  opts.RateLimitTimeout,
 		requestTimeout:    requestTimeout,
 		registry:          registry,
 	})
@@ -192,28 +201,37 @@ func newServer(d serverDeps) *Server {
 	if d.webDistDir != "" {
 		web = newWebSPAHandler(d.webDistDir)
 	}
+	rateLimitFallback := newRateLimitFallbackCounter(d.registry)
+	rateLimitRedisDuration := newRateLimitRedisDurationHistogram(d.registry)
 	return &Server{
-		base:            base,
-		logger:          logger,
-		store:           d.store,
-		admin:           d.admin,
-		keys:            d.keys,
-		sessions:        d.sessions,
-		authz:           d.authorizer,
-		csrf:            csrf,
-		auth:            auth,
-		modules:         modules,
-		moduleSet:       moduleSet,
-		idempotency:     d.idempotency,
-		riskScanEnabled: d.riskScanEnabled,
-		emailEnabled:    d.emailEnabled,
-		web:             web,
-		publicBaseURL:   d.publicBaseURL,
-		limiter:         ratelimit.New[int64](ratelimit.Options{}),
-		ipLimiter:       newIPRateLimiter(d.ipRateLimit, d.ipRateBurst, defaultMaxIPBuckets),
-		rateLimited:     newRateLimitedCounter(d.registry),
-		ipRateLimited:   newIPRateLimitedCounter(d.registry),
+		base:                   base,
+		logger:                 logger,
+		store:                  d.store,
+		admin:                  d.admin,
+		keys:                   d.keys,
+		sessions:               d.sessions,
+		authz:                  d.authorizer,
+		csrf:                   csrf,
+		auth:                   auth,
+		modules:                modules,
+		moduleSet:              moduleSet,
+		idempotency:            d.idempotency,
+		riskScanEnabled:        d.riskScanEnabled,
+		emailEnabled:           d.emailEnabled,
+		web:                    web,
+		publicBaseURL:          d.publicBaseURL,
+		limiter:                newTenantRateLimiter(d.rateLimitRedis, d.rateLimitTimeout, logger, rateLimitFallback, rateLimitRedisDuration),
+		ipLimiter:              newIPRateLimiter(d.ipRateLimit, d.ipRateBurst, defaultMaxIPBuckets, d.rateLimitRedis, d.rateLimitTimeout, logger, rateLimitFallback, rateLimitRedisDuration),
+		rateLimited:            newRateLimitedCounter(d.registry),
+		ipRateLimited:          newIPRateLimitedCounter(d.registry),
+		rateLimitFallback:      rateLimitFallback,
+		rateLimitRedisDuration: rateLimitRedisDuration,
 	}
+}
+
+// RateLimitMode 返回当前管理面限流器的运行模式（"redis" 或 "local"）。
+func (s *Server) RateLimitMode() string {
+	return s.limiter.Mode()
 }
 
 func (s *Server) hasModule(name string) bool {

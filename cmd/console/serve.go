@@ -23,6 +23,7 @@ import (
 	"ori/internal/identity/oauth"
 	"ori/internal/logx"
 	"ori/internal/postgres"
+	"ori/internal/ratelimit/redisrl"
 	"ori/internal/storemetrics"
 	"ori/internal/tracex"
 )
@@ -93,13 +94,17 @@ func runServe(cliOpts serveCLIOptions) error {
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
 	metricsStore := storemetrics.New(pgStore, registry)
 	var store console.Store = metricsStore
-	cachedStore, _, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
+	cachedStore, rdb, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
 	if err != nil {
 		return err
 	}
 	defer closeRedis()
 	if cachedStore != nil {
 		store = cachedStore
+	}
+	var rlRedis redisrl.Scripter
+	if rdb != nil {
+		rlRedis = rdb
 	}
 
 	authMethods, err := initAuthMethods(cfg, pgStore, cliOpts.allowTestHosts, logger)
@@ -178,7 +183,9 @@ func runServe(cliOpts serveCLIOptions) error {
 		TrustedProxyCIDRs: cfg.Proxy.TrustedCIDRs,
 		IPRateLimit:       cfg.IPRateLimit,
 		IPRateBurst:       cfg.IPRateBurst,
+		RateLimitRedis:    rlRedis,
 	})
+	logger.Info("console rate limiter initialized", "mode", srv.RateLimitMode())
 	/*
 		管理进程的 /readyz 只探 PostgreSQL：每个管理请求都要查库鉴权，库不通就一个也处理不了。
 		Redis 不探：写缓存失败只记日志，管理请求照常成功（ADR 0006 的 fail-open）。

@@ -10,10 +10,12 @@ import {
   setUnauthorizedHandler,
 } from './api-client';
 import { ENDPOINTS } from './endpoints';
+import { resetRateLimit } from './rate-limit';
 
 describe('apiRequest', () => {
   afterEach(() => {
     setUnauthorizedHandler(null);
+    resetRateLimit();
     vi.restoreAllMocks();
   });
 
@@ -166,8 +168,28 @@ describe('apiRequest', () => {
     expect(apiErr.code).toBe('RATE_LIMIT_EXCEEDED');
     expect(apiErr.requestId).toBe('req-429-xyz');
     expect(apiErr.retryAfter).toBe(12);
+    expect(apiErr.retryAt).toBeGreaterThan(Date.now());
     expect(apiErr.message).toContain('约 12 秒后可重试');
     expect(getErrorRequestId(apiErr)).toBe('req-429-xyz');
+  });
+
+  it('falls back to details.retry_after when Retry-After header is absent on 429', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse(
+        {
+          code: 'OTP_RATE_LIMITED',
+          message: 'otp rate limited',
+          details: { retry_after: 45 },
+        },
+        429,
+      ),
+    );
+
+    await expect(apiRequest(ENDPOINTS.links.listCreate, { orgId: 1 })).rejects.toMatchObject({
+      status: 429,
+      code: 'OTP_RATE_LIMITED',
+      retryAfter: 45,
+    });
   });
 
   it('throws invalid response format when 2xx body is non-JSON', async () => {

@@ -1,4 +1,5 @@
 import { type ErrorCode, translateAPIError } from './error-messages';
+import { reportRateLimit } from './rate-limit';
 
 /*
   api-client 是零业务路径依赖的通用同源 HTTP 客户端（类比 Go 的 internal/httpx）。
@@ -25,6 +26,7 @@ export class APIError extends Error {
   readonly field?: string;
   readonly requestId?: string;
   readonly retryAfter?: number;
+  readonly retryAt?: number;
 
   constructor(status: number, rawMessage: string, opts?: APIErrorDetails) {
     const baseMessage = translateAPIError(rawMessage, status, opts?.code);
@@ -41,6 +43,10 @@ export class APIError extends Error {
     this.field = typeof opts?.details?.field === 'string' ? opts.details.field : undefined;
     this.requestId = opts?.requestId;
     this.retryAfter = opts?.retryAfter;
+    this.retryAt =
+      status === 429 && opts?.retryAfter && opts.retryAfter > 0
+        ? Date.now() + opts.retryAfter * 1000
+        : undefined;
   }
 }
 
@@ -144,7 +150,7 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
   }
 
   const requestId = res.headers.get('X-Request-ID')?.trim() || undefined;
-  const retryAfter = parseRetryAfter(res.headers.get('Retry-After'));
+  const headerRetryAfter = parseRetryAfter(res.headers.get('Retry-After'));
 
   let parsed: unknown = undefined;
   let parseFailed = false;
@@ -168,12 +174,23 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
       obj?.details && typeof obj.details === 'object' && !Array.isArray(obj.details)
         ? (obj.details as Record<string, unknown>)
         : undefined;
+    const detailRetryAfter =
+      typeof details?.retry_after === 'number' &&
+      Number.isInteger(details.retry_after) &&
+      details.retry_after > 0
+        ? details.retry_after
+        : undefined;
+    const retryAfter = headerRetryAfter ?? detailRetryAfter;
 
     if (res.status === 401 && !opts.skipAuthRedirect && onUnauthorized) {
       onUnauthorized();
     }
 
-    throw new APIError(res.status, rawMessage, { code, details, requestId, retryAfter });
+    const apiErr = new APIError(res.status, rawMessage, { code, details, requestId, retryAfter });
+    if (apiErr.status === 429) {
+      reportRateLimit(apiErr);
+    }
+    throw apiErr;
   }
 
   if (parseFailed) {
