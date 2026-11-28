@@ -1,5 +1,6 @@
 import { Suspense, useState } from 'react';
 import {
+  BarChart3,
   Check,
   ChevronsUpDown,
   KeyRound,
@@ -32,7 +33,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useLogout, useWebhooksEnabled } from '@/features/auth/api';
+import { useAnalyticsEnabled, useLogout, useWebhooksEnabled } from '@/features/auth/api';
 import {
   canManageAPIKeys,
   canManageWebhooks,
@@ -58,6 +59,7 @@ export function ConsoleLayout() {
   const { user, org, organizations } = useCurrentOrg();
   const location = useLocation();
   const navigate = useNavigate();
+  const isOverviewRoute = Boolean(useMatch(ROUTE_PATTERNS.orgOverview));
   const isMembersRoute = Boolean(useMatch(ROUTE_PATTERNS.orgMembers));
   const isAPIKeysRoute = Boolean(useMatch(ROUTE_PATTERNS.orgAPIKeys));
   const isWebhooksRoute = Boolean(useMatch(ROUTE_PATTERNS.orgWebhooks));
@@ -66,12 +68,16 @@ export function ConsoleLayout() {
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const analyticsEnabled = useAnalyticsEnabled();
   const webhooksEnabled = useWebhooksEnabled();
   const keysLocked = !canManageAPIKeys(org.role);
   const webhooksLocked = !canManageWebhooks(org.role);
   const auditLocked = !canReadAuditLogs(org.role);
 
   const coreNav: NavEntry[] = [
+    ...(analyticsEnabled
+      ? [{ to: routes.orgOverview(org.id), label: '数据概览', icon: BarChart3, locked: false }]
+      : []),
     { to: routes.orgLinks(org.id), label: '短链管理', icon: Link2, locked: false },
   ];
 
@@ -101,15 +107,18 @@ export function ConsoleLayout() {
   function handleSwitchOrg(nextOrgId: number) {
     if (nextOrgId === org.id) return;
     setLastOrgId(nextOrgId);
-    const section: OrgSection = isMembersRoute
-      ? 'members'
-      : isAPIKeysRoute
-        ? 'api-keys'
-        : isWebhooksRoute
-          ? 'webhooks'
-          : isAuditLogsRoute
-            ? 'audit-logs'
-            : 'links';
+    const section: OrgSection =
+      isOverviewRoute && analyticsEnabled
+        ? 'overview'
+        : isMembersRoute
+          ? 'members'
+          : isAPIKeysRoute
+            ? 'api-keys'
+            : isWebhooksRoute
+              ? 'webhooks'
+              : isAuditLogsRoute
+                ? 'audit-logs'
+                : 'links';
     void navigate(routes.orgSection(nextOrgId, section));
     setMobileMenuOpen(false);
   }

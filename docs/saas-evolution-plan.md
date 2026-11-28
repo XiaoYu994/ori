@@ -128,7 +128,9 @@
 
 ### 阶段 C：组织宏观分析、SSE 实时推送与批量 CSV 导入导出
 
-#### 闭环 C1：组织级宏观数据看板
+#### [已完成] 闭环 C1：组织级宏观数据看板
+
+> **已于闭环 C1 落地**（见 [ADR 0046](adr/0046-org-overview-analytics-dashboard.md) 与 [api.md](api.md)）：新增模块化接口 `GET /api/v1/analytics/overview?days=7|30|90`（受 `FEATURE_ANALYTICS` 控制、`PermStatsRead` 鉴权并支持 API Key 与会话 Cookie），在不新增迁移的前提下于单次 `REPEATABLE READ READ ONLY` + `ori_tenant` RLS 事务内使用 `generate_series`、`LAG`、`AVG(...) OVER`、`GROUPING SETS` + `FILTER` 与 `ROW_NUMBER()` 聚合日走势、MA7 均线、6 维分布真实分母、Top 短链及标签/未打标对比；前端新增懒加载隔离域 `features/overview/`，采用自研手绘风 SVG 对比趋势图并同步 `?range=7d|30d|90d` 到 URL。
 
 * **解决的断点**：目前只能看单条短链统计，团队负责人无法一站式查看“整个组织近 7/30 天总点击、UV 变化、环比增长、核心来源渠道与热门短链排行”。
 * **完整业务流程**：

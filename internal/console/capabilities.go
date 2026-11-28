@@ -36,7 +36,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(s.logger, r.Context(), w, http.StatusOK, capabilitiesResponse{
 		AuthMethods: methods,
 		Features: featureCapabilities{
-			Analytics: s.hasModule(ModuleAnalytics),
+			Analytics: s.hasModule(ModuleAnalytics) || s.hasModule(ModuleOverview),
 			Webhooks:  s.hasModule(ModuleWebhooks),
 			RiskScan:  s.riskScanEnabled,
 			Email:     s.emailEnabled,

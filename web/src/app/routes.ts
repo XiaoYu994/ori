@@ -15,6 +15,7 @@ export const ROUTE_PATTERNS = {
   invitationAccept: '/invitations/accept',
   accountSettings: '/settings/account',
   orgRoot: '/orgs/:orgId',
+  orgOverview: '/orgs/:orgId/overview',
   orgLinks: '/orgs/:orgId/links',
   orgLinkStats: '/orgs/:orgId/links/:code',
   orgMembers: '/orgs/:orgId/members',
@@ -23,7 +24,7 @@ export const ROUTE_PATTERNS = {
   orgAuditLogs: '/orgs/:orgId/audit-logs',
 } as const;
 
-export type OrgSection = 'links' | 'members' | 'api-keys' | 'webhooks' | 'audit-logs';
+export type OrgSection = 'overview' | 'links' | 'members' | 'api-keys' | 'webhooks' | 'audit-logs';
 
 export const routes = {
   root: () => ROUTE_PATTERNS.root,
@@ -48,6 +49,7 @@ export const routes = {
       ? `${ROUTE_PATTERNS.invitationAccept}?token=${encodeURIComponent(token)}`
       : ROUTE_PATTERNS.invitationAccept,
   orgSection: (orgId: number, section: OrgSection = 'links') => `/orgs/${orgId}/${section}`,
+  orgOverview: (orgId: number) => `/orgs/${orgId}/overview`,
   orgLinks: (orgId: number) => `/orgs/${orgId}/links`,
   linkStats: (orgId: number, code: string) => `/orgs/${orgId}/links/${encodeURIComponent(code)}`,
   orgMembers: (orgId: number) => `/orgs/${orgId}/members`,

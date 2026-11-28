@@ -54,6 +54,27 @@ describe('ConsoleLayout', () => {
 
     const webhooksLink = await screen.findByRole('link', { name: 'Webhooks' });
     expect(webhooksLink).toHaveAttribute('href', '/orgs/4/webhooks');
+    const overviewLink = screen.getByRole('link', { name: '数据概览' });
+    expect(overviewLink).toHaveAttribute('href', '/orgs/4/overview');
+  });
+
+  it('hides Overview navigation item when features.analytics is false', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: false, webhooks: false, risk_scan: true, email: false },
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+
+    expect(screen.getByRole('link', { name: '短链管理' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: '数据概览' })).not.toBeInTheDocument();
+    });
   });
 
   it('explains disabled creation quota accurately when link_quota is 0', () => {

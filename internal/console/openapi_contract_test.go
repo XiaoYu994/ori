@@ -207,6 +207,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 			NewAuditModule(contractAuditStore{}),
 			NewWebhooksModule(&stubWebhookStore{}, cipher, safehttp.URLValidationOptions{}),
 			NewStatsModule(admin),
+			NewOverviewModule(&stubOverviewStore{}),
 			NewAccountModule(sessions, &stubAccountStore{}),
 			NewTagsModule(&stubTagStore{}),
 		},
@@ -370,6 +371,63 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 					return identity.CreatedOrg{ID: 9, Name: name, Role: identity.RoleOwner, CreatedAt: now}, nil
 				},
 			}),
+			NewOverviewModule(&stubOverviewStore{
+				fn: func(_ context.Context, _ int64, opts link.OrgOverviewOptions) (*link.OrgOverview, error) {
+					ov := defaultStubOverview(opts)
+					pct := 25.0
+					ov.Summary = link.OrgOverviewSummary{
+						Clicks:                  10,
+						BotClicks:               1,
+						PreviousClicks:          8,
+						PreviousBotClicks:       0,
+						ClicksChangePct:         &pct,
+						UniqueVisitors:          5,
+						PreviousUniqueVisitors:  4,
+						UniqueVisitorsChangePct: &pct,
+						TotalLinks:              2,
+						ActiveLinks:             2,
+						LinkUsage:               2,
+						LinkQuota:               100,
+					}
+					ov.Daily = []link.OrgOverviewDay{{
+						Day:            ov.From,
+						Clicks:         10,
+						BotClicks:      1,
+						Visitors:       5,
+						PreviousDay:    ov.PreviousFrom,
+						PreviousClicks: 8,
+						MA7Clicks:      1.43,
+						MA7HumanClicks: 1.29,
+					}}
+					ov.TopLinks = []link.OrgOverviewTopLink{{
+						Rank:        1,
+						ID:          1,
+						Code:        "AbC123xy",
+						URL:         "https://example.com/contract",
+						Title:       "Contract Link",
+						Status:      link.StatusActive,
+						Clicks:      10,
+						BotClicks:   1,
+						TotalClicks: 10,
+						Tags:        []link.TagSummary{{ID: 1, Name: "promo", Color: link.TagColorMint}},
+					}}
+					ov.Tags = []link.OrgOverviewTagStats{{
+						Rank:            1,
+						ID:              1,
+						Name:            "promo",
+						Color:           link.TagColorMint,
+						LinkCount:       1,
+						ActiveLinkCount: 1,
+						Clicks:          10,
+						BotClicks:       1,
+					}}
+					ov.Untagged = link.OrgOverviewUntaggedStats{
+						LinkCount:       1,
+						ActiveLinkCount: 1,
+					}
+					return ov, nil
+				},
+			}),
 		},
 	})
 	h := srv.Routes()
@@ -525,6 +583,19 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 
 	recBadAuditCursor, bodyBadAuditCursor := doSessionJSON("/api/v1/audit-logs?cursor=123")
 	assertErrorConformance(t, recBadAuditCursor, bodyBadAuditCursor, http.StatusBadRequest, CodeInvalidRequest)
+
+	// 9. Org overview 200 & validation error 400 with details.field=days
+	recOv, bodyOv := doJSON(http.MethodGet, "/api/v1/analytics/overview?days=7", "")
+	if recOv.Code != http.StatusOK {
+		t.Fatalf("GET /analytics/overview = %d, body = %s", recOv.Code, recOv.Body.String())
+	}
+	validateSchema(t, schemas, map[string]any{"$ref": "#/components/schemas/OrgOverviewResponse"}, bodyOv, "OrgOverviewResponse")
+
+	recOvBad, bodyOvBad := doJSON(http.MethodGet, "/api/v1/analytics/overview?days=14", "")
+	ovBadObj := assertErrorConformance(t, recOvBad, bodyOvBad, http.StatusBadRequest, CodeInvalidRequest)
+	if details, _ := ovBadObj["details"].(map[string]any); details["field"] != "days" {
+		t.Errorf("bad overview days details = %#v, want field=days", ovBadObj["details"])
+	}
 }
 
 func validateSchema(t *testing.T, schemas map[string]any, rawSchema map[string]any, val any, path string) {

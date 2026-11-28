@@ -33,6 +33,9 @@ export const ENDPOINTS = {
     permanentDelete: (code: string) => v1(`/links/${encodeURIComponent(code)}/permanent`),
     stats: (code: string) => v1(`/links/${encodeURIComponent(code)}/stats`),
   },
+  analytics: {
+    overview: v1('/analytics/overview'),
+  },
   tags: {
     listCreate: v1('/tags'),
     detail: (id: number) => v1(`/tags/${id}`),

@@ -44,6 +44,10 @@ const LinksPage = lazyPage(
   () => import('@/features/links/LinksPage'),
   (m) => m.LinksPage,
 );
+const OverviewPage = lazyPage(
+  () => import('@/features/overview/OverviewPage'),
+  (m) => m.OverviewPage,
+);
 const AcceptInvitationPage = lazyPage(
   () => import('@/features/members/AcceptInvitationPage'),
   (m) => m.AcceptInvitationPage,
@@ -86,6 +90,7 @@ export function AppRouter() {
 
         <Route path={ROUTE_PATTERNS.orgRoot} element={<OrgRouteGuard />}>
           <Route index element={<Navigate to="links" replace />} />
+          <Route path="overview" element={<OverviewPage />} />
           <Route path="links" element={<LinksPage />} />
           <Route path="links/:code" element={<LinkStatsPage />} />
           <Route path="members" element={<MembersPage />} />

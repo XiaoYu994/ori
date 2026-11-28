@@ -720,6 +720,32 @@ grep -q '"granularity":"hour"' "$TMP/body" || fail "小时统计 granularity 不
 grep -q '"hourly_clicks"' "$TMP/body" || fail '小时统计里没有 hourly_clicks'
 grep -E -q '"range_bot_clicks":1[,}]' "$TMP/body" || fail "小时统计里 range_bot_clicks 不是 1: $(cat "$TMP/body")"
 
+echo 'smoke: org overview'
+status=$(request "$CONSOLE_BASE" GET /api/v1/analytics/overview)
+assert_eq "$status" 200 'GET /api/v1/analytics/overview 状态码'
+grep -E -q '"days":7[,}]' "$TMP/body" || fail "组织概览默认 days 不是 7: $(cat "$TMP/body")"
+grep -E -q '"clicks":5[,}]' "$TMP/body" || fail "组织概览 summary.clicks 不是 5: $(cat "$TMP/body")"
+grep -E -q '"bot_clicks":1[,}]' "$TMP/body" || fail "组织概览 summary.bot_clicks 不是 1: $(cat "$TMP/body")"
+grep -E -q '"unique_visitors":3[,}]' "$TMP/body" || fail "组织概览 summary.unique_visitors 不是 3: $(cat "$TMP/body")"
+grep -q "\"code\":\"$code\"" "$TMP/body" || fail "组织概览 top_links 缺少短码 $code: $(cat "$TMP/body")"
+grep -q '"value":"news.ycombinator.com"' "$TMP/body" || fail "组织概览 referrers 缺少 news.ycombinator.com: $(cat "$TMP/body")"
+grep -q '"value":"bot"' "$TMP/body" || fail "组织概览 devices 缺少 bot 分类: $(cat "$TMP/body")"
+grep -q '"daily":\[' "$TMP/body" || fail "组织概览缺少 daily 数组: $(cat "$TMP/body")"
+grep -q '"ma7_clicks":' "$TMP/body" || fail "组织概览缺少 ma7_clicks: $(cat "$TMP/body")"
+grep -q '"untagged":{' "$TMP/body" || fail "组织概览缺少 untagged 聚合对象: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" GET '/api/v1/analytics/overview?days=30')
+assert_eq "$status" 200 'GET /api/v1/analytics/overview?days=30 状态码'
+grep -E -q '"days":30[,}]' "$TMP/body" || fail "组织概览 days=30 响应窗口不对: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" GET '/api/v1/analytics/overview?days=14')
+assert_eq "$status" 400 'GET /api/v1/analytics/overview?days=14 应返回 400'
+grep -q '"code":"INVALID_REQUEST"' "$TMP/body" || fail "组织概览非法 days 错误码不是 INVALID_REQUEST: $(cat "$TMP/body")"
+grep -q '"field":"days"' "$TMP/body" || fail "组织概览非法 days 缺少 details.field=days: $(cat "$TMP/body")"
+
+status=$(request_as "$readonly_key" "$CONSOLE_BASE" GET /api/v1/analytics/overview)
+assert_eq "$status" 403 'links:read 密钥访问组织概览应被拒绝'
+
 echo 'smoke: delete'
 status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$code")
 assert_eq "$status" 204 'DELETE /api/v1/links/{code} 状态码'
@@ -2214,6 +2240,8 @@ status=$(request "$CONSOLE_BASE" GET '/api/v1/links?sort=clicks_today')
 assert_eq "$status" 400 '极简模式 sort=clicks_today 应返回 400'
 status=$(request "$CONSOLE_BASE" GET "/api/v1/links/$minimal_code/stats")
 assert_eq "$status" 404 '极简模式 GET /stats 应返回 404'
+status=$(request "$CONSOLE_BASE" GET /api/v1/analytics/overview)
+assert_eq "$status" 404 '极简模式 GET /analytics/overview 应返回 404'
 
 status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$minimal_code")
 assert_eq "$status" 204 '极简模式删除短链状态码'

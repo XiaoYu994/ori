@@ -821,6 +821,361 @@ components:
         unique_visitors:
           type: integer
           format: int64
+    OrgOverviewSummary:
+      type: object
+      required:
+        - clicks
+        - bot_clicks
+        - previous_clicks
+        - previous_bot_clicks
+        - unique_visitors
+        - previous_unique_visitors
+        - total_links
+        - active_links
+        - disabled_links
+        - expired_links
+        - banned_links
+        - link_usage
+        - link_quota
+      additionalProperties: false
+      properties:
+        clicks:
+          type: integer
+          format: int64
+        bot_clicks:
+          type: integer
+          format: int64
+        previous_clicks:
+          type: integer
+          format: int64
+        previous_bot_clicks:
+          type: integer
+          format: int64
+        clicks_change_pct:
+          type: number
+          format: double
+        human_clicks_change_pct:
+          type: number
+          format: double
+        unique_visitors:
+          type: integer
+          format: int64
+        previous_unique_visitors:
+          type: integer
+          format: int64
+        unique_visitors_change_pct:
+          type: number
+          format: double
+        total_links:
+          type: integer
+          format: int64
+        active_links:
+          type: integer
+          format: int64
+        disabled_links:
+          type: integer
+          format: int64
+        expired_links:
+          type: integer
+          format: int64
+        banned_links:
+          type: integer
+          format: int64
+        link_usage:
+          type: integer
+          format: int64
+        link_quota:
+          type: integer
+          format: int64
+    OrgOverviewDay:
+      type: object
+      required:
+        - day
+        - clicks
+        - bot_clicks
+        - visitors
+        - previous_day
+        - previous_clicks
+        - previous_bot_clicks
+        - previous_visitors
+        - ma7_clicks
+        - ma7_human_clicks
+      additionalProperties: false
+      properties:
+        day:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+        bot_clicks:
+          type: integer
+          format: int64
+        visitors:
+          type: integer
+          format: int64
+        previous_day:
+          type: string
+        previous_clicks:
+          type: integer
+          format: int64
+        previous_bot_clicks:
+          type: integer
+          format: int64
+        previous_visitors:
+          type: integer
+          format: int64
+        ma7_clicks:
+          type: number
+          format: double
+        ma7_human_clicks:
+          type: number
+          format: double
+    OrgOverviewDimensionItem:
+      type: object
+      required: [value, clicks, previous_clicks]
+      additionalProperties: false
+      properties:
+        value:
+          type: string
+        clicks:
+          type: integer
+          format: int64
+        previous_clicks:
+          type: integer
+          format: int64
+    OrgOverviewDimensions:
+      type: object
+      required:
+        - referrers_total
+        - countries_total
+        - browsers_total
+        - devices_total
+        - os_total
+        - triggers_total
+        - referrers
+        - countries
+        - devices
+        - os
+        - browsers
+        - triggers
+      additionalProperties: false
+      properties:
+        referrers_total:
+          type: integer
+          format: int64
+        countries_total:
+          type: integer
+          format: int64
+        browsers_total:
+          type: integer
+          format: int64
+        devices_total:
+          type: integer
+          format: int64
+        os_total:
+          type: integer
+          format: int64
+        triggers_total:
+          type: integer
+          format: int64
+        referrers:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewDimensionItem"
+        countries:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewDimensionItem"
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewDimensionItem"
+        os:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewDimensionItem"
+        browsers:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewDimensionItem"
+        triggers:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewDimensionItem"
+    OrgOverviewTopLink:
+      type: object
+      required:
+        - rank
+        - code
+        - url
+        - status
+        - clicks
+        - bot_clicks
+        - previous_clicks
+        - previous_bot_clicks
+        - total_clicks
+        - tags
+      additionalProperties: false
+      properties:
+        rank:
+          type: integer
+        code:
+          type: string
+        url:
+          type: string
+        title:
+          type: string
+        status:
+          $ref: "#/components/schemas/LinkStatus"
+        ban_reason:
+          $ref: "#/components/schemas/BanReason"
+        clicks:
+          type: integer
+          format: int64
+        bot_clicks:
+          type: integer
+          format: int64
+        previous_clicks:
+          type: integer
+          format: int64
+        previous_bot_clicks:
+          type: integer
+          format: int64
+        clicks_change_pct:
+          type: number
+          format: double
+        total_clicks:
+          type: integer
+          format: int64
+        last_clicked_at:
+          type: string
+          format: date-time
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/LinkTagResponse"
+    OrgOverviewTagItem:
+      type: object
+      required:
+        - rank
+        - id
+        - name
+        - color
+        - link_count
+        - active_link_count
+        - clicks
+        - bot_clicks
+        - previous_clicks
+        - previous_bot_clicks
+      additionalProperties: false
+      properties:
+        rank:
+          type: integer
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        color:
+          $ref: "#/components/schemas/TagColor"
+        link_count:
+          type: integer
+          format: int64
+        active_link_count:
+          type: integer
+          format: int64
+        clicks:
+          type: integer
+          format: int64
+        bot_clicks:
+          type: integer
+          format: int64
+        previous_clicks:
+          type: integer
+          format: int64
+        previous_bot_clicks:
+          type: integer
+          format: int64
+        clicks_change_pct:
+          type: number
+          format: double
+    OrgOverviewUntaggedSummary:
+      type: object
+      required:
+        - link_count
+        - active_link_count
+        - clicks
+        - bot_clicks
+        - previous_clicks
+        - previous_bot_clicks
+      additionalProperties: false
+      properties:
+        link_count:
+          type: integer
+          format: int64
+        active_link_count:
+          type: integer
+          format: int64
+        clicks:
+          type: integer
+          format: int64
+        bot_clicks:
+          type: integer
+          format: int64
+        previous_clicks:
+          type: integer
+          format: int64
+        previous_bot_clicks:
+          type: integer
+          format: int64
+        clicks_change_pct:
+          type: number
+          format: double
+    OrgOverviewResponse:
+      type: object
+      required:
+        - days
+        - from
+        - to
+        - previous_from
+        - previous_to
+        - summary
+        - daily
+        - dimensions
+        - top_links
+        - tags
+        - untagged
+      additionalProperties: false
+      properties:
+        days:
+          type: integer
+          enum: [7, 30, 90]
+        from:
+          type: string
+        to:
+          type: string
+        previous_from:
+          type: string
+        previous_to:
+          type: string
+        summary:
+          $ref: "#/components/schemas/OrgOverviewSummary"
+        daily:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewDay"
+        dimensions:
+          $ref: "#/components/schemas/OrgOverviewDimensions"
+        top_links:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewTopLink"
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrgOverviewTagItem"
+        untagged:
+          $ref: "#/components/schemas/OrgOverviewUntaggedSummary"
     CreateOrgRequest:
       type: object
       required: [name]
@@ -2673,5 +3028,35 @@ paths:
                 $ref: "#/components/schemas/LinkStatsResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/analytics/overview:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+      - name: days
+        in: query
+        required: false
+        schema:
+          type: integer
+          enum: [7, 30, 90]
+          default: 7
+    get:
+      summary: Get organization-level macro analytics overview and tag breakdown
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Organization overview analytics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgOverviewResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"

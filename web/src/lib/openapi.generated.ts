@@ -2413,6 +2413,56 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/analytics/overview': {
+    parameters: {
+      query?: {
+        days?: 7 | 30 | 90;
+      };
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    /** Get organization-level macro analytics overview and tag breakdown */
+    get: {
+      parameters: {
+        query?: {
+          days?: 7 | 30 | 90;
+        };
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Organization overview analytics */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['OrgOverviewResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2822,6 +2872,161 @@ export interface components {
       daily_visitors: components['schemas']['StatsVisitorsResponse'][];
       /** Format: int64 */
       unique_visitors: number;
+    };
+    OrgOverviewSummary: {
+      /** Format: int64 */
+      clicks: number;
+      /** Format: int64 */
+      bot_clicks: number;
+      /** Format: int64 */
+      previous_clicks: number;
+      /** Format: int64 */
+      previous_bot_clicks: number;
+      /** Format: double */
+      clicks_change_pct?: number;
+      /** Format: double */
+      human_clicks_change_pct?: number;
+      /** Format: int64 */
+      unique_visitors: number;
+      /** Format: int64 */
+      previous_unique_visitors: number;
+      /** Format: double */
+      unique_visitors_change_pct?: number;
+      /** Format: int64 */
+      total_links: number;
+      /** Format: int64 */
+      active_links: number;
+      /** Format: int64 */
+      disabled_links: number;
+      /** Format: int64 */
+      expired_links: number;
+      /** Format: int64 */
+      banned_links: number;
+      /** Format: int64 */
+      link_usage: number;
+      /** Format: int64 */
+      link_quota: number;
+    };
+    OrgOverviewDay: {
+      day: string;
+      /** Format: int64 */
+      clicks: number;
+      /** Format: int64 */
+      bot_clicks: number;
+      /** Format: int64 */
+      visitors: number;
+      previous_day: string;
+      /** Format: int64 */
+      previous_clicks: number;
+      /** Format: int64 */
+      previous_bot_clicks: number;
+      /** Format: int64 */
+      previous_visitors: number;
+      /** Format: double */
+      ma7_clicks: number;
+      /** Format: double */
+      ma7_human_clicks: number;
+    };
+    OrgOverviewDimensionItem: {
+      value: string;
+      /** Format: int64 */
+      clicks: number;
+      /** Format: int64 */
+      previous_clicks: number;
+    };
+    OrgOverviewDimensions: {
+      /** Format: int64 */
+      referrers_total: number;
+      /** Format: int64 */
+      countries_total: number;
+      /** Format: int64 */
+      browsers_total: number;
+      /** Format: int64 */
+      devices_total: number;
+      /** Format: int64 */
+      os_total: number;
+      /** Format: int64 */
+      triggers_total: number;
+      referrers: components['schemas']['OrgOverviewDimensionItem'][];
+      countries: components['schemas']['OrgOverviewDimensionItem'][];
+      devices: components['schemas']['OrgOverviewDimensionItem'][];
+      os: components['schemas']['OrgOverviewDimensionItem'][];
+      browsers: components['schemas']['OrgOverviewDimensionItem'][];
+      triggers: components['schemas']['OrgOverviewDimensionItem'][];
+    };
+    OrgOverviewTopLink: {
+      rank: number;
+      code: string;
+      url: string;
+      title?: string;
+      status: components['schemas']['LinkStatus'];
+      ban_reason?: components['schemas']['BanReason'];
+      /** Format: int64 */
+      clicks: number;
+      /** Format: int64 */
+      bot_clicks: number;
+      /** Format: int64 */
+      previous_clicks: number;
+      /** Format: int64 */
+      previous_bot_clicks: number;
+      /** Format: double */
+      clicks_change_pct?: number;
+      /** Format: int64 */
+      total_clicks: number;
+      /** Format: date-time */
+      last_clicked_at?: string;
+      tags: components['schemas']['LinkTagResponse'][];
+    };
+    OrgOverviewTagItem: {
+      rank: number;
+      /** Format: int64 */
+      id: number;
+      name: string;
+      color: components['schemas']['TagColor'];
+      /** Format: int64 */
+      link_count: number;
+      /** Format: int64 */
+      active_link_count: number;
+      /** Format: int64 */
+      clicks: number;
+      /** Format: int64 */
+      bot_clicks: number;
+      /** Format: int64 */
+      previous_clicks: number;
+      /** Format: int64 */
+      previous_bot_clicks: number;
+      /** Format: double */
+      clicks_change_pct?: number;
+    };
+    OrgOverviewUntaggedSummary: {
+      /** Format: int64 */
+      link_count: number;
+      /** Format: int64 */
+      active_link_count: number;
+      /** Format: int64 */
+      clicks: number;
+      /** Format: int64 */
+      bot_clicks: number;
+      /** Format: int64 */
+      previous_clicks: number;
+      /** Format: int64 */
+      previous_bot_clicks: number;
+      /** Format: double */
+      clicks_change_pct?: number;
+    };
+    OrgOverviewResponse: {
+      /** @enum {integer} */
+      days: 7 | 30 | 90;
+      from: string;
+      to: string;
+      previous_from: string;
+      previous_to: string;
+      summary: components['schemas']['OrgOverviewSummary'];
+      daily: components['schemas']['OrgOverviewDay'][];
+      dimensions: components['schemas']['OrgOverviewDimensions'];
+      top_links: components['schemas']['OrgOverviewTopLink'][];
+      tags: components['schemas']['OrgOverviewTagItem'][];
+      untagged: components['schemas']['OrgOverviewUntaggedSummary'];
     };
     CreateOrgRequest: {
       name: string;

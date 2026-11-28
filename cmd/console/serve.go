@@ -120,6 +120,9 @@ func runServe(cliOpts serveCLIOptions) error {
 	if m := analyticsConsoleModule(cfg.Features.Analytics, store); m != nil {
 		modules = append(modules, m)
 	}
+	if m := overviewConsoleModule(cfg.Features.Analytics, pgStore); m != nil {
+		modules = append(modules, m)
+	}
 	if m := console.NewTagsModule(pgStore); m != nil {
 		modules = append(modules, m)
 	}

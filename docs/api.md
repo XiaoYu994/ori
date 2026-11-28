@@ -61,6 +61,7 @@
 | console | `POST` | `/api/v1/links/{code}/restore` | 将回收站短链恢复为主列表可管理状态并递增 `version`、重入队安全风控（有 `links:read` 返回 200 及新 `ETag`，否则 204，需要 `links:write`） |
 | console | `DELETE` | `/api/v1/links/{code}/permanent` | 永久物理删除已在回收站中的短链并清理 `link_tags`、异步清理统计表，返回 204（需要 `links:write`） |
 | console | `GET` | `/api/v1/links/{code}/stats` | 点击统计：日趋势、来源、设备、客户端、访客（需要 `stats:read`；`FEATURE_ANALYTICS=false` 时不注册返回 404） |
+| console | `GET` | `/api/v1/analytics/overview` | 组织级宏观数据看板：总点击/UV 环比、短链状态与月配额水位、当期/上期日趋势及 7 日移动平均、6 维分布（含精确分母）、Top 热门短链与按标签维度聚合（需要 `stats:read`；`FEATURE_ANALYTICS=false` 时不注册返回 404，[ADR 0046](adr/0046-org-overview-analytics-dashboard.md)） |
 | console | `GET` | `/api/v1/tags` | 列出当前租户全部标签及关联未软删短链数 `link_count`（需要 `links:read`） |
 | console | `POST` | `/api/v1/tags` | 创建组织标签（`name` 大小写不敏感唯一，`color` 7 色枚举，每租户上限 100；支持可选 `Idempotency-Key`，需要 `links:write`） |
 | console | `PATCH` | `/api/v1/tags/{id}` | 修改标签 `name` 和/或 `color`（至少传其一，需要 `links:write`） |
@@ -374,6 +375,123 @@ curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?granularity=day&from=2026-11
   - `devices`（`desktop`、`mobile`、`tablet`、`bot`、`other`）、`os`（`ios`、`android`、`windows`、`macos`、`linux`、`chromeos`、`other`）、`triggers`（`click`、`qr`）按固定类别顺序补 0。
 - `granularity=hour` 对齐说明：小时窗口下 `hourly_clicks`、`range_clicks`、`range_bot_clicks` 按精确 UTC 整点汇总；由于维度和访客表为日粒度，`referrers`、`countries`、`devices`、`os`、`browsers`、`triggers` 与 `daily_visitors` 按该窗口覆盖的 UTC 自然日区间汇总。
 - `unique_visitors` 是 `daily_visitors` 之和，按天去重后相加（已排除机器人），不是跨天唯一人数。同一访客换 IP、换 User-Agent 或跨天都会算成多个。
+
+### 组织级宏观概览
+
+```bash
+curl -s 'localhost:8081/api/v1/analytics/overview?days=30' \
+  -H 'Authorization: Bearer orik_...'
+```
+
+- **权限与能力开关**：通过通用管理鉴权链（支持 `Authorization: Bearer orik_...` API Key，或 `ori_session` + `X-Org-ID` 会话并自动附带 `Cache-Control: no-store`），要求 `stats:read` 权限（组织 `owner`/`admin`/`member`/`viewer` 角色均具备）；当 `FEATURE_ANALYTICS=false` 时不挂载，返回 `404`。
+- **查询参数**：
+  - `days`：可选，仅接受 `7`（默认）、`30`、`90`（基于当前 UTC 自然日 `to` 计算当期 `[to-(days-1), to]` 与对比上期 `[to-(2*days-1), to-days]`）；传入其他值直接拦截并返回 `400 {"code":"INVALID_REQUEST","message":"days must be one of 7, 30, 90","details":{"field":"days"}}`。
+
+示例响应（截断部分列表）：
+
+```json
+{
+  "days": 7,
+  "from": "2026-11-22",
+  "to": "2026-11-28",
+  "previous_from": "2026-11-15",
+  "previous_to": "2026-11-21",
+  "summary": {
+    "clicks": 320,
+    "bot_clicks": 24,
+    "previous_clicks": 250,
+    "previous_bot_clicks": 20,
+    "clicks_change_pct": 28,
+    "human_clicks_change_pct": 28.7,
+    "unique_visitors": 148,
+    "previous_unique_visitors": 120,
+    "unique_visitors_change_pct": 23.3,
+    "total_links": 18,
+    "active_links": 15,
+    "disabled_links": 1,
+    "expired_links": 1,
+    "banned_links": 1,
+    "link_usage": 12,
+    "link_quota": 100
+  },
+  "daily": [
+    {
+      "day": "2026-11-22",
+      "clicks": 40,
+      "bot_clicks": 3,
+      "visitors": 19,
+      "previous_day": "2026-11-15",
+      "previous_clicks": 32,
+      "previous_bot_clicks": 2,
+      "previous_visitors": 15,
+      "ma7_clicks": 36.14,
+      "ma7_human_clicks": 33.43
+    }
+  ],
+  "dimensions": {
+    "referrers_total": 296,
+    "countries_total": 296,
+    "browsers_total": 296,
+    "devices_total": 320,
+    "os_total": 296,
+    "triggers_total": 296,
+    "referrers": [{"value":"news.ycombinator.com","clicks":120,"previous_clicks":90}],
+    "countries": [{"value":"CN","clicks":180,"previous_clicks":140}],
+    "devices": [{"value":"desktop","clicks":160,"previous_clicks":120}],
+    "os": [{"value":"macos","clicks":110,"previous_clicks":85}],
+    "browsers": [{"value":"chrome","clicks":140,"previous_clicks":100}],
+    "triggers": [{"value":"click","clicks":250,"previous_clicks":200},{"value":"qr","clicks":46,"previous_clicks":30}]
+  },
+  "top_links": [
+    {
+      "rank": 1,
+      "code": "AbC123xy",
+      "url": "https://example.com/landing",
+      "title": "主推活动",
+      "status": "active",
+      "clicks": 150,
+      "bot_clicks": 10,
+      "previous_clicks": 100,
+      "previous_bot_clicks": 8,
+      "clicks_change_pct": 50,
+      "total_clicks": 980,
+      "last_clicked_at": "2026-11-28T11:20:00Z",
+      "tags": [{"id":3,"name":"promo","color":"peach"}]
+    }
+  ],
+  "tags": [
+    {
+      "rank": 1,
+      "id": 3,
+      "name": "promo",
+      "color": "peach",
+      "link_count": 5,
+      "active_link_count": 4,
+      "clicks": 210,
+      "bot_clicks": 12,
+      "previous_clicks": 140,
+      "previous_bot_clicks": 10,
+      "clicks_change_pct": 50
+    }
+  ],
+  "untagged": {
+    "link_count": 3,
+    "active_link_count": 2,
+    "clicks": 40,
+    "bot_clicks": 4,
+    "previous_clicks": 50,
+    "previous_bot_clicks": 5,
+    "clicks_change_pct": -20
+  }
+}
+```
+
+- **口径说明**（[ADR 0046](adr/0046-org-overview-analytics-dashboard.md)）：
+  - **环比字段**：当上期对比基线 `previous <= 0` 时，对应 `*_change_pct` 字段省略（无基准可比）；其余情况保留 1 位小数。
+  - **趋势与 7 日均线**：`daily` 按当期完整 UTC 自然日连续补零输出，并利用前置对比上期窗口实现当期首日即平滑的 7 日移动平均（`ma7_clicks`、`ma7_human_clicks`）；90 天窗口的上期对应 91–180 天前数据，若历史分区已按默认 `stats_days = 90` 淘汰则上期自然记为 `0`。
+  - **组织日去重访客（UV）**：每日先在组织所有短链间对 `link_visitors_daily.visitor_hash` 去重（同日同访客点击多条同组织短链只计 1 人次），再对窗口内每日 UV 求和，不做跨天去重。
+  - **维度真实分母与排名**：`dimensions` 中的 `referrers`、`countries`、`browsers` 返回 Top 10，`devices` / `os` / `triggers` 返回固定全量分类（自动补 0）；`*_total` 由 SQL `GROUPING SETS` 产出的未截断当期真实总计，确保比例计算分母不受 Top N 截断失真。
+  - **Top 热门短链与按标签维度聚合**：`top_links`（最多 10 条）和 `tags`（最多 12 个标签 + `untagged` 未打标汇总）均剔除已移入回收站的短链（`deleted_at IS NULL`）；因短链与标签为多对多关系，同一短链可绑定多个标签，各标签点击之和允许自然重叠而不强行拆半分摊。
 
 ## 能力发现与回调跳转
 

@@ -7,6 +7,7 @@ import tseslint from 'typescript-eslint';
 const FEATURE_DOMAINS = [
   'auth',
   'orgs',
+  'overview',
   'links',
   'members',
   'api-keys',
