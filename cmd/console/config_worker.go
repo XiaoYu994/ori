@@ -90,7 +90,7 @@ func (c RiskLLMConfig) String() string {
 }
 
 /*
-WorkerConfig 是后台任务进程（cmd/console worker）的完整启动配置（阶段 12、ADR 0020、ADR 0035）。
+WorkerConfig 是后台任务进程（cmd/console worker）的完整启动配置。
 Addr 来自 WORKER_ADDR / worker.addr，默认空表示不开启运维 HTTP 端口；设置后暴露 /healthz、/readyz 和 /metrics。
 */
 type WorkerConfig struct {
@@ -236,7 +236,7 @@ type workerWebhookYAML struct {
 }
 
 /*
-loadWorkerConfig 加载并校验后台任务进程（cmd/console worker）的配置（ADR 0035）。
+loadWorkerConfig 加载并校验后台任务进程（cmd/console worker）的配置。
 监听地址只读 WORKER_ADDR / worker.addr（默认空不开），ConsolePublicURL 复用 console.public_url。
 */
 func loadWorkerConfig(configPath string) (WorkerConfig, error) {

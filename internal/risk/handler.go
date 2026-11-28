@@ -85,7 +85,7 @@ type HandlerOptions struct {
 }
 
 /*
-NewHandler 返回处理 link.risk_scan 任务的 job.Handler（ADR 0020、ADR 0034）：
+NewHandler 返回处理 link.risk_scan 任务的 job.Handler：
 1. 解析载荷，损坏时标为 Permanent 直接进入 dead；
 2. 查 Redis 结果缓存（fail-open），命中时免出站抓取；
 3. 调用 Scanner 扫描（按 host 限速已沉降到抓取前，L0 本地规则免受限速拖累）：
@@ -96,7 +96,7 @@ NewHandler 返回处理 link.risk_scan 任务的 job.Handler（ADR 0020、ADR 00
 
 4. 违规时调用 BanIfURL(code, expectedURL, reason, risk)：
   - link.ErrNotFound / link.ErrURLChanged 标为 job.Skip（链接已删或已改成新 URL）；
-  - cache.ErrNotUpdated 记 Warn 日志返回 nil：数据库封禁已提交，不重抓外网 URL（ADR 0006）。
+  - cache.ErrNotUpdated 记 Warn 日志返回 nil：数据库封禁已提交，不重抓外网 URL。
 */
 func NewHandler(opts HandlerOptions) job.Handler {
 	logger := opts.Logger

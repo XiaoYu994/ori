@@ -191,7 +191,7 @@ RETURNING ` + linkColumns + `, updated_at`
 
 	/*
 		按完整主键元组分批删除统计行，严禁使用 ctid：
-		四张统计表均为范围分区表，ctid 跨分区不唯一（ADR 0026、ADR 0038）。
+		四张统计表均为范围分区表，ctid 跨分区不唯一。
 	*/
 	purgeClicksDailyBatchSQL = `DELETE FROM link_clicks_daily
 WHERE (link_id, day) IN (
@@ -1178,7 +1178,7 @@ func (s *Store) Ban(ctx context.Context, code string, reason link.BanReason, sou
 }
 
 /*
-BanIfURL 仅当链接当前 URL 仍等于 expectedURL 时封禁，用于异步风控防并发改写误封（ADR 0020）。
+BanIfURL 仅当链接当前 URL 仍等于 expectedURL 时封禁，用于异步风控防并发改写误封。
 链接已物理删除返回 link.ErrNotFound；链接在回收站仍会被拉回封禁态；URL 已变更返回 link.ErrURLChanged。
 */
 func (s *Store) BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {

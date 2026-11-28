@@ -3,7 +3,7 @@ Command redirector 是公开短链跳转进程。
 
 只提供 GET /r/{code}，并按可选 OPS_ADDR / redirector.ops_addr 决定 /healthz、/readyz 和 /metrics 是独立监听还是同端口挂载。
 读 Redis 缓存，未命中回源 PostgreSQL，成功的 GET 异步记录点击。设了 redirector.pprof_addr 时另起一个回环监听提供 /debug/pprof/。
-管理 API 和 API Key 鉴权在 cmd/console，本进程完全不引入管理、身份鉴权、风控与任务依赖，见 ADR 0009、ADR 0024。
+管理 API 和 API Key 鉴权在 cmd/console，本进程完全不引入管理、身份鉴权、风控与任务依赖。
 */
 package main
 
@@ -157,7 +157,7 @@ func run(configPath string) error {
 		logger.Info("connected to redis")
 
 		/*
-			组合顺序：HTTP -> cache.Reader -> storemetrics.Reader -> pgredirect.Store（ADR 0024）。
+			组合顺序：HTTP -> cache.Reader -> storemetrics.Reader -> pgredirect.Store。
 			指标装饰器贴着数据库，缓存命中不会计入存储耗时。
 		*/
 		store = cache.NewReader(store, rdb, registry, cache.Options{
@@ -173,7 +173,7 @@ func run(configPath string) error {
 		点击写出直接用 pgStore，不经过缓存，也不算进存储耗时。
 		这个 defer 注册在 db.Close 和 rdb.Close 之后，run 返回时会先执行：
 		先把缓冲里的点击写完，再关 Redis 和数据库。
-		analytics 关闭时完全不启动 ClickRecorder，传递未装箱 nil 接口给 redirector（ADR 0029）。
+		analytics 关闭时完全不启动 ClickRecorder，传递未装箱 nil 接口给 redirector。
 	*/
 	var (
 		clicks      redirector.ClickRecorder
@@ -233,7 +233,7 @@ func run(configPath string) error {
 	})
 	/*
 		跳转进程的 /readyz 不探 PostgreSQL 和 Redis，走到这里（两边都连上了）就算就绪。
-		Redis 挂了要降级查库，数据库挂了缓存命中的链接还能跳（ADR 0006）。
+		Redis 挂了要降级查库，数据库挂了缓存命中的链接还能跳。
 		这两个依赖是所有副本共用的，探针一失败就是全部副本同时被摘流量，
 		降级会变成全站不可用。依赖故障看指标和告警。
 	*/

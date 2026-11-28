@@ -7,7 +7,7 @@ import (
 	"log/slog"
 )
 
-// PipelineOptions 组装按代价递增分层的 URL 风控责任链（ADR 0034）。
+// PipelineOptions 组装按代价递增分层的 URL 风控责任链。
 type PipelineOptions struct {
 	Rules   *RuleScanner
 	GSB     *GSBClient

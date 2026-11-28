@@ -31,27 +31,27 @@ type RedirectorConfig struct {
 	/*
 		VisitorSalt 是按天访客哈希的 HMAC 密钥（仅 Env：VISITOR_SALT）。
 		analytics 开启时启动必填；为空时不记访客会导致 UV 一直是 0，与其静默降级不如启动失败；
-		关闭点击统计时允许留空（ADR 0029）。盐不能提交到仓库，生产从密钥管理注入。
+		关闭点击统计时允许留空。盐不能提交到仓库，生产从密钥管理注入。
 	*/
 	VisitorSalt string
-	// Proxy 控制可信反向代理头解析策略（ADR 0024、ADR 0035）。
+	// Proxy 控制可信反向代理头解析策略。
 	Proxy config.ProxyConfig
 	/*
 		PprofAddr 是剖析端点的监听地址，为空时不开（默认）。
 		只接受回环地址：剖析数据里有堆内容，端点没有鉴权。
 	*/
 	PprofAddr string
-	// CacheMissConcurrency 是跳转读路径普通缓存未命中的进程内回源并发上限（ADR 0006）。
+	// CacheMissConcurrency 是跳转读路径普通缓存未命中的进程内回源并发上限。
 	CacheMissConcurrency int
 	// AccessLogSampleRate 是 redirector 正常 INFO 访问日志的采样率（[0, 1]，默认 1 全量；5xx 与慢请求全保）。
 	AccessLogSampleRate float64
 	// AccessLogSlowThreshold 是判定慢请求并升为 Warn 全量保留的耗时门槛（默认 200ms）。
 	AccessLogSlowThreshold time.Duration
-	// GeoIP 控制可选国家码头部提取与离线 MMDB 解析（ADR 0038）。
+	// GeoIP 控制可选国家码头部提取与离线 MMDB 解析。
 	GeoIP GeoIPConfig
 }
 
-// GeoIPConfig 配置跳转端零网络 I/O 国家/地区解析策略（ADR 0038）。
+// GeoIPConfig 配置跳转端零网络 I/O 国家/地区解析策略。
 type GeoIPConfig struct {
 	CountryHeader string
 	MMDBPath      string
@@ -101,9 +101,9 @@ func (cfg RedirectorConfig) String() string {
 }
 
 /*
-loadRedirectorConfig 加载并校验跳转进程配置（ADR 0035）：
+loadRedirectorConfig 加载并校验跳转进程配置：
 按 代码默认 < 可选共享 YAML < 环境变量 合并；
-只解码公共节与 redirector 节，不引入 console/worker/smtp/outbound 依赖，保持 ADR 0024 边界。
+只解码公共节与 redirector 节，不引入 console/worker/smtp/outbound 依赖，保持公开跳转进程边界纯净。
 */
 func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	file, err := config.LoadFile(config.ResolvePath(configPath))

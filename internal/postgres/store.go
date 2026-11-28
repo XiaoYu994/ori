@@ -2,7 +2,7 @@
 Package postgres 是存储层的 PostgreSQL 实现。
 
 使用 database/sql 加 pgx 驱动，表名按 PostgreSQL 习惯用复数 links。
-公开跳转与点击写出由 pgredirect 实现并嵌入 Store，管理写、鉴权、任务与审计收敛在本包（ADR 0024）。
+公开跳转与点击写出由 pgredirect 实现并嵌入 Store，管理写、鉴权、任务与审计收敛在本包。
 id 由数据库自增，只作内部主键；对外短码由 idgen.GenerateCode 随机生成，遇到唯一约束冲突时重试。
 */
 package postgres
@@ -44,7 +44,7 @@ const (
 	/*
 		claimLinkQuotaSQL 在租户事务内原子占一个本月配额，并同步推进用量月份。
 		租户不存在或本月配额已满时返回 0 行，由 checkCreateQuotaTx 区分原因，
-		守住 ADR 0010 的应用层完整性。
+		在无数据库外键约束下守住应用层引用完整性。
 	*/
 	claimLinkQuotaSQL = `UPDATE tenants
 SET link_usage = (` + effectiveUsageSQL + `) + 1,
@@ -102,7 +102,7 @@ type Store struct {
 	analyticsEnabled bool
 }
 
-// NewStore 包装已打开的连接池并按需挂载可选扩展钩子（ADR 0029）。
+// NewStore 包装已打开的连接池并按需挂载可选扩展钩子。
 func NewStore(db *sql.DB, opts ...StoreOption) *Store {
 	s := &Store{
 		Store:            pgredirect.NewStore(db),

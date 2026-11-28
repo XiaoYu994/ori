@@ -63,7 +63,7 @@ WHERE id IN (
 )
 
 /*
-BeginIdempotency 原子抢占幂等键的 in_progress 租约，或在命中已有有效记录时返回冲突/已缓存响应（ADR 0043）。
+BeginIdempotency 原子抢占幂等键的 in_progress 租约，或在命中已有有效记录时返回冲突/已缓存响应。
 tenant 作用域全程在 s.withTenantTx（ori_tenant + app.tenant_id）下执行，
 user 作用域（如 POST /api/v1/orgs，尚无 tenant_id）在 s.withTx 下执行。
 */
@@ -173,7 +173,7 @@ func (s *Store) BeginIdempotency(ctx context.Context, params identity.Idempotenc
 	return out, nil
 }
 
-// CompleteIdempotency 把已抢占的 in_progress 记录推进为 completed 并保存白名单响应快照（ADR 0043）。
+// CompleteIdempotency 把已抢占的 in_progress 记录推进为 completed 并保存白名单响应快照。
 func (s *Store) CompleteIdempotency(
 	ctx context.Context,
 	scopeKind identity.IdempotencyScope,

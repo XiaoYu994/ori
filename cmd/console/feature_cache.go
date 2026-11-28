@@ -14,7 +14,7 @@ import (
 )
 
 /*
-openRedisCache 统一 serve 与 worker 的可选 Redis 缓存初始化（ADR 0029、ADR 0006）。
+openRedisCache 统一 serve 与 worker 的可选 Redis 缓存初始化。
 REDIS_URL 为空时返回 nil 缓存与空 cleanup，调用方直连 storemetrics -> pgStore。
 */
 func openRedisCache(

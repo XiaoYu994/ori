@@ -1,5 +1,5 @@
 /*
-Package pgredirect 实现公开短链跳转进程（cmd/redirector）所需的只读查询与异步点击批量写入（ADR 0009、ADR 0024）。
+Package pgredirect 实现公开短链跳转进程（cmd/redirector）所需的只读查询与异步点击批量写入。
 
 本包仅依赖 pgdb、link 与 click，彻底隔离管理、身份鉴权、任务队列和审计日志依赖。
 postgres.Store 通过嵌入 *pgredirect.Store 复用同一套 SQL 与扫码/写库逻辑。

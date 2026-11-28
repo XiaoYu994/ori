@@ -1,3 +1,5 @@
+<!-- last-reviewed: 2026-11-28 -->
+
 # 架构
 
 系统当前结构写在这里：进程边界、目录树、依赖方向、主请求链、业务域导航与配置/监控总览。详细业务规则见 [业务域活文档](domains/links.md)，架构取舍见 [ADR](adr/README.md)，操作与排障见 [runbook](runbook.md)。

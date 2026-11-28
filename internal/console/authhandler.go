@@ -39,7 +39,7 @@ type SessionStore interface {
 }
 
 /*
-authHandler 承接所有已注册 AuthMethod 的路由挂载、统一会话签发（SessionIssuer）以及 /logout 与 /me（ADR 0029）。
+authHandler 承接所有已注册 AuthMethod 的路由挂载、统一会话签发（SessionIssuer）以及 /logout 与 /me。
 不依赖短链存储或租户限流器，也不耦合具体登录协议（OAuth 跳转、手机号验证码等均经 AuthMethod 接入）。
 */
 type authHandler struct {

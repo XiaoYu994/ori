@@ -562,7 +562,7 @@ func (q *stubJobQueue) OldestPendingAges(context.Context) (map[string]time.Durat
 }
 
 /*
-TestDisabledWorkerModulesThroughRunnerMarkDoneAndRecordSkippedMetric 验证 ADR 0029 阶段 C 验收路径：
+TestDisabledWorkerModulesThroughRunnerMarkDoneAndRecordSkippedMetric 验证已关闭后台模块的兜底处理路径：
 预置历史 webhook.deliver 与 link.risk_scan pending 任务后，关闭对应开关通过真实 job.Runner 消费，
 任务被 disabledSkipHandler 记日志并以 job.Skip 标记为 done，指标记录为 result="skipped"，既不进 dead 也不 Defer。
 */

@@ -8,7 +8,7 @@ console key issue/list/revoke 签发密钥、列出状态和吊销，明文只�
 console tenant show/set 查看和调整租户的链接配额与管理 API 限流；
 console member invite 预先登记组织成员邀请，用户携带已验证的同一邮箱通过 OIDC 登录时自动兑现；
 console link ban/unban 封禁和解封短链，先写 PostgreSQL 再写 Redis。
-key、tenant 和 member 命令只连 PostgreSQL；link 命令还需要 Redis。进程拆分见 ADR 0009。
+key、tenant 和 member 命令只连 PostgreSQL；link 命令还需要 Redis。
 */
 package main
 
@@ -217,7 +217,7 @@ func openStore(ctx context.Context, configPath string) (adminStore, io.Closer, e
 }
 
 /*
-openLinkStore 给 link 命令打开 PostgreSQL 与可选 Redis（ADR 0029）。
+openLinkStore 给 link 命令打开 PostgreSQL 与可选 Redis。
 配置 REDIS_URL 时先建 Redis 客户端、再连数据库：格式错误要在写库之前报出来；
 客户端不 Ping，Redis 不可用时封禁照样先落库，连接失败留到第一次写缓存时由 cache.Store 报告 cache.ErrNotUpdated。
 REDIS_URL 留空时跳过缓存层，直接写库返回。

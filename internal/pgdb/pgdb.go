@@ -1,5 +1,5 @@
 /*
-Package pgdb 提供无业务依赖的 PostgreSQL 连接池打开、原生 pgx.QueryTracer 追踪与驱动约束错误判定（ADR 0024、ADR 0032）。
+Package pgdb 提供无业务依赖的 PostgreSQL 连接池打开、原生 pgx.QueryTracer 追踪与驱动约束错误判定。
 供 pgredirect、postgres 和 migrate 共用，确保 cmd/redirector 不拖入任何管理域或鉴权包。
 */
 package pgdb

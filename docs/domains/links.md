@@ -1,3 +1,5 @@
+<!-- last-reviewed: 2026-11-28 -->
+
 # 短链、标签、检索与跳转缓存域
 
 本域覆盖短链全生命周期：公开跳转 `/r/{code}`、Redis 读缓存、短链 CRUD、月创建配额、状态机与封禁下架、团队协作乐观锁、30 天回收站、多对多标签与双路检索。HTTP 请求/响应字段与错误码以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构与索引以 [migrations/](../../migrations) 为准。

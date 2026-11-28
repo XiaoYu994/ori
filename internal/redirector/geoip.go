@@ -29,7 +29,7 @@ type mmdbCountryRecord struct {
 }
 
 /*
-OpenCountryMMDB 在启动阶段打开并校验本地离线 MMDB 文件（ADR 0038）。
+OpenCountryMMDB 在启动阶段打开并校验本地离线 MMDB 文件。
 文件缺失、不可读或结构损坏时立即返回错误以便启动期 fail-fast，避免线上静默全为 unknown。
 */
 func OpenCountryMMDB(path string) (*MMDBCountryResolver, error) {

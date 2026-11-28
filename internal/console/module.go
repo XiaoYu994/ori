@@ -32,7 +32,7 @@ const (
 )
 
 /*
-RouteRegistrar 向可选 HTTP 业务模块暴露受控的路由注册与通用中间件包装能力（ADR 0029）。
+RouteRegistrar 向可选 HTTP 业务模块暴露受控的路由注册与通用中间件包装能力。
 模块无需触碰 Server 内部字段，只依赖最小注册上下文。
 */
 type RouteRegistrar struct {
@@ -53,7 +53,7 @@ func wrapModuleIdempotency(r RouteRegistrar, scope identity.IdempotencyScope, ro
 	return r.Idempotency(scope, routePattern, h)
 }
 
-// Module 是管理进程可选 HTTP 业务模块的统一插件接口（2 个方法，ADR 0029）。
+// Module 是管理进程可选 HTTP 业务模块的统一插件接口（2 个方法）。
 type Module interface {
 	Name() string
 	RegisterRoutes(r RouteRegistrar)

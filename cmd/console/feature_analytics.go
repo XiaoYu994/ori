@@ -33,7 +33,7 @@ func overviewConsoleModule(enabled bool, store console.OverviewStore) console.Mo
 }
 
 /*
-analyticsWorkerModule 收口点击统计特性的后台生命周期（ADR 0029）：
+analyticsWorkerModule 收口点击统计特性的后台生命周期：
 启动期预建统计月分区、消费 link.purge_stats 分批清理与定期淘汰过期统计分区；
 关闭特性时仅注册 link.purge_stats 的 disabledSkipHandler。
 */

@@ -53,7 +53,7 @@ const (
 var durationBuckets = prometheus.ExponentialBuckets(0.0001, 2, 18)
 
 /*
-LinkReader 是公开跳转进程所需的只读存储能力，避免只读装饰器强绑定管理、统计与封禁方法（ADR 0024）。
+LinkReader 是公开跳转进程所需的只读存储能力，避免只读装饰器强绑定管理、统计与封禁方法。
 */
 type LinkReader interface {
 	GetByCode(ctx context.Context, code string) (*link.Link, error)
@@ -99,7 +99,7 @@ type LinkTakedown interface {
 }
 
 /*
-Reader 是只读跳转路径的指标装饰器。Store 嵌入 *Reader 复用指标注册与 GetByCode 实现，消除双份代码（ADR 0024）。
+Reader 是只读跳转路径的指标装饰器。Store 嵌入 *Reader 复用指标注册与 GetByCode 实现，消除双份代码。
 */
 type Reader struct {
 	next       LinkReader

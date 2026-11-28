@@ -1,5 +1,5 @@
 /*
-worker 是 console 的后台任务模式（ADR 0020、ADR 0029）：
+worker 是 console 的后台任务模式：
 作为纯组合根按垂直特性装配各 WorkerModule（核心清理、手机号 OTP 清理、异步风控、Webhook、
 异步邀请邮件与点击统计维护），并按 WORKER_ADDR 可选暴露运维端口。
 */
@@ -215,7 +215,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// 收到第一次信号后立即恢复默认信号处理，支持再按一次信号立即退出（ADR 0020）。
+	// 收到第一次信号后立即恢复默认信号处理，支持再按一次信号立即退出。
 	go func() {
 		<-signalCtx.Done()
 		stop()

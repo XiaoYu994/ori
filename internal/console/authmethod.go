@@ -63,7 +63,7 @@ type AuthToolkit struct {
 }
 
 /*
-AuthMethod 是所有用户登录方式的统一插件接口（ADR 0029）。
+AuthMethod 是所有用户登录方式的统一插件接口。
 跳转型 OAuth/OIDC 通过 NewOAuthAuthMethod 适配，表单/验证码型（如手机号 OTP）直接实现本接口。
 */
 type AuthMethod interface {

@@ -124,7 +124,7 @@ func serve(
 }
 
 /*
-StartOpsServer 在独立地址上同步监听并启动仅服务运维端点的 HTTP 服务器（ADR 0024）。
+StartOpsServer 在独立地址上同步监听并启动仅服务运维端点的 HTTP 服务器。
 先 Listen 再启动 goroutine，端口冲突时立即报错；调用返回的 shutdown 函数才会停止服务，
 保证调用方先执行业务侧 DrainDelay 与 Shutdown 后再关闭运维端口，使编排器在摘流窗口持续观测到 503。
 */

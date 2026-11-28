@@ -1,3 +1,5 @@
+<!-- last-reviewed: 2026-11-28 -->
+
 # 平台底座、API 契约、限流、配置与可观测性域
 
 本域覆盖三进程运行时边界、HTTP 洋葱中间件与错误模型、OpenAPI 3.1 契约与写幂等、分布式限流、分层配置体系，以及日志/指标/链路追踪三支柱协同。具体 HTTP Schema 见 [api/openapi.yaml](../../api/openapi.yaml)，全部配置默认值见 [config.example.yaml](../../config.example.yaml)。

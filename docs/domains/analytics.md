@@ -1,3 +1,5 @@
+<!-- last-reviewed: 2026-11-28 -->
+
 # 点击采集、多维分析与分区治理域
 
 本域覆盖 `redirector` 异步点击采集、Bot 去噪、6 维分类与零 I/O 地域解析、按天盐访客 UV、日/小时月分区表与保留期治理、单链统计与组织级宏观数据看板。API 契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表与分区定义以 [migrations/](../../migrations) 为准。

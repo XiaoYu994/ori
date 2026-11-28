@@ -13,7 +13,7 @@ import (
 )
 
 /*
-WorkerRegistrar 向各后台模块提供受控的注册入口，用于声明任务处理器、周期维护任务与启动钩子（ADR 0029）。
+WorkerRegistrar 向各后台模块提供受控的注册入口，用于声明任务处理器、周期维护任务与启动钩子。
 */
 type WorkerRegistrar interface {
 	Handle(kind string, h job.Handler)
@@ -92,7 +92,7 @@ func (r *workerRegistry) OnStart(name string, fn func(context.Context) error) {
 	r.startup = append(r.startup, workerStartupHook{name: name, run: fn})
 }
 
-// assembleWorkerModules 按注册顺序收集同仓固定模块的 Handler、PeriodicTask 与启动钩子（ADR 0029）。
+// assembleWorkerModules 按注册顺序收集同仓固定模块的 Handler、PeriodicTask 与启动钩子。
 func assembleWorkerModules(logger *slog.Logger, modules ...WorkerModule) (assembledWorker, error) {
 	if logger != nil {
 		logger = slog.New(logx.WrapContext(logger.Handler()))
@@ -117,7 +117,7 @@ func assembleWorkerModules(logger *slog.Logger, modules ...WorkerModule) (assemb
 }
 
 /*
-disabledSkipHandler 为已关闭内置特性的历史/滚动发布期残留任务提供兜底处理器（ADR 0029）。
+disabledSkipHandler 为已关闭内置特性的历史/滚动发布期残留任务提供兜底处理器。
 记一条信息日志后返回 job.Skip，由 job.Runner 按 result="skipped" 归档为 done，避免打入 dead 触发误告警。
 */
 func disabledSkipHandler(logger *slog.Logger, featureName string) job.Handler {

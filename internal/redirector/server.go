@@ -1,4 +1,4 @@
-// Package redirector 放公开短链跳转进程的 HTTP handler 和路由（ADR 0009）。
+// Package redirector 放公开短链跳转进程的 HTTP handler 和路由。
 package redirector
 
 import (

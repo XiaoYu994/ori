@@ -85,7 +85,7 @@ func CanRemoveMember(actorRole, targetRole Role) bool {
 /*
 MemberScope 描述在单次成员变更事务中锁定并读取到的执行者、目标成员及当前 owner 数量快照。
 校验逻辑放在领域层，确保“无组织权限、禁止越权、目标不存在、禁止移除/降级最后一名 owner”
-四条不变量与存储实现解耦（ADR 0024）。
+四条不变量与存储实现解耦。
 */
 type MemberScope struct {
 	ActorFound  bool

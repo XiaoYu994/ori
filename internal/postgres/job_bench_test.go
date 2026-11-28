@@ -23,7 +23,7 @@ import (
 )
 
 /*
-BenchmarkEnqueueInCreate 对比「创建链接 + 同语句入队风控任务」与「仅插入链接」的额外开销（ADR 0020）。
+BenchmarkEnqueueInCreate 对比「创建链接 + 同语句入队风控任务」与「仅插入链接」的额外开销。
 需要设置 TEST_DATABASE_URL，默认单测不触发。
 */
 func BenchmarkEnqueueInCreate(b *testing.B) {
@@ -80,7 +80,7 @@ RETURNING id, created_at`
 
 /*
 BenchmarkJobClaimSkipLocked 测量空 handler 下 N = 8、32、64 并发 worker
-通过 FOR UPDATE SKIP LOCKED 抢占并完成任务的队列吞吐上限（ADR 0020）。
+通过 FOR UPDATE SKIP LOCKED 抢占并完成任务的队列吞吐上限。
 */
 func BenchmarkJobClaimSkipLocked(b *testing.B) {
 	for _, workers := range []int{8, 32, 64} {
@@ -142,7 +142,7 @@ FROM generate_series(1, $2)`, tenantID, b.N); err != nil {
 
 /*
 BenchmarkRiskScanEndToEnd 用可控延迟的 httptest 假站点测异步风控整条链路吞吐，
-对比无缓存与开启 Redis 结果缓存后的吞吐差异（ADR 0020）。
+对比无缓存与开启 Redis 结果缓存后的吞吐差异。
 */
 func BenchmarkRiskScanEndToEnd(b *testing.B) {
 	redisURL := os.Getenv("TEST_REDIS_URL")

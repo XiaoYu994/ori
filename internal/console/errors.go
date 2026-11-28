@@ -13,7 +13,7 @@ import (
 	"ori/internal/webhook"
 )
 
-// 控制台全量机器可读错误码（ADR 0042），与 api/openapi.yaml 中 components.schemas.ErrorCode 一一对应。
+// 控制台全量机器可读错误码，与 api/openapi.yaml 中 components.schemas.ErrorCode 一一对应。
 const (
 	CodeInvalidRequest           = httpx.CodeInvalidRequest
 	CodePayloadTooLarge          = httpx.CodePayloadTooLarge

@@ -27,7 +27,7 @@ const (
 
 var idempotencyReplayHeaderWhitelist = []string{"Content-Type", "Location", "ETag"}
 
-// IdempotencyStore 定义管理进程写接口幂等性所需的持久化能力（ADR 0043）。
+// IdempotencyStore 定义管理进程写接口幂等性所需的持久化能力。
 type IdempotencyStore interface {
 	BeginIdempotency(ctx context.Context, params identity.IdempotencyBeginParams) (identity.IdempotencyBeginResult, error)
 	CompleteIdempotency(ctx context.Context, scopeKind identity.IdempotencyScope, scopeID, recordID int64, resp identity.IdempotencyResponse, ttl time.Duration) error
@@ -80,7 +80,7 @@ func idempotencyScopeID(logger *slog.Logger, w http.ResponseWriter, r *http.Requ
 }
 
 /*
-requireIdempotency 为非一次性敏感写接口提供 Idempotency-Key 幂等去重与 2xx 响应重放（ADR 0043）。
+requireIdempotency 为非一次性敏感写接口提供 Idempotency-Key 幂等去重与 2xx 响应重放。
 必须挂在鉴权、限流、权限与 CSRF 校验之后：只有合法调用方才会分配幂等槽位，未带头直接零开销放行。
 */
 func requireIdempotency(

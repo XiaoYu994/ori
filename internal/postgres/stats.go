@@ -25,7 +25,7 @@ Stats 读取一条链接的日/小时趋势、Bot 计数、维度分布和每日
 整个查询在一个只读的 REPEATABLE READ 事务里：先确认链接存在并取终身累计与最后点击时间，
 再读趋势表、维度表和访客表，同一批点击的各维度在响应里是同一个快照。
 在 granularity=hour 时，趋势序列按精确小时区间读取 link_clicks_hourly，
-维度和访客仍按覆盖的 UTC 自然日区间读取（ADR 0038）。
+维度和访客仍按覆盖的 UTC 自然日区间读取。
 链接按 code + tenant_id 查，过期链接可以看，已删除或其他租户的链接返回 ErrNotFound。
 */
 func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
@@ -166,7 +166,7 @@ ORDER BY hour`, linkID, from, to)
 /*
 readDimensionClicks 分两类读取：
 高基数或长尾维度（referrer、country、browser）分别按 Top N 截断；
-固定小集合维度（device、os、trigger）合并为一次查询取全部，减少 DB 往返（ADR 0038）。
+固定小集合维度（device、os、trigger）合并为一次查询取全部，减少 DB 往返。
 点击数相同时按取值升序，保证结果稳定。
 */
 func readDimensionClicks(ctx context.Context, tx *sql.Tx, linkID int64, from, to string, stats *link.Stats) error {

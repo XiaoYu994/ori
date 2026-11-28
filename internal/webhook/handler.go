@@ -87,7 +87,7 @@ func newMetrics(registry *prometheus.Registry) *metrics {
 }
 
 /*
-NewHandler 返回消费 webhook.deliver 任务的 job.Handler（ADR 0029）：
+NewHandler 返回消费 webhook.deliver 任务的 job.Handler：
 1. 关闭 Webhook 特性时由 worker 模块层挂载 disabledSkipHandler；若 Cipher 为 nil 进入本处理器属于装配错误，直接返回 job.Permanent；
 2. 回表查询订阅当前 URL/启用状态/加密密钥（已删或已停用的非 ping 任务返回 job.Skip）；
 3. 按目标 host 限速（超限时 job.Defer），构造统一 JSON 信封并带新鲜 HMAC 签名 POST 投递（禁重定向）；

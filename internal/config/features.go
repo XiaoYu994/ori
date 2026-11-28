@@ -6,7 +6,7 @@ import (
 )
 
 /*
-FeatureFlags 控制纯内置、无独立外部凭证的可选业务模块开关（ADR 0029）。
+FeatureFlags 控制纯内置、无独立外部凭证的可选业务模块开关。
 默认全开（true），保证开箱即用的完整体验；需要极简部署时在 YAML 或环境变量设为 false。
 依赖外部凭证或基础设施的模块（REDIS_URL、WEBHOOK_SECRET_KEY、smtp.host、OIDC/GitHub/PhoneOTP、console.web_dist_dir）
 直接以对应配置存在作为开关，不在此重复声明布尔值。

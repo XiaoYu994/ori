@@ -138,7 +138,7 @@ func newTenantRateLimiter(
 }
 
 /*
-ipRateLimiter 是鉴权前的有界源 IP 限流器，阻断伪造凭证或未授权洪水穿透查库（ADR 0024、ADR 0045）。
+ipRateLimiter 是鉴权前的有界源 IP 限流器，阻断伪造凭证或未授权洪水穿透查库。
 配置 REDIS_URL 时通过 Redis Lua GCRA 实现多副本一致限流；Redis 故障或超时时平滑降级到精确 LRU 本地桶。
 */
 type ipRateLimiter struct {

@@ -1,3 +1,5 @@
+<!-- last-reviewed: 2026-11-28 -->
+
 # 认证、多身份、组织 RBAC 与租户隔离域
 
 本域覆盖双轨凭证鉴权、可插拔登录与绑定、多身份防锁死、多设备会话治理、组织/成员/RBAC/API Key/邀请链接直兑，以及 PostgreSQL RLS 隔离边界。详细接口契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。

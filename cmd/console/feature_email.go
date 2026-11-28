@@ -10,7 +10,7 @@ import (
 )
 
 /*
-emailWorkerModule 自包含 SMTP 发送器构造与 invitation.email 任务注册（ADR 0029）。
+emailWorkerModule 自包含 SMTP 发送器构造与 invitation.email 任务注册。
 smtp.host 为空时仅注册 invitation.email 的 disabledSkipHandler。
 */
 type emailWorkerModule struct {

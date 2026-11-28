@@ -1,5 +1,5 @@
 /*
-Package job 实现基于数据库 Outbox 的通用可靠后台任务引擎（阶段 12、ADR 0020）。
+Package job 实现基于数据库 Outbox 的通用可靠后台任务引擎。
 
 本包不依赖 PostgreSQL 或 Redis，只通过 Queue 和 Handler 接口描述任务抢占、
 状态流转、指数退避重试、租约回收、周期维护任务与优雅退出。

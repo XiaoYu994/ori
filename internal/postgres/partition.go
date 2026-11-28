@@ -68,7 +68,7 @@ func utcDayStart(t time.Time) time.Time {
 /*
 EnsureStatsPartitions 为点击日统计表与小时统计表预创建从当月起到未来 monthsAhead 个月的月分区。
 每条 DDL 在独立事务内设置 SET LOCAL lock_timeout = '3s' 并使用 CREATE TABLE IF NOT EXISTS，
-避免长期等锁拖垮在线流量，且支持多副本并发幂等重跑（ADR 0026、ADR 0029、ADR 0038）。
+避免长期等锁拖垮在线流量，且支持多副本并发幂等重跑。
 */
 func (s *Store) EnsureStatsPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error) {
 	dailyCreated, err := s.ensurePartitionsForSpecs(ctx, dailyStatsPartitionSpecs, now, monthsAhead)
@@ -81,7 +81,7 @@ func (s *Store) EnsureStatsPartitions(ctx context.Context, now time.Time, months
 
 /*
 EnsureAuditPartitions 为审计日志分区表 audit_logs 预创建从当月起到未来 monthsAhead 个月的月分区。
-与统计分区拆开，使关闭 FEATURE_ANALYTICS 时审计分区仍持续自动维护（ADR 0029）。
+与统计分区拆开，使关闭 FEATURE_ANALYTICS 时审计分区仍持续自动维护。
 */
 func (s *Store) EnsureAuditPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error) {
 	return s.ensurePartitionsForSpecs(ctx, auditPartitionSpecs, now, monthsAhead)
@@ -154,7 +154,7 @@ func (s *Store) ensureSingleMonthPartition(ctx context.Context, spec partitioned
 
 /*
 DropExpiredStatsPartitions 按天数保留期整月 DROP TABLE 过期日统计分区（link_clicks_daily、link_dimension_daily、link_visitors_daily）。
-只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除（ADR 0026）。
+只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除。
 */
 func (s *Store) DropExpiredStatsPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error) {
 	return s.dropExpiredPartitionsForSpecs(ctx, dailyStatsPartitionSpecs, now, retentionDays)
@@ -162,7 +162,7 @@ func (s *Store) DropExpiredStatsPartitions(ctx context.Context, now time.Time, r
 
 /*
 DropExpiredHourlyStatsPartitions 按独立保留期整月 DROP TABLE 过期小时统计分区（link_clicks_hourly）。
-只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除（ADR 0038）。
+只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除。
 */
 func (s *Store) DropExpiredHourlyStatsPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error) {
 	return s.dropExpiredPartitionsForSpecs(ctx, hourlyStatsPartitionSpecs, now, retentionDays)
@@ -170,7 +170,7 @@ func (s *Store) DropExpiredHourlyStatsPartitions(ctx context.Context, now time.T
 
 /*
 DropExpiredAuditPartitions 按天数保留期整月 DROP TABLE 过期审计分区（audit_logs）。
-只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除（ADR 0026）。
+只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除。
 */
 func (s *Store) DropExpiredAuditPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error) {
 	return s.dropExpiredPartitionsForSpecs(ctx, auditPartitionSpecs, now, retentionDays)

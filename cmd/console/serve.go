@@ -88,7 +88,7 @@ func runServe(cliOpts serveCLIOptions) error {
 
 	/*
 		配置 REDIS_URL 时创建必须走 cache.Store：成功后写穿正缓存，盖掉 redirector 可能已经写入的负缓存。
-		REDIS_URL 为空时跳过缓存层直接经 storemetrics 访问 PostgreSQL（ADR 0029）。
+		REDIS_URL 为空时跳过缓存层直接经 storemetrics 访问 PostgreSQL。
 		console 不跳转，不启动 ClickRecorder。
 	*/
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
@@ -127,7 +127,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		modules = append(modules, m)
 	}
 	/*
-		以下均为仅限浏览器会话用户（ActorUser）调用的账号与组织自助治理模块（ADR 0029，详见 docs/domains/auth-tenancy.md）：
+		以下均为仅限浏览器会话用户（ActorUser）调用的账号与组织自助治理模块（详见 docs/domains/auth-tenancy.md）：
 		API Key 的 scope 白名单仅含 links/stats，且各 handler 均做 ActorUser 纵深防御。
 		未配置任何用户登录方式时无法产生会话，不挂载这些模块以保持最小暴露面。
 	*/
@@ -191,7 +191,7 @@ func runServe(cliOpts serveCLIOptions) error {
 	logger.Info("console rate limiter initialized", "mode", srv.RateLimitMode())
 	/*
 		管理进程的 /readyz 只探 PostgreSQL：每个管理请求都要查库鉴权，库不通就一个也处理不了。
-		Redis 不探：写缓存失败只记日志，管理请求照常成功（ADR 0006 的 fail-open）。
+		Redis 不探：写缓存失败只记日志，管理请求照常成功（缓存写失败 fail-open）。
 	*/
 	srv.SetReadiness(httpx.ReadyCheck{Name: "postgres", Ping: db.PingContext})
 
@@ -221,7 +221,7 @@ func runServe(cliOpts serveCLIOptions) error {
 }
 
 /*
-initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 邮箱 OTP / 手机号 OTP，ADR 0029）。
+initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 邮箱 OTP / 手机号 OTP）。
 */
 func initAuthMethods(cfg ConsoleConfig, otpStore console.OTPStore, allowTestHosts []string, logger *slog.Logger) ([]console.AuthMethod, error) {
 	var methods []console.AuthMethod

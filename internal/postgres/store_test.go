@@ -320,7 +320,7 @@ func TestAuthenticate(t *testing.T) {
 }
 
 /*
-TestTenantReferenceShape 锁住 ADR 0010 的表结构。
+TestTenantReferenceShape 锁住无数据库外键的应用层引用表结构。
 外键删除后，不存在的 tenant_id 也能写入；NOT NULL 和 (tenant_id, id) 索引还在。
 */
 func TestTenantReferenceShape(t *testing.T) {
@@ -364,7 +364,7 @@ SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = $1)`, index).Scan(&exi
 		}
 	}
 
-	// 数据库本身没有外键：直接 SQL 写入孤儿 tenant_id 仍能落库（ADR 0010）；
+	// 数据库本身没有外键：直接 SQL 写入孤儿 tenant_id 仍能落库；
 	// 但应用层 Store.Create 必须拦截不存在的租户并返回 ErrTenantNotFound，不产生孤儿链接或任务。
 	missingTenant := tenantID + 1_000_000
 	orphan := mustLink(t, "https://example.com/no-tenant", missingTenant)

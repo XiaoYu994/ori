@@ -54,13 +54,13 @@ var ErrBanned = errors.New("link is banned")
 
 /*
 ErrURLChanged 表示按期望 URL 条件封禁时，链接仍在但目标 URL 已被租户改成别的值。
-异步风控据此跳过过期的旧扫描任务，不误封已经改成合规地址的链接（ADR 0020）。
+异步风控据此跳过过期的旧扫描任务，不误封已经改成合规地址的链接。
 */
 var ErrURLChanged = errors.New("link url changed")
 
 /*
 ErrAnalyticsDisabled 表示当前关闭了点击统计（FEATURE_ANALYTICS=false），
-拒绝依赖统计表的查询或排序（ADR 0029）。
+拒绝依赖统计表的查询或排序。
 */
 var ErrAnalyticsDisabled = errors.New("analytics is disabled")
 
@@ -205,7 +205,7 @@ type Link struct {
 /*
 AdminLink 是管理接口看到的链接：Link 加上创建者摘要、标签列表、累计与今日点击。
 
-计数和标签不会放进公开跳转缓存里，缓存里仍然只存精简 Link（ADR 0006）。
+计数和标签不会放进公开跳转缓存里，缓存里仍然只存精简 Link。
 */
 type AdminLink struct {
 	Link

@@ -40,7 +40,7 @@ type cachedVerdict struct {
 
 /*
 VerdictCache 把最近扫描过的 URL 结论短时缓存在 Redis 里，减少热门目标地址的重复出站抓取。
-严格遵循 ADR 0006 与 ADR 0020 的 fail-open 定位：Redis 读写出错只记日志与指标，降级为直接扫描。
+严格遵循缓存 fail-open 定位：Redis 读写出错只记日志与指标，降级为直接扫描。
 */
 type VerdictCache struct {
 	rdb         *redis.Client

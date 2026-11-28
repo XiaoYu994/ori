@@ -17,7 +17,7 @@ import (
 
 /*
 riskWorkerModule 自包含异步 URL 风控所需的分层责任链（L0 本地规则、可选 L1 Safe Browsing、
-L2 防 SSRF 安全抓取与 HTML 净文本提取、可选 L3 LLM 语义研判）、带规则指纹的结果缓存与任务注册（ADR 0029、ADR 0034）。
+L2 防 SSRF 安全抓取与 HTML 净文本提取、可选 L3 LLM 语义研判）、带规则指纹的结果缓存与任务注册。
 features.risk_scan=false 时仅注册 link.risk_scan 的 disabledSkipHandler。
 */
 type riskWorkerModule struct {

@@ -20,7 +20,7 @@ ON CONFLICT (kind, dedup_key) WHERE dedup_key IS NOT NULL AND status IN ('pendin
 DO NOTHING`
 
 /*
-StoreOption 配置 PostgreSQL Store 的可选行为与事务内扩展钩子（ADR 0029）。
+StoreOption 配置 PostgreSQL Store 的可选行为与事务内扩展钩子。
 默认 NewStore(db) 不自动挂载可选外围钩子，由各进程组合根按启用模块显式传入。
 */
 type StoreOption func(*Store)
@@ -36,7 +36,7 @@ func WithTxHooks(hooks ...TxHook) StoreOption {
 	}
 }
 
-// WithAnalytics 控制读路径与更新返回是否关联 link_clicks_daily 统计表（默认 true，ADR 0029）。
+// WithAnalytics 控制读路径与更新返回是否关联 link_clicks_daily 统计表（默认 true）。
 func WithAnalytics(enabled bool) StoreOption {
 	return func(s *Store) {
 		s.analyticsEnabled = enabled
@@ -44,7 +44,7 @@ func WithAnalytics(enabled bool) StoreOption {
 }
 
 /*
-TxEvent 表示核心写事务已落盘主表后发出的领域事件（ADR 0029）。
+TxEvent 表示核心写事务已落盘主表后发出的领域事件。
 仅允许本包内定义的具体事件值类型实现，确保类型断言边界清晰。
 */
 type TxEvent interface {

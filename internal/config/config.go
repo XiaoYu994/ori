@@ -1,5 +1,5 @@
 /*
-Package config 从可选 YAML 配置文件与环境变量加载各进程共用的基础配置，并在启动时校验（ADR 0024、ADR 0035）。
+Package config 从可选 YAML 配置文件与环境变量加载各进程共用的基础配置，并在启动时校验。
 
 本包仅依赖标准库、logx、pgdb 与 go.yaml.in/yaml/v3，不引入任何业务域或存储业务实现；
 redirector、console serve、console worker 各自的专属配置与加载器位于对应 cmd 包内。
@@ -46,7 +46,7 @@ const (
 )
 
 /*
-TracingConfig 控制进程级 OpenTelemetry 追踪导出（ADR 0032）。
+TracingConfig 控制进程级 OpenTelemetry 追踪导出。
 Endpoint 为空时追踪保持默认 Noop（零网络与协程开销）。
 */
 type TracingConfig struct {
@@ -65,7 +65,7 @@ func DefaultTracingConfig() TracingConfig {
 }
 
 /*
-ProxyConfig 统一承载可信反向代理配置（ADR 0024、ADR 0035）。
+ProxyConfig 统一承载可信反向代理配置。
   - TrustHeaders=false：忽略转发头，只用 RemoteAddr；
   - TrustHeaders=true 且 TrustedCIDRs 为空（来自 "*"）：单跳模式，取 X-Forwarded-For 最右合法 IP；
   - TrustHeaders=true 且 TrustedCIDRs 非空：多跳可信代理链右向剥离模式。
@@ -93,7 +93,7 @@ type BaseConfig struct {
 	Addr            string // 主 HTTP 监听地址（worker 为可选运维端口）
 	OpsAddr         string // 可选独立运维端口（/healthz、/readyz、/metrics），为空时不单独开启
 	DatabaseURL     string // PostgreSQL 连接串（仅 Env：DATABASE_URL）
-	RedisURL        string // 可选 Redis 连接串（仅 Env：REDIS_URL），留空时跳过缓存层直连数据库（ADR 0029）
+	RedisURL        string // 可选 Redis 连接串（仅 Env：REDIS_URL），留空时跳过缓存层直连数据库
 	Pool            pgdb.PoolConfig
 	RequestTimeout  time.Duration // 单个请求的处理时限，到点后 handler 的 context 被取消
 	ShutdownTimeout time.Duration // 收到中断信号后，等待正在处理的请求结束的上限
@@ -272,7 +272,7 @@ func applyBaseYAML(cfg *BaseConfig, file *File) error {
 }
 
 /*
-LoadProxyConfig 从 YAML trusted_proxies 与环境变量 TRUSTED_PROXIES 加载可信代理配置（ADR 0035）。
+LoadProxyConfig 从 YAML trusted_proxies 与环境变量 TRUSTED_PROXIES 加载可信代理配置。
 两者均为空时不信任转发头；"*" 启用单跳模式；CIDR 列表启用多跳右向剥离模式。
 */
 func LoadProxyConfig(file *File) (ProxyConfig, error) {
@@ -309,7 +309,7 @@ func LoadProxyConfig(file *File) (ProxyConfig, error) {
 }
 
 /*
-ParseTrustedProxies 解析统一的可信代理条目切片（ADR 0035）。
+ParseTrustedProxies 解析统一的可信代理条目切片。
 空切片返回不信任代理；["*"] 返回单跳模式；CIDR 或单 IP 返回多跳右向剥离模式；禁止混写 "*"。
 */
 func ParseTrustedProxies(entries []string) (ProxyConfig, error) {

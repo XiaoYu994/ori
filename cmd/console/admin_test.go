@@ -487,7 +487,7 @@ func TestConsoleLinkCacheNotUpdated(t *testing.T) {
 	}
 }
 
-// TestConsoleKeyAndTenantDoNotOpenLinkStore 锁住 ADR 0009：只有 link 命令需要 Redis。
+// TestConsoleKeyAndTenantDoNotOpenLinkStore 锁住进程与命令边界：只有 link 命令需要 Redis。
 func TestConsoleKeyAndTenantDoNotOpenLinkStore(t *testing.T) {
 	t.Setenv("REDIS_URL", "")
 	store := &fakeAdmin{

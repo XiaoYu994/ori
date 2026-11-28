@@ -49,9 +49,9 @@ func (d Duration) Std() time.Duration {
 }
 
 /*
-File 表示跨进程共享的 YAML 配置文件顶层骨架（ADR 0035）。
+File 表示跨进程共享的 YAML 配置文件顶层骨架。
 各节保留为 yaml.Node 延迟解码：redirector 只解码公共节与 redirector 节，
-不引入 console/worker/smtp/outbound 的结构体或业务依赖（守住 ADR 0024）。
+不引入 console/worker/smtp/outbound 的结构体或业务依赖，守住公开跳转进程边界。
 */
 type File struct {
 	Features       yaml.Node `yaml:"features"`

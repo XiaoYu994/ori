@@ -94,7 +94,7 @@ func (s *Server) SetAccessLog(opts AccessLogOptions) {
 }
 
 /*
-SetTrustedProxies 配置客户端 IP 解析是否信任代理头及多跳可信代理网段（ADR 0024）。
+SetTrustedProxies 配置客户端 IP 解析是否信任代理头及多跳可信代理网段。
 客户端 IP 在 observe 入口解析一次并写入 context，供访问日志、限流与点击访客哈希共用。
 */
 func (s *Server) SetTrustedProxies(trustHeaders bool, cidrs []netip.Prefix) {
@@ -122,7 +122,7 @@ func (s *Server) Handler(register func(mux *http.ServeMux)) http.Handler {
 
 /*
 BusinessHandler 创建仅含业务路由的 ServeMux 并包上标准中间件（不包含 /healthz、/readyz、/metrics）。
-当业务进程配置独立运维端口（OPS_ADDR / CONSOLE_OPS_ADDR）时使用（ADR 0024）。
+当业务进程配置独立运维端口（OPS_ADDR / CONSOLE_OPS_ADDR）时使用。
 */
 func (s *Server) BusinessHandler(register func(mux *http.ServeMux)) http.Handler {
 	mux := http.NewServeMux()
@@ -133,7 +133,7 @@ func (s *Server) BusinessHandler(register func(mux *http.ServeMux)) http.Handler
 }
 
 /*
-OpsHandler 创建仅含 /healthz、/readyz、/metrics 运维端点的 ServeMux 并包上标准中间件（ADR 0024）。
+OpsHandler 创建仅含 /healthz、/readyz、/metrics 运维端点的 ServeMux 并包上标准中间件。
 */
 func (s *Server) OpsHandler() http.Handler {
 	mux := http.NewServeMux()

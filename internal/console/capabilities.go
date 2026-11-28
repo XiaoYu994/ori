@@ -16,7 +16,7 @@ type featureCapabilities struct {
 }
 
 /*
-capabilitiesResponse 由服务端当前实际挂载的 AuthMethod 与 Module 自动推导（单一事实来源，ADR 0029），
+capabilitiesResponse 由服务端当前实际挂载的 AuthMethod 与 Module 自动推导（单一事实来源），
 替代旧的 /api/v1/auth/providers，供前端动态渲染登录入口、侧边栏菜单与统计控件。
 */
 type capabilitiesResponse struct {

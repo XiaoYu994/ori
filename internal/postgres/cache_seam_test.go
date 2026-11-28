@@ -119,7 +119,7 @@ func TestCacheOriginWriteKeepsPostgresUpdate(t *testing.T) {
 	if got.URL != newURL {
 		t.Errorf("cached URL = %q, want %q", got.URL, newURL)
 	}
-	// 只有第一次在途回源查了库；Update 不再做多余复查，最后一次直接命中缓存（ADR 0006）。
+	// 只有第一次在途回源查了库；Update 不再做多余复查，最后一次直接命中缓存。
 	if calls := gate.calls.Load(); calls != 1 {
 		t.Errorf("store GetByCode calls = %d, want 1", calls)
 	}

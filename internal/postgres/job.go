@@ -36,7 +36,7 @@ VALUES ($1, NULLIF($2::bigint, 0), $3::jsonb, $4)`
 	/*
 		关闭单租户限并发（MaxPerTenant <= 0）时按注册 kind 走极简快路径：
 		经 unnest($1::text[]) + LATERAL 分别沿 idx_jobs_pending_kind_run (kind, run_at, id) 取最老到期行并加锁，
-		再全局排序截断到 $2，复杂度与无关 kind 的历史积压解耦（ADR 0020）。
+		再全局排序截断到 $2，复杂度与无关 kind 的历史积压解耦。
 	*/
 	claimJobsNoFairnessSQL = `WITH per_kind_candidates AS (
     SELECT picked.id, picked.run_at
@@ -71,7 +71,7 @@ WHERE j.id = c.id
 RETURNING ` + jobColumns
 
 	/*
-		开启单租户公平软上限（MaxPerTenant > 0）时的按 kind 递归松散索引扫描 + LATERAL 抢占（ADR 0020）：
+		开启单租户公平软上限（MaxPerTenant > 0）时的按 kind 递归松散索引扫描 + LATERAL 抢占：
 		1. active_kind_tenants 对 unnest($1::text[]) 沿 idx_jobs_pending_kind_tenant_run (kind, tenant_id, run_at, id)
 		   做按 kind 隔离的递归跳扫（严格带 tenant_id IS NOT NULL 命中部分索引），绝不扫无关/新版本未知 kind；
 		2. per_tenant_candidates 对每个未满软上限的活跃租户按 kind 分别用 LATERAL 取至多 (max_per_tenant - running_cnt) 条，

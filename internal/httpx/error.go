@@ -10,7 +10,7 @@ import (
 	"ori/internal/logx"
 )
 
-// 通用基础设施与 HTTP 协议级错误码（ADR 0042），供全部服务进程复用。
+// 通用基础设施与 HTTP 协议级错误码，供全部服务进程复用。
 const (
 	CodeInvalidRequest    = "INVALID_REQUEST"
 	CodePayloadTooLarge   = "PAYLOAD_TOO_LARGE"
@@ -26,7 +26,7 @@ const (
 )
 
 /*
-APIError 表示 HTTP 协议边界的扁平结构化错误值对象（ADR 0042）。
+APIError 表示 HTTP 协议边界的扁平结构化错误值对象。
 Status 与 Cause 仅用于响应状态码输出与内部日志排障，绝不序列化到 HTTP JSON 响应体。
 */
 type APIError struct {

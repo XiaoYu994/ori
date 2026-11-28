@@ -3,7 +3,7 @@ import type { components } from './openapi.generated';
 export type ErrorCode = components['schemas']['ErrorCode'];
 
 /*
-  通过 api/openapi.yaml 生成的 ErrorCode 编译期穷举映射表（ADR 0042、ADR 0043）。
+  通过 api/openapi.yaml 生成的 ErrorCode 编译期穷举映射表。
   后端新增错误码时若前端漏填，tsc --noEmit 会立即报错拦截，避免依赖英文文案字符串匹配。
 */
 export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {

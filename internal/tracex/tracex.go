@@ -1,5 +1,5 @@
 /*
-Package tracex 是全仓唯一持有 OpenTelemetry SDK 与 OTLP 导出器的初始化包（ADR 0032）。
+Package tracex 是全仓唯一持有 OpenTelemetry SDK 与 OTLP 导出器的初始化包。
 
 仅由进程组合根（cmd/redirector、cmd/console）调用；其余业务与底座包只依赖
 go.opentelemetry.io/otel 与 trace API，不引入 sdk 或 exporter，由 make arch-check 强制检查。

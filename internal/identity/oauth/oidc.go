@@ -1,4 +1,4 @@
-// Package oauth 封装管理进程使用的外部 OIDC 与 GitHub OAuth 2.0 适配器，将第三方依赖从 identity 领域包中隔离（ADR 0024）。
+// Package oauth 封装管理进程使用的外部 OIDC 与 GitHub OAuth 2.0 适配器，将第三方依赖从 identity 领域包中隔离。
 package oauth
 
 import (

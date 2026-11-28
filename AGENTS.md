@@ -10,6 +10,7 @@
 - **设计沉淀与四层记忆**：
   - 普通需求与增量闭环**不开 ADR**：动手前在对话 Plan 对齐；编码时把反直觉不变量写进就地 Why 注释与回归/契约测试；收尾时 **Upsert 更新对应 1 份 `docs/domains/*.md`**、更新 `api/openapi.yaml`（如涉契约）并勾选 `docs/roadmap.md`。
   - 仅在涉及高逆转成本架构取舍或明确「不做什么」时，先立 `<= 100` 行精简 ADR（`docs/adr/`）。
+  - **代码注释只写就地 Why 与不变量，不绑定 `ADR NNNN` 编号**（保持文档 → 代码单向依赖，避免文档重整波及源码；由 `make doc-check` 守门）。
   - 每个大闭环收尾做一次轻量 Doc-Gardening（核对域文档与 `docs/architecture.md` 无漂移、跑通 `make doc-check`）。
 
 ## 全局反模式红线（工具拦不住，实现与 Review 必查）

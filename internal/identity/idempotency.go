@@ -2,7 +2,7 @@ package identity
 
 import "time"
 
-// IdempotencyScope 表示幂等键所属的隔离作用域（ADR 0043）。
+// IdempotencyScope 表示幂等键所属的隔离作用域。
 type IdempotencyScope string
 
 const (

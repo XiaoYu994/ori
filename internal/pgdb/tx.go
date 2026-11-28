@@ -19,7 +19,7 @@ type RowScanner interface {
 /*
 WithTx 统一管理非租户事务的生命周期：
 前置检查 ctx.Err()、开启事务、defer 兜底回滚并在回调成功时提交。
-租户业务读写仍必须使用 postgres.Store.withTenantTx 以强制绑定 RLS 上下文（ADR 0028）。
+租户业务读写仍必须使用 postgres.Store.withTenantTx 以强制绑定 RLS 上下文。
 */
 func WithTx(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
 	if err := ctx.Err(); err != nil {

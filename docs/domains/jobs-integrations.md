@@ -1,3 +1,5 @@
+<!-- last-reviewed: 2026-11-28 -->
+
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
 本域覆盖 PostgreSQL Outbox `jobs` 引擎、4 类异步任务消费者（风控漏斗 / Webhook / 邀请邮件 / 统计清理）、出站防 SSRF 底座，以及不可变审计日志与分区裁剪检索。契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。

@@ -267,7 +267,7 @@ type smtpSection struct {
 }
 
 /*
-loadConsoleConfig 加载并校验管理进程 HTTP 模式配置（ADR 0035）。
+loadConsoleConfig 加载并校验管理进程 HTTP 模式配置。
 主监听地址优先读 CONSOLE_ADDR，其次 console.addr（默认 :8081）；独立运维端口读 CONSOLE_OPS_ADDR / console.ops_addr。
 OIDC/GitHub 回调与 PhoneOTP/EmailOTP SecureCookies 均由 console.public_url 自动推导（单一事实来源）。
 */

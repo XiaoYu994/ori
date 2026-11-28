@@ -1,5 +1,5 @@
 /*
-Package risk 实现短链目标 URL 的异步风控检测（阶段 12、ADR 0020）。
+Package risk 实现短链目标 URL 的异步风控检测。
 
 包含四部分：
 - 委托 internal/safehttp 提供的防 SSRF 安全 HTTP 客户端与端口/地址拦截；

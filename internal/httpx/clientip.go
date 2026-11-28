@@ -76,7 +76,7 @@ func ClientIP(r *http.Request, trustProxy bool) string {
 }
 
 /*
-ClientIPWithTrustedProxies 解析真实客户端 IP，兼容单跳代理与多跳可信代理链（ADR 0024）：
+ClientIPWithTrustedProxies 解析真实客户端 IP，兼容单跳代理与多跳可信代理链：
   - trustProxy 为 false 时始终忽略 X-Forwarded-For，只返回 RemoteAddr；
   - trustedProxies 为空时沿用单跳策略，取 X-Forwarded-For 最右一段合法 IP；
   - trustedProxies 非空时先验证直连对端（RemoteAddr）必须属于可信网段，

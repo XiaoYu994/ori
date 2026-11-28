@@ -1,4 +1,4 @@
-// Package console 放管理进程（console）的 HTTP handler、路由、鉴权、按租户限流与可插拔业务模块（ADR 0009、ADR 0029）。
+// Package console 放管理进程（console）的 HTTP handler、路由、鉴权、按租户限流与可插拔业务模块。
 package console
 
 import (
@@ -53,7 +53,7 @@ type Store interface {
 	LinkStatsStore
 }
 
-// Options 是管理进程的鉴权、授权、可插拔认证方式与业务模块装配选项（ADR 0029）。
+// Options 是管理进程的鉴权、授权、可插拔认证方式与业务模块装配选项。
 type Options struct {
 	Keys       APIKeyAuthenticator
 	Authorizer Authorizer
@@ -65,7 +65,7 @@ type Options struct {
 	AuthMethods []AuthMethod
 	// Modules 是启用的可选 HTTP 业务模块（orgs、members、invitations、api_keys、audit、webhooks、analytics 等）。
 	Modules []Module
-	// Idempotency 非空时为 POST /links、POST /tags、POST /orgs 开启 Idempotency-Key 去重与响应重放（ADR 0043）。
+	// Idempotency 非空时为 POST /links、POST /tags、POST /orgs 开启 Idempotency-Key 去重与响应重放。
 	Idempotency IdempotencyStore
 	// RiskScanEnabled 与 EmailEnabled 用于在 /api/v1/capabilities 报告非 HTTP 后台特性状态。
 	RiskScanEnabled bool
@@ -82,7 +82,7 @@ type Options struct {
 	// IPRateLimit 与 IPRateBurst 控制鉴权前按源 IP 限流（RPS 与突发容量；<=0 时不启用）。
 	IPRateLimit int
 	IPRateBurst int
-	// RateLimitRedis 非空时租户与 IP 限流器切换为 Redis Lua 分布式模式，失败时自动降级本地桶（ADR 0045）。
+	// RateLimitRedis 非空时租户与 IP 限流器切换为 Redis Lua 分布式模式，失败时自动降级本地桶。
 	RateLimitRedis   redisrl.Scripter
 	RateLimitTimeout time.Duration
 }

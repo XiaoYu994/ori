@@ -57,7 +57,7 @@ WHERE lt.tenant_id = $1 AND lt.tag_id = $2`
 
 	/*
 		lockTagsForLinkSyncSQL 对已按升序归一化的 tag_id 集合加 FOR SHARE 行锁：
-		阻止并发 DeleteTag 删除正在被绑定的标签（ADR 0010 无外键下的引用一致性保护），同时全局升序锁序避免死锁。
+		阻止并发 DeleteTag 删除正在被绑定的标签（无外键下的引用一致性保护），同时全局升序锁序避免死锁。
 	*/
 	lockTagsForLinkSyncSQL = `SELECT id, name, color
 FROM tags

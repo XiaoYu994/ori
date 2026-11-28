@@ -32,7 +32,7 @@ const (
 )
 
 /*
-OAuthClient 统一封装跳转型 OAuth 2.0 / OIDC 身份提供方的授权地址构造与授权码兑换（ADR 0029）。
+OAuthClient 统一封装跳转型 OAuth 2.0 / OIDC 身份提供方的授权地址构造与授权码兑换。
 接口放在使用方，生产由 oauth.OIDCProvider（RequiresNonce=true）与 oauth.GitHubProvider（RequiresNonce=false）实现。
 */
 type OAuthClient interface {
