@@ -1,8 +1,10 @@
-package console
+package auditapi
 
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,21 +14,14 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/audit"
+	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/link"
+	"ori/internal/tenant"
 )
-
-type fixedAuditModule struct {
-	handler *auditHandler
-}
-
-func (m fixedAuditModule) Name() string { return ModuleAudit }
-
-func (m fixedAuditModule) RegisterRoutes(r RouteRegistrar) {
-	r.Mux.Handle("GET "+APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, m.handler.handleList))
-}
 
 type fakeAuditLogStore struct {
 	listFn   func(ctx context.Context, opts audit.ListOptions) ([]audit.Event, error)
@@ -40,19 +35,86 @@ func (f *fakeAuditLogStore) ListAuditLogs(ctx context.Context, opts audit.ListOp
 	return f.listFn(ctx, opts)
 }
 
+type noopLinkStore struct{}
+
+func (noopLinkStore) Create(context.Context, *link.Link) error { return nil }
+func (noopLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
+	return nil, nil
+}
+func (noopLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (noopLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (noopLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
+func (noopLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (noopLinkStore) PermanentDelete(context.Context, int64, string) error { return link.ErrNotFound }
+
+type stubSessionStore struct {
+	userID int64
+	role   identity.Role
+	orgID  int64
+}
+
+func (s *stubSessionStore) CreateSessionForIdentity(context.Context, identity.ExternalIdentity, time.Duration) (identity.IssuedSession, error) {
+	return identity.IssuedSession{}, nil
+}
+
+func (s *stubSessionStore) GetSessionInfo(context.Context, string) (identity.SessionInfo, error) {
+	return identity.SessionInfo{
+		User: identity.User{ID: s.userID, Email: "owner@example.com", Name: "Owner"},
+	}, nil
+}
+
+func (s *stubSessionStore) RevokeSession(context.Context, string) error { return nil }
+
+func (s *stubSessionStore) AuthenticateSessionForOrg(context.Context, string, int64) (identity.Principal, error) {
+	return identity.Principal{
+		Tenant:    tenant.Tenant{ID: s.orgID},
+		ActorKind: identity.ActorUser,
+		ActorID:   s.userID,
+		Role:      s.role,
+	}, nil
+}
+
+type allowAPIKeyAuth struct{}
+
+func (allowAPIKeyAuth) Authenticate(_ context.Context, _ string) (identity.Principal, error) {
+	return identity.Principal{
+		Tenant:    tenant.Tenant{ID: 1},
+		ActorKind: identity.ActorAPIKey,
+		ActorID:   99,
+		Scopes:    identity.AllAPIKeyScopes(),
+	}, nil
+}
+
 type permissiveAuthorizer struct{}
 
 func (permissiveAuthorizer) Can(identity.Principal, identity.Perm) bool { return true }
 
-type metaCaptureStore struct {
-	stubStore
-	createMeta audit.Meta
-	hasMeta    bool
+type fixedAuditModule struct {
+	handler *auditHandler
 }
 
-func (m *metaCaptureStore) Create(ctx context.Context, l *link.Link) error {
-	m.createMeta, m.hasMeta = audit.MetaFrom(ctx)
-	return m.stubStore.Create(ctx, l)
+func (m fixedAuditModule) Name() string { return console.ModuleAudit }
+
+func (m fixedAuditModule) RegisterRoutes(r console.RouteRegistrar) {
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, m.handler.handleList))
+}
+
+func newTestRegistry() *prometheus.Registry {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector())
+	return reg
+}
+
+func TestNewModuleNilReturnsNil(t *testing.T) {
+	if got := NewModule(nil); got != nil {
+		t.Fatalf("NewModule(nil) = %v, want nil", got)
+	}
 }
 
 func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
@@ -119,22 +181,23 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		},
 	}
 
-	auditHandler := newAuditHandler(selfServiceLogger(), auditStore)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := newAuditHandler(logger, auditStore)
 	fixedNow := now.Add(time.Minute)
-	auditHandler.now = func() time.Time { return fixedNow }
+	handler.now = func() time.Time { return fixedNow }
 
-	makeHandler := func(role identity.Role, authz Authorizer) http.Handler {
-		return New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
-			Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
+	makeHandler := func(role identity.Role, authz console.Authorizer) http.Handler {
+		return console.New(logger, noopLinkStore{}, 2*time.Second, newTestRegistry(), console.Options{
+			Keys:       allowAPIKeyAuth{},
 			Authorizer: authz,
-			Sessions:   &selfServiceSessionStore{userID: 7, role: role, orgID: 1},
-			Modules:    []Module{fixedAuditModule{handler: auditHandler}},
+			Sessions:   &stubSessionStore{userID: 7, role: role, orgID: 1},
+			Modules:    []console.Module{fixedAuditModule{handler: handler}},
 		}).Routes()
 	}
 
 	doSession := func(h http.Handler, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
 		req.Header.Set("X-Org-ID", "1")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -195,7 +258,8 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		t.Fatalf("lastOpts = %+v", auditStore.lastOpts)
 	}
 
-	// 2. member / viewer 无权查看（403）；未登录返回 401。
+	// 2. member / viewer 无权查看（403）；未登录返回 401；均有零存储调用。
+	callsBeforeDeny := auditStore.calls
 	for _, role := range []identity.Role{identity.RoleMember, identity.RoleViewer} {
 		rec = doSession(makeHandler(role, identity.NewMapAuthorizer()), "/api/v1/audit-logs")
 		if rec.Code != http.StatusForbidden {
@@ -208,7 +272,7 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		t.Errorf("unauthenticated GET /audit-logs = %d, want 401", unauthRec.Code)
 	}
 
-	// 3. API Key 默认策略拒绝，且即使放开自定义 Authorizer，handler 纵深防御仍拦截（403）。
+	// 3. API Key 默认策略拒绝，且即使放开自定义 Authorizer，r.UserConsole 纵深防御仍拦截（403 + no-store）且不触达存储。
 	for _, h := range []http.Handler{hOwner, makeHandler(identity.RoleOwner, permissiveAuthorizer{})} {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs", nil)
 		req.Header.Set("Authorization", "Bearer "+apiKeyTok)
@@ -217,9 +281,15 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("API Key GET /audit-logs = %d, want 403", rec.Code)
 		}
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("API Key 403 Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
+		}
+	}
+	if auditStore.calls != callsBeforeDeny {
+		t.Fatalf("auditStore.calls increased on denied requests: before=%d after=%d", callsBeforeDeny, auditStore.calls)
 	}
 
-	// 4. 非法查询参数（含旧单整数 cursor）一律返回 400。
+	// 4. 非法查询参数（含旧单整数 cursor）一律返回 400 且不触达存储。
 	tooOldFrom := fixedNow.Add(-(audit.MaxListWindow + time.Hour)).UTC().Format(time.RFC3339)
 	spanFrom := fixedNow.Add(-400 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	spanTo := fixedNow.UTC().Format(time.RFC3339)
@@ -260,80 +330,17 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 	if auditStore.calls != callsBeforeInvalid {
 		t.Errorf("auditStore.calls increased on invalid query params: before=%d after=%d", callsBeforeInvalid, auditStore.calls)
 	}
-}
 
-func TestAuditMetaPropagationInMiddlewareAndOrgCreate(t *testing.T) {
-	sessionTok, _, _ := identity.SessionToken.Generate()
-	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
-
-	capture := &metaCaptureStore{}
-	var orgMeta audit.Meta
-	var hasOrgMeta bool
-	orgs := &fakeOrgStore{
-		createFn: func(ctx context.Context, _ int64, name string, _ int) (identity.CreatedOrg, error) {
-			orgMeta, hasOrgMeta = audit.MetaFrom(ctx)
-			return identity.CreatedOrg{ID: 42, Name: name, Role: identity.RoleOwner, CreatedAt: time.Now().UTC()}, nil
-		},
-	}
-
-	sess := &selfServiceSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1}
-	h := New(selfServiceLogger(), capture, 2*time.Second, prometheus.NewRegistry(), Options{
-		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
-		Authorizer: identity.NewMapAuthorizer(),
-		Sessions:   sess,
-		Modules:    []Module{NewOrgsModule(sess, orgs)},
-	}).Routes()
-
-	// 会话创建短链：ActorUser + ActorID=7 + 服务端签发 RequestID（忽略伪造 X-Request-ID）。
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/a"}`))
-	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
-	req.Header.Set("X-Org-ID", "1")
-	req.Header.Set("X-Request-ID", "req-session-create")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("session create = %d (%s)", rec.Code, rec.Body.String())
-	}
-	sessReqID := rec.Header().Get("X-Request-ID")
-	if sessReqID == "" || sessReqID == "req-session-create" {
-		t.Fatalf("server X-Request-ID = %q", sessReqID)
-	}
-	if !capture.hasMeta || capture.createMeta.ActorKind != audit.ActorUser || capture.createMeta.ActorID == nil || *capture.createMeta.ActorID != 7 || capture.createMeta.RequestID != sessReqID {
-		t.Fatalf("session create audit meta = (%+v, %v), want RequestID=%q", capture.createMeta, capture.hasMeta, sessReqID)
-	}
-
-	// API Key 创建短链：ActorAPIKey + ActorID=99 + 服务端签发 RequestID。
-	capture.hasMeta = false
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/b"}`))
-	req.Header.Set("Authorization", "Bearer "+apiKeyTok)
-	req.Header.Set("X-Request-ID", "req-key-create")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("api key create = %d (%s)", rec.Code, rec.Body.String())
-	}
-	keyReqID := rec.Header().Get("X-Request-ID")
-	if keyReqID == "" || keyReqID == "req-key-create" {
-		t.Fatalf("server X-Request-ID = %q", keyReqID)
-	}
-	if !capture.hasMeta || capture.createMeta.ActorKind != audit.ActorAPIKey || capture.createMeta.ActorID == nil || *capture.createMeta.ActorID != 99 || capture.createMeta.RequestID != keyReqID {
-		t.Fatalf("api key create audit meta = (%+v, %v), want RequestID=%q", capture.createMeta, capture.hasMeta, keyReqID)
-	}
-
-	// 自助建组织：ActorUser + ActorID=7 + 服务端签发 RequestID。
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/orgs", strings.NewReader(`{"name":"Meta Org"}`))
-	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
-	req.Header.Set("X-Request-ID", "req-org-create")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create org = %d (%s)", rec.Code, rec.Body.String())
-	}
-	orgReqID := rec.Header().Get("X-Request-ID")
-	if orgReqID == "" || orgReqID == "req-org-create" {
-		t.Fatalf("server X-Request-ID = %q", orgReqID)
-	}
-	if !hasOrgMeta || orgMeta.ActorKind != audit.ActorUser || orgMeta.ActorID == nil || *orgMeta.ActorID != 7 || orgMeta.RequestID != orgReqID {
-		t.Fatalf("org create audit meta = (%+v, %v), want RequestID=%q", orgMeta, hasOrgMeta, orgReqID)
+	// 5. 客户端已取消请求时直接短路，不触达存储。
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledReq := httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs", nil).WithContext(canceledCtx)
+	canceledReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
+	canceledReq.Header.Set("X-Org-ID", "1")
+	canceledRec := httptest.NewRecorder()
+	NewModule(auditStore) // 确保对外构造器路径也被覆盖。
+	hOwner.ServeHTTP(canceledRec, canceledReq)
+	if auditStore.calls != callsBeforeInvalid {
+		t.Errorf("auditStore.calls increased on canceled request: before=%d after=%d", callsBeforeInvalid, auditStore.calls)
 	}
 }

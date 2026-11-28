@@ -133,6 +133,9 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		nil,
 		coreWorkerModule{
 			store:               store,
+			jobs:                store,
+			idempotency:         store,
+			audit:               store,
 			cleanupInterval:     time.Hour,
 			sessionRetention:    time.Hour,
 			doneJobRetention:    time.Hour,
@@ -250,6 +253,9 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 		logger,
 		coreWorkerModule{
 			store:               store,
+			jobs:                store,
+			idempotency:         store,
+			audit:               store,
 			cleanupInterval:     time.Hour,
 			sessionRetention:    time.Hour,
 			doneJobRetention:    time.Hour,
@@ -343,7 +349,19 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 	}{
 		{
 			name:    "nil core store",
-			modules: []WorkerModule{coreWorkerModule{cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+		},
+		{
+			name:    "nil job store",
+			modules: []WorkerModule{coreWorkerModule{store: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+		},
+		{
+			name:    "nil idempotency store",
+			modules: []WorkerModule{coreWorkerModule{store: store, jobs: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+		},
+		{
+			name:    "nil audit store",
+			modules: []WorkerModule{coreWorkerModule{store: store, jobs: store, idempotency: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil otp cleaner",

@@ -13,8 +13,10 @@ import (
 
 	"ori/internal/analytics"
 	"ori/internal/audit"
+	"ori/internal/audit/auditpg"
 	"ori/internal/identity"
 	"ori/internal/job"
+	"ori/internal/job/jobpg"
 	"ori/internal/link"
 	"ori/internal/pgtx"
 	"ori/internal/risk"
@@ -87,7 +89,7 @@ func TestStoreNoHooksEnqueuesZeroJobs(t *testing.T) {
 		t.Fatalf("total jobs with no hooks = %d, want 0", got)
 	}
 	// 核心审计日志仍然必须完整落库。
-	events, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenantID, Limit: 20})
+	events, err := auditpg.NewStore(store.db).ListAuditLogs(ctx, audit.ListOptions{TenantID: tenantID, Limit: 20})
 	if err != nil {
 		t.Fatalf("ListAuditLogs: %v", err)
 	}
@@ -208,7 +210,7 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 		if limits.LinkUsage != 0 {
 			t.Fatalf("LinkUsage = %d after rolled back Create, want 0", limits.LinkUsage)
 		}
-		events, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenantID, Limit: 10})
+		events, err := auditpg.NewStore(store.db).ListAuditLogs(ctx, audit.ListOptions{TenantID: tenantID, Limit: 10})
 		if err != nil {
 			t.Fatalf("ListAuditLogs: %v", err)
 		}
@@ -364,9 +366,10 @@ func seedTestWebhookForTxHook(t *testing.T, db *sql.DB, tenantID int64, rawURL s
 func claimAllPendingJobsForTxHook(t *testing.T, store *Store) []job.Job {
 	t.Helper()
 	ctx := context.Background()
+	jobStore := jobpg.NewStore(store.db)
 	var out []job.Job
 	for {
-		batch, err := store.Claim(ctx, job.ClaimParams{
+		batch, err := jobStore.Claim(ctx, job.ClaimParams{
 			Kinds:    []string{job.KindWebhookDeliver, job.KindLinkRiskScan, job.KindLinkPurgeStats, job.KindInvitationEmail},
 			Limit:    100,
 			Lease:    time.Minute,
@@ -379,7 +382,7 @@ func claimAllPendingJobsForTxHook(t *testing.T, store *Store) []job.Job {
 			return out
 		}
 		for _, j := range batch {
-			if err := store.Complete(ctx, j.ID, "wh-test", j.LockVersion); err != nil {
+			if err := jobStore.Complete(ctx, j.ID, "wh-test", j.LockVersion); err != nil {
 				t.Fatalf("Complete job %d: %v", j.ID, err)
 			}
 			out = append(out, j)

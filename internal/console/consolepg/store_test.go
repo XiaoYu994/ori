@@ -1,17 +1,63 @@
-package postgres
+package consolepg
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"fmt"
+	"errors"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"ori/internal/identity"
+	"ori/internal/console"
+	"ori/internal/pgdb"
+	"ori/internal/pgtx"
 )
+
+func newTestIdempotencyStore(t testing.TB) (*IdempotencyStore, int64) {
+	t.Helper()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL is not set")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	dbName := strings.TrimPrefix(u.Path, "/")
+	if !strings.HasSuffix(dbName, "_test") {
+		t.Fatalf("refusing to truncate non-test database %q: name must end with _test", dbName)
+	}
+
+	ctx := context.Background()
+	db, err := pgdb.Open(ctx, dsn, pgdb.DefaultPoolConfig())
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	release, err := pgdb.HoldTestDBLock(ctx, db)
+	if err != nil {
+		t.Fatalf("lock test database: %v", err)
+	}
+	t.Cleanup(release)
+
+	if _, err := db.ExecContext(ctx, `TRUNCATE links, tags, link_tags, api_keys, tenants,
+    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily,
+    users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
+    webhooks, webhook_deliveries, otp_challenges, idempotency_keys RESTART IDENTITY`); err != nil {
+		t.Fatalf("truncate: %v", err)
+	}
+	var tenantID int64
+	if err := db.QueryRow(`INSERT INTO tenants (name) VALUES ('test') RETURNING id`).Scan(&tenantID); err != nil {
+		t.Fatalf("insert tenant: %v", err)
+	}
+	return NewIdempotencyStore(db), tenantID
+}
 
 func testSHA256(s string) []byte {
 	sum := sha256.Sum256([]byte(s))
@@ -19,7 +65,7 @@ func testSHA256(s string) []byte {
 }
 
 func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
-	store, tenantID := newTestStore(t)
+	store, tenantID := newTestIdempotencyStore(t)
 	ctx := context.Background()
 
 	var otherTenantID int64
@@ -35,8 +81,8 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	reqHash := testSHA256("POST\nPOST /api/v1/links\n{\"url\":\"https://example.com\"}")
 
 	// 1. tenantA 首次抢占成功。
-	begin1, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	begin1, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/links",
 		KeyHash:     keyHash,
@@ -46,13 +92,13 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginIdempotency 1: %v", err)
 	}
-	if begin1.Outcome != identity.IdempotencyOutcomeAcquired || begin1.RecordID <= 0 {
+	if begin1.Outcome != console.IdempotencyOutcomeAcquired || begin1.RecordID <= 0 {
 		t.Fatalf("begin1 = %+v, want acquired with positive RecordID", begin1)
 	}
 
 	// 2. 并发进行中同键同载荷返回 in_progress；不同载荷返回 hash_mismatch。
-	concurrentSame, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	concurrentSame, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/links",
 		KeyHash:     keyHash,
@@ -62,12 +108,12 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("concurrent same: %v", err)
 	}
-	if concurrentSame.Outcome != identity.IdempotencyOutcomeInProgress {
-		t.Fatalf("concurrentSame.Outcome = %q, want %q", concurrentSame.Outcome, identity.IdempotencyOutcomeInProgress)
+	if concurrentSame.Outcome != console.IdempotencyOutcomeInProgress {
+		t.Fatalf("concurrentSame.Outcome = %q, want %q", concurrentSame.Outcome, console.IdempotencyOutcomeInProgress)
 	}
 
-	concurrentMismatch, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	concurrentMismatch, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/links",
 		KeyHash:     keyHash,
@@ -77,13 +123,13 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("concurrent mismatch: %v", err)
 	}
-	if concurrentMismatch.Outcome != identity.IdempotencyOutcomeHashMismatch {
-		t.Fatalf("concurrentMismatch.Outcome = %q, want %q", concurrentMismatch.Outcome, identity.IdempotencyOutcomeHashMismatch)
+	if concurrentMismatch.Outcome != console.IdempotencyOutcomeHashMismatch {
+		t.Fatalf("concurrentMismatch.Outcome = %q, want %q", concurrentMismatch.Outcome, console.IdempotencyOutcomeHashMismatch)
 	}
 
 	// 3. 不同租户使用相同 Idempotency-Key 与载荷互不干扰。
-	otherTenantBegin, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	otherTenantBegin, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     otherTenantID,
 		MethodRoute: "POST /api/v1/links",
 		KeyHash:     keyHash,
@@ -93,8 +139,8 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("other tenant begin: %v", err)
 	}
-	if otherTenantBegin.Outcome != identity.IdempotencyOutcomeAcquired {
-		t.Fatalf("otherTenantBegin.Outcome = %q, want %q", otherTenantBegin.Outcome, identity.IdempotencyOutcomeAcquired)
+	if otherTenantBegin.Outcome != console.IdempotencyOutcomeAcquired {
+		t.Fatalf("otherTenantBegin.Outcome = %q, want %q", otherTenantBegin.Outcome, console.IdempotencyOutcomeAcquired)
 	}
 
 	// 4. 完成后写入 201 响应快照并可重放。
@@ -103,7 +149,7 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 		"Content-Type": "application/json; charset=utf-8",
 		"Location":     "/r/AbCd1234",
 	}
-	if err := store.CompleteIdempotency(ctx, identity.IdempotencyScopeTenant, tenantID, begin1.RecordID, identity.IdempotencyResponse{
+	if err := store.CompleteIdempotency(ctx, console.IdempotencyScopeTenant, tenantID, begin1.RecordID, console.IdempotencyResponse{
 		StatusCode: 201,
 		Headers:    wantHeaders,
 		Body:       wantBody,
@@ -111,8 +157,8 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 		t.Fatalf("CompleteIdempotency: %v", err)
 	}
 
-	replay, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	replay, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/links",
 		KeyHash:     keyHash,
@@ -122,7 +168,7 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay begin: %v", err)
 	}
-	if replay.Outcome != identity.IdempotencyOutcomeCompleted || replay.Response == nil {
+	if replay.Outcome != console.IdempotencyOutcomeCompleted || replay.Response == nil {
 		t.Fatalf("replay = %+v, want completed", replay)
 	}
 	if replay.Response.StatusCode != 201 || !bytes.Equal(replay.Response.Body, wantBody) {
@@ -133,8 +179,8 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	}
 
 	// 5. Completed 后使用不同载荷仍报 hash_mismatch。
-	replayMismatch, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	replayMismatch, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/links",
 		KeyHash:     keyHash,
@@ -144,13 +190,13 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("replay mismatch: %v", err)
 	}
-	if replayMismatch.Outcome != identity.IdempotencyOutcomeHashMismatch {
-		t.Fatalf("replayMismatch.Outcome = %q, want %q", replayMismatch.Outcome, identity.IdempotencyOutcomeHashMismatch)
+	if replayMismatch.Outcome != console.IdempotencyOutcomeHashMismatch {
+		t.Fatalf("replayMismatch.Outcome = %q, want %q", replayMismatch.Outcome, console.IdempotencyOutcomeHashMismatch)
 	}
 
 	// 6. User 作用域（POST /api/v1/orgs）也正常抢占、完成与重放，且对 tenant_id 列保持 NULL。
-	userBegin, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeUser,
+	userBegin, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeUser,
 		ScopeID:     userID,
 		MethodRoute: "POST /api/v1/orgs",
 		KeyHash:     keyHash,
@@ -160,7 +206,7 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("user begin: %v", err)
 	}
-	if userBegin.Outcome != identity.IdempotencyOutcomeAcquired {
+	if userBegin.Outcome != console.IdempotencyOutcomeAcquired {
 		t.Fatalf("userBegin.Outcome = %q, want acquired", userBegin.Outcome)
 	}
 	var nullTenant sql.NullInt64
@@ -173,15 +219,15 @@ func TestIdempotencyAcquireCompleteReplayAndScopeIsolation(t *testing.T) {
 }
 
 func TestIdempotencyReleaseExpiredReclaimAndCleanupExplain(t *testing.T) {
-	store, tenantID := newTestStore(t)
+	store, tenantID := newTestIdempotencyStore(t)
 	ctx := context.Background()
 
 	keyHash := testSHA256("release-or-expire")
 	reqHash := testSHA256("payload-1")
 
 	// 1. 失败释放后同一键立即可再次抢占。
-	acq, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	acq, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/tags",
 		KeyHash:     keyHash,
@@ -191,11 +237,11 @@ func TestIdempotencyReleaseExpiredReclaimAndCleanupExplain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire 1: %v", err)
 	}
-	if err := store.ReleaseIdempotency(ctx, identity.IdempotencyScopeTenant, tenantID, acq.RecordID); err != nil {
+	if err := store.ReleaseIdempotency(ctx, console.IdempotencyScopeTenant, tenantID, acq.RecordID); err != nil {
 		t.Fatalf("ReleaseIdempotency: %v", err)
 	}
-	acq2, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	acq2, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/tags",
 		KeyHash:     keyHash,
@@ -205,7 +251,7 @@ func TestIdempotencyReleaseExpiredReclaimAndCleanupExplain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire 2 after release: %v", err)
 	}
-	if acq2.Outcome != identity.IdempotencyOutcomeAcquired {
+	if acq2.Outcome != console.IdempotencyOutcomeAcquired {
 		t.Fatalf("acq2.Outcome = %q, want acquired", acq2.Outcome)
 	}
 
@@ -216,8 +262,8 @@ func TestIdempotencyReleaseExpiredReclaimAndCleanupExplain(t *testing.T) {
 	); err != nil {
 		t.Fatalf("backdate expires_at: %v", err)
 	}
-	acq3, err := store.BeginIdempotency(ctx, identity.IdempotencyBeginParams{
-		ScopeKind:   identity.IdempotencyScopeTenant,
+	acq3, err := store.BeginIdempotency(ctx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
 		ScopeID:     tenantID,
 		MethodRoute: "POST /api/v1/tags",
 		KeyHash:     keyHash,
@@ -227,7 +273,7 @@ func TestIdempotencyReleaseExpiredReclaimAndCleanupExplain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire 3 after expiry: %v", err)
 	}
-	if acq3.Outcome != identity.IdempotencyOutcomeAcquired {
+	if acq3.Outcome != console.IdempotencyOutcomeAcquired {
 		t.Fatalf("acq3.Outcome = %q, want acquired", acq3.Outcome)
 	}
 
@@ -253,7 +299,7 @@ FROM generate_series(1, 2000) AS g
 	}
 
 	var planLines []string
-	if err := store.withTx(ctx, nil, func(tx *sql.Tx) error {
+	if err := pgtx.WithTx(ctx, store.db, nil, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx,
 			`EXPLAIN (ANALYZE, BUFFERS) SELECT id FROM idempotency_keys WHERE expires_at <= now() ORDER BY expires_at ASC LIMIT 20`,
 		)
@@ -300,9 +346,20 @@ FROM generate_series(1, 2000) AS g
 		t.Fatalf("remaining expired rows = %d, want 0", remaining)
 	}
 
-	// 验证无效参数防呆。
+	// 验证无效参数与 canceled ctx 短路保护。
 	if _, err := store.CleanupExpiredIdempotencyKeys(ctx, 0); err == nil {
 		t.Fatal("CleanupExpiredIdempotencyKeys(0) = nil, want error")
 	}
-	_ = fmt.Sprintf("verified plan length %d", len(plan))
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := NewIdempotencyStore(nil).BeginIdempotency(canceledCtx, console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
+		ScopeID:     tenantID,
+		MethodRoute: "POST /api/v1/links",
+		KeyHash:     keyHash,
+		RequestHash: reqHash,
+		LeaseTTL:    30 * time.Second,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("BeginIdempotency(canceled) = %v, want context.Canceled", err)
+	}
 }

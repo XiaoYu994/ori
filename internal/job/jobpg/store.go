@@ -1,4 +1,5 @@
-package postgres
+// Package jobpg 提供数据库 Outbox 后台任务队列（jobs）的 PostgreSQL 持久化与抢占实现。
+package jobpg
 
 import (
 	"context"
@@ -9,8 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+
 	"ori/internal/job"
-	"ori/internal/pgtx"
+	"ori/internal/pgdb"
 )
 
 const (
@@ -293,8 +297,18 @@ WHERE id IN (
 )`
 )
 
-// EnqueueJobParams 是显式入队一条通用后台任务的参数。
-type EnqueueJobParams struct {
+// Store 实现 job.Queue 与已完成/死信任务清理的 PostgreSQL 仓储。
+type Store struct {
+	db *sql.DB
+}
+
+// NewStore 构造 Outbox 任务队列的 PostgreSQL 仓储。
+func NewStore(db *sql.DB) *Store {
+	return &Store{db: db}
+}
+
+// EnqueueParams 是显式入队一条通用后台任务的参数。
+type EnqueueParams struct {
 	Kind        string
 	TenantID    *int64
 	Payload     any
@@ -304,10 +318,10 @@ type EnqueueJobParams struct {
 }
 
 /*
-EnqueueJob 显式插入一条后台任务并返回任务编号。
+Enqueue 显式插入一条后台任务并返回任务编号。
 当 DedupKey 非空且已存在同 kind 的未完成任务时，利用 uq_jobs_dedup_active 跳过插入并返回 (0, nil)。
 */
-func (s *Store) EnqueueJob(ctx context.Context, p EnqueueJobParams) (int64, error) {
+func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (int64, error) {
 	if p.Kind == "" {
 		return 0, errors.New("enqueue job: kind is required")
 	}
@@ -502,15 +516,15 @@ func (s *Store) OldestPendingAges(ctx context.Context) (map[string]time.Duration
 
 // CleanupDoneJobs 分批删除早于 retention 的已完成任务，控制表膨胀。
 func (s *Store) CleanupDoneJobs(ctx context.Context, retention time.Duration, limit int) (int64, error) {
-	return s.execRetentionCleanup(ctx, "cleanup done jobs", cleanupDoneJobsSQL, retention, limit)
+	return pgdb.ExecRetentionCleanup(ctx, s.db, "cleanup done jobs", cleanupDoneJobsSQL, retention, limit)
 }
 
 // CleanupDeadJobs 分批删除超过长保留期的死信任务，防止长期运行后 jobs 表无限膨胀。
 func (s *Store) CleanupDeadJobs(ctx context.Context, retention time.Duration, limit int) (int64, error) {
-	return s.execRetentionCleanup(ctx, "cleanup dead jobs", cleanupDeadJobsSQL, retention, limit)
+	return pgdb.ExecRetentionCleanup(ctx, s.db, "cleanup dead jobs", cleanupDeadJobsSQL, retention, limit)
 }
 
-func scanJob(scanner rowScanner) (job.Job, error) {
+func scanJob(scanner pgdb.RowScanner) (job.Job, error) {
 	var (
 		j           job.Job
 		tenantID    sql.NullInt64
@@ -538,14 +552,19 @@ func scanJob(scanner rowScanner) (job.Job, error) {
 		j.LockedBy = lockedBy.String
 	}
 	j.RunAt = j.RunAt.UTC()
-	j.LockedAt = nullTimeUTC(lockedAt)
-	j.LockedUntil = nullTimeUTC(lockedUntil)
+	j.LockedAt = pgdb.NullTimeUTC(lockedAt)
+	j.LockedUntil = pgdb.NullTimeUTC(lockedUntil)
 	j.CreatedAt = j.CreatedAt.UTC()
 	j.UpdatedAt = j.UpdatedAt.UTC()
-	j.FinishedAt = nullTimeUTC(finishedAt)
+	j.FinishedAt = pgdb.NullTimeUTC(finishedAt)
 	return j, nil
 }
 
 func traceparentFromContext(ctx context.Context) string {
-	return pgtx.TraceparentFromContext(ctx)
+	if ctx == nil || !trace.SpanContextFromContext(ctx).IsValid() {
+		return ""
+	}
+	carrier := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	return carrier.Get("traceparent")
 }

@@ -1,4 +1,5 @@
-package postgres
+// Package consolepg 提供控制面基础设施（Idempotency-Key 幂等状态机与清理）的 PostgreSQL 实现。
+package consolepg
 
 import (
 	"bytes"
@@ -9,7 +10,8 @@ import (
 	"fmt"
 	"time"
 
-	"ori/internal/identity"
+	"ori/internal/console"
+	"ori/internal/pgtx"
 )
 
 const (
@@ -62,30 +64,40 @@ WHERE id IN (
 )`
 )
 
+// IdempotencyStore 实现 console.IdempotencyStore 与过期幂等键分批清理。
+type IdempotencyStore struct {
+	db *sql.DB
+}
+
+// NewIdempotencyStore 构造幂等键 PostgreSQL 仓储。
+func NewIdempotencyStore(db *sql.DB) *IdempotencyStore {
+	return &IdempotencyStore{db: db}
+}
+
 /*
 BeginIdempotency 原子抢占幂等键的 in_progress 租约，或在命中已有有效记录时返回冲突/已缓存响应。
-tenant 作用域全程在 s.withTenantTx（ori_tenant + app.tenant_id）下执行，
-user 作用域（如 POST /api/v1/orgs，尚无 tenant_id）在 s.withTx 下执行。
+tenant 作用域全程在 pgtx.WithTenantTx（ori_tenant + app.tenant_id）下执行，
+user 作用域（如 POST /api/v1/orgs，尚无 tenant_id）在 pgtx.WithTx 下执行。
 */
-func (s *Store) BeginIdempotency(ctx context.Context, params identity.IdempotencyBeginParams) (identity.IdempotencyBeginResult, error) {
+func (s *IdempotencyStore) BeginIdempotency(ctx context.Context, params console.IdempotencyBeginParams) (console.IdempotencyBeginResult, error) {
 	if err := ctx.Err(); err != nil {
-		return identity.IdempotencyBeginResult{}, err
+		return console.IdempotencyBeginResult{}, err
 	}
 	tenantCol, err := idempotencyScopeTenantID("begin idempotency key", params.ScopeKind, params.ScopeID)
 	if err != nil {
-		return identity.IdempotencyBeginResult{}, err
+		return console.IdempotencyBeginResult{}, err
 	}
 	if len(params.MethodRoute) == 0 || len(params.MethodRoute) > 128 {
-		return identity.IdempotencyBeginResult{}, errors.New("begin idempotency key: invalid method route length")
+		return console.IdempotencyBeginResult{}, errors.New("begin idempotency key: invalid method route length")
 	}
 	if len(params.KeyHash) != 32 || len(params.RequestHash) != 32 {
-		return identity.IdempotencyBeginResult{}, errors.New("begin idempotency key: invalid hash length")
+		return console.IdempotencyBeginResult{}, errors.New("begin idempotency key: invalid hash length")
 	}
 	if params.LeaseTTL < time.Microsecond {
-		return identity.IdempotencyBeginResult{}, errors.New("begin idempotency key: lease ttl must be positive")
+		return console.IdempotencyBeginResult{}, errors.New("begin idempotency key: lease ttl must be positive")
 	}
 
-	var out identity.IdempotencyBeginResult
+	var out console.IdempotencyBeginResult
 	err = s.runIdempotencyTx(ctx, params.ScopeKind, params.ScopeID, func(tx *sql.Tx) error {
 		for range 2 {
 			if _, err := tx.ExecContext(ctx, deleteExpiredIdempotencyKeySQL,
@@ -105,8 +117,8 @@ func (s *Store) BeginIdempotency(ctx context.Context, params identity.Idempotenc
 				params.LeaseTTL.Microseconds(),
 			).Scan(&recordID)
 			if err == nil {
-				out = identity.IdempotencyBeginResult{
-					Outcome:  identity.IdempotencyOutcomeAcquired,
+				out = console.IdempotencyBeginResult{
+					Outcome:  console.IdempotencyOutcomeAcquired,
 					RecordID: recordID,
 				}
 				return nil
@@ -134,11 +146,11 @@ func (s *Store) BeginIdempotency(ctx context.Context, params identity.Idempotenc
 			}
 
 			if !bytes.Equal(reqHash, params.RequestHash) {
-				out = identity.IdempotencyBeginResult{Outcome: identity.IdempotencyOutcomeHashMismatch}
+				out = console.IdempotencyBeginResult{Outcome: console.IdempotencyOutcomeHashMismatch}
 				return nil
 			}
 			if status == "in_progress" {
-				out = identity.IdempotencyBeginResult{Outcome: identity.IdempotencyOutcomeInProgress}
+				out = console.IdempotencyBeginResult{Outcome: console.IdempotencyOutcomeInProgress}
 				return nil
 			}
 			if status == "completed" {
@@ -153,9 +165,9 @@ func (s *Store) BeginIdempotency(ctx context.Context, params identity.Idempotenc
 				}
 				bodyCopy := make([]byte, len(respBody))
 				copy(bodyCopy, respBody)
-				out = identity.IdempotencyBeginResult{
-					Outcome: identity.IdempotencyOutcomeCompleted,
-					Response: &identity.IdempotencyResponse{
+				out = console.IdempotencyBeginResult{
+					Outcome: console.IdempotencyOutcomeCompleted,
+					Response: &console.IdempotencyResponse{
 						StatusCode: int(respStatus.Int32),
 						Headers:    headers,
 						Body:       bodyCopy,
@@ -168,17 +180,17 @@ func (s *Store) BeginIdempotency(ctx context.Context, params identity.Idempotenc
 		return errors.New("begin idempotency key: exhausted retries after concurrent modification")
 	})
 	if err != nil {
-		return identity.IdempotencyBeginResult{}, err
+		return console.IdempotencyBeginResult{}, err
 	}
 	return out, nil
 }
 
 // CompleteIdempotency 把已抢占的 in_progress 记录推进为 completed 并保存白名单响应快照。
-func (s *Store) CompleteIdempotency(
+func (s *IdempotencyStore) CompleteIdempotency(
 	ctx context.Context,
-	scopeKind identity.IdempotencyScope,
+	scopeKind console.IdempotencyScope,
 	scopeID, recordID int64,
-	resp identity.IdempotencyResponse,
+	resp console.IdempotencyResponse,
 	ttl time.Duration,
 ) error {
 	if err := ctx.Err(); err != nil {
@@ -230,7 +242,7 @@ func (s *Store) CompleteIdempotency(
 }
 
 // ReleaseIdempotency 在请求失败、取消或 panic 时立刻删除 in_progress 占用行，允许客户端修参后立即重试同一键。
-func (s *Store) ReleaseIdempotency(ctx context.Context, scopeKind identity.IdempotencyScope, scopeID, recordID int64) error {
+func (s *IdempotencyStore) ReleaseIdempotency(ctx context.Context, scopeKind console.IdempotencyScope, scopeID, recordID int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -250,7 +262,7 @@ func (s *Store) ReleaseIdempotency(ctx context.Context, scopeKind identity.Idemp
 }
 
 // CleanupExpiredIdempotencyKeys 沿 idx_idempotency_keys_expires_at 分批删除已过期幂等键记录。
-func (s *Store) CleanupExpiredIdempotencyKeys(ctx context.Context, limit int) (int64, error) {
+func (s *IdempotencyStore) CleanupExpiredIdempotencyKeys(ctx context.Context, limit int) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -259,7 +271,7 @@ func (s *Store) CleanupExpiredIdempotencyKeys(ctx context.Context, limit int) (i
 	}
 
 	var deleted int64
-	if err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+	if err := pgtx.WithTx(ctx, s.db, nil, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, cleanupExpiredIdempotencyKeysSQL, limit)
 		if err != nil {
 			return fmt.Errorf("cleanup expired idempotency keys: %w", err)
@@ -276,21 +288,21 @@ func (s *Store) CleanupExpiredIdempotencyKeys(ctx context.Context, limit int) (i
 	return deleted, nil
 }
 
-func (s *Store) runIdempotencyTx(ctx context.Context, scopeKind identity.IdempotencyScope, scopeID int64, fn func(*sql.Tx) error) error {
-	if scopeKind == identity.IdempotencyScopeTenant {
-		return s.withTenantTx(ctx, scopeID, nil, fn)
+func (s *IdempotencyStore) runIdempotencyTx(ctx context.Context, scopeKind console.IdempotencyScope, scopeID int64, fn func(*sql.Tx) error) error {
+	if scopeKind == console.IdempotencyScopeTenant {
+		return pgtx.WithTenantTx(ctx, s.db, scopeID, nil, fn)
 	}
-	return s.withTx(ctx, nil, fn)
+	return pgtx.WithTx(ctx, s.db, nil, fn)
 }
 
-func idempotencyScopeTenantID(op string, scopeKind identity.IdempotencyScope, scopeID int64) (sql.NullInt64, error) {
+func idempotencyScopeTenantID(op string, scopeKind console.IdempotencyScope, scopeID int64) (sql.NullInt64, error) {
 	if scopeID <= 0 {
 		return sql.NullInt64{}, fmt.Errorf("%s: invalid scope id %d", op, scopeID)
 	}
 	switch scopeKind {
-	case identity.IdempotencyScopeTenant:
+	case console.IdempotencyScopeTenant:
 		return sql.NullInt64{Int64: scopeID, Valid: true}, nil
-	case identity.IdempotencyScopeUser:
+	case console.IdempotencyScopeUser:
 		return sql.NullInt64{}, nil
 	default:
 		return sql.NullInt64{}, fmt.Errorf("%s: unsupported scope kind %q", op, scopeKind)

@@ -70,7 +70,6 @@ func NewFullContractMuxForTest(t *testing.T, extraModules ...Module) *http.Serve
 		NewMembersModule(contractMemberStore{}),
 		NewInvitationsModule(sessions, &fakeInvitationStore{}),
 		NewAPIKeysModule(&fakeAPIKeyStore{}),
-		NewAuditModule(contractAuditStore{}),
 		NewAccountModule(sessions, &stubAccountStore{}),
 		NewTagsModule(&stubTagStore{}),
 	}

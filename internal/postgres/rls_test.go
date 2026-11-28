@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"ori/internal/audit"
+	"ori/internal/audit/auditpg"
 	"ori/internal/link"
 	"ori/internal/pgtx"
 )
@@ -427,7 +428,7 @@ func TestRLSAuditLogsDynamicPartitions(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
-	if _, err := store.EnsureAuditPartitions(ctx, now, 2); err != nil {
+	if _, err := auditpg.NewStore(store.db).EnsureAuditPartitions(ctx, now, 2); err != nil {
 		t.Fatalf("EnsureAuditPartitions: %v", err)
 	}
 
@@ -546,10 +547,6 @@ INSERT INTO memberships (user_id, tenant_id, role)
 SELECT g, (g % 200) + 1, 'member'
 FROM generate_series(1, 5000) AS g;
 
-INSERT INTO audit_logs (tenant_id, actor_kind, action, target_type, target_id, request_id, metadata)
-SELECT (g % 200) + 1, 'system', 'link.create', 'link', 'c' || g, 'req-1', '{}'::jsonb
-FROM generate_series(1, 10000) AS g;
-
 INSERT INTO webhooks (tenant_id, url, events, secret_ciphertext, secret_prefix, enabled, disabled_reason, disabled_at)
 SELECT (g % 200) + 1,
        'https://hooks.example.com/' || g,
@@ -567,7 +564,6 @@ FROM generate_series(1, 30000) AS g;
 
 ANALYZE links;
 ANALYZE memberships;
-ANALYZE audit_logs;
 ANALYZE webhooks;
 ANALYZE webhook_deliveries;
 `); err != nil {
@@ -583,20 +579,6 @@ ANALYZE webhook_deliveries;
 		linksPlan := explainTxQuery(t, ctx, tx, linksQuery, linksArgs...)
 		if !strings.Contains(linksPlan, "idx_links_tenant_id") || strings.Contains(linksPlan, "Seq Scan on links") {
 			t.Errorf("links list query missed idx_links_tenant_id under RLS:\n%s", linksPlan)
-		}
-
-		now := time.Now().UTC()
-		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		monthEnd := monthStart.AddDate(0, 1, 0).Add(-time.Microsecond)
-		auditQuery, auditArgs := buildListAuditLogsQuery(audit.ListOptions{
-			TenantID: targetTenant,
-			From:     &monthStart,
-			To:       &monthEnd,
-			Limit:    20,
-		}, &monthEnd, nil, nil, nil, false)
-		auditPlan := explainTxQuery(t, ctx, tx, auditQuery, auditArgs...)
-		if !strings.Contains(auditPlan, "_tenant_id_created_at_id_idx") || !strings.Contains(auditPlan, "Index Scan using audit_logs_") || strings.Contains(auditPlan, "Seq Scan on audit_logs") {
-			t.Errorf("audit_logs list query missed partition tenant_id_created_at_id_idx under RLS:\n%s", auditPlan)
 		}
 
 		hooksPlan := explainTxQuery(t, ctx, tx, `SELECT id FROM webhooks WHERE tenant_id = $1 AND enabled = TRUE AND 'link.created' = ANY(events)`, targetTenant)
@@ -684,7 +666,7 @@ func TestRLSSearchCandidateFunctionsFailClosedAndIsolation(t *testing.T) {
 		t.Fatalf("update linkA: %v", err)
 	}
 
-	// 1. 以 ori_tenant 运行但未设置 app.tenant_id 时，两条 SECURITY DEFINER 探针必须 fail-closed 返回 0 行。
+	// 1. 以 ori_tenant 运行但未设置 app.tenant_id 时，SECURITY DEFINER 探针必须 fail-closed 返回 0 行。
 	txNoTenant, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		t.Fatalf("begin txNoTenant: %v", err)
@@ -693,19 +675,16 @@ func TestRLSSearchCandidateFunctionsFailClosedAndIsolation(t *testing.T) {
 	if _, err := txNoTenant.ExecContext(ctx, `SET LOCAL ROLE ori_tenant`); err != nil {
 		t.Fatalf("SET LOCAL ROLE ori_tenant: %v", err)
 	}
-	var linkCnt, auditCnt int
+	var linkCnt int
 	if err := txNoTenant.QueryRowContext(ctx, `SELECT count(*) FROM ori_search_link_ids($1, false, 1001)`, `%secret-promo%`).Scan(&linkCnt); err != nil {
 		t.Fatalf("ori_search_link_ids without tenant: %v", err)
 	}
-	if err := txNoTenant.QueryRowContext(ctx, `SELECT count(*) FROM ori_search_audit_log_ids(NULL, NULL, $1::jsonb, 1001)`, `{"previous_url":"https://tenant-a-only.example.com/secret-promo"}`).Scan(&auditCnt); err != nil {
-		t.Fatalf("ori_search_audit_log_ids without tenant: %v", err)
-	}
-	if linkCnt != 0 || auditCnt != 0 {
-		t.Fatalf("fail-closed violation without app.tenant_id: linkCnt=%d auditCnt=%d, want 0/0", linkCnt, auditCnt)
+	if linkCnt != 0 {
+		t.Fatalf("fail-closed violation without app.tenant_id: linkCnt=%d, want 0", linkCnt)
 	}
 	_ = txNoTenant.Rollback()
 
-	// 2. 设为 tenantB 时，检索 tenantA 的专有关键词与 previous_url 必须返回 0 行（零跨租户泄漏）。
+	// 2. 设为 tenantB 时，检索 tenantA 的专有关键词必须返回 0 行（零跨租户泄漏）。
 	if err := store.withTenantReadTx(ctx, tenantB, func(tx *sql.Tx) error {
 		ids, useCand, err := probeSearchLinkIDsTx(ctx, tx, "secret-promo", false)
 		if err != nil {
@@ -714,24 +693,17 @@ func TestRLSSearchCandidateFunctionsFailClosedAndIsolation(t *testing.T) {
 		if !useCand || len(ids) != 0 {
 			t.Fatalf("tenantB link probe on tenantA keyword = (%v, %v), want empty", ids, useCand)
 		}
-		aIDs, aTimes, aUse, err := probeSearchAuditLogIDsTx(ctx, tx, nil, nil, []byte(`{"previous_url":"https://tenant-a-only.example.com/secret-promo"}`))
-		if err != nil {
-			return err
-		}
-		if !aUse || len(aIDs) != 0 || len(aTimes) != 0 {
-			t.Fatalf("tenantB audit probe on tenantA metadata = (%v, %v), want empty", aIDs, aUse)
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("tenantB withTenantReadTx: %v", err)
 	}
 
-	// 3. 设为 tenantA 时，Store.List 与 Store.ListAuditLogs 均可命中自身数据并返回正确结果。
+	// 3. 设为 tenantA 时，Store.List 与 auditpg.Store.ListAuditLogs 均可命中自身数据并返回正确结果。
 	gotLinks, err := store.List(ctx, link.ListOptions{TenantID: tenantA, Limit: 10, Sort: link.SortID, Query: "secret-promo"})
 	if err != nil || len(gotLinks) != 1 || gotLinks[0].Code != linkA.Code {
 		t.Fatalf("tenantA Store.List fuzzy = %+v, err=%v", gotLinks, err)
 	}
-	gotAudits, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	gotAudits, err := auditpg.NewStore(store.db).ListAuditLogs(ctx, audit.ListOptions{
 		TenantID:  tenantA,
 		MetaKey:   audit.MetaKeyPreviousURL,
 		MetaValue: "https://tenant-a-only.example.com/secret-promo",

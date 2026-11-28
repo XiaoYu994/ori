@@ -151,19 +151,31 @@ func cleanupBatchTask(name string, interval, retention time.Duration, fn retenti
 type coreCleanupStore interface {
 	CleanupExpiredSessionsByExpiry(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupRevokedSessions(ctx context.Context, retention time.Duration, limit int) (int64, error)
-	CleanupDoneJobs(ctx context.Context, retention time.Duration, limit int) (int64, error)
-	CleanupDeadJobs(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupTrashedLinks(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupExpiredInvitationsByExpiry(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupRevokedInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupSupersededInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
+}
+
+type jobCleanupStore interface {
+	CleanupDoneJobs(ctx context.Context, retention time.Duration, limit int) (int64, error)
+	CleanupDeadJobs(ctx context.Context, retention time.Duration, limit int) (int64, error)
+}
+
+type idempotencyCleanupStore interface {
 	CleanupExpiredIdempotencyKeys(ctx context.Context, limit int) (int64, error)
+}
+
+type auditPartitionStore interface {
 	EnsureAuditPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error)
 	DropExpiredAuditPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error)
 }
 
 type coreWorkerModule struct {
 	store                coreCleanupStore
+	jobs                 jobCleanupStore
+	idempotency          idempotencyCleanupStore
+	audit                auditPartitionStore
 	cleanupInterval      time.Duration
 	sessionRetention     time.Duration
 	doneJobRetention     time.Duration
@@ -179,14 +191,23 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	if m.store == nil {
 		return errors.New("core cleanup store is nil")
 	}
+	if m.jobs == nil {
+		return errors.New("job cleanup store is nil")
+	}
+	if m.idempotency == nil {
+		return errors.New("idempotency cleanup store is nil")
+	}
+	if m.audit == nil {
+		return errors.New("audit partition store is nil")
+	}
 	r.OnStart("audit_partitions.ensure", func(ctx context.Context) error {
-		_, err := m.store.EnsureAuditPartitions(ctx, time.Now().UTC(), partitionMonthsAhead)
+		_, err := m.audit.EnsureAuditPartitions(ctx, time.Now().UTC(), partitionMonthsAhead)
 		return err
 	})
 	r.Periodic(cleanupBatchTask("sessions.cleanup_expired", m.cleanupInterval, m.sessionRetention, m.store.CleanupExpiredSessionsByExpiry))
 	r.Periodic(cleanupBatchTask("sessions.cleanup_revoked", m.cleanupInterval, m.sessionRetention, m.store.CleanupRevokedSessions))
-	r.Periodic(cleanupBatchTask("jobs.cleanup_done", m.cleanupInterval, m.doneJobRetention, m.store.CleanupDoneJobs))
-	r.Periodic(cleanupBatchTask("jobs.cleanup_dead", m.cleanupInterval, m.deadJobRetention, m.store.CleanupDeadJobs))
+	r.Periodic(cleanupBatchTask("jobs.cleanup_done", m.cleanupInterval, m.doneJobRetention, m.jobs.CleanupDoneJobs))
+	r.Periodic(cleanupBatchTask("jobs.cleanup_dead", m.cleanupInterval, m.deadJobRetention, m.jobs.CleanupDeadJobs))
 	r.Periodic(cleanupBatchTask("links.cleanup_trashed", m.cleanupInterval, m.trashedLinkRetention, m.store.CleanupTrashedLinks))
 	r.Periodic(job.PeriodicTask{
 		Name:     "invitations.cleanup",
@@ -211,7 +232,7 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		Name:     "idempotency_keys.cleanup",
 		Interval: m.cleanupInterval,
 		Run: func(ctx context.Context) (int64, error) {
-			return drainCleanupBatches(ctx, cleanupBatchLimit, maxCleanupBatchesPerTick, m.store.CleanupExpiredIdempotencyKeys)
+			return drainCleanupBatches(ctx, cleanupBatchLimit, maxCleanupBatchesPerTick, m.idempotency.CleanupExpiredIdempotencyKeys)
 		},
 	})
 	r.Periodic(job.PeriodicTask{
@@ -219,10 +240,10 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		Interval: m.cleanupInterval,
 		Run: func(ctx context.Context) (int64, error) {
 			now := time.Now().UTC()
-			if _, err := m.store.EnsureAuditPartitions(ctx, now, partitionMonthsAhead); err != nil {
+			if _, err := m.audit.EnsureAuditPartitions(ctx, now, partitionMonthsAhead); err != nil {
 				return 0, err
 			}
-			return m.store.DropExpiredAuditPartitions(ctx, now, m.auditRetentionDays)
+			return m.audit.DropExpiredAuditPartitions(ctx, now, m.auditRetentionDays)
 		},
 	})
 	return nil

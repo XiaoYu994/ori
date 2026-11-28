@@ -19,11 +19,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/analytics"
+	"ori/internal/audit/auditpg"
 	"ori/internal/buildinfo"
+	"ori/internal/console/consolepg"
 	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/job"
+	"ori/internal/job/jobpg"
 	"ori/internal/logx"
 	"ori/internal/postgres"
 	"ori/internal/risk"
@@ -121,6 +124,9 @@ func runWorker(cliOpts workerCLIOptions) error {
 	logger.Info("worker features configured", "enabled_features", enabledFeatures, "disabled_features", disabledFeatures)
 
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	jobStore := jobpg.NewStore(db)
+	auditStore := auditpg.NewStore(db)
+	idemStore := consolepg.NewIdempotencyStore(db)
 	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	whStore := webhook.NewStore(db)
 	metricsStore := storemetrics.New(pgStore, registry)
@@ -142,6 +148,9 @@ func runWorker(cliOpts workerCLIOptions) error {
 		logger,
 		coreWorkerModule{
 			store:                pgStore,
+			jobs:                 jobStore,
+			idempotency:          idemStore,
+			audit:                auditStore,
 			cleanupInterval:      cfg.CleanupInterval,
 			sessionRetention:     cfg.RetentionShort,
 			doneJobRetention:     cfg.RetentionShort,
@@ -213,7 +222,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		return fmt.Errorf("run worker startup: %w", startupErr)
 	}
 
-	runner := job.New(pgStore, assembled.handlers, logger, registry, job.Options{
+	runner := job.New(jobStore, assembled.handlers, logger, registry, job.Options{
 		Concurrency:     cfg.Concurrency,
 		MaxPerTenant:    cfg.MaxPerTenant,
 		PollInterval:    cfg.PollInterval,

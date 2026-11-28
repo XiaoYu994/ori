@@ -134,9 +134,15 @@ func (s *middlewareSpyStore) RevokeOrgAPIKey(context.Context, int64, int64) erro
 	return nil
 }
 
-func (s *middlewareSpyStore) ListAuditLogs(context.Context, audit.ListOptions) ([]audit.Event, error) {
-	s.calls++
-	return nil, nil
+type metaCaptureStore struct {
+	stubStore
+	createMeta audit.Meta
+	hasMeta    bool
+}
+
+func (m *metaCaptureStore) Create(ctx context.Context, l *link.Link) error {
+	m.createMeta, m.hasMeta = audit.MetaFrom(ctx)
+	return m.stubStore.Create(ctx, l)
 }
 
 func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
@@ -153,7 +159,6 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 			NewMembersModule(spy),
 			NewInvitationsModule(sess, spy),
 			NewAPIKeysModule(spy),
-			NewAuditModule(spy),
 		},
 	}).Routes()
 
@@ -171,7 +176,6 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 		{http.MethodGet, "/api/v1/api-keys", ""},
 		{http.MethodPost, "/api/v1/api-keys", `{"scopes":["links:read"]}`},
 		{http.MethodDelete, "/api/v1/api-keys/2", ""},
-		{http.MethodGet, "/api/v1/audit-logs", ""},
 	}
 
 	for _, rt := range routes {
@@ -191,6 +195,82 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 				t.Fatalf("store calls = %d, want 0", spy.calls)
 			}
 		})
+	}
+}
+
+func TestAuditMetaPropagationInMiddlewareAndOrgCreate(t *testing.T) {
+	sessionTok, _, _ := identity.SessionToken.Generate()
+	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
+
+	capture := &metaCaptureStore{}
+	var orgMeta audit.Meta
+	var hasOrgMeta bool
+	orgs := &fakeOrgStore{
+		createFn: func(ctx context.Context, _ int64, name string, _ int) (identity.CreatedOrg, error) {
+			orgMeta, hasOrgMeta = audit.MetaFrom(ctx)
+			return identity.CreatedOrg{ID: 42, Name: name, Role: identity.RoleOwner, CreatedAt: time.Now().UTC()}, nil
+		},
+	}
+
+	sess := &selfServiceSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1}
+	h := New(selfServiceLogger(), capture, 2*time.Second, prometheus.NewRegistry(), Options{
+		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   sess,
+		Modules:    []Module{NewOrgsModule(sess, orgs)},
+	}).Routes()
+
+	// 会话创建短链：ActorUser + ActorID=7 + 服务端签发 RequestID（忽略伪造 X-Request-ID）。
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/a"}`))
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
+	req.Header.Set("X-Org-ID", "1")
+	req.Header.Set("X-Request-ID", "req-session-create")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("session create = %d (%s)", rec.Code, rec.Body.String())
+	}
+	sessReqID := rec.Header().Get("X-Request-ID")
+	if sessReqID == "" || sessReqID == "req-session-create" {
+		t.Fatalf("server X-Request-ID = %q", sessReqID)
+	}
+	if !capture.hasMeta || capture.createMeta.ActorKind != audit.ActorUser || capture.createMeta.ActorID == nil || *capture.createMeta.ActorID != 7 || capture.createMeta.RequestID != sessReqID {
+		t.Fatalf("session create audit meta = (%+v, %v), want RequestID=%q", capture.createMeta, capture.hasMeta, sessReqID)
+	}
+
+	// API Key 创建短链：ActorAPIKey + ActorID=99 + 服务端签发 RequestID。
+	capture.hasMeta = false
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/b"}`))
+	req.Header.Set("Authorization", "Bearer "+apiKeyTok)
+	req.Header.Set("X-Request-ID", "req-key-create")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("api key create = %d (%s)", rec.Code, rec.Body.String())
+	}
+	keyReqID := rec.Header().Get("X-Request-ID")
+	if keyReqID == "" || keyReqID == "req-key-create" {
+		t.Fatalf("server X-Request-ID = %q", keyReqID)
+	}
+	if !capture.hasMeta || capture.createMeta.ActorKind != audit.ActorAPIKey || capture.createMeta.ActorID == nil || *capture.createMeta.ActorID != 99 || capture.createMeta.RequestID != keyReqID {
+		t.Fatalf("api key create audit meta = (%+v, %v), want RequestID=%q", capture.createMeta, capture.hasMeta, keyReqID)
+	}
+
+	// 自助建组织：ActorUser + ActorID=7 + 服务端签发 RequestID。
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/orgs", strings.NewReader(`{"name":"Meta Org"}`))
+	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
+	req.Header.Set("X-Request-ID", "req-org-create")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create org = %d (%s)", rec.Code, rec.Body.String())
+	}
+	orgReqID := rec.Header().Get("X-Request-ID")
+	if orgReqID == "" || orgReqID == "req-org-create" {
+		t.Fatalf("server X-Request-ID = %q", orgReqID)
+	}
+	if !hasOrgMeta || orgMeta.ActorKind != audit.ActorUser || orgMeta.ActorID == nil || *orgMeta.ActorID != 7 || orgMeta.RequestID != orgReqID {
+		t.Fatalf("org create audit meta = (%+v, %v), want RequestID=%q", orgMeta, hasOrgMeta, orgReqID)
 	}
 }
 

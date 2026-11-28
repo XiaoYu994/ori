@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestWithTxCanceledContextReturnsEarly(t *testing.T) {
@@ -22,5 +23,14 @@ func TestWithTxCanceledContextReturnsEarly(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("callback calls = %d, want 0", calls)
+	}
+}
+
+func TestExecRetentionCleanupValidation(t *testing.T) {
+	if _, err := ExecRetentionCleanup(context.Background(), nil, "cleanup test", "DELETE FROM x", -time.Second, 10); err == nil {
+		t.Fatal("expected error for negative retention")
+	}
+	if _, err := ExecRetentionCleanup(context.Background(), nil, "cleanup test", "DELETE FROM x", time.Minute, 0); err == nil {
+		t.Fatal("expected error for non-positive limit")
 	}
 }

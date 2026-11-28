@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"ori/internal/audit"
+	"ori/internal/audit/auditpg"
 	"ori/internal/identity"
 	"ori/internal/job"
 )
@@ -495,7 +496,7 @@ func TestCreateInvitationEmailLessAndDirectRedeem(t *testing.T) {
 	}
 
 	// 验证审计日志记录 method=link 且不泄露明文 token；管理员也可撤销无邮箱待兑现邀请。
-	events, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant1, Limit: 20})
+	events, err := auditpg.NewStore(store.db).ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant1, Limit: 20})
 	if err != nil {
 		t.Fatalf("ListAuditLogs: %v", err)
 	}

@@ -44,14 +44,14 @@ type RouteRegistrar struct {
 	StreamConsole func(perm identity.Perm, h http.HandlerFunc) http.Handler
 	UserConsole   func(perm identity.Perm, h http.HandlerFunc) http.Handler
 	NoStoreCSRF   func(h http.HandlerFunc) http.Handler
-	Idempotency   func(scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
+	Idempotency   func(scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
 	CSRF          *http.CrossOriginProtection
 	Authorizer    Authorizer
 	ShutdownCh    <-chan struct{}
 	Logger        *slog.Logger
 }
 
-func wrapModuleIdempotency(r RouteRegistrar, scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {
+func wrapModuleIdempotency(r RouteRegistrar, scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {
 	if r.Idempotency == nil {
 		return h
 	}
@@ -111,7 +111,7 @@ func (m *orgsModule) Name() string { return ModuleOrgs }
 
 func (m *orgsModule) RegisterRoutes(r RouteRegistrar) {
 	h := newOrgHandler(r.Logger, m.orgs)
-	r.Mux.Handle("POST "+APIV1Prefix+"/orgs", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(wrapModuleIdempotency(r, identity.IdempotencyScopeUser, "POST "+APIV1Prefix+"/orgs", h.handleCreate)))))
+	r.Mux.Handle("POST "+APIV1Prefix+"/orgs", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(wrapModuleIdempotency(r, IdempotencyScopeUser, "POST "+APIV1Prefix+"/orgs", h.handleCreate)))))
 }
 
 type membersModule struct {
@@ -180,25 +180,6 @@ func (m *apiKeysModule) RegisterRoutes(r RouteRegistrar) {
 	r.Mux.Handle("DELETE "+APIV1Prefix+"/api-keys/{id}", r.UserConsole(identity.PermAPIKeysWrite, h.handleRevoke))
 }
 
-type auditModule struct {
-	logs AuditLogStore
-}
-
-// NewAuditModule 构造组织审计日志查询模块（GET /api/v1/audit-logs）。
-func NewAuditModule(logs AuditLogStore) Module {
-	if logs == nil {
-		return nil
-	}
-	return &auditModule{logs: logs}
-}
-
-func (m *auditModule) Name() string { return ModuleAudit }
-
-func (m *auditModule) RegisterRoutes(r RouteRegistrar) {
-	h := newAuditHandler(r.Logger, m.logs)
-	r.Mux.Handle("GET "+APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, h.handleList))
-}
-
 type accountModule struct {
 	sessions SessionManager
 	store    AccountStore
@@ -252,7 +233,7 @@ func (m *tagsModule) Name() string { return ModuleTags }
 func (m *tagsModule) RegisterRoutes(r RouteRegistrar) {
 	h := newTagHandler(r.Logger, m.tags)
 	r.Mux.Handle("GET "+APIV1Prefix+"/tags", r.Console(identity.PermLinksRead, h.handleList))
-	r.Mux.Handle("POST "+APIV1Prefix+"/tags", r.Console(identity.PermLinksWrite, wrapModuleIdempotency(r, identity.IdempotencyScopeTenant, "POST "+APIV1Prefix+"/tags", h.handleCreate)))
+	r.Mux.Handle("POST "+APIV1Prefix+"/tags", r.Console(identity.PermLinksWrite, wrapModuleIdempotency(r, IdempotencyScopeTenant, "POST "+APIV1Prefix+"/tags", h.handleCreate)))
 	r.Mux.Handle("PATCH "+APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleUpdate))
 	r.Mux.Handle("DELETE "+APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleDelete))
 }

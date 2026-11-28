@@ -1,4 +1,5 @@
-package console
+// Package auditapi 提供组织审计日志检索 HTTP 模块（GET /api/v1/audit-logs）。
+package auditapi
 
 import (
 	"context"
@@ -12,26 +13,47 @@ import (
 	"unicode/utf8"
 
 	"ori/internal/audit"
+	"ori/internal/console"
 	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
-// AuditLogStore 定义查询组织审计日志所需的存储能力（1 个方法），由 postgres.Store 实现。
-type AuditLogStore interface {
+// Reader 定义查询组织审计日志所需的只读存储能力。
+type Reader interface {
 	ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]audit.Event, error)
+}
+
+type module struct {
+	logs Reader
+}
+
+// NewModule 构造组织审计日志查询模块（GET /api/v1/audit-logs）。
+func NewModule(logs Reader) console.Module {
+	if logs == nil {
+		return nil
+	}
+	return &module{logs: logs}
+}
+
+func (m *module) Name() string { return console.ModuleAudit }
+
+func (m *module) RegisterRoutes(r console.RouteRegistrar) {
+	h := newAuditHandler(r.Logger, m.logs)
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, h.handleList))
 }
 
 /*
 auditHandler 独立承接 GET /api/v1/audit-logs。
-仅允许拥有 audit:read 的会话用户（owner、admin）调用，并在 handler 内做 ActorUser 纵深防御；
+仅允许拥有 audit:read 的会话用户（owner、admin）调用，并在路由层做 ActorUser 纵深防御；
 响应一律带 Cache-Control: no-store。
 */
 type auditHandler struct {
 	logger *slog.Logger
-	logs   AuditLogStore
+	logs   Reader
 	now    func() time.Time
 }
 
-func newAuditHandler(logger *slog.Logger, logs AuditLogStore) *auditHandler {
+func newAuditHandler(logger *slog.Logger, logs Reader) *auditHandler {
 	return &auditHandler{
 		logger: logger,
 		logs:   logs,
@@ -82,14 +104,14 @@ func (h *auditHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := PrincipalOrInternalError(h.logger, w, r)
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
 	opts, err := parseAuditListOptions(r, p.Tenant.ID, h.now())
 	if err != nil {
-		WriteMappedError(h.logger, w, r, "parse audit list", err)
+		console.WriteMappedError(h.logger, w, r, "parse audit list", err)
 		return
 	}
 	pageLimit := opts.Limit - 1
@@ -130,15 +152,15 @@ func decodeAuditCursor(raw string) (*audit.ListCursor, error) {
 	}
 	tsPart, idPart, ok := strings.Cut(raw, ":")
 	if !ok {
-		return nil, InvalidRequestError("invalid cursor")
+		return nil, console.InvalidRequestError("invalid cursor")
 	}
-	tsNano, ok := parseNonNegative(tsPart)
-	if !ok || tsNano <= 0 {
-		return nil, InvalidRequestError("invalid cursor")
-	}
-	id, ok := ParsePositiveInt64(idPart)
+	tsNano, ok := console.ParsePositiveInt64(tsPart)
 	if !ok {
-		return nil, InvalidRequestError("invalid cursor")
+		return nil, console.InvalidRequestError("invalid cursor")
+	}
+	id, ok := console.ParsePositiveInt64(idPart)
+	if !ok {
+		return nil, console.InvalidRequestError("invalid cursor")
 	}
 	return &audit.ListCursor{
 		CreatedAt: time.Unix(0, tsNano).UTC(),
@@ -150,11 +172,11 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 	query := r.URL.Query()
 	nowUTC := now.UTC()
 
-	pageLimit := DefaultListLimit
+	pageLimit := console.DefaultListLimit
 	if raw := query.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n <= 0 || n > MaxListLimit {
-			return audit.ListOptions{}, InvalidRequestError("invalid limit")
+		if err != nil || n <= 0 || n > console.MaxListLimit {
+			return audit.ListOptions{}, console.InvalidRequestError("invalid limit")
 		}
 		pageLimit = n
 	}
@@ -163,7 +185,7 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 	if raw := query.Get("action"); raw != "" {
 		action = audit.Action(raw)
 		if !action.Valid() {
-			return audit.ListOptions{}, InvalidRequestError("invalid action")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid action")
 		}
 	}
 
@@ -174,7 +196,7 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 	if raw := query.Get("from"); raw != "" {
 		parsed, err := time.Parse(time.RFC3339, raw)
 		if err != nil {
-			return audit.ListOptions{}, InvalidRequestError("invalid from")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid from")
 		}
 		t := parsed.UTC()
 		fromTime = &t
@@ -182,13 +204,13 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 	if raw := query.Get("to"); raw != "" {
 		parsed, err := time.Parse(time.RFC3339, raw)
 		if err != nil {
-			return audit.ListOptions{}, InvalidRequestError("invalid to")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid to")
 		}
 		t := parsed.UTC()
 		toTime = &t
 	}
 	if fromTime != nil && toTime != nil && fromTime.After(*toTime) {
-		return audit.ListOptions{}, InvalidRequestError("from must not be after to")
+		return audit.ListOptions{}, console.InvalidRequestError("from must not be after to")
 	}
 	if fromTime == nil {
 		anchor := nowUTC
@@ -203,46 +225,46 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 		spanEnd = *toTime
 	}
 	if spanEnd.Sub(*fromTime) > audit.MaxListWindow {
-		return audit.ListOptions{}, InvalidRequestError("time range exceeds 366 days")
+		return audit.ListOptions{}, console.InvalidRequestError("time range exceeds 366 days")
 	}
 
 	var targetType audit.TargetType
 	if raw := query.Get("target_type"); raw != "" {
 		targetType = audit.TargetType(raw)
 		if !targetType.Valid() {
-			return audit.ListOptions{}, InvalidRequestError("invalid target_type")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid target_type")
 		}
 	}
 	targetID := query.Get("target_id")
 	if targetID != "" {
 		if targetType == "" {
-			return audit.ListOptions{}, InvalidRequestError("target_id requires target_type")
+			return audit.ListOptions{}, console.InvalidRequestError("target_id requires target_type")
 		}
 		if !isValidAuditFilterText(targetID, audit.MaxTargetIDLen) {
-			return audit.ListOptions{}, InvalidRequestError("invalid target_id")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid target_id")
 		}
 	}
 
 	requestID := query.Get("request_id")
 	if requestID != "" {
 		if !isValidAuditFilterText(requestID, audit.MaxRequestIDLen) {
-			return audit.ListOptions{}, InvalidRequestError("invalid request_id")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid request_id")
 		}
 	}
 
 	metaKeyRaw := query.Get("meta_key")
 	metaValue := query.Get("meta_value")
 	if (metaKeyRaw == "") != (metaValue == "") {
-		return audit.ListOptions{}, InvalidRequestError("meta_key and meta_value must be provided together")
+		return audit.ListOptions{}, console.InvalidRequestError("meta_key and meta_value must be provided together")
 	}
 	var metaKey audit.MetaFilterKey
 	if metaKeyRaw != "" {
 		metaKey = audit.MetaFilterKey(metaKeyRaw)
 		if !metaKey.Valid() {
-			return audit.ListOptions{}, InvalidRequestError("invalid meta_key")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid meta_key")
 		}
 		if !isValidAuditFilterText(metaValue, audit.MaxMetaValueLen) {
-			return audit.ListOptions{}, InvalidRequestError("invalid meta_value")
+			return audit.ListOptions{}, console.InvalidRequestError("invalid meta_value")
 		}
 	}
 

@@ -35,7 +35,7 @@ type fakeIdempotencyEntry struct {
 	id          int64
 	requestHash []byte
 	status      string
-	resp        *identity.IdempotencyResponse
+	resp        *IdempotencyResponse
 }
 
 type fakeIdempotencyStore struct {
@@ -52,23 +52,23 @@ func newFakeIdempotencyStore() *fakeIdempotencyStore {
 	return &fakeIdempotencyStore{entries: make(map[string]*fakeIdempotencyEntry)}
 }
 
-func (f *fakeIdempotencyStore) key(scope identity.IdempotencyScope, scopeID int64, route string, keyHash []byte) string {
+func (f *fakeIdempotencyStore) key(scope IdempotencyScope, scopeID int64, route string, keyHash []byte) string {
 	return fmt.Sprintf("%s:%d:%s:%x", scope, scopeID, route, keyHash)
 }
 
-func (f *fakeIdempotencyStore) BeginIdempotency(ctx context.Context, p identity.IdempotencyBeginParams) (identity.IdempotencyBeginResult, error) {
+func (f *fakeIdempotencyStore) BeginIdempotency(ctx context.Context, p IdempotencyBeginParams) (IdempotencyBeginResult, error) {
 	f.beginCalls++
 	f.lastCtx = ctx
 	k := f.key(p.ScopeKind, p.ScopeID, p.MethodRoute, p.KeyHash)
 	if e, ok := f.entries[k]; ok {
 		if !bytes.Equal(e.requestHash, p.RequestHash) {
-			return identity.IdempotencyBeginResult{Outcome: identity.IdempotencyOutcomeHashMismatch}, nil
+			return IdempotencyBeginResult{Outcome: IdempotencyOutcomeHashMismatch}, nil
 		}
 		if e.status == "in_progress" {
-			return identity.IdempotencyBeginResult{Outcome: identity.IdempotencyOutcomeInProgress}, nil
+			return IdempotencyBeginResult{Outcome: IdempotencyOutcomeInProgress}, nil
 		}
-		return identity.IdempotencyBeginResult{
-			Outcome:  identity.IdempotencyOutcomeCompleted,
+		return IdempotencyBeginResult{
+			Outcome:  IdempotencyOutcomeCompleted,
 			Response: e.resp,
 		}, nil
 	}
@@ -78,13 +78,13 @@ func (f *fakeIdempotencyStore) BeginIdempotency(ctx context.Context, p identity.
 		requestHash: bytes.Clone(p.RequestHash),
 		status:      "in_progress",
 	}
-	return identity.IdempotencyBeginResult{
-		Outcome:  identity.IdempotencyOutcomeAcquired,
+	return IdempotencyBeginResult{
+		Outcome:  IdempotencyOutcomeAcquired,
 		RecordID: f.nextID,
 	}, nil
 }
 
-func (f *fakeIdempotencyStore) CompleteIdempotency(ctx context.Context, _ identity.IdempotencyScope, _, recordID int64, resp identity.IdempotencyResponse, _ time.Duration) error {
+func (f *fakeIdempotencyStore) CompleteIdempotency(ctx context.Context, _ IdempotencyScope, _, recordID int64, resp IdempotencyResponse, _ time.Duration) error {
 	f.completeCalls++
 	f.lastCtx = ctx
 	if f.completeErr != nil {
@@ -97,7 +97,7 @@ func (f *fakeIdempotencyStore) CompleteIdempotency(ctx context.Context, _ identi
 			for k, v := range resp.Headers {
 				hdrCopy[k] = v
 			}
-			e.resp = &identity.IdempotencyResponse{
+			e.resp = &IdempotencyResponse{
 				StatusCode: resp.StatusCode,
 				Headers:    hdrCopy,
 				Body:       bytes.Clone(resp.Body),
@@ -108,7 +108,7 @@ func (f *fakeIdempotencyStore) CompleteIdempotency(ctx context.Context, _ identi
 	return errors.New("missing record")
 }
 
-func (f *fakeIdempotencyStore) ReleaseIdempotency(ctx context.Context, _ identity.IdempotencyScope, _, recordID int64) error {
+func (f *fakeIdempotencyStore) ReleaseIdempotency(ctx context.Context, _ IdempotencyScope, _, recordID int64) error {
 	f.releaseCalls++
 	f.lastCtx = ctx
 	for k, e := range f.entries {
@@ -133,7 +133,7 @@ func TestRequireIdempotencyHeaderValidationAndPassThrough(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	store := newFakeIdempotencyStore()
 	calls := 0
-	h := requireIdempotency(logger, store, identity.IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
+	h := requireIdempotency(logger, store, IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -186,7 +186,7 @@ func TestRequireIdempotencyReplayInProgressHashMismatchAndWhitelistedHeaders(t *
 	calls := 0
 	var seenBody string
 
-	h := requireIdempotency(logger, store, identity.IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
+	h := requireIdempotency(logger, store, IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		b, _ := io.ReadAll(r.Body)
 		seenBody = string(b)
@@ -259,7 +259,7 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 	calls := 0
 	shouldFail := true
 
-	h := requireIdempotency(logger, store, identity.IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
+	h := requireIdempotency(logger, store, IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if shouldFail {
 			httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidURL, "bad url")
@@ -288,7 +288,7 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 	}
 
 	// 2. panic 时通过 context.WithoutCancel 释放锁并继续抛出 panic。
-	panicHandler := requireIdempotency(logger, store, identity.IdempotencyScopeTenant, "POST /api/v1/tags", func(http.ResponseWriter, *http.Request) {
+	panicHandler := requireIdempotency(logger, store, IdempotencyScopeTenant, "POST /api/v1/tags", func(http.ResponseWriter, *http.Request) {
 		panic("boom")
 	})
 	cancelCtx, cancel := context.WithCancel(context.Background())
@@ -318,7 +318,7 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 	blockedCh := make(chan struct{})
 	releaseCh := make(chan struct{})
 	concurrentCalls := 0
-	slowHandler := requireIdempotency(logger, store, identity.IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, _ *http.Request) {
+	slowHandler := requireIdempotency(logger, store, IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, _ *http.Request) {
 		concurrentCalls++
 		close(blockedCh)
 		<-releaseCh

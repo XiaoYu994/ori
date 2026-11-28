@@ -649,7 +649,7 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, p RecordDeliveryParam
 
 // CleanupWebhookDeliveries 分批删除早于 retention 的历史投递明细，控制表膨胀。
 func (s *Store) CleanupWebhookDeliveries(ctx context.Context, retention time.Duration, limit int) (int64, error) {
-	return pgtx.ExecRetentionCleanup(ctx, s.db, "cleanup webhook deliveries", cleanupWebhookDeliveriesSQL, retention, limit)
+	return pgdb.ExecRetentionCleanup(ctx, s.db, "cleanup webhook deliveries", cleanupWebhookDeliveriesSQL, retention, limit)
 }
 
 func scanWebhookSubscription(scanner pgdb.RowScanner) (Subscription, error) {

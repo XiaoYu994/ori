@@ -73,15 +73,6 @@ func TestDispatchHooksOrderShortCircuitAndNil(t *testing.T) {
 	}
 }
 
-func TestExecRetentionCleanupValidation(t *testing.T) {
-	if _, err := ExecRetentionCleanup(context.Background(), nil, "cleanup test", "DELETE FROM x", -time.Second, 10); err == nil {
-		t.Fatal("expected error for negative retention")
-	}
-	if _, err := ExecRetentionCleanup(context.Background(), nil, "cleanup test", "DELETE FROM x", time.Minute, 0); err == nil {
-		t.Fatal("expected error for non-positive limit")
-	}
-}
-
 func TestParseMonthlyPartitionEndProtectsDefaultAndBadNames(t *testing.T) {
 	spec := NewPartitionSpec("audit_logs", PartitionKeyTimestamptz)
 

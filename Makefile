@@ -306,14 +306,53 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/job \
+		ori/internal/logx; \
+	check_absent ./internal/job \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/job/jobpg \
+		ori/internal/job \
+		ori/internal/pgdb \
+		ori/internal/logx; \
+	check_absent ./internal/job/jobpg \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/audit/auditpg \
+		ori/internal/audit \
+		ori/internal/pgdb \
+		ori/internal/pgtx; \
+	check_absent ./internal/audit/auditpg \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/prometheus/' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2'; \
+	check_absent ./internal/audit/auditapi \
+		'^ori/internal/(pgdb|pgtx|pgredirect|postgres|job|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/analytics$$' \
+		'^ori/internal/console/consolepg(/|$$)' \
+		'^ori/internal/audit/auditpg(/|$$)'; \
+	check_direct_absent ./internal/audit/auditapi \
+		'^ori/internal/safehttp(/|$$)'; \
 	check_absent ./internal/console \
-		'^ori/internal/(webhook|risk|events|sse)(/|$$)' \
-		'^ori/internal/analytics$$'; \
+		'^ori/internal/(pgdb|pgtx|pgredirect|postgres|job|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/analytics$$' \
+		'^ori/internal/console/consolepg(/|$$)' \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)'; \
 	check_direct_absent ./internal/console \
 		'^ori/internal/safehttp(/|$$)'; \
+	check_absent ./internal/console/consolepg \
+		'^ori/internal/(postgres|pgredirect|job|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/analytics$$' \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)'; \
 	check_absent ./internal/postgres \
-		'^ori/internal/(webhook|risk|sse)(/|$$)' \
-		'^ori/internal/analytics$$'; \
+		'^ori/internal/(webhook|risk|sse|console)(/|$$)' \
+		'^ori/internal/analytics$$' \
+		'^ori/internal/job/jobpg(/|$$)' \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)'; \
 	check_absent ./internal/analytics \
 		'^ori/internal/(postgres|webhook|risk|sse|events)(/|$$)'; \
 	check_direct_absent ./internal/analytics \

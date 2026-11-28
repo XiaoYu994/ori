@@ -64,7 +64,7 @@ func InvitationEmailHook() pgtx.TxHook {
 			emailPayload,
 			"invitation:"+strconv.FormatInt(e.Invitation.ID, 10),
 			job.DefaultMaxAttempts,
-			traceparentFromContext(ctx),
+			pgtx.TraceparentFromContext(ctx),
 		); err != nil {
 			return fmt.Errorf("enqueue email: %w", err)
 		}

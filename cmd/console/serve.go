@@ -17,8 +17,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/analytics"
+	"ori/internal/audit/auditapi"
+	"ori/internal/audit/auditpg"
 	"ori/internal/buildinfo"
 	"ori/internal/console"
+	"ori/internal/console/consolepg"
 	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
@@ -97,6 +100,8 @@ func runServe(cliOpts serveCLIOptions) error {
 	*/
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
 	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
+	auditStore := auditpg.NewStore(db)
+	idemStore := consolepg.NewIdempotencyStore(db)
 	metricsStore := storemetrics.New(pgStore, registry)
 	var store console.LinkStore = metricsStore
 	cachedStore, rdb, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
@@ -157,7 +162,7 @@ func runServe(cliOpts serveCLIOptions) error {
 			console.NewMembersModule(pgStore),
 			console.NewInvitationsModule(pgStore, pgStore),
 			console.NewAPIKeysModule(pgStore),
-			console.NewAuditModule(pgStore),
+			auditapi.NewModule(auditStore),
 		)
 	}
 	whStore := webhook.NewStore(db)
@@ -198,7 +203,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		IdentityBinder:    identityBinder,
 		AuthMethods:       authMethods,
 		Modules:           modules,
-		Idempotency:       pgStore,
+		Idempotency:       idemStore,
 		RiskScanEnabled:   cfg.Features.RiskScan,
 		EmailEnabled:      cfg.EmailEnabled,
 		WebDistDir:        cfg.WebDistDir,

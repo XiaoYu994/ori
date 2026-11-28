@@ -49,5 +49,5 @@
 
 ## 5. 关键源码
 
-- 任务与风控：[internal/job/](../../internal/job)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/events/](../../internal/events)
-- Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/mailer/](../../internal/mailer)、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)、[internal/postgres/audit.go](../../internal/postgres/audit.go)、[internal/postgres/job.go](../../internal/postgres/job.go)
+- 任务与风控：[internal/job/](../../internal/job)、[internal/job/jobpg/](../../internal/job/jobpg)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/events/](../../internal/events)
+- Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/mailer/](../../internal/mailer)、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/audit/auditpg/store.go](../../internal/audit/auditpg/store.go)、[internal/audit/auditapi/api.go](../../internal/audit/auditapi/api.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)、[internal/postgres/txhook.go](../../internal/postgres/txhook.go)

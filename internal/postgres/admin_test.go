@@ -700,6 +700,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`)
 	}
 }
 
+func explainQuery(t *testing.T, ctx context.Context, store *Store, query string, args ...any) string {
+	t.Helper()
+	rows, err := store.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		t.Fatalf("explain query: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var sb strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("scan explain line: %v", err)
+		}
+		sb.WriteString(line)
+		sb.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate explain rows: %v", err)
+	}
+	return sb.String()
+}
+
 func TestAdminCollaborationTitleCreatorAndVersionCAS(t *testing.T) {
 	store, tenantID := newTestStore(t)
 

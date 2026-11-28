@@ -11,7 +11,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/identity"
-	"ori/internal/pgtx"
+	"ori/internal/pgdb"
 	"ori/internal/tenant"
 )
 
@@ -548,5 +548,5 @@ func (s *Store) CleanupRevokedSessions(ctx context.Context, retention time.Durat
 }
 
 func (s *Store) execRetentionCleanup(ctx context.Context, op, query string, retention time.Duration, limit int) (int64, error) {
-	return pgtx.ExecRetentionCleanup(ctx, s.db, op, query, retention, limit)
+	return pgdb.ExecRetentionCleanup(ctx, s.db, op, query, retention, limit)
 }

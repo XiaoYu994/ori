@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"ori/internal/audit"
+	"ori/internal/audit/auditpg"
 	"ori/internal/identity"
 	"ori/internal/link"
 )
 
 func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	store, tenant1 := newTestStore(t)
+	auditStore := auditpg.NewStore(store.db)
 	ctx := context.Background()
 
 	// 1. CLI 新建租户并签发 API Key：同时写 org.create 与 apikey.issue，且绝不泄露明文或哈希。
@@ -188,7 +190,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 
 	// 校验 tenant1 审计事件完整覆盖剩余 13 类动作（org.create 落在 tenant2 与 createdOrg.ID 上）。
-	events1, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant1, Limit: 50})
+	events1, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant1, Limit: 50})
 	if err != nil {
 		t.Fatalf("ListAuditLogs tenant1: %v", err)
 	}
@@ -262,7 +264,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 
 	// 检查 tenant2 与 createdOrg 的 org.create 审计事件。
-	events2, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant2, Limit: 10})
+	events2, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant2, Limit: 10})
 	if err != nil {
 		t.Fatalf("ListAuditLogs tenant2: %v", err)
 	}
@@ -270,7 +272,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 		t.Fatalf("tenant2 events = %+v, want [apikey.issue, org.create]", events2)
 	}
 
-	events3, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: createdOrg.ID, Limit: 10})
+	events3, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{TenantID: createdOrg.ID, Limit: 10})
 	if err != nil {
 		t.Fatalf("ListAuditLogs createdOrg: %v", err)
 	}
@@ -279,7 +281,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 
 	// 8. action 筛选与游标分页。
-	filtered, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	filtered, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID: tenant1,
 		Action:   audit.ActionInvitationCreate,
 		Limit:    2,
@@ -287,7 +289,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err != nil || len(filtered) != 2 {
 		t.Fatalf("filtered first page = %d items, err=%v", len(filtered), err)
 	}
-	filteredPage2, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	filteredPage2, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID: tenant1,
 		Action:   audit.ActionInvitationCreate,
 		Limit:    2,
@@ -296,14 +298,14 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err != nil || len(filteredPage2) != 1 || filteredPage2[0].TargetID != strconv.FormatInt(invOwner.ID, 10) {
 		t.Fatalf("filtered page 2 = %+v, err=%v", filteredPage2, err)
 	}
-	if _, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	if _, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID: tenant1,
 		Limit:    10,
 		Cursor:   &audit.ListCursor{CreatedAt: time.Now().UTC(), ID: 0},
 	}); err == nil {
 		t.Fatal("ListAuditLogs with non-positive cursor id = nil error, want error")
 	}
-	if _, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	if _, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID: tenant1,
 		Limit:    10,
 		Cursor:   &audit.ListCursor{ID: 1},
@@ -338,7 +340,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err := store.Create(apiKeyCtx, mustLink(t, "https://example.com/over-quota", tenant1)); !errors.Is(err, link.ErrQuotaExceeded) {
 		t.Fatalf("over-quota create err = %v, want ErrQuotaExceeded", err)
 	}
-	afterEvents, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant1, Limit: 50})
+	afterEvents, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenant1, Limit: 50})
 	if err != nil {
 		t.Fatalf("ListAuditLogs after failures: %v", err)
 	}
@@ -474,6 +476,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 
 func TestAuditLogsFilteringCompositeCursorAndPreviousURL(t *testing.T) {
 	store, tenantID := newTestStore(t)
+	auditStore := auditpg.NewStore(store.db)
 	ctx := context.Background()
 	opCtx := audit.WithMeta(ctx, audit.OperatorMeta("op-b2"))
 
@@ -494,7 +497,7 @@ func TestAuditLogsFilteringCompositeCursorAndPreviousURL(t *testing.T) {
 		t.Fatalf("update link same url: %v", err)
 	}
 
-	linkHistory, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	linkHistory, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID:   tenantID,
 		TargetType: audit.TargetLink,
 		TargetID:   l.Code,
@@ -507,7 +510,7 @@ func TestAuditLogsFilteringCompositeCursorAndPreviousURL(t *testing.T) {
 		t.Fatalf("linkHistory len = %d, want 4", len(linkHistory))
 	}
 
-	prevURLMatches, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	prevURLMatches, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID:  tenantID,
 		MetaKey:   audit.MetaKeyPreviousURL,
 		MetaValue: "https://v1.example.com/landing",
@@ -528,7 +531,7 @@ func TestAuditLogsFilteringCompositeCursorAndPreviousURL(t *testing.T) {
 	}
 
 	// 验证不存在的元数据键快速短路返回空切片。
-	emptyMeta, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	emptyMeta, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID:  tenantID,
 		MetaKey:   audit.MetaKeyReason,
 		MetaValue: "non-existent-reason",
@@ -552,7 +555,7 @@ VALUES
 		t.Fatalf("seed tie-breaker audit rows: %v", err)
 	}
 
-	reqFiltered, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	reqFiltered, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID:  tenantID,
 		RequestID: "req-tie-2",
 		Limit:     10,
@@ -563,7 +566,7 @@ VALUES
 
 	winFrom := sameTS.Add(-time.Minute)
 	winTo := sameTS.Add(time.Minute)
-	p1, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	p1, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID:  tenantID,
 		From:      &winFrom,
 		To:        &winTo,
@@ -574,7 +577,7 @@ VALUES
 	if err != nil || len(p1) != 2 || p1[0].TargetID != "TieCode3" || p1[1].TargetID != "TieCode2" {
 		t.Fatalf("composite page 1 = %+v, err=%v", p1, err)
 	}
-	p2, err := store.ListAuditLogs(ctx, audit.ListOptions{
+	p2, err := auditStore.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID:  tenantID,
 		From:      &winFrom,
 		To:        &winTo,
@@ -600,7 +603,7 @@ VALUES
 		{"invalid meta_key", audit.ListOptions{TenantID: tenantID, MetaKey: audit.MetaFilterKey("ip"), MetaValue: "1.1.1.1", Limit: 10}},
 		{"from after to", audit.ListOptions{TenantID: tenantID, From: &badFrom, To: &winTo, Limit: 10}},
 	} {
-		if _, err := store.ListAuditLogs(ctx, tc.opts); err == nil {
+		if _, err := auditStore.ListAuditLogs(ctx, tc.opts); err == nil {
 			t.Errorf("%s: got nil error, want validation error", tc.name)
 		}
 	}

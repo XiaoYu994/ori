@@ -1,4 +1,5 @@
-package postgres
+// Package auditpg 提供审计日志检索与 audit_logs 按月分区治理的 PostgreSQL 实现。
+package auditpg
 
 import (
 	"context"
@@ -15,6 +16,9 @@ import (
 )
 
 const (
+	// searchCandidateLimit 限制安全探针单次返回的最大候选主键数；超过说明命中过宽，自动回退外层既有排序索引。
+	searchCandidateLimit = 1000
+
 	auditLogColumns = `a.id, a.tenant_id, a.actor_kind, a.actor_id,
        COALESCE(u.email, ''), COALESCE(u.name, ''),
        a.action, a.target_type, a.target_id, a.request_id, a.metadata, a.created_at`
@@ -22,25 +26,28 @@ const (
 	probeSearchAuditLogIDsSQL = `SELECT id, created_at FROM ori_search_audit_log_ids($1, $2, $3::jsonb, $4)`
 )
 
-func requireAuditMeta(ctx context.Context) (string, sql.NullInt64, string, error) {
-	return pgtx.RequireAuditMeta(ctx)
+var auditPartitionSpecs = []pgtx.PartitionSpec{
+	pgtx.NewPartitionSpec("audit_logs", pgtx.PartitionKeyTimestamptz),
 }
 
-func requireAuditMetaOrUser(ctx context.Context, userID int64) (string, sql.NullInt64, string, error) {
-	return pgtx.RequireAuditMetaOrUser(ctx, userID)
+// Store 实现审计日志查询与 audit_logs 月分区维护。
+type Store struct {
+	db *sql.DB
 }
 
-func insertAuditLogTx(
-	ctx context.Context,
-	tx *sql.Tx,
-	tenantID int64,
-	explicitUserID int64,
-	action audit.Action,
-	targetType audit.TargetType,
-	targetID string,
-	metadata map[string]any,
-) error {
-	return pgtx.InsertAuditLog(ctx, tx, tenantID, explicitUserID, action, targetType, targetID, metadata)
+// NewStore 构造审计日志 PostgreSQL 仓储。
+func NewStore(db *sql.DB) *Store {
+	return &Store{db: db}
+}
+
+// EnsureAuditPartitions 为审计日志分区表 audit_logs 预创建从当月起到未来 monthsAhead 个月的月分区。
+func (s *Store) EnsureAuditPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error) {
+	return pgtx.EnsureMonthlyPartitions(ctx, s.db, auditPartitionSpecs, now, monthsAhead)
+}
+
+// DropExpiredAuditPartitions 按天数保留期整月 DROP TABLE 过期审计分区（audit_logs）。
+func (s *Store) DropExpiredAuditPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error) {
+	return pgtx.DropExpiredMonthlyPartitions(ctx, s.db, auditPartitionSpecs, now, retentionDays)
 }
 
 // ListAuditLogs 按 (created_at DESC, id DESC) 返回指定租户的审计日志，支持时间窗（月分区裁剪）、动作、目标对象、请求编号、受控元数据及复合游标分页。
@@ -54,7 +61,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]au
 	}
 
 	var events []audit.Event
-	if err := s.withTenantReadTx(ctx, opts.TenantID, func(tx *sql.Tx) error {
+	if err := pgtx.WithTenantReadTx(ctx, s.db, opts.TenantID, func(tx *sql.Tx) error {
 		var (
 			candidateIDs   []int64
 			candidateTimes []time.Time
@@ -238,7 +245,7 @@ func buildListAuditLogsQuery(
 	return b.String(), args
 }
 
-func queryAuditLogs(ctx context.Context, q queryContexter, query string, args ...any) ([]audit.Event, error) {
+func queryAuditLogs(ctx context.Context, q pgdb.Querier, query string, args ...any) ([]audit.Event, error) {
 	events, err := pgdb.QueryAll(ctx, q, scanAuditEvent, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list audit logs: %w", err)
@@ -249,7 +256,7 @@ func queryAuditLogs(ctx context.Context, q queryContexter, query string, args ..
 	return events, nil
 }
 
-func scanAuditEvent(scanner rowScanner) (audit.Event, error) {
+func scanAuditEvent(scanner pgdb.RowScanner) (audit.Event, error) {
 	var (
 		ev          audit.Event
 		actorKind   string

@@ -20,6 +20,7 @@ import (
 	"ori/internal/analytics"
 	"ori/internal/analytics/click"
 	"ori/internal/audit"
+	"ori/internal/audit/auditapi"
 	"ori/internal/console"
 	"ori/internal/events"
 	"ori/internal/identity"
@@ -29,6 +30,14 @@ import (
 	"ori/internal/tenant"
 	"ori/internal/webhook"
 )
+
+type contractAuditStore struct {
+	events []audit.Event
+}
+
+func (c contractAuditStore) ListAuditLogs(context.Context, audit.ListOptions) ([]audit.Event, error) {
+	return c.events, nil
+}
 
 type contractWebhookStore struct{}
 
@@ -233,6 +242,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 		sse.NewConsoleModule(memEvents, sse.Options{}),
 		analytics.NewStatsModule(anStore),
 		analytics.NewOverviewModule(anStore),
+		auditapi.NewModule(contractAuditStore{}),
 	)
 
 	// 1. 正向校验：api/openapi.yaml 中每个 /api/v1/* 操作都能在完全装配的 console mux 匹配到精确路由模式。
@@ -264,11 +274,117 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	}
 
 	// 2. 反向守门：扫描 internal/console 与已垂直拆出的模块源码中的 Handle("METHOD ...") 声明，防止新增路由漏写 api/openapi.yaml。
-	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics")
+	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi")
 	for _, pat := range staticRoutes {
 		if _, ok := oaRoutes[pat]; !ok {
 			t.Errorf("registered console route %q is missing from api/openapi.yaml", pat)
 		}
+	}
+}
+
+type contractAuditSessionStore struct{}
+
+func (contractAuditSessionStore) CreateSessionForIdentity(context.Context, identity.ExternalIdentity, time.Duration) (identity.IssuedSession, error) {
+	return identity.IssuedSession{}, nil
+}
+
+func (contractAuditSessionStore) GetSessionInfo(context.Context, string) (identity.SessionInfo, error) {
+	return identity.SessionInfo{User: identity.User{ID: 1, Email: "owner@example.com", Name: "Owner"}}, nil
+}
+
+func (contractAuditSessionStore) RevokeSession(context.Context, string) error { return nil }
+
+func (contractAuditSessionStore) AuthenticateSessionForOrg(context.Context, string, int64) (identity.Principal, error) {
+	return identity.Principal{
+		Tenant:    tenant.Tenant{ID: 1},
+		ActorKind: identity.ActorUser,
+		ActorID:   1,
+		Role:      identity.RoleOwner,
+	}, nil
+}
+
+func TestOpenAPIAuditLiveResponsesConformToSchemas(t *testing.T) {
+	doc := console.LoadOpenAPISpecForTest(t)
+	components := console.AsMapForTest(t, doc["components"], "components")
+	schemas := console.AsMapForTest(t, components["schemas"], "components.schemas")
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	auditStore := contractAuditStore{
+		events: []audit.Event{
+			{
+				ID:         12,
+				TenantID:   1,
+				ActorKind:  audit.ActorUser,
+				ActorEmail: "owner@example.com",
+				ActorName:  "Owner",
+				Action:     audit.ActionLinkUpdate,
+				TargetType: audit.TargetLink,
+				TargetID:   "AbCd1234",
+				RequestID:  "req-oa-1",
+				Metadata:   json.RawMessage(`{"previous_url":"https://legacy.example.com","url":"https://example.com/v2"}`),
+				CreatedAt:  now,
+			},
+			{
+				ID:         11,
+				TenantID:   1,
+				ActorKind:  audit.ActorSystem,
+				Action:     audit.ActionLinkCreate,
+				TargetType: audit.TargetLink,
+				TargetID:   "AbCd1234",
+				Metadata:   json.RawMessage(`{"url":"https://legacy.example.com"}`),
+				CreatedAt:  now.Add(-time.Minute),
+			},
+			{
+				ID:         10,
+				TenantID:   1,
+				ActorKind:  audit.ActorSystem,
+				Action:     audit.ActionOrgCreate,
+				TargetType: audit.TargetOrg,
+				TargetID:   "1",
+				Metadata:   json.RawMessage(`{}`),
+				CreatedAt:  now.Add(-2 * time.Minute),
+			},
+		},
+	}
+
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), contractNoopLinkStore{}, 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   contractAuditSessionStore{},
+		Modules:    []console.Module{auditapi.NewModule(auditStore)},
+	})
+	h := srv.Routes()
+
+	sessionTok, _, _ := identity.SessionToken.Generate()
+	doSessionJSON := func(target string) (*httptest.ResponseRecorder, any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
+		req.Header.Set("X-Org-ID", "1")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var decoded any
+		if rec.Body.Len() > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("GET %s non-JSON (%d): %v", target, rec.Code, err)
+			}
+		}
+		return rec, decoded
+	}
+
+	recAudit, bodyAudit := doSessionJSON("/api/v1/audit-logs?limit=2&target_type=link&target_id=AbCd1234&meta_key=previous_url&meta_value=https://legacy.example.com")
+	if recAudit.Code != http.StatusOK {
+		t.Fatalf("GET /audit-logs = %d, body = %s", recAudit.Code, recAudit.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ListAuditLogsResponse"}, bodyAudit, "ListAuditLogsResponse")
+
+	recBadCursor, bodyBadCursor := doSessionJSON("/api/v1/audit-logs?cursor=123")
+	if recBadCursor.Code != http.StatusBadRequest {
+		t.Fatalf("GET /audit-logs?cursor=123 = %d, want 400", recBadCursor.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyBadCursor, "ErrorResponse")
+	errObj := console.AsMapForTest(t, bodyBadCursor, "error_response")
+	if errObj["code"] != console.CodeInvalidRequest {
+		t.Errorf("bad cursor code = %v, want %s", errObj["code"], console.CodeInvalidRequest)
 	}
 }
 
