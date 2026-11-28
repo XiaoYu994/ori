@@ -29,6 +29,8 @@ const (
 	ModuleAccount = "account"
 	// ModuleTags 是短链多对多标签管理模块名。
 	ModuleTags = "tags"
+	// ModuleEvents 是跨副本 SSE 实时事件流推送模块名。
+	ModuleEvents = "events"
 )
 
 /*
@@ -36,14 +38,17 @@ RouteRegistrar 向可选 HTTP 业务模块暴露受控的路由注册与通用�
 模块无需触碰 Server 内部字段，只依赖最小注册上下文。
 */
 type RouteRegistrar struct {
-	Mux         *http.ServeMux
-	IPRateLimit func(http.Handler) http.Handler
-	Console     func(perm identity.Perm, h http.HandlerFunc) http.Handler
-	UserConsole func(perm identity.Perm, h http.HandlerFunc) http.Handler
-	NoStoreCSRF func(h http.HandlerFunc) http.Handler
-	Idempotency func(scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
-	CSRF        *http.CrossOriginProtection
-	Logger      *slog.Logger
+	Mux           *http.ServeMux
+	IPRateLimit   func(http.Handler) http.Handler
+	Console       func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	StreamConsole func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	UserConsole   func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	NoStoreCSRF   func(h http.HandlerFunc) http.Handler
+	Idempotency   func(scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
+	CSRF          *http.CrossOriginProtection
+	Authorizer    Authorizer
+	ShutdownCh    <-chan struct{}
+	Logger        *slog.Logger
 }
 
 func wrapModuleIdempotency(r RouteRegistrar, scope identity.IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {

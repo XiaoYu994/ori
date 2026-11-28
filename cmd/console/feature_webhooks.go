@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/console"
+	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/safehttp"
 	"ori/internal/webhook"
@@ -75,6 +76,7 @@ webhookWorkerModule 自包含 Webhook 后台投递处理器与历史投递清理
 type webhookWorkerModule struct {
 	secretKey              string
 	store                  webhookWorkerStore
+	events                 events.Publisher
 	timeout                time.Duration
 	allowedPorts           []int
 	allowTestHosts         []string
@@ -120,6 +122,7 @@ func (m webhookWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		HTTPClient:             webhookClient,
 		Limiter:                safehttp.NewHostLimiter(m.hostRateLimit),
 		Cipher:                 cipher,
+		Events:                 m.events,
 		RetryBaseDelay:         m.retryBaseDelay,
 		RetryMaxDelay:          m.retryMaxDelay,
 		MaxConsecutiveFailures: threshold,

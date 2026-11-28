@@ -13,7 +13,7 @@ ADR（Architecture Decision Record）只记录**跨模块、高逆转成本的�
 - 状态：`Proposed`（提议中）、`Accepted`（已采纳）、`Superseded by ADR XXXX`（已被取代）、`Deprecated`（不再推荐）。
 - 命名：`NNNN-短标题.md`，编号递增不复用；历史重构整理或合流后允许保留原编号**跳号**，避免打断既有代码与提交关联。
 
-## 核心 ADR 索引（18 篇）
+## 核心 ADR 索引（19 篇）
 
 ### 1. 架构边界、进程划分与配置
 
@@ -50,6 +50,7 @@ ADR（Architecture Decision Record）只记录**跨模块、高逆转成本的�
 | [0042](0042-api-error-model-and-envelope-policy.md) | 统一 API 错误模型、响应信封策略与 HTTP 横切边界 | Accepted |
 | [0043](0043-openapi-contract-and-idempotency-keys.md) | OpenAPI 3.1 单一契约源与 `Idempotency-Key` 写幂等 | Accepted |
 | [0045](0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md) | 分布式 Redis Lua 限流与多副本缓存击穿对比实证 | Accepted |
+| [0047](0047-sse-realtime-events.md) | SSE 跨副本实时事件推送与 Notify-then-Fetch 边界（闭环 C2） | Accepted |
 
 ### 5. 点击分析存储边界与可观测性
 

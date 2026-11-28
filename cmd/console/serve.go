@@ -18,6 +18,7 @@ import (
 
 	"ori/internal/buildinfo"
 	"ori/internal/console"
+	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/identity/oauth"
@@ -103,8 +104,20 @@ func runServe(cliOpts serveCLIOptions) error {
 		store = cachedStore
 	}
 	var rlRedis redisrl.Scripter
+	var eventSub events.Subscriber
 	if rdb != nil {
 		rlRedis = rdb
+		broker := events.NewRedisBroker(rdb, events.RedisBrokerOptions{
+			Logger:   logger,
+			Registry: registry,
+		})
+		// LIFO：声明在 defer closeRedis() 之后，确保停机时先停止 Redis Pub/Sub 监听再关闭 Redis 客户端。
+		defer func() {
+			if err := broker.Close(); err != nil {
+				logger.Error("close event broker", "err", err)
+			}
+		}()
+		eventSub = broker
 	}
 
 	authMethods, err := initAuthMethods(cfg, pgStore, cliOpts.allowTestHosts, logger)
@@ -149,6 +162,9 @@ func runServe(cliOpts serveCLIOptions) error {
 	}
 	if whModule != nil {
 		modules = append(modules, whModule)
+	}
+	if m := console.NewEventsModule(eventSub, console.EventsOptions{Registry: registry}); m != nil {
+		modules = append(modules, m)
 	}
 	if cfg.WebDistDir != "" {
 		info, err := os.Stat(cfg.WebDistDir)

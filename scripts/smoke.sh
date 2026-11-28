@@ -651,6 +651,8 @@ if [ -s "$TMP/body" ]; then
 fi
 status=$(request_as "$write_key" "$CONSOLE_BASE" GET "/api/v1/links/$code")
 assert_eq "$status" 403 'links:write 密钥查询详情应被拒绝'
+status=$(request_as "$write_key" "$CONSOLE_BASE" GET /api/v1/events)
+assert_eq "$status" 403 'links:write 密钥订阅 SSE 应被拒绝'
 
 echo 'smoke: update and cache write-through'
 newurl="https://example.com/smoke-updated-$$-$(date +%s)"
@@ -1043,6 +1045,7 @@ grep -Fq '"analytics":true' "$TMP/body" || fail "capabilities 缺少 analytics=t
 grep -Fq '"webhooks":true' "$TMP/body" || fail "capabilities 缺少 webhooks=true: $(cat "$TMP/body")"
 grep -Fq '"risk_scan":true' "$TMP/body" || fail "capabilities 缺少 risk_scan=true: $(cat "$TMP/body")"
 grep -Fq '"email":true' "$TMP/body" || fail "capabilities 缺少 email=true: $(cat "$TMP/body")"
+grep -Fq '"events":true' "$TMP/body" || fail "capabilities 缺少 events=true: $(cat "$TMP/body")"
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-X POST -H 'Content-Type: application/json' \
@@ -1572,6 +1575,79 @@ grep -q '"ban_reason":"phishing"' "$TMP/body" || fail "风控自动封禁缺少 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-H "traceparent: $SMOKE_TRACEPARENT" "$REDIRECTOR_BASE/r/$risk_code")
 assert_eq "$status" 404 '异步风控封禁后跳转应返回 404'
+
+echo 'smoke: realtime sse events (worker -> redis pubsub -> console)'
+rm -f "$TMP/sse_ready" "$TMP/sse_events.jsonl"
+SSE_STREAM_URL="$CONSOLE_BASE/api/v1/events" \
+SSE_BEARER_TOKEN="$SMOKE_API_KEY" \
+SSE_READY_FILE="$TMP/sse_ready" \
+SSE_OUT_FILE="$TMP/sse_events.jsonl" \
+python3 - <<'PY' &
+import os, urllib.request
+
+req = urllib.request.Request(
+    os.environ["SSE_STREAM_URL"],
+    headers={
+        "Authorization": "Bearer " + os.environ["SSE_BEARER_TOKEN"],
+        "Accept": "text/event-stream",
+    },
+)
+with urllib.request.urlopen(req, timeout=15) as resp:
+    if resp.status != 200:
+        raise SystemExit(f"unexpected sse status {resp.status}")
+    ready_written = False
+    event_name = ""
+    data_lines = []
+    for raw_line in resp:
+        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+        if not ready_written and line.startswith(":"):
+            with open(os.environ["SSE_READY_FILE"], "w", encoding="utf-8") as rf:
+                rf.write("ready\n")
+            ready_written = True
+            continue
+        if line == "":
+            if data_lines:
+                payload = "\n".join(data_lines)
+                with open(os.environ["SSE_OUT_FILE"], "a", encoding="utf-8") as of:
+                    of.write(event_name + "\t" + payload + "\n")
+                    of.flush()
+            event_name = ""
+            data_lines = []
+        elif line.startswith("event:"):
+            event_name = line[len("event:"):].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[len("data:"):].strip())
+PY
+sse_sub_pid=$!
+
+i=0
+while [ ! -f "$TMP/sse_ready" ]; do
+	kill -0 "$sse_sub_pid" 2>/dev/null || fail 'SSE 监听脚本提前退出'
+	i=$((i + 1))
+	[ "$i" -ge 50 ] && { kill "$sse_sub_pid" 2>/dev/null || true; fail 'SSE 连接 5 秒内未完成握手'; }
+	sleep 0.1
+done
+
+sse_phish_url="https://example.com/smoke-phish-marker-sse-$$"
+status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"$sse_phish_url\"}")
+assert_eq "$status" 201 '创建触发 SSE 推送的风控短链状态码'
+sse_loc=$(header Location)
+sse_code=${sse_loc#/r/}
+
+i=0
+while [ ! -s "$TMP/sse_events.jsonl" ] || ! grep -Fq "\"code\":\"$sse_code\"" "$TMP/sse_events.jsonl"; do
+	i=$((i + 1))
+	if [ "$i" -ge 100 ]; then
+		kill "$sse_sub_pid" 2>/dev/null || true
+		wait "$sse_sub_pid" 2>/dev/null || true
+		fail "10 秒内未通过 SSE 收到 worker 封禁事件($sse_code): $(cat "$TMP/sse_events.jsonl" 2>/dev/null)"
+	fi
+	sleep 0.1
+done
+kill "$sse_sub_pid" 2>/dev/null || true
+wait "$sse_sub_pid" 2>/dev/null || true
+grep -Fq "link.risk_scan.banned" "$TMP/sse_events.jsonl" || fail "SSE 事件类型不对: $(cat "$TMP/sse_events.jsonl")"
+grep -Fq '"ban_reason":"phishing"' "$TMP/sse_events.jsonl" || fail "SSE 事件载荷缺少 ban_reason=phishing: $(cat "$TMP/sse_events.jsonl")"
 
 echo 'smoke: tracing correlation (logs + jobs.traceparent)'
 job_tp=$(psql_cmd "$TEST_DATABASE_URL" -Atc "SELECT traceparent FROM jobs WHERE kind = 'link.risk_scan' AND payload->>'code' = '$risk_code' ORDER BY id DESC LIMIT 1")
@@ -2122,6 +2198,8 @@ grep -q 'ori_build_info{' "$TMP/body" || fail 'console 指标里没有 ori_build
 grep -q 'ori_http_requests_total' "$TMP/body" || fail 'console 指标里没有 ori_http_requests_total'
 grep -q 'ori_cache_writes_total{result="success"}' "$TMP/body" || fail 'console 没有成功写缓存，创建可能没有写穿'
 grep -q 'ori_store_operations_total{operation="create",result="success"}' "$TMP/body" || fail 'console 指标里没有创建存储操作'
+grep -q 'ori_sse_connections_total' "$TMP/body" || fail 'console 指标缺少 ori_sse_connections_total'
+grep -q 'ori_sse_events_delivered_total{event_type="link.risk_scan.banned"}' "$TMP/body" || fail 'console 指标缺少 SSE 封禁事件投递计数'
 if grep -q 'ori_clicks_' "$TMP/body"; then
 	fail 'console 不应启动 ClickRecorder'
 fi
@@ -2135,6 +2213,7 @@ grep -q 'ori_jobs_processed_total{kind="invitation.email",result="done"}' "$TMP/
 grep -q 'ori_webhook_deliveries_total{event="link.created",result="retry"}' "$TMP/body" || fail 'worker 指标缺少 Webhook 重试计数'
 grep -q 'ori_webhook_deliveries_total{event="link.created",result="success"}' "$TMP/body" || fail 'worker 指标缺少 Webhook 成功计数'
 grep -q 'ori_jobs_oldest_pending_age_seconds{kind="link.risk_scan"}' "$TMP/body" || fail 'worker 指标缺少最老待执行任务时长'
+grep -q 'ori_events_published_total{event_type="link.risk_scan.banned",result="ok"}' "$TMP/body" || fail 'worker 指标缺少风控封禁 SSE 事件发布计数'
 
 echo 'smoke: shutdown'
 # 看门狗：服务卡在关停流程里时最多等 20 秒，避免冒烟把 CI 拖到 job 超时。
@@ -2214,6 +2293,7 @@ grep -Fq '"analytics":false' "$TMP/body" || fail "极简模式 analytics 应为 
 grep -Fq '"webhooks":false' "$TMP/body" || fail "极简模式 webhooks 应为 false: $(cat "$TMP/body")"
 grep -Fq '"risk_scan":false' "$TMP/body" || fail "极简模式 risk_scan 应为 false: $(cat "$TMP/body")"
 grep -Fq '"email":false' "$TMP/body" || fail "极简模式 email 应为 false: $(cat "$TMP/body")"
+grep -Fq '"events":false' "$TMP/body" || fail "极简模式 events 应为 false: $(cat "$TMP/body")"
 
 minimal_url="https://example.com/smoke-minimal-$$"
 status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"$minimal_url\"}")
@@ -2242,6 +2322,8 @@ status=$(request "$CONSOLE_BASE" GET "/api/v1/links/$minimal_code/stats")
 assert_eq "$status" 404 '极简模式 GET /stats 应返回 404'
 status=$(request "$CONSOLE_BASE" GET /api/v1/analytics/overview)
 assert_eq "$status" 404 '极简模式 GET /analytics/overview 应返回 404'
+status=$(request "$CONSOLE_BASE" GET /api/v1/events)
+assert_eq "$status" 404 '极简模式 GET /api/v1/events 应返回 404'
 
 status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$minimal_code")
 assert_eq "$status" 204 '极简模式删除短链状态码'

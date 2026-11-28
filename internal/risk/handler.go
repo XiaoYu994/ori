@@ -15,6 +15,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/cache"
+	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/safehttp"
@@ -80,6 +81,7 @@ type HandlerOptions struct {
 	Scanner Scanner
 	Banner  LinkBanner
 	Cache   *VerdictCache
+	Events  events.Publisher
 	Metrics *Metrics
 	Logger  *slog.Logger
 }
@@ -214,14 +216,54 @@ func NewHandler(opts HandlerOptions) job.Handler {
 				logger.InfoContext(ctx, "risk scan low-confidence verdict",
 					"code", p.Code, "reason", verdict.Reason, "detail", verdict.Detail)
 			}
+			if j.TenantID != nil && *j.TenantID > 0 {
+				_, outcome := defaultVerdictLabels(verdict)
+				events.PublishBestEffort(ctx, opts.Events, logger, events.Event{
+					Type:         events.EventLinkRiskPassed,
+					TenantID:     *j.TenantID,
+					ResourceType: events.ResourceLink,
+					ResourceID:   p.Code,
+					Summary:      fmt.Sprintf("短链 %s 风控扫描通过", p.Code),
+					Data: map[string]any{
+						"code":    p.Code,
+						"outcome": outcome,
+					},
+				})
+			}
 			return nil
 		}
 
 		banCtx := audit.EnsureMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
-		_, err := opts.Banner.BanIfURL(banCtx, p.Code, p.URL, verdict.Reason, link.BanSourceRisk)
-		if err == nil {
-			logger.InfoContext(ctx, "risk scan banned link",
-				"code", p.Code, "reason", verdict.Reason, "detail", verdict.Detail)
+		banned, err := opts.Banner.BanIfURL(banCtx, p.Code, p.URL, verdict.Reason, link.BanSourceRisk)
+		if err == nil || errors.Is(err, cache.ErrNotUpdated) {
+			if errors.Is(err, cache.ErrNotUpdated) {
+				logger.WarnContext(ctx, "risk ban committed; cache write failed and will expire within ttl",
+					"code", p.Code, "reason", verdict.Reason, "err", err)
+			} else {
+				logger.InfoContext(ctx, "risk scan banned link",
+					"code", p.Code, "reason", verdict.Reason, "detail", verdict.Detail)
+			}
+			var tenantID int64
+			switch {
+			case banned != nil && banned.TenantID > 0:
+				tenantID = banned.TenantID
+			case j.TenantID != nil && *j.TenantID > 0:
+				tenantID = *j.TenantID
+			}
+			if tenantID > 0 {
+				events.PublishBestEffort(ctx, opts.Events, logger, events.Event{
+					Type:         events.EventLinkRiskBanned,
+					TenantID:     tenantID,
+					ResourceType: events.ResourceLink,
+					ResourceID:   p.Code,
+					Summary:      fmt.Sprintf("短链 %s 因 %s 被风控封禁", p.Code, verdict.Reason),
+					Data: map[string]any{
+						"code":       p.Code,
+						"ban_reason": string(verdict.Reason),
+						"source":     string(link.BanSourceRisk),
+					},
+				})
+			}
 			return nil
 		}
 		if errors.Is(err, link.ErrNotFound) {
@@ -229,11 +271,6 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		}
 		if errors.Is(err, link.ErrURLChanged) {
 			return job.Skip("link url changed before ban")
-		}
-		if errors.Is(err, cache.ErrNotUpdated) {
-			logger.WarnContext(ctx, "risk ban committed; cache write failed and will expire within ttl",
-				"code", p.Code, "reason", verdict.Reason, "err", err)
-			return nil
 		}
 		return err
 	})

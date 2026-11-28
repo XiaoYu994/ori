@@ -6,7 +6,7 @@
 
 - `redirector` 默认监听 `:8080`（`GET /r/{code}`）；`console` 默认监听 `:8081`（`/api/v1/*` 及可选 `WEB_DIST_DIR` 前端静态页面）。
 - 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 时，`/healthz`、`/readyz`、`/metrics` 物理隔离到独立运维端口；未设时共端口（由 `deploy/nginx.conf` / `deploy/nginx.stack.conf` 屏蔽运维路径）。
-- 能力发现端点 `GET /api/v1/capabilities`（免鉴权）按服务端实际注册插件与开关自动返回 `auth_methods`、`features`（`analytics`/`webhooks`/`risk_scan`/`email`）及 `public_base_url`。
+- 能力发现端点 `GET /api/v1/capabilities`（免鉴权）按服务端实际注册插件与开关自动返回 `auth_methods`、`features`（`analytics`/`webhooks`/`risk_scan`/`email`/`events`）及 `public_base_url`。
 
 ## 2. 双轨鉴权、安全头与租户隔离
 
@@ -51,6 +51,12 @@
 
 短链 5 类状态变更（`link.created`/`updated`/`deleted`/`banned`/`unbanned`）与 `webhook.ping` 由 `console worker` 出站 `POST`（禁跟 3xx 重定向，请求头含 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>` 与 `X-Ori-Signature: t=<unix_sec>,v1=<hex>`）。接收端应验证 `|now - t| <= 300s`，并用常量时间比对 `HMAC-SHA256(secret, "<unix_sec>." + rawBody)`；连续终态失败达阈值（默认 `10`）自动熔断订阅。
 
+### SSE 实时事件流（`GET /api/v1/events`，[ADR 0047](adr/0047-sse-realtime-events.md)）
+
+- **启用条件**：仅当 `REDIS_URL` 非空时挂载（`/api/v1/capabilities.features.events=true`）；极简无 Redis 模式返回 `404`。
+- **鉴权与按事件隔离**：支持 API Key（至少含 `links:read`）与 `ori_session` Cookie + `X-Org-ID`；`webhook.*` 事件额外限制仅向具备 `webhooks:read` 权限的会话用户（`owner`/`admin`）推送，API Key 与普通成员收不到 Webhook 事件。
+- **流控制与重连**：握手期受 `http.request_timeout` 约束，建立 `text/event-stream` 后豁免短请求超时；响应带 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache, no-store`，默认 `25s` 心跳（`: ping`）、`15m` 最大连接寿命、单用户/单 Key 上限 `5` 条并发流（超限 `429 RATE_LIMIT_EXCEEDED` + `Retry-After`）、慢写入（`5s`）或满缓冲（`32`）自动断连。若请求携带 `Last-Event-ID`，服务端首帧后立即下发 `event: resync` 提示客户端基于 DB 重查同步。
+
 ## 5. 公开跳转语义（`GET /r/{code}`）
 
 - 大小写敏感 8 位 Base62；同路由匹配 `HEAD`（返回 `302` 但不计点击）；仅非断开 `GET` 且开启 `FEATURE_ANALYTICS=true` 时异步记录点击（`?qr=1` 归因 `trigger="qr"` 且 `Location` 始终返回原始 `l.URL` 不透传 `?qr=1`）。
@@ -68,7 +74,8 @@
 
 两进程各自注册暴露（以 Prometheus `job` 区分，`console worker` 配置 `WORKER_ADDR` 时暴露）：
 
-- **HTTP 与运行时**：`ori_build_info`、`go_sql_*`、`process_*`、`ori_http_requests_total` / `ori_http_request_duration_seconds`（`method`: `GET`/`HEAD`/`POST`/`PATCH`/`DELETE`/`other`）
+- **HTTP 与运行时**：`ori_build_info`、`go_sql_*`、`process_*`、`ori_http_requests_total` / `ori_http_request_duration_seconds`（`method`: `GET`/`HEAD`/`POST`/`PATCH`/`DELETE`/`other`；流式路线 `GET /api/v1/events` 不写入常规耗时直方图）
+- **SSE 与事件总线（`console` / `worker`）**：`ori_sse_active_connections`、`ori_sse_connections_total{result}`、`ori_sse_events_delivered_total{event_type}`、`ori_events_published_total{event_type,result}`、`ori_events_publish_duration_seconds{event_type}`、`ori_events_dropped_total{event_type,reason}`
 - **限流（`console`）**：`ori_rate_limited_total`、`ori_ip_rate_limited_total`、`ori_ratelimit_fallback_total{scope}`、`ori_ratelimit_redis_duration_seconds{scope,result}`
 - **缓存与存储**：`ori_cache_gets_total{result}`（`hit`/`miss`/`fallback`）、`ori_cache_writes_total{result}`（`success`/`skipped`/`error`）、`ori_cache_shed_total{path}`（`miss`/`fallback`）、`ori_cache_operation_duration_seconds`、`ori_store_operations_total{operation,result}` / `ori_store_operation_duration_seconds`（`operation` 覆盖 `create`/`get`/`list`/`get_tenant`/`update`/`delete`/`restore`/`permanent_delete`/`stats`/`ban`/`ban_if_url`/`unban`；`result` 覆盖 `success`/`not_found`/`quota_exceeded`/`banned`/`url_changed`/`version_conflict`/`invalid_tags`/`canceled`/`timeout`/`error`）
 - **点击采集（`redirector`）**：`ori_clicks_dropped_total`、`ori_clicks_written_total{result}`、`ori_clicks_recorder_stopped`

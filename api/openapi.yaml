@@ -247,7 +247,7 @@ components:
           type: string
     FeatureCapabilities:
       type: object
-      required: [analytics, webhooks, risk_scan, email]
+      required: [analytics, webhooks, risk_scan, email, events]
       additionalProperties: false
       properties:
         analytics:
@@ -257,6 +257,8 @@ components:
         risk_scan:
           type: boolean
         email:
+          type: boolean
+        events:
           type: boolean
     CapabilitiesResponse:
       type: object
@@ -1659,6 +1661,40 @@ components:
             $ref: "#/components/schemas/WebhookDeliveryResponse"
         next_cursor:
           type: string
+    SSEEventType:
+      type: string
+      enum:
+        - link.risk_scan.banned
+        - link.risk_scan.passed
+        - webhook.auto_disabled
+        - webhook.delivery.failed
+        - webhook.delivery.succeeded
+    SSEResourceType:
+      type: string
+      enum:
+        - link
+        - webhook
+    SSEEvent:
+      type: object
+      required: [id, type, resource_type, resource_id, summary, occurred_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        type:
+          $ref: "#/components/schemas/SSEEventType"
+        resource_type:
+          $ref: "#/components/schemas/SSEResourceType"
+        resource_id:
+          type: string
+        summary:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+        data:
+          type: object
+          additionalProperties: true
   responses:
     BadRequest:
       description: Client input validation or malformed request error
@@ -1704,6 +1740,15 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     TooManyRequests:
       description: Rate limit exceeded
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServiceUnavailable:
+      description: Server draining or realtime broker temporarily unavailable
       headers:
         Retry-After:
           $ref: "#/components/headers/RetryAfter"
@@ -3060,3 +3105,35 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/events:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+      - name: Last-Event-ID
+        in: header
+        required: false
+        description: Optional last received SSE event ID to trigger reconnect `resync`.
+        schema:
+          type: string
+    get:
+      operationId: streamEvents
+      summary: Stream real-time organization notification events via Server-Sent Events (SSE)
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: SSE event stream (`text/event-stream`)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"

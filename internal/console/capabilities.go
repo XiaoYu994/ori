@@ -13,6 +13,7 @@ type featureCapabilities struct {
 	Webhooks  bool `json:"webhooks"`
 	RiskScan  bool `json:"risk_scan"`
 	Email     bool `json:"email"`
+	Events    bool `json:"events"`
 }
 
 /*
@@ -40,6 +41,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			Webhooks:  s.hasModule(ModuleWebhooks),
 			RiskScan:  s.riskScanEnabled,
 			Email:     s.emailEnabled,
+			Events:    s.hasModule(ModuleEvents),
 		},
 		PublicBaseURL: s.publicBaseURL,
 	})

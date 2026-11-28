@@ -1,0 +1,159 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { auditKeys } from '@/features/audit/api';
+import { type ListLinksResponse, linkKeys } from '@/features/links/api';
+import { overviewKeys } from '@/features/overview/api';
+import { webhookKeys } from '@/features/webhooks/api';
+import { useOrgEvents } from './use-org-events';
+
+function streamFromEvents(frames: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const frame of frames) {
+        controller.enqueue(encoder.encode(frame));
+      }
+      // 保持流开启避免测试里立刻进入指数退避重连循环。
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream' },
+  });
+}
+
+describe('useOrgEvents', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: 'visible',
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('does not connect when events capability is disabled', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const queryClient = new QueryClient();
+
+    renderHook(() => useOrgEvents(4, false), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('patches banned link cache, invalidates affected queries, and emits subtle warning toast', async () => {
+    const queryClient = new QueryClient();
+    const listKey = linkKeys.list(4, 'id', '', '');
+    const detailKey = linkKeys.detail(4, 'bad01');
+
+    queryClient.setQueryData(listKey, {
+      pages: [
+        {
+          items: [
+            {
+              code: 'bad01',
+              url: 'https://evil.example',
+              status: 'active',
+              created_at: '2026-11-28T00:00:00Z',
+            },
+          ],
+        } satisfies ListLinksResponse,
+      ],
+      pageParams: [undefined],
+    });
+    queryClient.setQueryData(detailKey, {
+      code: 'bad01',
+      url: 'https://evil.example',
+      status: 'active',
+      created_at: '2026-11-28T00:00:00Z',
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const warnToastSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+
+    const evt = {
+      id: '100-abc',
+      type: 'link.risk_scan.banned',
+      resource_type: 'link',
+      resource_id: 'bad01',
+      summary: '短链 bad01 因 phishing 被风控封禁',
+      occurred_at: '2026-11-28T12:00:00Z',
+      data: { code: 'bad01', ban_reason: 'phishing', source: 'risk' },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      streamFromEvents([
+        `id: 100-abc\nevent: link.risk_scan.banned\ndata: ${JSON.stringify(evt)}\n\n`,
+      ]),
+    );
+
+    renderHook(() => useOrgEvents(4, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(warnToastSpy).toHaveBeenCalledWith('短链 bad01 因 phishing 被风控封禁');
+    });
+
+    const updatedDetail = queryClient.getQueryData<{ status: string; ban_reason?: string }>(
+      detailKey,
+    );
+    expect(updatedDetail?.status).toBe('banned');
+    expect(updatedDetail?.ban_reason).toBe('phishing');
+
+    const updatedList = queryClient.getQueryData<{ pages: Array<ListLinksResponse> }>(listKey);
+    expect(updatedList?.pages[0]?.items[0]?.status).toBe('banned');
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(4) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(4) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(4) });
+  });
+
+  it('invalidates webhooks and audit caches on webhook.auto_disabled and resyncs on resync frame', async () => {
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const warnToastSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+
+    const autoDisabledEvt = {
+      id: '101-xyz',
+      type: 'webhook.auto_disabled',
+      resource_type: 'webhook',
+      resource_id: '12',
+      summary: 'Webhook #12 连续失败达到 10 次已自动停用',
+      occurred_at: '2026-11-28T12:01:00Z',
+      data: { webhook_id: 12, delivery_id: 'dlv_9', threshold: 10 },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      streamFromEvents([
+        'event: resync\ndata: {"reason":"reconnect"}\n\n',
+        `id: 101-xyz\nevent: webhook.auto_disabled\ndata: ${JSON.stringify(autoDisabledEvt)}\n\n`,
+      ]),
+    );
+
+    renderHook(() => useOrgEvents(9, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(warnToastSpy).toHaveBeenCalledWith('Webhook #12 连续失败达到 10 次已自动停用');
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: webhookKeys.list(9) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(9) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(9) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(9) });
+  });
+});

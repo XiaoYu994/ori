@@ -62,9 +62,10 @@ func (a accessLogger) log(
 	bytesWritten int,
 	dur time.Duration,
 	snap logx.RequestEventSnapshot,
+	stream bool,
 ) {
 	probe := isProbeRequest(r)
-	slow := !probe && dur >= a.opts.SlowThreshold
+	slow := !probe && !stream && dur >= a.opts.SlowThreshold
 	level := a.classifyLevel(probe, status, slow)
 
 	if !probe && level == slog.LevelInfo && !slow && status < http.StatusInternalServerError {

@@ -1,0 +1,149 @@
+import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { auditKeys } from '@/features/audit/api';
+import { type AdminLink, type ListLinksResponse, linkKeys } from '@/features/links/api';
+import { overviewKeys } from '@/features/overview/api';
+import { webhookKeys } from '@/features/webhooks/api';
+import { ENDPOINTS } from '@/lib/endpoints';
+import { type ServerSentEvent, useEventSource } from '@/lib/event-source';
+import type { components } from '@/lib/openapi.generated';
+
+export type OrgSSEEvent = components['schemas']['SSEEvent'];
+export type OrgSSEEventType = components['schemas']['SSEEventType'];
+
+const KNOWN_SSE_EVENT_TYPES = new Set<string>([
+  'link.risk_scan.banned',
+  'link.risk_scan.passed',
+  'webhook.delivery.succeeded',
+  'webhook.delivery.failed',
+  'webhook.auto_disabled',
+]);
+
+function parseOrgSSEEvent(frame: ServerSentEvent): OrgSSEEvent | null {
+  if (!frame.data) return null;
+  try {
+    const parsed: unknown = JSON.parse(frame.data);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (
+      typeof obj.id !== 'string' ||
+      typeof obj.type !== 'string' ||
+      !KNOWN_SSE_EVENT_TYPES.has(obj.type) ||
+      typeof obj.resource_type !== 'string' ||
+      typeof obj.resource_id !== 'string' ||
+      typeof obj.summary !== 'string' ||
+      typeof obj.occurred_at !== 'string'
+    ) {
+      return null;
+    }
+    return parsed as OrgSSEEvent;
+  } catch {
+    return null;
+  }
+}
+
+function readStringField(
+  data: Record<string, unknown> | undefined,
+  key: string,
+): string | undefined {
+  const val = data?.[key];
+  return typeof val === 'string' && val ? val : undefined;
+}
+
+function patchBannedLinkCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  orgId: number,
+  ev: OrgSSEEvent,
+): void {
+  const code = readStringField(ev.data, 'code') ?? ev.resource_id;
+  if (!code) return;
+  const banReason = readStringField(ev.data, 'ban_reason') as AdminLink['ban_reason'] | undefined;
+
+  const patchLink = (item: AdminLink): AdminLink => ({
+    ...item,
+    status: 'banned',
+    banned_at: item.banned_at ?? ev.occurred_at,
+    ban_reason: banReason ?? item.ban_reason,
+  });
+
+  queryClient.setQueriesData<InfiniteData<ListLinksResponse, string | undefined>>(
+    { queryKey: linkKeys.listRoot(orgId, 'active') },
+    (old) => {
+      if (!old) return old;
+      return {
+        ...old,
+        pages: old.pages.map((page) => ({
+          ...page,
+          items: page.items.map((item) => (item.code === code ? patchLink(item) : item)),
+        })),
+      };
+    },
+  );
+  queryClient.setQueryData<AdminLink>(linkKeys.detail(orgId, code), (old) =>
+    old ? patchLink(old) : old,
+  );
+}
+
+/*
+  useOrgEvents 在已进入组织工作区且服务端能力开启（features.events=true）时保持组织级 SSE 长连接：
+  收到风控或 Webhook 异步终态事件后，精准更新/失效 TanStack Query 缓存并弹出克制的非打断式提示；
+  收到服务端 resync 信号或标签页从后台恢复重连时，刷新当前工作区关键查询缓存（Notify-then-Fetch）。
+*/
+export function useOrgEvents(orgId: number, enabled: boolean): void {
+  const queryClient = useQueryClient();
+
+  function invalidateWorkspaceCaches(): void {
+    void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+    void queryClient.invalidateQueries({ queryKey: webhookKeys.list(orgId) });
+    void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+    void queryClient.invalidateQueries({ queryKey: overviewKeys.all(orgId) });
+  }
+
+  function handleEvent(frame: ServerSentEvent): void {
+    const ev = parseOrgSSEEvent(frame);
+    if (!ev) return;
+
+    switch (ev.type) {
+      case 'link.risk_scan.banned':
+        patchBannedLinkCaches(queryClient, orgId, ev);
+        void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: overviewKeys.all(orgId) });
+        toast.warning(ev.summary);
+        break;
+
+      case 'link.risk_scan.passed':
+        void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+        break;
+
+      case 'webhook.delivery.succeeded':
+        void queryClient.invalidateQueries({ queryKey: webhookKeys.list(orgId) });
+        if (readStringField(ev.data, 'event') === 'webhook.ping') {
+          toast.success(ev.summary);
+        }
+        break;
+
+      case 'webhook.delivery.failed':
+        void queryClient.invalidateQueries({ queryKey: webhookKeys.list(orgId) });
+        toast.error(ev.summary);
+        break;
+
+      case 'webhook.auto_disabled':
+        void queryClient.invalidateQueries({ queryKey: webhookKeys.list(orgId) });
+        void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+        toast.warning(ev.summary);
+        break;
+    }
+  }
+
+  useEventSource({
+    url: ENDPOINTS.events,
+    orgId,
+    enabled: enabled && orgId > 0,
+    onEvent: handleEvent,
+    onResync: invalidateWorkspaceCaches,
+    onReconnect: invalidateWorkspaceCaches,
+  });
+}

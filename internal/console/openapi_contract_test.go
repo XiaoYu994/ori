@@ -22,6 +22,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"ori/internal/audit"
+	"ori/internal/events"
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/memorystore"
@@ -156,6 +157,30 @@ func TestOpenAPISpecVersionAndErrorCodeSync(t *testing.T) {
 	if !slices.Equal(specMetaKeys, wantMetaKeys) {
 		t.Fatalf("AuditMetaFilterKey enum drift:\nopenapi=%v\naudit=%v", specMetaKeys, wantMetaKeys)
 	}
+
+	sseEventTypes := events.AllEventTypes()
+	wantEventTypes := make([]string, 0, len(sseEventTypes))
+	for _, et := range sseEventTypes {
+		wantEventTypes = append(wantEventTypes, string(et))
+	}
+	slices.Sort(wantEventTypes)
+	specEventTypes := readSchemaEnumStrings(t, schemas, "SSEEventType")
+	slices.Sort(specEventTypes)
+	if !slices.Equal(specEventTypes, wantEventTypes) {
+		t.Fatalf("SSEEventType enum drift:\nopenapi=%v\nevents=%v", specEventTypes, wantEventTypes)
+	}
+
+	sseResourceTypes := events.AllResourceTypes()
+	wantResourceTypes := make([]string, 0, len(sseResourceTypes))
+	for _, rt := range sseResourceTypes {
+		wantResourceTypes = append(wantResourceTypes, string(rt))
+	}
+	slices.Sort(wantResourceTypes)
+	specResourceTypes := readSchemaEnumStrings(t, schemas, "SSEResourceType")
+	slices.Sort(specResourceTypes)
+	if !slices.Equal(specResourceTypes, wantResourceTypes) {
+		t.Fatalf("SSEResourceType enum drift:\nopenapi=%v\nevents=%v", specResourceTypes, wantResourceTypes)
+	}
 }
 
 func readSchemaEnumStrings(t *testing.T, schemas map[string]any, name string) []string {
@@ -192,6 +217,8 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	}
 
 	admin := &stubAdmin{}
+	memEvents := events.NewMemoryBroker()
+	t.Cleanup(func() { _ = memEvents.Close() })
 	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &contractLinkStore{mem: memorystore.New(), admin: admin}, 5*time.Second, prometheus.NewRegistry(), Options{
 		Keys:           tenantKey{testAPIKey: {ID: 1}},
 		Authorizer:     identity.NewMapAuthorizer(),
@@ -210,6 +237,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 			NewOverviewModule(&stubOverviewStore{}),
 			NewAccountModule(sessions, &stubAccountStore{}),
 			NewTagsModule(&stubTagStore{}),
+			NewEventsModule(memEvents, EventsOptions{}),
 		},
 	})
 

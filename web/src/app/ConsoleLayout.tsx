@@ -33,7 +33,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useAnalyticsEnabled, useLogout, useWebhooksEnabled } from '@/features/auth/api';
+import {
+  useAnalyticsEnabled,
+  useEventsEnabled,
+  useLogout,
+  useWebhooksEnabled,
+} from '@/features/auth/api';
 import {
   canManageAPIKeys,
   canManageWebhooks,
@@ -47,6 +52,7 @@ import { formatNumber } from '@/lib/format';
 import { setLastOrgId } from '@/lib/last-org';
 import { useCurrentOrg } from './org-context';
 import { type OrgSection, ROUTE_PATTERNS, routes } from './routes';
+import { useOrgEvents } from './use-org-events';
 
 interface NavEntry {
   to: string;
@@ -70,6 +76,8 @@ export function ConsoleLayout() {
 
   const analyticsEnabled = useAnalyticsEnabled();
   const webhooksEnabled = useWebhooksEnabled();
+  const eventsEnabled = useEventsEnabled();
+  useOrgEvents(org.id, eventsEnabled);
   const keysLocked = !canManageAPIKeys(org.role);
   const webhooksLocked = !canManageWebhooks(org.role);
   const auditLocked = !canReadAuditLogs(org.role);

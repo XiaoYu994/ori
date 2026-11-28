@@ -49,11 +49,13 @@ func newHTTPMetrics(registry *prometheus.Registry) *httpMetrics {
 	return m
 }
 
-func (m *httpMetrics) observe(route, method string, status int, dur time.Duration) {
+func (m *httpMetrics) observe(route, method string, status int, dur time.Duration, stream bool) {
 	method = methodLabel(method)
 	statusLabel := strconv.Itoa(status)
 	m.requests.WithLabelValues(route, method, statusLabel).Inc()
-	m.duration.WithLabelValues(route, method, statusLabel).Observe(dur.Seconds())
+	if !stream {
+		m.duration.WithLabelValues(route, method, statusLabel).Observe(dur.Seconds())
+	}
 }
 
 /*

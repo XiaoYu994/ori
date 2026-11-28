@@ -27,6 +27,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/cache"
+	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/safehttp"
@@ -640,4 +641,98 @@ func TestRiskTracingScanSpanDoesNotLeakTraceparent(t *testing.T) {
 	if !foundScan {
 		t.Error("expected risk.scan span")
 	}
+}
+
+type recordingEventPublisher struct {
+	events []events.Event
+	err    error
+}
+
+func (p *recordingEventPublisher) Publish(_ context.Context, ev events.Event) error {
+	p.events = append(p.events, ev)
+	return p.err
+}
+
+func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
+	tenantID := int64(42)
+	makeJob := func(p ScanPayload) job.Job {
+		b, _ := json.Marshal(p)
+		return job.Job{ID: 7, TenantID: &tenantID, Kind: job.KindLinkRiskScan, Payload: b}
+	}
+
+	t.Run("publishes passed event on safe link", func(t *testing.T) {
+		pub := &recordingEventPublisher{}
+		h := NewHandler(HandlerOptions{
+			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
+				return Verdict{Unsafe: false, Stage: StageLocalAllow}, nil
+			}},
+			Banner: &fakeBanner{},
+			Events: pub,
+		})
+		if err := h(context.Background(), makeJob(ScanPayload{Code: "safe01", URL: "https://example.com"})); err != nil {
+			t.Fatalf("handler err = %v", err)
+		}
+		if len(pub.events) != 1 {
+			t.Fatalf("published = %d, want 1", len(pub.events))
+		}
+		ev := pub.events[0]
+		if ev.Type != events.EventLinkRiskPassed || ev.TenantID != 42 || ev.ResourceID != "safe01" || ev.Data["outcome"] != OutcomeSafe {
+			t.Fatalf("unexpected passed event: %+v", ev)
+		}
+	})
+
+	t.Run("publishes banned event on ban and cache ErrNotUpdated", func(t *testing.T) {
+		pub := &recordingEventPublisher{}
+		h := NewHandler(HandlerOptions{
+			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
+				return Verdict{Unsafe: true, Reason: link.BanReasonPhishing}, nil
+			}},
+			Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
+				return &link.Link{Code: "bad01", TenantID: 99}, fmt.Errorf("cache: %w", cache.ErrNotUpdated)
+			}},
+			Events: pub,
+		})
+		if err := h(context.Background(), makeJob(ScanPayload{Code: "bad01", URL: "https://evil.example"})); err != nil {
+			t.Fatalf("handler err = %v", err)
+		}
+		if len(pub.events) != 1 {
+			t.Fatalf("published = %d, want 1", len(pub.events))
+		}
+		ev := pub.events[0]
+		if ev.Type != events.EventLinkRiskBanned || ev.TenantID != 99 || ev.Data["ban_reason"] != string(link.BanReasonPhishing) || ev.Data["source"] != string(link.BanSourceRisk) {
+			t.Fatalf("unexpected banned event: %+v", ev)
+		}
+	})
+
+	t.Run("does not publish when ban skipped or publish fails gracefully", func(t *testing.T) {
+		pub := &recordingEventPublisher{}
+		hSkip := NewHandler(HandlerOptions{
+			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
+				return Verdict{Unsafe: true, Reason: link.BanReasonMalware}, nil
+			}},
+			Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
+				return nil, link.ErrURLChanged
+			}},
+			Events: pub,
+		})
+		if err := hSkip(context.Background(), makeJob(ScanPayload{Code: "chg01", URL: "https://old.example"})); !job.IsSkipped(err) {
+			t.Fatalf("err = %v, want job.Skip", err)
+		}
+		if len(pub.events) != 0 {
+			t.Fatalf("published on skipped ban = %d, want 0", len(pub.events))
+		}
+
+		// Publish 报错不影响风控主任务成功。
+		failingPub := &recordingEventPublisher{err: errors.New("redis down")}
+		hFailPub := NewHandler(HandlerOptions{
+			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
+				return Verdict{Unsafe: false}, nil
+			}},
+			Banner: &fakeBanner{},
+			Events: failingPub,
+		})
+		if err := hFailPub(context.Background(), makeJob(ScanPayload{Code: "safe02", URL: "https://example.com"})); err != nil {
+			t.Fatalf("handler err when publish fails = %v, want nil", err)
+		}
+	})
 }

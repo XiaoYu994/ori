@@ -1,8 +1,10 @@
 package console
 
 import (
+	"context"
 	"net/http"
 
+	"ori/internal/httpx"
 	"ori/internal/identity"
 )
 
@@ -25,14 +27,17 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		s.auth.registerRoutes(mux, s.ipRateLimit)
 	}
 	reg := RouteRegistrar{
-		Mux:         mux,
-		IPRateLimit: s.ipRateLimit,
-		Console:     s.consoleRoute,
-		UserConsole: s.userConsoleRoute,
-		NoStoreCSRF: s.noStoreCSRFRoute,
-		Idempotency: s.idempotencyRoute,
-		CSRF:        s.csrf,
-		Logger:      s.logger,
+		Mux:           mux,
+		IPRateLimit:   s.ipRateLimit,
+		Console:       s.consoleRoute,
+		StreamConsole: s.streamConsoleRoute,
+		UserConsole:   s.userConsoleRoute,
+		NoStoreCSRF:   s.noStoreCSRFRoute,
+		Idempotency:   s.idempotencyRoute,
+		CSRF:          s.csrf,
+		Authorizer:    s.authz,
+		ShutdownCh:    s.shutdownCh,
+		Logger:        s.logger,
 	}
 	for _, m := range s.modules {
 		m.RegisterRoutes(reg)
@@ -74,6 +79,45 @@ consoleRoute 给管理 handler 套上鉴权前按 IP 限流、鉴权、按租户
 */
 func (s *Server) consoleRoute(perm identity.Perm, h http.HandlerFunc) http.Handler {
 	return s.ipRateLimit(s.authenticate(s.rateLimit(s.requirePerm(perm, h))))
+}
+
+/*
+streamConsoleRoute 为 SSE 等长连接路由把“握手阶段短超时”和“长流无短超时”解耦：
+ 1. /api/v1/events 已从 httpx 全局 timeout 豁免，这里仅在 ipRateLimit/authenticate/rateLimit/requirePerm
+    期间施加 requestTimeout，避免认证慢查询拖死；
+ 2. 握手通过后立即释放计时器，并用剥离短超时的基础 ctx（保留客户端断开取消、request_id 与主体上下文）进入流式 handler。
+*/
+func (s *Server) streamConsoleRoute(perm identity.Perm, h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		baseCtx := r.Context()
+		authCtx := baseCtx
+		cancel := func() {}
+		if s.requestTimeout > 0 {
+			authCtx, cancel = context.WithTimeout(baseCtx, s.requestTimeout)
+		}
+
+		var (
+			authedPrincipal identity.Principal
+			passed          bool
+		)
+		guard := s.consoleRoute(perm, func(w http.ResponseWriter, r *http.Request) {
+			p, ok := principalOrInternalError(s.logger, w, r)
+			if !ok {
+				return
+			}
+			authedPrincipal = p
+			passed = true
+		})
+		guard.ServeHTTP(w, r.WithContext(authCtx))
+		cancel()
+		if !passed {
+			return
+		}
+		if httpx.IsClientGone(s.logger, r) {
+			return
+		}
+		h.ServeHTTP(w, r.WithContext(withAuthenticatedContext(baseCtx, authedPrincipal)))
+	})
 }
 
 // userConsoleRoute 在 consoleRoute 基础上叠加 Cache-Control: no-store 与仅允许会话用户的纵深防御。

@@ -64,4 +64,5 @@ export const ENDPOINTS = {
   auditLogs: {
     list: v1('/audit-logs'),
   },
+  events: v1('/events'),
 } as const;

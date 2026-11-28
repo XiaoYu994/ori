@@ -85,8 +85,9 @@ console:
 - **Prometheus（http://localhost:9090）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（13 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriRateLimitFallback` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
   ```bash
   curl -s localhost:8080/metrics | grep -E '^(ori_http_|ori_cache_|ori_clicks_|go_sql_)'
-  curl -s localhost:8081/metrics | grep -E '^(ori_http_|ori_rate_|ori_ratelimit_|ori_store_|go_sql_)'
+  curl -s localhost:8081/metrics | grep -E '^(ori_http_|ori_rate_|ori_ratelimit_|ori_sse_|ori_store_|go_sql_)'
   ```
+- **Nginx SSE 代理**：[deploy/nginx.conf](../deploy/nginx.conf) 与 [deploy/nginx.stack.conf](../deploy/nginx.stack.conf) 已为 `location = /api/v1/events` 关闭 `proxy_buffering`/`proxy_cache` 并将 `proxy_read_timeout` 设为 `1h`；若自建上游反代，必须保留 `proxy_buffering off` 与 `X-Accel-Buffering: no`。
 - **Jaeger（http://localhost:16686）**：执行 `make tracing` 启动本地 OTLP/HTTP 接收器，配置 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` 与 `LOG_FORMAT=json` 后重启三进程，可凭请求响应头 `X-Request-ID`、`trace_id` 与 `audit_logs.request_id` 联动排查。
 
 ---
@@ -223,3 +224,4 @@ make selfcheck        # verify + test-integration + smoke（AI 改动 Go 行为�
 | 跳转大量 `503` | 回源并发舱壁满载：看 `ori_cache_shed_total{path}`（`fallback` 查 Redis，`miss` 查长尾或 `cache_miss_concurrency`） |
 | `make up` 报端口占用 / `refusing to migrate` | 本机已有 PG 时不要跑 `make up`；迁移库名必须为 `ori` 或 `ori_*`，测试库必须为 `ori_test` 或 `ori_*_test` |
 | `sessions.last_seen_at` 未随请求立即变化 | 为保护 HOT Update 采取 `5m` 节流尽力更新且不建索引，属预期设计 |
+| SSE 实时通知收不到或频繁重连 | 检查 `REDIS_URL` 在 `worker` 与 `console` 是否一致、上游反代是否关 `proxy_buffering off`、`ori_sse_connections_total{result=...}` 与 `ori_events_published_total` |

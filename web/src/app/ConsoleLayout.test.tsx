@@ -21,7 +21,13 @@ describe('ConsoleLayout', () => {
       if (String(input) === '/api/v1/capabilities') {
         return jsonResponse({
           auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
-          features: { analytics: true, webhooks: false, risk_scan: true, email: false },
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
         });
       }
       throw new Error(`unexpected fetch: ${String(input)}`);
@@ -44,7 +50,13 @@ describe('ConsoleLayout', () => {
       if (String(input) === '/api/v1/capabilities') {
         return jsonResponse({
           auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
-          features: { analytics: true, webhooks: true, risk_scan: true, email: false },
+          features: {
+            analytics: true,
+            webhooks: true,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
         });
       }
       throw new Error(`unexpected fetch: ${String(input)}`);
@@ -63,7 +75,13 @@ describe('ConsoleLayout', () => {
       if (String(input) === '/api/v1/capabilities') {
         return jsonResponse({
           auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
-          features: { analytics: false, webhooks: false, risk_scan: true, email: false },
+          features: {
+            analytics: false,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
         });
       }
       throw new Error(`unexpected fetch: ${String(input)}`);
@@ -81,7 +99,13 @@ describe('ConsoleLayout', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       jsonResponse({
         auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
-        features: { analytics: true, webhooks: false, risk_scan: true, email: false },
+        features: {
+          analytics: true,
+          webhooks: false,
+          risk_scan: true,
+          email: false,
+          events: false,
+        },
       }),
     );
 
@@ -97,7 +121,13 @@ describe('ConsoleLayout', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       jsonResponse({
         auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
-        features: { analytics: true, webhooks: false, risk_scan: true, email: false },
+        features: {
+          analytics: true,
+          webhooks: false,
+          risk_scan: true,
+          email: false,
+          events: false,
+        },
       }),
     );
 
@@ -160,5 +190,38 @@ describe('ConsoleLayout', () => {
     const banner = await screen.findByRole('status');
     expect(banner).toHaveTextContent('操作过于频繁，请稍候片刻再试');
     expect(banner).toHaveTextContent('9s');
+  });
+
+  it('connects to /api/v1/events only when features.events is true', async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: true,
+          },
+        });
+      }
+      if (url === '/api/v1/events') {
+        return new Response(new ReadableStream({ start() {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+
+    await waitFor(() => {
+      expect(requestedUrls).toContain('/api/v1/events');
+    });
   });
 });

@@ -4,7 +4,7 @@
 
 本域覆盖 PostgreSQL Outbox `jobs` 引擎、4 类异步任务消费者（风控漏斗 / Webhook / 邀请邮件 / 统计清理）、出站防 SSRF 底座，以及不可变审计日志与分区裁剪检索。契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。
 
-- 关联核心 ADR：[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)（Outbox 与按 Kind 抢占）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（分区与保留期）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`TxHook` 与 `WorkerModule`）、[ADR 0034](../adr/0034-layered-risk-scan-and-ai-judge.md)（分层风控漏斗）
+- 关联核心 ADR：[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)（Outbox 与按 Kind 抢占）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（分区与保留期）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`TxHook` 与 `WorkerModule`）、[ADR 0034](../adr/0034-layered-risk-scan-and-ai-judge.md)（分层风控漏斗）、[ADR 0047](../adr/0047-sse-realtime-events.md)（跨副本 SSE 事件通知）
 
 ## 1. PostgreSQL Outbox 与 `job` 调度底座
 
@@ -45,7 +45,9 @@
 - **fail-closed 与全链路追溯**：全部 25 类租户写操作（组织、限额、短链 7 态、标签 3 态、成员 2 态、邀请 3 态、API Key 2 态、Webhook 6 态）在同事务写入 `audit_logs`，严禁写凭证明文或哈希；`requireAuditMeta` 缺有效主体直接返回 `audit.ErrMissingMeta` 拒绝提交；`audit_logs` 对 `ori_tenant` 仅授权 `SELECT, INSERT`（不可篡改）。
 - **月分区裁剪与受控检索**：按 `created_at` 月分区（默认保留 `180d`），列表游标为 `<created_at_unix_nano>:<id>`（排序 `(created_at DESC, id DESC)`，默认 `30d` 窗口、上限 `366d`，SQL 显式加 `a.created_at <= $upper` 触发分区裁剪）。支持 `target_type`+`target_id`、`request_id` 与受控 8 键白名单（`url`/`previous_url`/`reason`/`source`/`email`/`role`/`delivery_id`/`disabled_reason`）JSONB `@>` 查询；针对 PG 17 RLS 下 `@>` 非 `LEAKPROOF` 阻断 `jsonb_path_ops` GIN，迁移 `027` 提供窄只读探针 `ori_search_audit_log_ids`（最多 `1000` 条候选键回表，超限回退）。
 
+- **实时通知（Notify-then-Fetch）**：`link.risk_scan` 放行/封禁确认提交后，与 `webhook.deliver` 成功/终态失败/自动熔断落库后，分别通过 `events.PublishBestEffort`（`1s` 独立超时，`REDIS_URL` 为空时走 `NoopPublisher`）向 `tenant:<id>:events` 发布轻量事件供 `console serve` SSE 扇出；Redis 失败只记 `Warn` 绝不阻断任务状态，载荷绝不携带 Webhook 密钥或响应正文。
+
 ## 5. 关键源码
 
-- 任务与风控：[internal/job/](../../internal/job)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)
+- 任务与风控：[internal/job/](../../internal/job)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)、[internal/events/](../../internal/events)
 - Webhook、邮件与审计：[internal/webhook/](../../internal/webhook)、[internal/mailer/](../../internal/mailer)、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/postgres/audit.go](../../internal/postgres/audit.go)、[internal/postgres/job.go](../../internal/postgres/job.go)、[internal/postgres/webhook.go](../../internal/postgres/webhook.go)

@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
+	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/risk"
@@ -24,6 +25,7 @@ type riskWorkerModule struct {
 	enabled         bool
 	banner          risk.LinkBanner
 	redisClient     *redis.Client
+	events          events.Publisher
 	registry        *prometheus.Registry
 	fetchTimeout    time.Duration
 	allowedPorts    []int
@@ -140,6 +142,7 @@ func (m riskWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		Scanner: pipeline,
 		Banner:  m.banner,
 		Cache:   verdictCache,
+		Events:  m.events,
 		Metrics: metrics,
 		Logger:  m.logger,
 	})

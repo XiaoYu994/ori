@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -91,6 +92,7 @@ type Options struct {
 type Server struct {
 	base            *httpx.Server
 	logger          *slog.Logger
+	requestTimeout  time.Duration
 	store           LinkCreator
 	admin           LinkAdminStore
 	keys            APIKeyAuthenticator
@@ -100,6 +102,8 @@ type Server struct {
 	auth            *authHandler
 	modules         []Module
 	moduleSet       map[string]struct{}
+	shutdownOnce    sync.Once
+	shutdownCh      chan struct{}
 	idempotency     IdempotencyStore
 	riskScanEnabled bool
 	emailEnabled    bool
@@ -196,6 +200,9 @@ func newServer(d serverDeps) *Server {
 	}
 
 	modules, moduleSet := indexModules(d.modules)
+	if _, ok := moduleSet[ModuleEvents]; ok {
+		base.SetStreamRoutes("GET " + eventsPath)
+	}
 
 	var web http.Handler
 	if d.webDistDir != "" {
@@ -206,6 +213,7 @@ func newServer(d serverDeps) *Server {
 	return &Server{
 		base:                   base,
 		logger:                 logger,
+		requestTimeout:         d.requestTimeout,
 		store:                  d.store,
 		admin:                  d.admin,
 		keys:                   d.keys,
@@ -215,6 +223,7 @@ func newServer(d serverDeps) *Server {
 		auth:                   auth,
 		modules:                modules,
 		moduleSet:              moduleSet,
+		shutdownCh:             make(chan struct{}),
 		idempotency:            d.idempotency,
 		riskScanEnabled:        d.riskScanEnabled,
 		emailEnabled:           d.emailEnabled,
@@ -244,9 +253,14 @@ func (s *Server) SetReadiness(checks ...httpx.ReadyCheck) {
 	s.base.SetReadiness(checks...)
 }
 
-// SetDraining 让 /readyz 开始返回 503，/healthz 不变。
+// SetDraining 让 /readyz 开始返回 503，并广播通知所有活跃 SSE 长连接立即退出以免阻塞关停。
 func (s *Server) SetDraining() {
 	s.base.SetDraining()
+	if s.shutdownCh != nil {
+		s.shutdownOnce.Do(func() {
+			close(s.shutdownCh)
+		})
+	}
 }
 
 /*

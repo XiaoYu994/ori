@@ -2463,6 +2463,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/events': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+        /** @description Optional last received SSE event ID to trigger reconnect `resync`. */
+        'Last-Event-ID'?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    /** Stream real-time organization notification events via Server-Sent Events (SSE) */
+    get: operations['streamEvents'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2619,6 +2641,7 @@ export interface components {
       webhooks: boolean;
       risk_scan: boolean;
       email: boolean;
+      events: boolean;
     };
     CapabilitiesResponse: {
       auth_methods: components['schemas']['AuthMethodDescriptor'][];
@@ -3270,6 +3293,27 @@ export interface components {
       items: components['schemas']['WebhookDeliveryResponse'][];
       next_cursor?: string;
     };
+    /** @enum {string} */
+    SSEEventType:
+      | 'link.risk_scan.banned'
+      | 'link.risk_scan.passed'
+      | 'webhook.auto_disabled'
+      | 'webhook.delivery.failed'
+      | 'webhook.delivery.succeeded';
+    /** @enum {string} */
+    SSEResourceType: 'link' | 'webhook';
+    SSEEvent: {
+      id: string;
+      type: components['schemas']['SSEEventType'];
+      resource_type: components['schemas']['SSEResourceType'];
+      resource_id: string;
+      summary: string;
+      /** Format: date-time */
+      occurred_at: string;
+      data?: {
+        [key: string]: unknown;
+      };
+    };
   };
   responses: {
     /** @description Client input validation or malformed request error */
@@ -3345,6 +3389,16 @@ export interface components {
         'application/json': components['schemas']['ErrorResponse'];
       };
     };
+    /** @description Server draining or realtime broker temporarily unavailable */
+    ServiceUnavailable: {
+      headers: {
+        'Retry-After': components['headers']['RetryAfter'];
+        [name: string]: unknown;
+      };
+      content: {
+        'application/json': components['schemas']['ErrorResponse'];
+      };
+    };
     /** @description Unexpected server error */
     InternalError: {
       headers: {
@@ -3375,4 +3429,35 @@ export interface components {
   pathItems: never;
 }
 export type $defs = Record<string, never>;
-export type operations = Record<string, never>;
+export interface operations {
+  streamEvents: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+        /** @description Optional last received SSE event ID to trigger reconnect `resync`. */
+        'Last-Event-ID'?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description SSE event stream (`text/event-stream`) */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'text/event-stream': string;
+        };
+      };
+      400: components['responses']['BadRequest'];
+      401: components['responses']['Unauthorized'];
+      403: components['responses']['Forbidden'];
+      429: components['responses']['TooManyRequests'];
+      503: components['responses']['ServiceUnavailable'];
+    };
+  };
+}

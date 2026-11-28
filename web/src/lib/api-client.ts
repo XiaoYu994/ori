@@ -57,6 +57,10 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
   onUnauthorized = handler;
 }
 
+export function notifyUnauthorized(): void {
+  onUnauthorized?.();
+}
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   orgId?: number;
@@ -76,7 +80,7 @@ export function createIdempotencyKey(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-function parseRetryAfter(raw: string | null): number | undefined {
+export function parseRetryAfter(raw: string | null): number | undefined {
   const trimmed = raw?.trim();
   if (!trimmed || !/^\d+$/.test(trimmed)) return undefined;
   const seconds = Number.parseInt(trimmed, 10);

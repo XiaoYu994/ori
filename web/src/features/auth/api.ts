@@ -33,6 +33,7 @@ export interface FeatureCapabilities {
   webhooks: boolean;
   risk_scan: boolean;
   email: boolean;
+  events: boolean;
 }
 
 export interface Capabilities {
@@ -118,6 +119,12 @@ export function useAnalyticsEnabled(): boolean {
 export function useEmailEnabled(enabled = true): boolean {
   const { data } = useCapabilities(enabled);
   return Boolean(data?.features.email);
+}
+
+// 报告后端是否启用了跨副本 SSE 实时事件流（配置了 REDIS_URL）。
+export function useEventsEnabled(enabled = true): boolean {
+  const { data } = useCapabilities(enabled);
+  return Boolean(data?.features.events);
 }
 
 export function isMeUnauthenticatedError(error: unknown): boolean {

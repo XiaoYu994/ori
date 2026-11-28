@@ -15,8 +15,8 @@
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
 | `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `pgredirect`）、可选 Redis（只读 `cache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `identity`/`risk`/`job`/`audit`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms` 依赖 |
-| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话与 `console.Module` 业务模块）及可选 `WEB_DIST_DIR` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)） |
-| `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理 `sessions`/`jobs`/`invitations`/`otp_challenges`/`links.cleanup_trashed`/`idempotency_keys` 与 `audit_logs` 分区）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)）；可选 Redis 与 SMTP |
+| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `WEB_DIST_DIR` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0047](adr/0047-sse-realtime-events.md)） |
+| `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
 
 反向代理将 `/r/` 转到 `redirector`、将 `/api/v1/`（与前端 `/`）转到 `console`：`deploy/nginx.conf`（宿主机）与 `deploy/nginx.stack.conf`（容器栈）。
 
@@ -53,6 +53,7 @@ ori/
 │   ├── tenant/          # 租户（组织）领域模型
 │   ├── idgen/           # 8 位 Base62 随机短码生成与校验
 │   ├── job/             # 数据库 Outbox 通用 Worker Pool、退避、Lease Reaper 与周期调度
+│   ├── events/          # 跨副本事件总线接口、有界 tenantHub 与单连接复用 Redis Pub/Sub（零内部依赖）
 │   ├── ratelimit/       # 零外部依赖进程内 LRU 令牌桶；子包 redisrl/ 实现 Redis Lua GCRA 与自动降级
 │   ├── safehttp/        # 零业务依赖防 SSRF 拨号校验、禁重定向客户端与按 host 限速
 │   ├── risk/            # 分层 URL 风控漏斗（L0 规则 + L1 GSB + L2 HTML 净文本 + L3 LLM）与 fail-open 缓存
@@ -77,9 +78,10 @@ ori/
 
 ```txt
 cmd/redirector    -> redirector, httpx, logx, tracex, buildinfo, pgdb, pgredirect, storemetrics(Reader), cache(Reader), click, config
-cmd/console       -> console, httpx, logx, tracex, buildinfo, audit, identity(/oauth), job, link, postgres, risk, safehttp, webhook, mailer, sms, storemetrics, cache, config
+cmd/console       -> console, httpx, logx, tracex, buildinfo, audit, identity(/oauth), job, events, link, postgres, risk, safehttp, webhook, mailer, sms, storemetrics, cache, config
 buildinfo         -> 标准库
 audit/link/idgen  -> 标准库（零 OTel）
+events            -> 标准库, go-redis, prometheus（零 internal/* 与 OTel）
 ratelimit         -> 标准库, x/time/rate（零 internal/* 与 OTel）
 ratelimit/redisrl -> ratelimit, go-redis（零 PG/Prometheus/OTel）
 safehttp          -> ratelimit, 标准库（零业务/存储/cache/config/OTel）
@@ -115,7 +117,7 @@ GET /r/{code} (同配 HEAD)
   -> writeMappedError (集中领域错误映射为 {code, message, details?})
 ```
 
-`timeout` 在全局中间件最内层控制 handler 与 `pgx` 查询时限；`http.Server` 的 `ReadTimeout`/`WriteTimeout` 恒为 `request_timeout + 5s`，留出完整请求体读取与 `504` 写出窗口。
+`timeout` 在全局中间件最内层控制 handler 与 `pgx` 查询时限；`http.Server` 的 `ReadTimeout`/`WriteTimeout` 恒为 `request_timeout + 5s`，留出完整请求体读取与 `504` 写出窗口。流式 SSE 路由 `GET /api/v1/events` 通过 `SetStreamRoutes` 豁免全局短超时与常规耗时直方图，仅在鉴权握手阶段执行短超时并在流内按帧 `SetWriteDeadline` 防慢消费者阻塞（[ADR 0047](adr/0047-sse-realtime-events.md)）。
 
 ## 配置
 

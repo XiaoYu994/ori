@@ -52,6 +52,7 @@ type Server struct {
 	requestTimeout time.Duration
 	registry       *prometheus.Registry
 	metrics        *httpMetrics
+	streamRoutes   map[string]struct{}
 	/*
 		ready 是 /readyz 要问的检查项，readyWired 记录 SetReadiness 有没有调用过。
 		两者分开：没接线要返回 503，接了线但一项都不查是合法的（redirector 就是这样）。
@@ -100,6 +101,32 @@ SetTrustedProxies 配置客户端 IP 解析是否信任代理头及多跳可信�
 func (s *Server) SetTrustedProxies(trustHeaders bool, cidrs []netip.Prefix) {
 	s.trustProxy = trustHeaders
 	s.trustedProxies = slices.Clone(cidrs)
+}
+
+/*
+SetStreamRoutes 注册需豁免全局短超时、慢请求日志告警与常规耗时直方图的长连接流式路由模式
+（格式与 http.ServeMux 模式一致，如 "GET /api/v1/events"）。应在调用 Handler 前配置。
+*/
+func (s *Server) SetStreamRoutes(patterns ...string) {
+	if len(patterns) == 0 {
+		s.streamRoutes = nil
+		return
+	}
+	set := make(map[string]struct{}, len(patterns))
+	for _, p := range patterns {
+		if p != "" {
+			set[p] = struct{}{}
+		}
+	}
+	s.streamRoutes = set
+}
+
+func (s *Server) isStreamRoute(route string) bool {
+	if route == "" || len(s.streamRoutes) == 0 {
+		return false
+	}
+	_, ok := s.streamRoutes[route]
+	return ok
 }
 
 // Logger 返回已经包好上下文提取器的日志器；带请求 context 的日志会自动写上关联字段。
@@ -162,7 +189,7 @@ func (s *Server) withMiddleware(mux *http.ServeMux) http.Handler {
 		requestID(),
 		s.observe(mux),
 		recoverer(s.logger),
-		timeout(s.requestTimeout),
+		timeoutExceptStream(s.requestTimeout),
 	)
 }
 
@@ -185,6 +212,10 @@ func (s *Server) observe(mux *http.ServeMux) middleware {
 			r = r.WithContext(ctx)
 
 			route := routePattern(mux, r)
+			stream := s.isStreamRoute(route)
+			if stream {
+				r = r.WithContext(withStreamRoute(r.Context()))
+			}
 			var span trace.Span
 			if !isProbeRequest(r) {
 				r, span = startRequestSpan(r, route)
@@ -196,8 +227,8 @@ func (s *Server) observe(mux *http.ServeMux) middleware {
 				dur := time.Since(start)
 				status := responseStatus(sw, r)
 				snap := ev.Snapshot()
-				s.metrics.observe(route, r.Method, status, dur)
-				s.accessLog.log(r.Context(), r, route, ip, status, sw.bytes, dur, snap)
+				s.metrics.observe(route, r.Method, status, dur, stream)
+				s.accessLog.log(r.Context(), r, route, ip, status, sw.bytes, dur, snap, stream)
 				if span != nil {
 					finishRequestSpan(span, status, sw.bytes, snap)
 				}

@@ -4,12 +4,12 @@
 
 本域覆盖三进程运行时边界、HTTP 洋葱中间件与错误模型、OpenAPI 3.1 契约与写幂等、分布式限流、分层配置体系，以及日志/指标/链路追踪三支柱协同。具体 HTTP Schema 见 [api/openapi.yaml](../../api/openapi.yaml)，全部配置默认值见 [config.example.yaml](../../config.example.yaml)。
 
-- 关联核心 ADR：[ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)（进程边界与运维隔离）、[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)（OTel 与日志关联）、[ADR 0035](../adr/0035-layered-config-and-secret-separation.md)（分层配置）、[ADR 0042](../adr/0042-api-error-model-and-envelope-policy.md)（错误模型与信封边界）、[ADR 0043](../adr/0043-openapi-contract-and-idempotency-keys.md)（OpenAPI 与幂等）、[ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)（分布式限流）
+- 关联核心 ADR：[ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)（进程边界与运维隔离）、[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)（OTel 与日志关联）、[ADR 0035](../adr/0035-layered-config-and-secret-separation.md)（分层配置）、[ADR 0042](../adr/0042-api-error-model-and-envelope-policy.md)（错误模型与信封边界）、[ADR 0043](../adr/0043-openapi-contract-and-idempotency-keys.md)（OpenAPI 与幂等）、[ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)（分布式限流）、[ADR 0047](../adr/0047-sse-realtime-events.md)（SSE 跨副本实时事件推送）
 
 ## 1. 进程边界、运维隔离与静态门禁
 
 - **同模块三进程（互不 RPC 调用）**：
-  - `cmd/redirector`：公开跳转面，严禁引入 `identity`/`risk`/`job`/`audit`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms`；
+  - `cmd/redirector`：公开跳转面，严禁引入 `identity`/`risk`/`job`/`audit`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms`/`events`；
   - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`WEB_DIST_DIR`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
   - `cmd/console worker`：独立后台任务与定期维护进程；
   - **依赖守护**：由 `Makefile` `arch-check` 自动锁定各底座包单向依赖、隔离 `internal/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/tracex`。
@@ -18,8 +18,8 @@
 ## 2. HTTP 洋葱中间件链、错误模型与 OpenAPI 契约
 
 - **两段显式责任链**（零反射/注解 AOP）：
-  - 全局底座（`httpx`）：`requestID`（始终服务端签发 128-bit hex `request_id`；合法客户端值仅记日志 `client_request_id`）→ `observe`（合流访问日志、Prometheus 指标与 OTel 入口 Span，跳过 `/metrics` 与探针）→ `recoverer` → `timeout`（`http.request_timeout` 默认 `5s`，连接读写超时多 `5s`）；
-  - 管理路由（`console`）：`noStore`（会话路径）→ `ipRateLimit` → `authenticate` → `rateLimit` → `requirePerm` → `[requireUser]` → `[requireIdempotency]` → handler。
+  - 全局底座（`httpx`）：`requestID`（始终服务端签发 128-bit hex `request_id`；合法客户端值仅记日志 `client_request_id`）→ `observe`（合流访问日志、Prometheus 指标与 OTel 入口 Span，跳过 `/metrics` 与探针）→ `recoverer` → `timeoutExceptStream`（`http.request_timeout` 默认 `5s`；流式路由 `SetStreamRoutes` 豁免全局短超时、慢请求日志与耗时直方图）；
+  - 管理路由（`console`）：`noStore`（会话路径）→ `ipRateLimit` → `authenticate` → `rateLimit` → `requirePerm` → `[requireUser]` → `[requireIdempotency]` → handler；SSE 路由经 `streamConsoleRoute` 在握手期施加短超时、通过后切回基础 `ctx` 并监听 `SetDraining` 停机广播以零阻塞退出。
 - **统一扁平错误模型（不做 2xx 包装信封）**：
   - 2xx 直出资源 JSON 或 `204`（状态码与 `Location`/`ETag`/`Retry-After`/`X-Request-ID`/`Cache-Control` 本身即外层信封）；
   - 非 2xx 一律返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}`，由 `console` 集中映射表 `writeMappedError` + `httpx.HandleStoreError` 收口（领域包保持零 `net/http` 依赖，`Cause` 仅进后端日志与 Span）。
@@ -49,5 +49,5 @@
 
 ## 6. 关键源码
 
-- HTTP 与底座：[internal/httpx/](../../internal/httpx)、[internal/logx/](../../internal/logx)、[internal/tracex/](../../internal/tracex)、[internal/config/](../../internal/config)
-- 限流、幂等与契约：[internal/ratelimit/](../../internal/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/chaos/](../../internal/chaos)
+- HTTP 与底座：[internal/httpx/](../../internal/httpx)、[internal/logx/](../../internal/logx)、[internal/tracex/](../../internal/tracex)、[internal/config/](../../internal/config)、[internal/events/](../../internal/events)
+- 限流、幂等、SSE 与契约：[internal/ratelimit/](../../internal/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/events.go](../../internal/console/events.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/chaos/](../../internal/chaos)

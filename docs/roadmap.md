@@ -8,14 +8,6 @@
 
 每个需求开工前必须打通：**UI 入口（含能力降级） → `api/openapi.yaml` 契约 → 事务与 RLS/审计/缓存 → 异步清理 → 并发/异常/实证测试**，收尾运行 `make selfcheck` 与 `make web-check` 并 Upsert 对应域文档。
 
-### 闭环 C2：SSE 跨副本实时事件推送闭环
-
-- **目标**：消除创建短链或发测试 Ping 后需手动刷新的断点，实时推送 `link.risk_scan` 封禁/放行与 `webhook.deliver` 终态。
-- **核心设计**：
-  - `worker` 完成后通过 Redis Pub/Sub 向 `tenant:<id>:events` 发布轻量通知（Redis 不可用时优雅跳过，数据库表仍是状态唯一事实源，不双存推送状态）；
-  - `console serve` 提供 `GET /api/v1/events`（鉴权 + 权限，**剥离短请求 5s `REQUEST_TIMEOUT`**，监听 `req.Context().Done()` + 进程停机广播 + 最长连接存活周期，限单用户并发连接数，慢消费者直接断开防 OOM，使用 `http.ResponseController.Flush()`）；
-  - 前端实现 `useEventSource`（指数退避、`visibilitychange` 后台静默/切回补刷、收包原地 `setQueryData` + `toast`）。
-
 ### 闭环 C3：CSV 批量导入短链与流式导出报表闭环
 
 - **目标**：支撑租户批量迁入与合规导出大数据集不 OOM。
@@ -73,7 +65,7 @@
 - [x] 架构审查加固 & 模块化插件演进：四批系统加固（`arch-check`、运维端口、可信代理、按月分区与 `DROP TABLE`）、`TxHook`/`AuthMethod`/`Module`/`WorkerModule` 插件架构、5 分钟短 TTL 减法、分层 YAML+Env 配置与分层 URL 风控漏斗（[ADR 0024](adr/0024-process-boundary-and-ops-isolation.md)、[ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)、[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0034](adr/0034-layered-risk-scan-and-ai-judge.md)、[ADR 0035](adr/0035-layered-config-and-secret-separation.md)）
 - [ ] （可选练习）将 `Authorizer` 替换为 Casbin 实现验证策略模式边界
 
-### SaaS 闭环演进（A1–C1）
+### SaaS 闭环演进（A1–C2）
 
 - [x] **闭环 A1 + 多通道 OTP**：全登录方式通用的直兑邀请链接（`orii_` 令牌 `token_hash`、终态剥离邮件载荷令牌）、Phone OTP 与 Email OTP 及统一 `otp_challenges` 模型（[auth-tenancy.md](domains/auth-tenancy.md)）
 - [x] **点击分析 V2**：Bot 去噪、6 维体系（淘汰 `client`）、零 I/O GeoIP、24h 小时分区表、扫码归因 `?qr=1` 与 PG UV 边界锁定（[ADR 0038](adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)、[analytics.md](domains/analytics.md)）
@@ -83,3 +75,4 @@
 - [x] **闭环 B2**：短链 8 位精确探针 + `pg_trgm` GIN 与 `audit_logs` 分区裁剪、复合游标、受控 JSONB 探针及 10 万行 `EXPLAIN` 实证（[B2 调优复盘](postmortems/2026-11-28-link-search-trgm-and-audit-partition-tuning.md)）
 - [x] **闭环 B3**：`internal/ratelimit/redisrl` 分布式 Lua GCRA 限流与平滑降级、多副本缓存击穿实测取舍、`internal/chaos` 混沌演练、PG 线上诊断 SOP 与前端 429 倒计时（[ADR 0045](adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)、[B3 复盘](postmortems/2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md)）
 - [x] **闭环 C1**：组织级宏观数据看板（`GET /api/v1/analytics/overview`，零迁移 `REPEATABLE READ` + 5 条分析 SQL + 10 万级跨分区实证 + `features/overview/` 手绘风 SVG 图表，[analytics.md](domains/analytics.md)）
+- [x] **闭环 C2**：SSE 跨副本实时事件推送（`worker -> Redis Pub/Sub -> console serve (GET /api/v1/events) -> web` 零迁移 Notify-then-Fetch、流式路由短超时豁免、单连接复用 Pub/Sub、停机广播与 `useEventSource` 缓存联动，[ADR 0047](adr/0047-sse-realtime-events.md)、[platform.md](domains/platform.md)）

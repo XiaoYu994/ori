@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
+	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/safehttp"
 )
@@ -423,4 +424,141 @@ func TestWebhookTracingDoesNotLeakTraceparentHeader(t *testing.T) {
 	if !sawOK || !sawErr {
 		t.Errorf("expected both Unset and Error webhook.http_deliver spans: ok=%v err=%v", sawOK, sawErr)
 	}
+}
+
+type recordingWebhookEventPub struct {
+	events []events.Event
+	err    error
+}
+
+func (p *recordingWebhookEventPub) Publish(_ context.Context, ev events.Event) error {
+	p.events = append(p.events, ev)
+	return p.err
+}
+
+func TestWebhookHandlerPublishesEventsByOutcome(t *testing.T) {
+	key, _ := ParseMasterKeyHex(strings.Repeat("ef", 32))
+	secretCipher, _ := NewSecretCipher(key)
+	secretPlain, _, _ := GenerateSecret()
+	ct, _ := secretCipher.Encrypt(9, secretPlain)
+
+	var nextStatus int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(nextStatus)
+		_, _ = w.Write([]byte("secret-body-must-not-leak"))
+	}))
+	defer srv.Close()
+
+	baseOpts := safehttp.ClientOptions{
+		Timeout:          time.Second,
+		DisableRedirects: true,
+		AllowedHostPorts: []string{srv.Listener.Addr().String()},
+	}
+	payload, _ := json.Marshal(DeliverPayload{
+		WebhookID:  5,
+		EventID:    "evt_wh_pub",
+		Event:      EventLinkCreated,
+		OccurredAt: time.Now().UTC(),
+		Data:       json.RawMessage(`{"code":"abc"}`),
+	})
+
+	t.Run("2xx publishes succeeded and omits sensitive payload fields", func(t *testing.T) {
+		pub := &recordingWebhookEventPub{}
+		store := &fakeDeliveryStore{target: DeliveryTarget{ID: 5, TenantID: 9, URL: srv.URL, Enabled: true, SecretCiphertext: ct}}
+		h := NewHandler(HandlerOptions{
+			Store:      store,
+			HTTPClient: safehttp.NewClient(baseOpts),
+			Cipher:     secretCipher,
+			Events:     pub,
+		})
+		nextStatus = http.StatusOK
+		if err := h(context.Background(), job.Job{ID: 101, Attempts: 1, MaxAttempts: 6, Payload: payload}); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if len(pub.events) != 1 {
+			t.Fatalf("events = %d, want 1", len(pub.events))
+		}
+		ev := pub.events[0]
+		if ev.Type != events.EventWebhookDeliverySucceeded || ev.TenantID != 9 || ev.ResourceID != "5" {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+		if ev.Data["delivery_id"] != "dlv_101" || ev.Data["http_status"] != http.StatusOK {
+			t.Fatalf("unexpected data: %+v", ev.Data)
+		}
+		if _, hasSnippet := ev.Data["response_snippet"]; hasSnippet {
+			t.Fatalf("event data must not include response_snippet: %v", ev.Data)
+		}
+	})
+
+	t.Run("retry does not publish; terminal failure and auto disable publish respective types", func(t *testing.T) {
+		pub := &recordingWebhookEventPub{}
+		store := &fakeDeliveryStore{target: DeliveryTarget{ID: 5, TenantID: 9, URL: srv.URL, Enabled: true, SecretCiphertext: ct}}
+		h := NewHandler(HandlerOptions{
+			Store:                  store,
+			HTTPClient:             safehttp.NewClient(baseOpts),
+			Cipher:                 secretCipher,
+			Events:                 pub,
+			MaxConsecutiveFailures: 3,
+		})
+
+		// 中间重试不得推送事件，避免重试风暴。
+		nextStatus = http.StatusInternalServerError
+		if err := h(context.Background(), job.Job{ID: 102, Attempts: 1, MaxAttempts: 6, Payload: payload}); err == nil {
+			t.Fatal("expected retry error on 500")
+		}
+		if len(pub.events) != 0 {
+			t.Fatalf("retry published %d events, want 0", len(pub.events))
+		}
+
+		// 终态失败且未熔断 -> delivery.failed。
+		if err := h(context.Background(), job.Job{ID: 103, Attempts: 6, MaxAttempts: 6, Payload: payload}); err == nil {
+			t.Fatal("expected terminal error")
+		}
+		if len(pub.events) != 1 || pub.events[0].Type != events.EventWebhookDeliveryFailed {
+			t.Fatalf("terminal failure events = %+v, want webhook.delivery.failed", pub.events)
+		}
+
+		// 终态失败且触发自动熔断 -> auto_disabled（附带 threshold）。
+		pub.events = nil
+		store.autoDisabled = true
+		if err := h(context.Background(), job.Job{ID: 104, Attempts: 6, MaxAttempts: 6, Payload: payload}); err == nil {
+			t.Fatal("expected terminal error")
+		}
+		if len(pub.events) != 1 || pub.events[0].Type != events.EventWebhookAutoDisabled || pub.events[0].Data["threshold"] != 3 {
+			t.Fatalf("auto-disable events = %+v, want webhook.auto_disabled threshold=3", pub.events)
+		}
+	})
+
+	t.Run("record error suppresses event publish and publish failure does not alter job outcome", func(t *testing.T) {
+		pub := &recordingWebhookEventPub{}
+		errStore := &fakeDeliveryStore{
+			target:    DeliveryTarget{ID: 5, TenantID: 9, URL: srv.URL, Enabled: true, SecretCiphertext: ct},
+			recordErr: errors.New("pg error"),
+		}
+		hRecErr := NewHandler(HandlerOptions{
+			Store:      errStore,
+			HTTPClient: safehttp.NewClient(baseOpts),
+			Cipher:     secretCipher,
+			Events:     pub,
+		})
+		nextStatus = http.StatusOK
+		if err := hRecErr(context.Background(), job.Job{ID: 105, Attempts: 1, MaxAttempts: 6, Payload: payload}); err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if len(pub.events) != 0 {
+			t.Fatalf("published %d events when RecordWebhookDelivery failed, want 0", len(pub.events))
+		}
+
+		// Redis Publish 失败不影响 2xx 投递成功返回。
+		okStore := &fakeDeliveryStore{target: DeliveryTarget{ID: 5, TenantID: 9, URL: srv.URL, Enabled: true, SecretCiphertext: ct}}
+		hPubErr := NewHandler(HandlerOptions{
+			Store:      okStore,
+			HTTPClient: safehttp.NewClient(baseOpts),
+			Cipher:     secretCipher,
+			Events:     &recordingWebhookEventPub{err: errors.New("redis down")},
+		})
+		if err := hPubErr(context.Background(), job.Job{ID: 106, Attempts: 1, MaxAttempts: 6, Payload: payload}); err != nil {
+			t.Fatalf("handler err when publish fails = %v, want nil", err)
+		}
+	})
 }

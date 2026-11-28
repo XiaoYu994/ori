@@ -55,6 +55,7 @@ func (f StoreFeatures) consoleEnabledDisabled(cacheEnabled, webEnabled bool) (en
 		{"risk_scan", f.RiskScan},
 		{"webhooks", f.Webhooks},
 		{"email", f.Email},
+		{"events", cacheEnabled},
 		{"web", webEnabled},
 	})
 }

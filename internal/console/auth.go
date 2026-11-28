@@ -42,6 +42,18 @@ func principalFrom(ctx context.Context) (identity.Principal, bool) {
 	return p, ok
 }
 
+func withAuthenticatedContext(ctx context.Context, p identity.Principal) context.Context {
+	var meta audit.Meta
+	if p.ActorKind == identity.ActorAPIKey {
+		meta = audit.APIKeyMeta(p.ActorID, httpx.RequestIDFrom(ctx))
+	} else {
+		meta = audit.UserMeta(p.ActorID, httpx.RequestIDFrom(ctx))
+	}
+	auditCtx := audit.WithMeta(ctx, meta)
+	logx.SetActor(auditCtx, p.Tenant.ID, string(p.ActorKind), p.ActorID)
+	return logx.WithTenantID(withPrincipal(auditCtx, p), p.Tenant.ID)
+}
+
 /*
 principalOrInternalError 取出鉴权中间件写进 context 的执行主体。
 管理 handler 在 authenticate 里面，理论上不会缺失；缺失说明路由组装错了，
@@ -104,10 +116,7 @@ func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, next
 		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
-	auditCtx := audit.WithMeta(r.Context(), audit.APIKeyMeta(p.ActorID, httpx.RequestIDFrom(r.Context())))
-	logx.SetActor(auditCtx, p.Tenant.ID, string(p.ActorKind), p.ActorID)
-	reqCtx := logx.WithTenantID(withPrincipal(auditCtx, p), p.Tenant.ID)
-	next.ServeHTTP(w, r.WithContext(reqCtx))
+	next.ServeHTTP(w, r.WithContext(withAuthenticatedContext(r.Context(), p)))
 }
 
 func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, next http.Handler) {
@@ -172,10 +181,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
-	auditCtx := audit.WithMeta(r.Context(), audit.UserMeta(p.ActorID, httpx.RequestIDFrom(r.Context())))
-	logx.SetActor(auditCtx, p.Tenant.ID, string(p.ActorKind), p.ActorID)
-	reqCtx := logx.WithTenantID(withPrincipal(auditCtx, p), p.Tenant.ID)
-	next.ServeHTTP(w, r.WithContext(reqCtx))
+	next.ServeHTTP(w, r.WithContext(withAuthenticatedContext(r.Context(), p)))
 }
 
 func checkCrossOrigin(logger *slog.Logger, csrf *http.CrossOriginProtection, w http.ResponseWriter, r *http.Request) bool {

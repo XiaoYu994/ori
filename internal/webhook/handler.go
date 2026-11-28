@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"ori/internal/audit"
+	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/safehttp"
 )
@@ -50,6 +52,7 @@ type HandlerOptions struct {
 	HTTPClient             *http.Client
 	Limiter                *safehttp.HostLimiter
 	Cipher                 *SecretCipher
+	Events                 events.Publisher
 	RetryBaseDelay         time.Duration
 	RetryMaxDelay          time.Duration
 	MaxConsecutiveFailures int
@@ -284,6 +287,10 @@ func NewHandler(opts HandlerOptions) job.Handler {
 				"webhook_id", target.ID, "tenant_id", target.TenantID, "threshold", failureThreshold)
 		}
 
+		if recErr == nil && (outcome.succeeded || terminalFailure) {
+			publishWebhookEvent(ctx, opts.Events, logger, target, deliveryID, p.Event, outcome, autoDisabled, failureThreshold)
+		}
+
 		if outcome.succeeded {
 			m.deliveries.WithLabelValues(string(p.Event), "success").Inc()
 			return nil
@@ -305,6 +312,56 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		}
 		return inner(ctx, j)
 	}
+}
+
+func publishWebhookEvent(
+	ctx context.Context,
+	pub events.Publisher,
+	logger *slog.Logger,
+	target DeliveryTarget,
+	deliveryID string,
+	event EventType,
+	outcome deliveryOutcome,
+	autoDisabled bool,
+	failureThreshold int,
+) {
+	if pub == nil || target.TenantID <= 0 {
+		return
+	}
+	data := map[string]any{
+		"webhook_id":  target.ID,
+		"delivery_id": deliveryID,
+		"event":       string(event),
+	}
+	if outcome.httpStatus != nil {
+		data["http_status"] = *outcome.httpStatus
+	}
+
+	var (
+		evType  events.EventType
+		summary string
+	)
+	switch {
+	case outcome.succeeded:
+		evType = events.EventWebhookDeliverySucceeded
+		summary = fmt.Sprintf("Webhook #%d 投递 %s 成功", target.ID, event)
+	case autoDisabled:
+		evType = events.EventWebhookAutoDisabled
+		data["threshold"] = failureThreshold
+		summary = fmt.Sprintf("Webhook #%d 连续失败达到 %d 次已自动停用", target.ID, failureThreshold)
+	default:
+		evType = events.EventWebhookDeliveryFailed
+		summary = fmt.Sprintf("Webhook #%d 投递 %s 失败", target.ID, event)
+	}
+
+	events.PublishBestEffort(ctx, pub, logger, events.Event{
+		Type:         evType,
+		TenantID:     target.TenantID,
+		ResourceType: events.ResourceWebhook,
+		ResourceID:   strconv.FormatInt(target.ID, 10),
+		Summary:      summary,
+		Data:         data,
+	})
 }
 
 type deliveryOutcome struct {

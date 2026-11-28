@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/buildinfo"
+	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/job"
@@ -128,6 +129,10 @@ func runWorker(cliOpts workerCLIOptions) error {
 	if cachedStore != nil {
 		banner = cachedStore
 	}
+	var eventPublisher events.Publisher = events.NoopPublisher{}
+	if rdb != nil {
+		eventPublisher = events.NewRedisPublisher(rdb, registry)
+	}
 
 	assembled, err := assembleWorkerModules(
 		logger,
@@ -150,6 +155,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 			enabled:         cfg.Features.RiskScan,
 			banner:          banner,
 			redisClient:     rdb,
+			events:          eventPublisher,
 			registry:        registry,
 			fetchTimeout:    cfg.RiskFetchTimeout,
 			allowedPorts:    cfg.OutboundAllowedPorts,
@@ -165,6 +171,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		webhookWorkerModule{
 			secretKey:              cfg.WebhookSecretKey,
 			store:                  pgStore,
+			events:                 eventPublisher,
 			timeout:                cfg.WebhookTimeout,
 			allowedPorts:           cfg.OutboundAllowedPorts,
 			allowTestHosts:         cliOpts.allowTestHosts,

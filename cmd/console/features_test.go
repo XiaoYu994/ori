@@ -61,8 +61,16 @@ func TestLoadLinkCLIStoreFeatures(t *testing.T) {
 	if !slices.Equal(enabled, []string{"analytics", "web"}) {
 		t.Fatalf("console enabled = %v", enabled)
 	}
-	if !slices.Equal(disabled, []string{"cache", "risk_scan", "webhooks", "email"}) {
+	if !slices.Equal(disabled, []string{"cache", "risk_scan", "webhooks", "email", "events"}) {
 		t.Fatalf("console disabled = %v", disabled)
+	}
+
+	enabled, disabled = (StoreFeatures{Analytics: true}).consoleEnabledDisabled(true, false)
+	if !slices.Equal(enabled, []string{"cache", "analytics", "events"}) {
+		t.Fatalf("console enabled with redis = %v", enabled)
+	}
+	if !slices.Equal(disabled, []string{"risk_scan", "webhooks", "email", "web"}) {
+		t.Fatalf("console disabled with redis = %v", disabled)
 	}
 
 	t.Setenv("WEBHOOK_SECRET_KEY", "bad-hex")
