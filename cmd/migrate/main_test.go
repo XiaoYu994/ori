@@ -57,23 +57,23 @@ func TestRunGuards(t *testing.T) {
 		{
 			name:    "foreign database",
 			args:    []string{"up", "-database", "postgres://localhost/other_db?sslmode=disable"},
-			wantErr: "not a shortlink database",
+			wantErr: "not an ori database",
 		},
 		{
 			name:    "down on dev database",
-			args:    []string{"down", "-database", "postgres://localhost/shortlink"},
+			args:    []string{"down", "-database", "postgres://localhost/ori"},
 			wantErr: "_test",
 		},
 		{
 			name:    "env foreign database",
 			args:    []string{"version"},
 			env:     "postgres://localhost/other_db",
-			wantErr: "not a shortlink database",
+			wantErr: "not an ori database",
 		},
 		{
 			name:    "query dbname foreign database",
 			args:    []string{"up", "-database", "postgres://localhost?dbname=other_db"},
-			wantErr: "not a shortlink database",
+			wantErr: "not an ori database",
 		},
 		{
 			name:    "keyword dsn",
@@ -110,13 +110,13 @@ func TestAllow(t *testing.T) {
 		db      string
 		wantErr string
 	}{
-		{name: "project database", dir: dirUp, db: "shortlink"},
-		{name: "test database", dir: dirUp, db: "shortlink_test"},
-		{name: "deployed database", dir: dirUp, db: "shortlink_prod"},
-		{name: "test database down", dir: dirDown, db: "shortlink_test"},
-		{name: "deployed database down", dir: dirDown, db: "shortlink_prod", wantErr: "_test"},
-		{name: "foreign database", dir: dirUp, db: "other_db", wantErr: "not a shortlink database"},
-		{name: "foreign database version", dir: dirVersion, db: "other_db", wantErr: "not a shortlink database"},
+		{name: "project database", dir: dirUp, db: "ori"},
+		{name: "test database", dir: dirUp, db: "ori_test"},
+		{name: "deployed database", dir: dirUp, db: "ori_prod"},
+		{name: "test database down", dir: dirDown, db: "ori_test"},
+		{name: "deployed database down", dir: dirDown, db: "ori_prod", wantErr: "_test"},
+		{name: "foreign database", dir: dirUp, db: "other_db", wantErr: "not an ori database"},
+		{name: "foreign database version", dir: dirVersion, db: "other_db", wantErr: "not an ori database"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -139,7 +139,7 @@ func TestRunUpPrintsVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	var gotDir direction
 	var gotDSN string
-	err := run([]string{"up", "-database", "postgres://localhost/shortlink_test"}, &stdout, &stderr,
+	err := run([]string{"up", "-database", "postgres://localhost/ori_test"}, &stdout, &stderr,
 		func(dir direction, dsn string) (string, error) {
 			gotDir = dir
 			gotDSN = dsn
@@ -148,7 +148,7 @@ func TestRunUpPrintsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if gotDir != dirUp || gotDSN != "postgres://localhost/shortlink_test" {
+	if gotDir != dirUp || gotDSN != "postgres://localhost/ori_test" {
 		t.Fatalf("apply dir = %d, dsn = %s", gotDir, gotDSN)
 	}
 	if stdout.String() != "schema version: 3\n" {
@@ -188,12 +188,12 @@ func TestDatabaseName(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{dsn: "postgres://user:pass@localhost:5432/shortlink_test?sslmode=disable", want: "shortlink_test"},
-		{dsn: "postgresql://localhost/shortlink_test", want: "shortlink_test"},
+		{dsn: "postgres://user:pass@localhost:5432/ori_test?sslmode=disable", want: "ori_test"},
+		{dsn: "postgresql://localhost/ori_test", want: "ori_test"},
 		{dsn: "postgres://localhost/other_db", want: "other_db"},
-		{dsn: "postgres://localhost?dbname=shortlink_test", want: "shortlink_test"},
-		{dsn: "postgres://localhost/shortlink?dbname=other_db", wantErr: true},
-		{dsn: "postgres://user:p%ss@localhost/shortlink", wantErr: true},
+		{dsn: "postgres://localhost?dbname=ori_test", want: "ori_test"},
+		{dsn: "postgres://localhost/ori?dbname=other_db", wantErr: true},
+		{dsn: "postgres://user:p%ss@localhost/ori", wantErr: true},
 		{dsn: "host=localhost dbname=other_db password=s3cret", wantErr: true},
 		{dsn: "postgres://localhost", wantErr: true},
 		{dsn: "://bad", wantErr: true},

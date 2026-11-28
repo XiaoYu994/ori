@@ -16,11 +16,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/identity/fakegithub"
-	"shortlink/internal/identity/fakeoidc"
-	"shortlink/internal/identity/oauth"
-	"shortlink/internal/memorystore"
+	"ori/internal/identity"
+	"ori/internal/identity/fakegithub"
+	"ori/internal/identity/fakeoidc"
+	"ori/internal/identity/oauth"
+	"ori/internal/memorystore"
 )
 
 type stubSessionStore struct {
@@ -114,8 +114,8 @@ func newOIDCTestServer(t *testing.T, redirectURL string, sessions SessionStore) 
 func newOIDCTestServerWithRegistry(t *testing.T, redirectURL string, sessions SessionStore, reg *prometheus.Registry) (*Server, *fakeoidc.Server) {
 	t.Helper()
 	const (
-		clientID     = "shortlink-console"
-		clientSecret = "shortlink-console-secret"
+		clientID     = "ori-console"
+		clientSecret = "ori-console-secret"
 	)
 	fake := fakeoidc.Start(t, clientID, clientSecret)
 	provider, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
@@ -186,10 +186,10 @@ func newDualAuthTestServer(t *testing.T, sessions SessionStore) (*Server, *fakeo
 	t.Helper()
 	// 故意让两个提供方共用同一把 clientSecret，验证流程 Cookie 仍靠 purpose 前缀做域隔离。
 	const sharedSecret = "shared-console-secret"
-	fakeOIDC := fakeoidc.Start(t, "shortlink-console", sharedSecret)
+	fakeOIDC := fakeoidc.Start(t, "ori-console", sharedSecret)
 	oidcProvider, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
 		Issuer:       fakeOIDC.URL(),
-		ClientID:     "shortlink-console",
+		ClientID:     "ori-console",
 		ClientSecret: sharedSecret,
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fakeOIDC.Client(),
@@ -316,7 +316,7 @@ func TestOIDCLoginRedirectAndFlowCookie(t *testing.T) {
 			}
 			q1 := loc1.Query()
 			if q1.Get("response_type") != "code" ||
-				q1.Get("client_id") != "shortlink-console" ||
+				q1.Get("client_id") != "ori-console" ||
 				q1.Get("redirect_uri") != tt.redirectURL ||
 				!strings.Contains(q1.Get("scope"), "openid") ||
 				q1.Get("state") == "" ||

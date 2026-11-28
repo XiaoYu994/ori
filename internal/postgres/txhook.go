@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/webhook"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/webhook"
 )
 
 const enqueueInvitationEmailSQL = `INSERT INTO jobs (kind, tenant_id, payload, dedup_key, max_attempts, traceparent)

@@ -15,9 +15,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/tenant"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/tenant"
 )
 
 func selfServiceLogger() *slog.Logger {
@@ -308,7 +308,7 @@ func TestInvitationsAndAPIKeysPermissions(t *testing.T) {
 		createFn: func(_ context.Context, p identity.CreateInvitationParams) (identity.IssuedInvitation, error) {
 			return identity.IssuedInvitation{
 				Invitation: identity.Invitation{ID: 2, TenantID: p.TenantID, Email: p.Email, Role: p.Role, InvitedBy: &p.InvitedBy, CreatedAt: time.Now().UTC()},
-				Token:      "sli_" + strings.Repeat("ab", 32),
+				Token:      "orii_" + strings.Repeat("ab", 32),
 			}, nil
 		},
 		revokeFn: func(context.Context, identity.RevokeInvitationParams) error { return nil },
@@ -374,11 +374,11 @@ func TestInvitationsAndAPIKeysPermissions(t *testing.T) {
 		t.Errorf("admin invite owner = %d, want 403", rec.Code)
 	}
 	if rec := doUser(hAdmin, http.MethodPost, "/api/v1/invitations", `{"email":"dev@example.com","role":"member"}`); rec.Code != http.StatusCreated ||
-		!strings.Contains(rec.Body.String(), `"invite_token":"sli_`) {
+		!strings.Contains(rec.Body.String(), `"invite_token":"orii_`) {
 		t.Errorf("admin invite member = %d, want 201 with invite_token (%s)", rec.Code, rec.Body.String())
 	}
 	if rec := doUser(hAdmin, http.MethodPost, "/api/v1/invitations", `{"role":"viewer"}`); rec.Code != http.StatusCreated ||
-		!strings.Contains(rec.Body.String(), `"email":""`) || !strings.Contains(rec.Body.String(), `"invite_token":"sli_`) {
+		!strings.Contains(rec.Body.String(), `"email":""`) || !strings.Contains(rec.Body.String(), `"invite_token":"orii_`) {
 		t.Errorf("admin invite link-only = %d, want 201 (%s)", rec.Code, rec.Body.String())
 	}
 	if rec := doUser(hAdmin, http.MethodGet, "/api/v1/invitations", ""); rec.Code != http.StatusOK ||
@@ -499,7 +499,7 @@ func TestWebSPAHandlerIsolation(t *testing.T) {
 }
 
 func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
-	validToken := "sli_" + strings.Repeat("cd", 32)
+	validToken := "orii_" + strings.Repeat("cd", 32)
 	sessionTok, _, _ := identity.SessionToken.Generate()
 	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
 
@@ -534,13 +534,13 @@ func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
 				t.Errorf("accept audit meta = (%+v, %v), want user=%d", m, ok, p.UserID)
 			}
 			switch p.Token {
-			case "sli_" + strings.Repeat("01", 32):
+			case "orii_" + strings.Repeat("01", 32):
 				return identity.AcceptedInvitation{}, identity.ErrInvitationExpired
-			case "sli_" + strings.Repeat("02", 32):
+			case "orii_" + strings.Repeat("02", 32):
 				return identity.AcceptedInvitation{}, identity.ErrInvitationEmailMismatch
-			case "sli_" + strings.Repeat("03", 32):
+			case "orii_" + strings.Repeat("03", 32):
 				return identity.AcceptedInvitation{}, identity.ErrOrgLimitExceeded
-			case "sli_" + strings.Repeat("04", 32):
+			case "orii_" + strings.Repeat("04", 32):
 				return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
 			default:
 				return identity.AcceptedInvitation{
@@ -633,10 +633,10 @@ func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
 		token string
 		want  int
 	}{
-		{"sli_" + strings.Repeat("01", 32), http.StatusGone},
-		{"sli_" + strings.Repeat("02", 32), http.StatusForbidden},
-		{"sli_" + strings.Repeat("03", 32), http.StatusConflict},
-		{"sli_" + strings.Repeat("04", 32), http.StatusNotFound},
+		{"orii_" + strings.Repeat("01", 32), http.StatusGone},
+		{"orii_" + strings.Repeat("02", 32), http.StatusForbidden},
+		{"orii_" + strings.Repeat("03", 32), http.StatusConflict},
+		{"orii_" + strings.Repeat("04", 32), http.StatusNotFound},
 	} {
 		rec := doReq(http.MethodPost, "/api/v1/invitations/accept", `{"token":"`+tc.token+`"}`, nil, &http.Cookie{Name: SessionCookieName, Value: sessionTok})
 		if rec.Code != tc.want {

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/link"
-	"shortlink/internal/pgdb"
+	"ori/internal/audit"
+	"ori/internal/link"
+	"ori/internal/pgdb"
 )
 
 /*

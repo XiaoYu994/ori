@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/link"
 )
 
 func TestAuditLogsLifecycleAndIsolation(t *testing.T) {

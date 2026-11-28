@@ -19,7 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 type memoryRedisHook struct {

@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/audit"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 type sessionInfoContextKey struct{}
@@ -85,7 +85,7 @@ type sessionGuardOptions struct {
 
 /*
 requireSession 收口不依赖 X-Org-ID 的纯用户会话鉴权：
-- 只认唯一 sl_session Cookie；
+- 只认唯一 ori_session Cookie；
 - writeAction=true（建组织、接受邀请）额外拒绝 Authorization 头、执行 CSRF 校验并注入 audit.UserMeta；
 - writeAction=false（/me）仅校验唯一会话 Cookie，忽略 Authorization。
 */

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/memorystore"
-	"shortlink/internal/tenant"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/memorystore"
+	"ori/internal/tenant"
 )
 
 type stubTagStore struct {

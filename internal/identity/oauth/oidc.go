@@ -17,8 +17,8 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/logx"
+	"ori/internal/identity"
+	"ori/internal/logx"
 )
 
 const defaultProviderHTTPTimeout = 10 * time.Second
@@ -108,7 +108,7 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 		verifier:      verifier,
 		httpClient:    httpClient,
 		secureCookies: strings.EqualFold(redirectURL.Scheme, "https"),
-		flowCookieKey: deriveFlowCookieKey("shortlink-oidc-flow-v1", cfg.ClientSecret),
+		flowCookieKey: deriveFlowCookieKey("ori-oidc-flow-v1", cfg.ClientSecret),
 	}, nil
 }
 

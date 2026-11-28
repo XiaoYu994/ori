@@ -8,14 +8,14 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/audit"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 const (
 	// SessionCookieName 是服务端会话 Cookie 名，作用范围限定在 /api/，不发往 /r/{code}。
-	SessionCookieName = "sl_session"
+	SessionCookieName = "ori_session"
 
 	authLogoutPath    = apiV1Prefix + "/auth/logout"
 	mePath            = apiV1Prefix + "/me"
@@ -231,7 +231,7 @@ func setSessionCookie(w http.ResponseWriter, issued identity.IssuedSession, secu
 /*
 handleLogout 吊销当前服务端会话并清除 HttpOnly Cookie。
 先过 CrossOriginProtection，防止第三方页面借自动携带的 Cookie 强行登出用户。
-多份 sl_session 时返回 401，不吊销也不清 Cookie：无法判断哪一份是本机自己发的，
+多份 ori_session 时返回 401，不吊销也不清 Cookie：无法判断哪一份是本机自己发的，
 清掉 host-only 那份反而会留下父域种下的另一份。
 无 Cookie 或会话早已失效时同样幂等返回 204 并清掉 Cookie；若吊销写库失败则保留 Cookie 并返回 5xx。
 */
@@ -272,7 +272,7 @@ func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 /*
 handleMe 返回当前登录用户的档案、会话过期时间与所属组织列表。
-该端点只认唯一的 sl_session Cookie，忽略 Authorization 和 X-Org-ID（即使尚未加入任何组织也能调用）。
+该端点只认唯一的 ori_session Cookie，忽略 Authorization 和 X-Org-ID（即使尚未加入任何组织也能调用）。
 同名 Cookie 多于一份时返回 401，不查询。
 */
 func (h *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {

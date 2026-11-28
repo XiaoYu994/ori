@@ -47,7 +47,7 @@ func parseWorkerArgs(args []string, stderr io.Writer) (workerCLIOptions, bool, e
 
 func parseServerCLIArgs(name, allowHostUsage string, args []string, stderr io.Writer) (string, []string, bool, error) {
 	fs := newFlagSet(name, stderr)
-	configFlag := fs.String("config", "", "YAML 配置文件路径（覆盖 SHORTLINK_CONFIG）")
+	configFlag := fs.String("config", "", "YAML 配置文件路径（覆盖 ORI_CONFIG）")
 	var hosts []string
 	fs.Var((*stringSliceFlag)(&hosts), "allow-test-host", allowHostUsage)
 	ok, err := parseFlags(fs, args, stderr)

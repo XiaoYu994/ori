@@ -11,9 +11,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/safehttp"
-	"shortlink/internal/webhook"
+	"ori/internal/identity"
+	"ori/internal/safehttp"
+	"ori/internal/webhook"
 )
 
 type stubWebhookStore struct {
@@ -117,7 +117,7 @@ func newTestWebhookCipher(t *testing.T) *webhook.SecretCipher {
 func TestWebhookRoutesRBACValidationAndLifecycle(t *testing.T) {
 	cipher := newTestWebhookCipher(t)
 	now := time.Now().UTC()
-	sessToken := "sls_" + strings.Repeat("bb", 32)
+	sessToken := "oris_" + strings.Repeat("bb", 32)
 
 	t.Run("webhooks disabled when store or cipher unset", func(t *testing.T) {
 		srv := New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
@@ -171,7 +171,7 @@ func TestWebhookRoutesRBACValidationAndLifecycle(t *testing.T) {
 	ownerHandler := makeServer(identity.RoleOwner)
 	recAPIKey := httptest.NewRecorder()
 	reqAPIKey := httptest.NewRequest(http.MethodGet, "/api/v1/webhooks", nil)
-	reqAPIKey.Header.Set("Authorization", "Bearer slk_"+strings.Repeat("aa", 32))
+	reqAPIKey.Header.Set("Authorization", "Bearer orik_"+strings.Repeat("aa", 32))
 	ownerHandler.ServeHTTP(recAPIKey, reqAPIKey)
 	if recAPIKey.Code != http.StatusForbidden {
 		t.Fatalf("API key GET /webhooks = %d, want 403", recAPIKey.Code)

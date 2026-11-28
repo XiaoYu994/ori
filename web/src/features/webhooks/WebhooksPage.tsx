@@ -241,7 +241,7 @@ export function WebhooksPage() {
             <>
               明文密钥仅在创建或更换时展示一次。接收端可通过请求头{' '}
               <code className="font-mono text-ink">
-                X-Shortlink-Signature: t=&lt;unix&gt;,v1=&lt;hex&gt;
+                X-Ori-Signature: t=&lt;unix&gt;,v1=&lt;hex&gt;
               </code>{' '}
               校验推送来源与内容完整性。
             </>

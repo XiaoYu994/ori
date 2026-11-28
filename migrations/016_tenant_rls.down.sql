@@ -1,4 +1,4 @@
--- 回滚阶段 16A：撤销 RLS 策略并收回当前库对 shortlink_tenant 的授权。
+-- 回滚阶段 16A：撤销 RLS 策略并收回当前库对 ori_tenant 的授权。
 -- PostgreSQL 角色属于实例级对象（与同实例其它库如开发库共享），此处刻意不 DROP ROLE，避免阻断 test-db 升降级验证。
 
 DROP POLICY IF EXISTS tenant_isolation ON webhook_deliveries;
@@ -25,5 +25,5 @@ ALTER TABLE links DISABLE ROW LEVEL SECURITY;
 REVOKE ALL PRIVILEGES ON
     links, api_keys, memberships, invitations, audit_logs, webhooks, webhook_deliveries,
     tenants, users, link_clicks_daily, link_dimension_daily, link_visitors_daily, jobs
-    FROM shortlink_tenant;
-REVOKE USAGE ON SCHEMA public FROM shortlink_tenant;
+    FROM ori_tenant;
+REVOKE USAGE ON SCHEMA public FROM ori_tenant;

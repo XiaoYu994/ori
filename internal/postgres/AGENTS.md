@@ -3,8 +3,8 @@
 本文件约定存储层（`internal/postgres/` 与 `migrations/`）的高危约束；通用 Go 规范见 [docs/conventions.md](../../docs/conventions.md)。
 
 1. **租户隔离与 RLS（禁止绕过）**：
-   - 所有租户业务读写必须经过 `withTenantTx` / `withTenantReadTx`（在事务内 `SET LOCAL ROLE shortlink_tenant` 并通过 `set_config('app.tenant_id', ..., true)` 绑定租户上下文），禁止直接使用 `s.db` 绕过。
-   - 新增含 `tenant_id` 的租户表时，迁移必须同步授权 `shortlink_tenant`、`ENABLE ROW LEVEL SECURITY`（**不加 `FORCE`**，以免阻塞托管库属主在跨租户白名单路径的查询），并创建零 `OR` 分支的 fail-closed policy（漏设 `app.tenant_id` 时读返回 0 行、写抛错）。
+   - 所有租户业务读写必须经过 `withTenantTx` / `withTenantReadTx`（在事务内 `SET LOCAL ROLE ori_tenant` 并通过 `set_config('app.tenant_id', ..., true)` 绑定租户上下文），禁止直接使用 `s.db` 绕过。
+   - 新增含 `tenant_id` 的租户表时，迁移必须同步授权 `ori_tenant`、`ENABLE ROW LEVEL SECURITY`（**不加 `FORCE`**，以免阻塞托管库属主在跨租户白名单路径的查询），并创建零 `OR` 分支的 fail-closed policy（漏设 `app.tenant_id` 时读返回 0 行、写抛错）。
 
 2. **事务编排与外围副作用边界**：
    - 禁止把主业务表与无关业务域硬塞进同一条多表修改 CTE，也禁止通过“跳号插参”往旧 SQL 叠加新需求；多步写在事务闭包内编排单职责 `xxxTx` 小函数（仅在单表并发抢占/分批回收保留 `FOR UPDATE SKIP LOCKED` CTE）。

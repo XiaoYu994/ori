@@ -18,12 +18,12 @@ type TokenFormat struct {
 }
 
 var (
-	// APIKeyToken 描述 API Key 的明文格式（slk_ 加 64 位小写十六进制）。
-	APIKeyToken = TokenFormat{prefix: "slk_"}
-	// SessionToken 描述服务端会话令牌的明文格式（sls_ 加 64 位小写十六进制）。
-	SessionToken = TokenFormat{prefix: "sls_"}
-	// InvitationToken 描述直兑邀请链接的明文令牌格式（sli_ 加 64 位小写十六进制）。
-	InvitationToken = TokenFormat{prefix: "sli_"}
+	// APIKeyToken 描述 API Key 的明文格式（orik_ 加 64 位小写十六进制）。
+	APIKeyToken = TokenFormat{prefix: "orik_"}
+	// SessionToken 描述服务端会话令牌的明文格式（oris_ 加 64 位小写十六进制）。
+	SessionToken = TokenFormat{prefix: "oris_"}
+	// InvitationToken 描述直兑邀请链接的明文令牌格式（orii_ 加 64 位小写十六进制）。
+	InvitationToken = TokenFormat{prefix: "orii_"}
 )
 
 // Valid 检查 token 是否符合当前前缀加 64 位小写十六进制格式。

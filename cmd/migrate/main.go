@@ -27,7 +27,7 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 
-	"shortlink/internal/buildinfo"
+	"ori/internal/buildinfo"
 )
 
 // errUsage 表示参数不对。main 用它选择退出码 2，并且不再重复打印错误。
@@ -39,8 +39,8 @@ const usageText = `用法:
   migrate version [-database URL]
   migrate --version
 
-只允许库名 shortlink 或以 shortlink_ 开头的库：
-shortlink 是默认库，shortlink_test 是测试库，部署可用 shortlink_ 前缀区分环境。
+只允许库名 ori 或以 ori_ 开头的库：
+ori 是默认库，ori_test 是测试库，部署可用 ori_ 前缀区分环境。
 up 把库迁到最新。down 只允许库名以 _test 结尾，会把业务表一路降到没有。
 未写 -database 时用 DATABASE_URL。在仓库根目录执行，SQL 在 migrations/。
 --version 输出当前二进制的构建版本信息，不连接数据库。
@@ -179,12 +179,12 @@ func databaseName(dsn string) (string, error) {
 
 /*
 allow 只放行本项目的库。
-项目库叫 shortlink，测试库叫 shortlink_test，部署环境用 shortlink_ 前缀区分。
+项目库叫 ori，测试库叫 ori_test，部署环境用 ori_ 前缀区分。
 down 会删表，只留给名字以 _test 结尾的测试库。
 */
 func allow(dir direction, name string) error {
-	if name != "shortlink" && !strings.HasPrefix(name, "shortlink_") {
-		return fmt.Errorf("refusing to migrate %q: not a shortlink database", name)
+	if name != "ori" && !strings.HasPrefix(name, "ori_") {
+		return fmt.Errorf("refusing to migrate %q: not an ori database", name)
 	}
 	if dir == dirDown && !strings.HasSuffix(name, "_test") {
 		return fmt.Errorf("down only allows a database name ending in _test, got %q", name)

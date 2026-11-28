@@ -13,10 +13,10 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/safehttp"
+	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/safehttp"
 )
 
 /*
@@ -48,7 +48,7 @@ func (m *stubPhoneOTPMethod) RegisterRoutes(tk AuthToolkit) {
 		}
 		m.verifiedCalls++
 		tk.Issuer.IssueSession(w, r, identity.ExternalIdentity{
-			Issuer:        "urn:shortlink:phone",
+			Issuer:        "urn:ori:phone",
 			Subject:       body.Phone,
 			Email:         body.Phone + "@phone.local",
 			EmailVerified: true,
@@ -118,7 +118,7 @@ func TestCustomDirectAuthMethodIssuesSession(t *testing.T) {
 	}
 	sessCookie := findCookie(okRec.Result().Cookies(), SessionCookieName)
 	if sessCookie == nil || !identity.SessionToken.Valid(sessCookie.Value) {
-		t.Fatalf("session cookie = %+v, want valid sl_session", sessCookie)
+		t.Fatalf("session cookie = %+v, want valid ori_session", sessCookie)
 	}
 	issuedToken = sessCookie.Value
 
@@ -340,14 +340,14 @@ func TestOAuthAuthMethodIsolatesFlowCookieByID(t *testing.T) {
 	if loginRec.Code != http.StatusFound {
 		t.Fatalf("GET oidc-a/login = %d, want 302", loginRec.Code)
 	}
-	cookieA := findCookie(loginRec.Result().Cookies(), "sl_oidc-a_flow")
+	cookieA := findCookie(loginRec.Result().Cookies(), "ori_oidc-a_flow")
 	if cookieA == nil {
-		t.Fatal("missing sl_oidc-a_flow cookie")
+		t.Fatal("missing ori_oidc-a_flow cookie")
 	}
 
 	// 将 oidc-a 签发的流程 Cookie 改名重放到共享同一底层 Client 密钥的 oidc-b 回调，必须验签失败且不调 Exchange。
 	replayReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc-b/callback?code=c1&state=any", nil)
-	replayReq.AddCookie(&http.Cookie{Name: "sl_oidc-b_flow", Value: cookieA.Value})
+	replayReq.AddCookie(&http.Cookie{Name: "ori_oidc-b_flow", Value: cookieA.Value})
 	replayRec := httptest.NewRecorder()
 	h.ServeHTTP(replayRec, replayReq)
 	if replayRec.Code != http.StatusBadRequest {
@@ -369,7 +369,7 @@ func (m *stubReturnToAuthMethod) SecureCookies() bool { return false }
 func (m *stubReturnToAuthMethod) RegisterRoutes(tk AuthToolkit) {
 	tk.Mux.Handle("POST /api/v1/auth/return-to-probe/verify", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tk.Issuer.IssueSession(w, r, identity.ExternalIdentity{
-			Issuer:        "urn:shortlink:probe",
+			Issuer:        "urn:ori:probe",
 			Subject:       "u1",
 			EmailVerified: false,
 		}, IssueSessionOptions{
@@ -395,7 +395,7 @@ func TestIssueSessionRejectsInvalidReturnTo(t *testing.T) {
 			t.Errorf("return_to=%q status = %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
 		}
 		if findCookie(rec.Result().Cookies(), SessionCookieName) != nil {
-			t.Errorf("return_to=%q issued sl_session cookie on 400", bad)
+			t.Errorf("return_to=%q issued ori_session cookie on 400", bad)
 		}
 	}
 	if sessions.calls != 0 {

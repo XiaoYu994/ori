@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/config"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/logx"
-	"shortlink/internal/mailer"
-	"shortlink/internal/risk"
-	"shortlink/internal/webhook"
+	"ori/internal/cache"
+	"ori/internal/config"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/logx"
+	"ori/internal/mailer"
+	"ori/internal/risk"
+	"ori/internal/webhook"
 )
 
 const (

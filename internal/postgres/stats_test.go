@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/click"
-	"shortlink/internal/link"
+	"ori/internal/click"
+	"ori/internal/link"
 )
 
 func TestStatsAggregates(t *testing.T) {

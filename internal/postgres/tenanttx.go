@@ -6,17 +6,17 @@ import (
 	"fmt"
 	"strconv"
 
-	"shortlink/internal/pgdb"
+	"ori/internal/pgdb"
 )
 
 const (
-	tenantRLSRole    = "shortlink_tenant"
+	tenantRLSRole    = "ori_tenant"
 	setTenantRoleSQL = `SET LOCAL ROLE ` + tenantRLSRole
 	setTenantIDSQL   = `SELECT set_config('app.tenant_id', $1, true)`
 )
 
 /*
-applyTenantRLSContext 在当前数据库事务内降权为受限角色 shortlink_tenant 并绑定本事务级租户上下文（ADR 0028）。
+applyTenantRLSContext 在当前数据库事务内降权为受限角色 ori_tenant 并绑定本事务级租户上下文（ADR 0028）。
 SET LOCAL 与 set_config(..., is_local=true) 只在当前事务内生效，Commit/Rollback 后物理连接归还池前自动清除，
 避免复用连接时把上一个租户的上下文泄漏给后续请求。
 */

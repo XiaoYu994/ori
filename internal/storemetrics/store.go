@@ -12,14 +12,14 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 const (
-	storeTracerName = "shortlink/storemetrics"
+	storeTracerName = "ori/storemetrics"
 
-	operationsMetricName = "shortlink_store_operations_total"
-	durationMetricName   = "shortlink_store_operation_duration_seconds"
+	operationsMetricName = "ori_store_operations_total"
+	durationMetricName   = "ori_store_operation_duration_seconds"
 
 	operationCreate          = "create"
 	operationGet             = "get"

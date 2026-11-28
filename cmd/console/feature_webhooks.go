@@ -9,10 +9,10 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/console"
-	"shortlink/internal/job"
-	"shortlink/internal/safehttp"
-	"shortlink/internal/webhook"
+	"ori/internal/console"
+	"ori/internal/job"
+	"ori/internal/safehttp"
+	"ori/internal/webhook"
 )
 
 type webhookWorkerStore interface {

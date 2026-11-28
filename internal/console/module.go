@@ -5,9 +5,9 @@ import (
 	"log/slog"
 	"net/http"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/safehttp"
-	"shortlink/internal/webhook"
+	"ori/internal/identity"
+	"ori/internal/safehttp"
+	"ori/internal/webhook"
 )
 
 const (

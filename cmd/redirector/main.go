@@ -24,16 +24,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
-	"shortlink/internal/buildinfo"
-	"shortlink/internal/cache"
-	"shortlink/internal/click"
-	"shortlink/internal/httpx"
-	"shortlink/internal/logx"
-	"shortlink/internal/pgdb"
-	"shortlink/internal/pgredirect"
-	"shortlink/internal/redirector"
-	"shortlink/internal/storemetrics"
-	"shortlink/internal/tracex"
+	"ori/internal/buildinfo"
+	"ori/internal/cache"
+	"ori/internal/click"
+	"ori/internal/httpx"
+	"ori/internal/logx"
+	"ori/internal/pgdb"
+	"ori/internal/pgredirect"
+	"ori/internal/redirector"
+	"ori/internal/storemetrics"
+	"ori/internal/tracex"
 )
 
 var errUsage = errors.New("usage")
@@ -63,7 +63,7 @@ func main() {
 func parseRedirectorArgs(args []string, stderr io.Writer) (string, bool, bool, error) {
 	fs := flag.NewFlagSet("redirector", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configFlag := fs.String("config", "", "YAML 配置文件路径（覆盖 SHORTLINK_CONFIG）")
+	configFlag := fs.String("config", "", "YAML 配置文件路径（覆盖 ORI_CONFIG）")
 	versionFlag := fs.Bool("version", false, "输出构建版本信息并退出")
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(stderr, "用法:\n  redirector [--config FILE] [--version]\n")
@@ -140,7 +140,7 @@ func run(configPath string) error {
 	registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		collectors.NewDBStatsCollector(db, "shortlink"),
+		collectors.NewDBStatsCollector(db, "ori"),
 		httpx.NewBuildInfoCollector("redirector", info.Version, info.Commit, info.GoVersion),
 	)
 

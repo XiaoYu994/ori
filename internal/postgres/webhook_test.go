@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/webhook"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/webhook"
 )
 
 func testWebhookCipher(t *testing.T) *webhook.SecretCipher {

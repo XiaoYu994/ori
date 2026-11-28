@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/tenant"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/tenant"
 )
 
 const (

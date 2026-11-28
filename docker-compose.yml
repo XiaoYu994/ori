@@ -3,16 +3,16 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: shortlink
-      POSTGRES_PASSWORD: shortlink
-      POSTGRES_DB: shortlink
+      POSTGRES_USER: ori
+      POSTGRES_PASSWORD: ori
+      POSTGRES_DB: ori
     ports:
       - "127.0.0.1:5432:5432"
     # 表结构不在容器第一次启动时执行。数据卷起来之后，在仓库根目录 make migrate。
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U shortlink -d shortlink"]
+      test: ["CMD-SHELL", "pg_isready -U ori -d ori"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -64,13 +64,13 @@ services:
   # VISITOR_SALT 是开发占位值，生产和密钥管理注入的值不是这一个。
   migrate:
     profiles: ["app"]
-    image: shortlink:local
+    image: ori:local
     build:
       context: .
       dockerfile: Dockerfile
     command: ["migrate", "up"]
     environment:
-      DATABASE_URL: postgres://shortlink:shortlink@postgres:5432/shortlink?sslmode=disable
+      DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
     depends_on:
       postgres:
         condition: service_healthy
@@ -78,7 +78,7 @@ services:
 
   redirector:
     profiles: ["app"]
-    image: shortlink:local
+    image: ori:local
     build:
       context: .
       dockerfile: Dockerfile
@@ -86,7 +86,7 @@ services:
     environment:
       ADDR: ":8080"
       OPS_ADDR: ":9090"
-      DATABASE_URL: postgres://shortlink:shortlink@postgres:5432/shortlink?sslmode=disable
+      DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       VISITOR_SALT: dev-only-visitor-salt
       TRUSTED_PROXIES: "*"
@@ -114,7 +114,7 @@ services:
 
   console:
     profiles: ["app"]
-    image: shortlink:local
+    image: ori:local
     build:
       context: .
       dockerfile: Dockerfile
@@ -122,7 +122,7 @@ services:
     environment:
       CONSOLE_ADDR: ":8081"
       CONSOLE_OPS_ADDR: ":9091"
-      DATABASE_URL: postgres://shortlink:shortlink@postgres:5432/shortlink?sslmode=disable
+      DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       LOG_FORMAT: json
       LOG_LEVEL: info
@@ -146,14 +146,14 @@ services:
 
   worker:
     profiles: ["app"]
-    image: shortlink:local
+    image: ori:local
     build:
       context: .
       dockerfile: Dockerfile
     command: ["console", "worker"]
     environment:
       WORKER_ADDR: ":8082"
-      DATABASE_URL: postgres://shortlink:shortlink@postgres:5432/shortlink?sslmode=disable
+      DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
       REDIS_URL: redis://redis:6379/0
       LOG_FORMAT: json
       LOG_LEVEL: info

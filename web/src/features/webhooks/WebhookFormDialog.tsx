@@ -117,7 +117,7 @@ export function WebhookFormDialog({
             <Input
               id="webhook-url"
               type="url"
-              placeholder="https://hooks.example.com/shortlink"
+              placeholder="https://hooks.example.com/ori"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />

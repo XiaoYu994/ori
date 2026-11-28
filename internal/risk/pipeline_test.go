@@ -19,9 +19,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/safehttp"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/safehttp"
 )
 
 type countingReader struct {

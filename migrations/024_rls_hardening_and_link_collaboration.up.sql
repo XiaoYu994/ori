@@ -7,14 +7,14 @@ SET lock_timeout = '3s';
 ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON tenants
     FOR ALL
-    TO shortlink_tenant
+    TO ori_tenant
     USING (id = NULLIF(current_setting('app.tenant_id', true), '')::bigint)
     WITH CHECK (id = NULLIF(current_setting('app.tenant_id', true), '')::bigint);
 
 ALTER TABLE link_clicks_daily ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON link_clicks_daily
     FOR ALL
-    TO shortlink_tenant
+    TO ori_tenant
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint);
 

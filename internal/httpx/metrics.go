@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	httpRequestsMetricName = "shortlink_http_requests_total"
-	httpDurationMetricName = "shortlink_http_request_duration_seconds"
+	httpRequestsMetricName = "ori_http_requests_total"
+	httpDurationMetricName = "ori_http_request_duration_seconds"
 	// routeUnmatched 是路由未匹配时统一的 route label 值，避免把 404 的路径写进 label。
 	routeUnmatched = "unmatched"
 	// methodOther 收拢未注册的 HTTP 方法，避免客户端随意构造方法把 label 撑开。

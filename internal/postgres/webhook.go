@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/job"
-	"shortlink/internal/pgdb"
-	"shortlink/internal/webhook"
+	"ori/internal/audit"
+	"ori/internal/job"
+	"ori/internal/pgdb"
+	"ori/internal/webhook"
 )
 
 const (

@@ -1,6 +1,6 @@
-# Shortlink Web Console（React 学习与演进指南）
+# Ori Web Console（React 学习与演进指南）
 
-本目录是 Shortlink 的独立前端控制台，采用 **React 19 + TypeScript + Vite + Tailwind CSS v4 + Radix UI（shadcn/ui 风格）+ React Router v7 + TanStack Query v5 + Vitest + Prettier**。
+本目录是 Ori 的独立前端控制台，采用 **React 19 + TypeScript + Vite + Tailwind CSS v4 + Radix UI（shadcn/ui 风格）+ React Router v7 + TanStack Query v5 + Vitest + Prettier**。
 
 它与 Go 后端保持完全解耦（Go 侧 `make verify` 不依赖 Node.js），同时沿用了与本仓库 Go 代码相同的**按业务领域分包、边界清晰、护栏齐全**的工程风格。前端详细开发规范与架构边界见 [web/AGENTS.md](AGENTS.md)。
 
@@ -83,7 +83,7 @@ web/src/
 
 1. **服务端状态 vs 客户端状态（为什么用 TanStack Query 而不是 `useEffect`）**
    - 列表、详情、成员、统计都属于 **Server State**（事实在 PostgreSQL 里，浏览器只是缓存）。
-   - `features/*/api.ts` 里的 `useQuery` / `useInfiniteQuery` / `useMutation` 用 `queryKey` 做缓存键（类比 Redis key `shortlink:link:<code>`），透传 `AbortSignal` 自动防竞态，写完后 `invalidateQueries` 精准失效。
+   - `features/*/api.ts` 里的 `useQuery` / `useInfiniteQuery` / `useMutation` 用 `queryKey` 做缓存键（类比 Redis key `ori:link:<code>`），透传 `AbortSignal` 自动防竞态，写完后 `invalidateQueries` 精准失效。
    - 弹窗是否打开、输入框草稿属于 **UI State**，就近放在组件 `useState` 里即可。
 2. **React Context 的正确边界（`src/app/org-context.ts`）**
    - 就像 Go 里只把 `Principal` 放进 `context.Context`，不要把业务数据塞进 Context；这里只放当前登录用户和当前 `:orgId` 对应的组织成员信息，供子页面通过 `useCurrentOrg()` 读取。

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/identity/fakeoidc"
-	"shortlink/internal/identity/oauth"
+	"ori/internal/identity"
+	"ori/internal/identity/fakeoidc"
+	"ori/internal/identity/oauth"
 )
 
 func authorizeAtFake(t *testing.T, authURL string) (code, state string) {
@@ -39,7 +39,7 @@ func authorizeAtFake(t *testing.T, authURL string) (code, state string) {
 }
 
 func TestOIDCProviderHappyPathAndSecureCookies(t *testing.T) {
-	fake := fakeoidc.Start(t, "shortlink-console", "secret+value")
+	fake := fakeoidc.Start(t, "ori-console", "secret+value")
 	fake.SetUser(fakeoidc.User{
 		Subject:       "sub-alice",
 		Email:         " Alice@Example.COM ",
@@ -49,7 +49,7 @@ func TestOIDCProviderHappyPathAndSecureCookies(t *testing.T) {
 
 	httpProvider, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
 		Issuer:       fake.URL(),
-		ClientID:     "shortlink-console",
+		ClientID:     "ori-console",
 		ClientSecret: "secret+value",
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fake.Client(),
@@ -66,7 +66,7 @@ func TestOIDCProviderHappyPathAndSecureCookies(t *testing.T) {
 
 	httpsProvider, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
 		Issuer:       fake.URL(),
-		ClientID:     "shortlink-console",
+		ClientID:     "ori-console",
 		ClientSecret: "secret+value",
 		RedirectURL:  "https://console.example.com/api/v1/auth/oidc/callback",
 		HTTPClient:   fake.Client(),
@@ -105,11 +105,11 @@ func TestOIDCProviderHappyPathAndSecureCookies(t *testing.T) {
 }
 
 func TestOIDCProviderRejectsTamperedResponses(t *testing.T) {
-	fake := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	fake := fakeoidc.Start(t, "ori-console", "ori-console-secret")
 	provider, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
 		Issuer:       fake.URL(),
-		ClientID:     "shortlink-console",
-		ClientSecret: "shortlink-console-secret",
+		ClientID:     "ori-console",
+		ClientSecret: "ori-console-secret",
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fake.Client(),
 	})
@@ -152,10 +152,10 @@ func TestOIDCProviderRejectsTamperedResponses(t *testing.T) {
 }
 
 func TestOIDCProviderWrongClientSecretReturnsUnavailable(t *testing.T) {
-	fake := fakeoidc.Start(t, "shortlink-console", "real-secret")
+	fake := fakeoidc.Start(t, "ori-console", "real-secret")
 	provider, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
 		Issuer:       fake.URL(),
-		ClientID:     "shortlink-console",
+		ClientID:     "ori-console",
 		ClientSecret: "wrong-secret",
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fake.Client(),
@@ -186,11 +186,11 @@ func TestOIDCProviderClassifiesProviderOutages(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+			fake := fakeoidc.Start(t, "ori-console", "ori-console-secret")
 			provider, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
 				Issuer:       fake.URL(),
-				ClientID:     "shortlink-console",
-				ClientSecret: "shortlink-console-secret",
+				ClientID:     "ori-console",
+				ClientSecret: "ori-console-secret",
 				RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 				HTTPClient:   fake.Client(),
 			})
@@ -217,7 +217,7 @@ func TestOIDCProviderClassifiesProviderOutages(t *testing.T) {
 func TestOIDCConfigRedactsSecret(t *testing.T) {
 	cfg := oauth.OIDCConfig{
 		Issuer:       "https://dex.example.com",
-		ClientID:     "shortlink-console",
+		ClientID:     "ori-console",
 		ClientSecret: "oidc-secret-value",
 		RedirectURL:  "https://console.example.com/api/v1/auth/oidc/callback",
 	}

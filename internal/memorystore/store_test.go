@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/idgen"
-	"shortlink/internal/link"
+	"ori/internal/idgen"
+	"ori/internal/link"
 )
 
 func TestStoreCreateAndGetByCode(t *testing.T) {

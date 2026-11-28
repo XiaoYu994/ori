@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/click"
-	"shortlink/internal/httpx"
-	"shortlink/internal/idgen"
-	"shortlink/internal/link"
+	"ori/internal/click"
+	"ori/internal/httpx"
+	"ori/internal/idgen"
+	"ori/internal/link"
 )
 
 /*

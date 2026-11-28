@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"shortlink/internal/config"
+	"ori/internal/config"
 )
 
 func TestLoadAdminCLIStoreFeatures(t *testing.T) {

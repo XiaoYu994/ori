@@ -15,7 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 func TestGetByCodeCountsMissThenHit(t *testing.T) {

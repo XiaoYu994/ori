@@ -12,12 +12,12 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/safehttp"
-	"shortlink/internal/tenant"
-	"shortlink/internal/webhook"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/safehttp"
+	"ori/internal/tenant"
+	"ori/internal/webhook"
 )
 
 type middlewareCountingSessionMgr struct {

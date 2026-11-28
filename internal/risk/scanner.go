@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/link"
-	"shortlink/internal/safehttp"
+	"ori/internal/link"
+	"ori/internal/safehttp"
 )
 
 const (
@@ -372,7 +372,7 @@ func (s *RuleScanner) FetchAndInspect(ctx context.Context, u *url.URL, trimmed s
 	if err != nil {
 		return Verdict{}, PageContent{}, fmt.Errorf("build scan request: %w", err)
 	}
-	req.Header.Set("User-Agent", "shortlink-risk-scanner/1.0")
+	req.Header.Set("User-Agent", "ori-risk-scanner/1.0")
 
 	resp, err := s.client.Do(req)
 	if blocked, ok := errors.AsType[blockedRedirectError](err); ok {

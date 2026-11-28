@@ -11,9 +11,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/link"
 )
 
 type fakeAuditLogStore struct {

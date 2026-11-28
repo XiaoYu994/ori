@@ -1,12 +1,12 @@
 groups:
-  - name: shortlink
+  - name: ori
     rules:
-      - alert: ShortlinkClicksLost
+      - alert: OriClicksLost
         # 丢弃和写出失败都是点击没记下。失败的批次不重试，不会事后补上。
         expr: |
-          increase(shortlink_clicks_dropped_total[5m]) > 0
+          increase(ori_clicks_dropped_total[5m]) > 0
           or
-          increase(shortlink_clicks_written_total{result="error"}[5m]) > 0
+          increase(ori_clicks_written_total{result="error"}[5m]) > 0
         for: 1m
         labels:
           severity: warning
@@ -14,8 +14,8 @@ groups:
           summary: 点击没有全部记下
           description: 5 分钟内有点击被丢弃，或写出失败。这些点击不会补上。
 
-      - alert: ShortlinkClickRecorderStopped
-        expr: max(shortlink_clicks_recorder_stopped) > 0
+      - alert: OriClickRecorderStopped
+        expr: max(ori_clicks_recorder_stopped) > 0
         for: 0m
         labels:
           severity: critical
@@ -23,11 +23,11 @@ groups:
           summary: 点击记录后台协程已异常停止
           description: ClickRecorder 因 panic 停机，当前进程的所有跳转点击不再写入数据库，请立即检查日志并重启实例。
 
-      - alert: ShortlinkHigh5xxRate
+      - alert: OriHigh5xxRate
         expr: |
-          sum by (job) (rate(shortlink_http_requests_total{status=~"5.."}[5m]))
+          sum by (job) (rate(ori_http_requests_total{status=~"5.."}[5m]))
           /
-          clamp_min(sum by (job) (rate(shortlink_http_requests_total[5m])), 1e-9) > 0.01
+          clamp_min(sum by (job) (rate(ori_http_requests_total[5m])), 1e-9) > 0.01
         for: 2m
         labels:
           severity: critical
@@ -35,9 +35,9 @@ groups:
           summary: HTTP 5xx 错误率超过 1%
           description: "{{ $labels.job }} 最近 5 分钟 5xx 比例高于 1%。"
 
-      - alert: ShortlinkRedirectHighLatency
+      - alert: OriRedirectHighLatency
         expr: |
-          histogram_quantile(0.99, sum by (le) (rate(shortlink_http_request_duration_seconds_bucket{job="redirector",route="GET /r/{code}"}[5m]))) > 0.2
+          histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job="redirector",route="GET /r/{code}"}[5m]))) > 0.2
         for: 2m
         labels:
           severity: warning
@@ -45,8 +45,8 @@ groups:
           summary: 跳转接口 P99 延迟高于 200ms
           description: redirector GET /r/{code} 5 分钟内 P99 超过 200ms，排查缓存命中率或 PostgreSQL 延迟。
 
-      - alert: ShortlinkCacheFallback
-        expr: sum(rate(shortlink_cache_gets_total{result="fallback"}[5m])) > 0
+      - alert: OriCacheFallback
+        expr: sum(rate(ori_cache_gets_total{result="fallback"}[5m])) > 0
         for: 1m
         labels:
           severity: warning
@@ -54,8 +54,8 @@ groups:
           summary: Redis 读缓存发生降级回源
           description: 存在缓存读失败回源 PostgreSQL 的流量，检查 Redis 连接与可用性。
 
-      - alert: ShortlinkCacheShedding
-        expr: sum by (path) (rate(shortlink_cache_shed_total[5m])) > 0
+      - alert: OriCacheShedding
+        expr: sum by (path) (rate(ori_cache_shed_total[5m])) > 0
         for: 1m
         labels:
           severity: warning
@@ -63,8 +63,8 @@ groups:
           summary: 缓存回源触发并发限流保护（503）
           description: "{{ $labels.path }} 通道回源并发许可耗尽，部分长尾或降级请求返回 503。"
 
-      - alert: ShortlinkJobsBacklog
-        expr: max by (kind) (shortlink_jobs_oldest_pending_age_seconds) > 300
+      - alert: OriJobsBacklog
+        expr: max by (kind) (ori_jobs_oldest_pending_age_seconds) > 300
         for: 2m
         labels:
           severity: warning
@@ -72,9 +72,9 @@ groups:
           summary: 后台任务队列积压超过 5 分钟
           description: 任务类型 {{ $labels.kind }} 最老待执行任务等待超过 300 秒，检查 console worker 存活与并发。
 
-      - alert: ShortlinkJobsDead
+      - alert: OriJobsDead
         # 排除第三方端点噪声较高的 webhook.deliver；link.risk_scan 不可扫描目标已在 handler 中按 job.Skip 分流。
-        expr: sum by (kind) (increase(shortlink_jobs_processed_total{result="dead",kind!="webhook.deliver"}[5m])) > 0
+        expr: sum by (kind) (increase(ori_jobs_processed_total{result="dead",kind!="webhook.deliver"}[5m])) > 0
         for: 1m
         labels:
           severity: warning
@@ -82,8 +82,8 @@ groups:
           summary: 有后台任务进入 dead 终态
           description: 任务类型 {{ $labels.kind }} 最近 5 分钟有任务重试耗尽或永久失败进入 dead，请排查 last_error。
 
-      - alert: ShortlinkRiskUpstreamErrors
-        expr: sum by (stage, outcome) (increase(shortlink_risk_scans_total{stage=~"gsb|llm",outcome=~"error|rate_limited|filtered"}[5m])) >= 3
+      - alert: OriRiskUpstreamErrors
+        expr: sum by (stage, outcome) (increase(ori_risk_scans_total{stage=~"gsb|llm",outcome=~"error|rate_limited|filtered"}[5m])) >= 3
         for: 1m
         labels:
           severity: warning
@@ -91,12 +91,12 @@ groups:
           summary: 外部风控（威胁情报/AI）持续异常或被拦截
           description: 最近 5 分钟风控上游 {{ $labels.stage }} 出现 {{ $labels.outcome }} 达到 3 次以上，请检查 API 配额、模型网关可用性或上游安全审核规则。
 
-      - alert: ShortlinkWebhookHighFailureRate
+      - alert: OriWebhookHighFailureRate
         expr: |
-          sum(rate(shortlink_webhook_deliveries_total{result="failed"}[5m]))
+          sum(rate(ori_webhook_deliveries_total{result="failed"}[5m]))
           /
-          clamp_min(sum(rate(shortlink_webhook_deliveries_total{result=~"success|failed"}[5m])), 1e-9) > 0.2
-          and sum(increase(shortlink_webhook_deliveries_total{result="failed"}[5m])) >= 5
+          clamp_min(sum(rate(ori_webhook_deliveries_total{result=~"success|failed"}[5m])), 1e-9) > 0.2
+          and sum(increase(ori_webhook_deliveries_total{result="failed"}[5m])) >= 5
         for: 2m
         labels:
           severity: warning
@@ -104,8 +104,8 @@ groups:
           summary: Webhook 终态投递失败率过高
           description: 最近 5 分钟 Webhook 终态投递失败比例超过 20% 且至少 5 次失败，请检查订阅端健康状况。
 
-      - alert: ShortlinkWebhookAutoDisabled
-        expr: increase(shortlink_webhook_auto_disabled_total[5m]) > 0
+      - alert: OriWebhookAutoDisabled
+        expr: increase(ori_webhook_auto_disabled_total[5m]) > 0
         for: 0m
         labels:
           severity: info
@@ -113,7 +113,7 @@ groups:
           summary: 有 Webhook 订阅因连续失败自动熔断
           description: 最近 5 分钟有订阅达到连续终态失败阈值并已自动停用。
 
-      - alert: ShortlinkWorkerDown
+      - alert: OriWorkerDown
         expr: up{job="worker"} == 0
         for: 1m
         labels:

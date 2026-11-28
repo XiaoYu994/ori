@@ -3,7 +3,7 @@
 ## 前置条件
 
 - 本机 Docker 中有一个可用的 PostgreSQL 和 Redis，或者用项目自带的 `docker-compose.yml` 启动。
-- 项目根目录有 `.env`（密钥与连接串），可选配合共享 `config.yaml`（复制 `config.example.yaml` 后设置 `SHORTLINK_CONFIG=config.yaml`，或启动时传 `--config`）：
+- 项目根目录有 `.env`（密钥与连接串），可选配合共享 `config.yaml`（复制 `config.example.yaml` 后设置 `ORI_CONFIG=config.yaml`，或启动时传 `--config`）：
 
 ```txt
 DATABASE_URL=postgres://user:password@127.0.0.1:5432/dbname?sslmode=disable
@@ -59,7 +59,7 @@ make run-redirector
 make run-console
 ```
 
-`up`、`down` 和 `version` 都读同一个地址，并且只允许库名 `shortlink` 或以 `shortlink_` 开头的库（部署环境用前缀区分，例如 `shortlink_prod`）。查看当前版本：
+`up`、`down` 和 `version` 都读同一个地址，并且只允许库名 `ori` 或以 `ori_` 开头的库（部署环境用前缀区分，例如 `ori_prod`）。查看当前版本：
 
 ```bash
 go run ./cmd/migrate version
@@ -98,7 +98,7 @@ make run-worker       # 可选后台任务（异步风控 / Webhook / 邀请邮�
 
 > **默认热更新说明**：`make run-redirector`、`make run-console` 与 `make run-worker` 默认通过仓库根目录的 [`.air.toml`](../.air.toml) 启用热更新，修改各自依赖的 `.go` 文件后会自动重编译并优雅重启，三进程使用独立临时目录（`tmp/air/*`）互不干扰；为避免每次保存被 `.env` 的 `DRAIN_DELAY=5s` 卡住或触发端口复用冲突，热更新模式默认注入 `DEV_DRAIN_DELAY=0s`（需演练摘流时可传 `DEV_DRAIN_DELAY=5s`）。如需回退普通 `go run`，传 `HOT_RELOAD=0`（例如 `make run-console HOT_RELOAD=0`）。注意修改 `.env` 环境变量仍需手动重启对应进程。
 
-看到 `connected to postgres`、`connected to redis`（配置了 `REDIS_URL` 时；未配置则打印 `redis cache disabled`）和 `listening addr=...` 表示对应进程启动成功。三个 `make` 目标都会加载 `.env`（若设置了 `SHORTLINK_CONFIG=config.yaml` 则同时读取该 YAML）。跳转进程用 `ADDR`（或 `redirector.addr`），默认 `:8080`；管理进程用 `CONSOLE_ADDR`（或 `console.addr`），默认 `:8081`。临时换端口可以写在命令上，例如 `make run-console CONSOLE_ADDR=:18081`。当 `FEATURE_ANALYTICS=true` 时 redirector 没有 `VISITOR_SALT` 会直接退出，避免 UV 被静默记成 0；若只需最简短链服务，可不传配置文件、仅配 `DATABASE_URL` 并设 `REDIS_URL="" FEATURE_ANALYTICS=false FEATURE_RISK_SCAN=false` 启动无 Redis/无统计/无风控的极简模式（注意跨进程与运维 CLI 保持开关一致）。密钥、租户和成员命令 `make console ...` 不启动 HTTP，也不需要 Redis；`link ban/unban` 在未配置 `REDIS_URL` 时也只写 PostgreSQL。
+看到 `connected to postgres`、`connected to redis`（配置了 `REDIS_URL` 时；未配置则打印 `redis cache disabled`）和 `listening addr=...` 表示对应进程启动成功。三个 `make` 目标都会加载 `.env`（若设置了 `ORI_CONFIG=config.yaml` 则同时读取该 YAML）。跳转进程用 `ADDR`（或 `redirector.addr`），默认 `:8080`；管理进程用 `CONSOLE_ADDR`（或 `console.addr`），默认 `:8081`。临时换端口可以写在命令上，例如 `make run-console CONSOLE_ADDR=:18081`。当 `FEATURE_ANALYTICS=true` 时 redirector 没有 `VISITOR_SALT` 会直接退出，避免 UV 被静默记成 0；若只需最简短链服务，可不传配置文件、仅配 `DATABASE_URL` 并设 `REDIS_URL="" FEATURE_ANALYTICS=false FEATURE_RISK_SCAN=false` 启动无 Redis/无统计/无风控的极简模式（注意跨进程与运维 CLI 保持开关一致）。密钥、租户和成员命令 `make console ...` 不启动 HTTP，也不需要 Redis；`link ban/unban` 在未配置 `REDIS_URL` 时也只写 PostgreSQL。
 
 检查：
 
@@ -109,7 +109,7 @@ curl -i localhost:8081/healthz   # console 存活
 curl -i localhost:8081/readyz    # console 就绪，Ping PostgreSQL
 ```
 
-`/healthz` 返回 200 和 `ok`。`/readyz` 就绪时返回 200 和 `ok`，否则 503 和 `unavailable`。console 探 PostgreSQL；redirector 不探依赖，Redis 或数据库出问题时它仍然返回 200 并降级服务，这类故障要从指标里看（`shortlink_cache_gets_total{result="fallback"}`、`shortlink_cache_shed_total`、`shortlink_store_operations_total{result="error"}`）。编排器应用 `/readyz` 决定是否接流量，用 `/healthz` 决定是否重启。关停时 `/readyz` 先返回 503，等 `DRAIN_DELAY`（默认 5s）再关监听；这段时间 `/healthz` 仍是 200，监听还开着，新请求照常处理。两个路径都在进程端口上，不经过公网入口。
+`/healthz` 返回 200 和 `ok`。`/readyz` 就绪时返回 200 和 `ok`，否则 503 和 `unavailable`。console 探 PostgreSQL；redirector 不探依赖，Redis 或数据库出问题时它仍然返回 200 并降级服务，这类故障要从指标里看（`ori_cache_gets_total{result="fallback"}`、`ori_cache_shed_total`、`ori_store_operations_total{result="error"}`）。编排器应用 `/readyz` 决定是否接流量，用 `/healthz` 决定是否重启。关停时 `/readyz` 先返回 503，等 `DRAIN_DELAY`（默认 5s）再关监听；这段时间 `/healthz` 仍是 200，监听还开着，新请求照常处理。两个路径都在进程端口上，不经过公网入口。
 
 日志级别由 `LOG_LEVEL` 控制，默认 `info`；可选 `debug`、`warn`、`error`。日志格式由 `LOG_FORMAT` 控制，`text`（默认）或 `json`。本地用 `text`；生产用 `json`。
 
@@ -121,7 +121,7 @@ curl -i localhost:8081/readyz    # console 就绪，Ping PostgreSQL
 make stack
 ```
 
-它构建根目录的 `Dockerfile`（里面有 `redirector`、`console` 和 `migrate`），先把 compose 里的 `shortlink` 库迁到最新，再启动 `redirector`、`console`、`worker` 和 `deploy/nginx.stack.conf`。入口是 `http://127.0.0.1:28088`，只转发 `/r/` 和 `/api/`。`redirector` 与 `console` 的业务端口映射在 `127.0.0.1:28080`、`28081`（各自的 `/healthz`、`/readyz`、`/metrics` 隔离在 compose 内网运维端口 `:9090`、`:9091`，不映射暴露到宿主机），`worker` 运维端口映射在 `127.0.0.1:28082`，不占用本机的 `8080`/`8081`/`8082`。
+它构建根目录的 `Dockerfile`（里面有 `redirector`、`console` 和 `migrate`），先把 compose 里的 `ori` 库迁到最新，再启动 `redirector`、`console`、`worker` 和 `deploy/nginx.stack.conf`。入口是 `http://127.0.0.1:28088`，只转发 `/r/` 和 `/api/`。`redirector` 与 `console` 的业务端口映射在 `127.0.0.1:28080`、`28081`（各自的 `/healthz`、`/readyz`、`/metrics` 隔离在 compose 内网运维端口 `:9090`、`:9091`，不映射暴露到宿主机），`worker` 运维端口映射在 `127.0.0.1:28082`，不占用本机的 `8080`/`8081`/`8082`。
 
 这套栈的连接串写在 `docker-compose.yml` 里，指向 compose 网络中的 PostgreSQL 和 Redis，不读宿主机 `.env`，也不会连到开发库。`VISITOR_SALT` 用的是开发占位值。它会拉起项目 compose 里的 PostgreSQL 和 Redis；本机 `5432` 或 `6379` 已经被别的容器占用时起不来，不要为了迁就端口去改连接串。不要和 `make run-redirector` 同时打同一份 Redis，缓存 key 会混在一起。本地 Prometheus 仍然抓宿主机上 `make run-*` 的端口，不抓这套容器。
 
@@ -129,29 +129,29 @@ make stack
 
 ```bash
 curl -s -o /dev/null localhost:8080/healthz
-curl -s localhost:8080/metrics | grep -E '^(go_goroutines|process_|shortlink_http_|shortlink_store_|shortlink_cache_|shortlink_clicks_|go_sql_)'
+curl -s localhost:8080/metrics | grep -E '^(go_goroutines|process_|ori_http_|ori_store_|ori_cache_|ori_clicks_|go_sql_)'
 
 curl -s -o /dev/null localhost:8081/healthz
-curl -s localhost:8081/metrics | grep -E '^(go_goroutines|process_|shortlink_http_|shortlink_rate_limited_|shortlink_store_|shortlink_cache_|go_sql_)'
+curl -s localhost:8081/metrics | grep -E '^(go_goroutines|process_|ori_http_|ori_rate_limited_|ori_store_|ori_cache_|go_sql_)'
 ```
 
-两个进程各暴露一份。计数发生在响应写完之后，没出现过的 label 也不会输出。刚启动后直接抓 `/metrics`，正文里还没有 `shortlink_http_*`，所以上面先访问一次 `/healthz`。
+两个进程各暴露一份。计数发生在响应写完之后，没出现过的 label 也不会输出。刚启动后直接抓 `/metrics`，正文里还没有 `ori_http_*`，所以上面先访问一次 `/healthz`。
 
 目前能看到：
 
 - `go_goroutines` 等 Go 运行时指标，一启动就有
 - `process_*`：进程 CPU、内存、文件描述符，一启动就有
-- `shortlink_build_info`：构建版本元数据常值指标（`service`、`version`、`commit`、`go_version`），三进程一启动就有
-- `go_sql_*`：连接池使用中连接数、等待时长等（`db_name="shortlink"`），每个进程各一份，一启动就有
-- `shortlink_http_*`：HTTP 请求数和耗时。`method` 为 `GET`、`HEAD`、`POST`、`PATCH`、`DELETE`，其余记成 `other`
-- `shortlink_store_*`：存储操作的耗时和结果（`operation` 为 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`stats`、`ban`、`unban`；`result` 为 `success`、`not_found`、`quota_exceeded`、`banned`、`canceled`、`timeout`、`error`）。redirector 要回源过才出现，console 的 HTTP 进程调过管理接口后出现对应操作；`ban`、`unban` 是装饰器的标签，`console link` 不经过它，也不会出现在 `/metrics` 里
-- `shortlink_rate_limited_total`：被按租户限流拒绝的管理请求数，没有 label。两个进程都暴露，只有 console 会累加；对照 `shortlink_http_requests_total{status="429"}` 看是哪个接口
-- `shortlink_cache_gets_total`：缓存查找结果（`hit`、`miss`、`fallback`）。`hit` 含负缓存。只有 redirector 读取，发生过跳转才出现
-- `shortlink_cache_shed_total`：回源并发已满被拒绝的请求数，`path` 为 `miss` 或 `fallback`。只有 redirector 有；按请求计数，singleflight 的等待者也各算一次；出现就表示回源上限正在生效
-- `shortlink_cache_writes_total`：写缓存结果（`success`、`skipped`、`error`）。两个进程都可能写：console 在创建、修改、删除后维护缓存，redirector 回源时写。`skipped` 表示回源的 `SET NX` 没写进去（key 已有更新的值，可能是并发的创建或管理写）
-- `shortlink_cache_operation_duration_seconds`：缓存操作耗时，`operation` 为 `get`、`set`，用来区分慢在 Redis 还是数据库
-- `shortlink_clicks_dropped_total`：点击缓冲满了没记下的次数。只有 redirector 有，一启动就是 0
-- `shortlink_clicks_written_total`：交给存储的点击数，`result` 为 `success` 或 `error`。只有 redirector 有，一启动两个序列都是 0。写失败时 dropped 仍是 0，要看 `error`。5 分钟内这个 `error` 或 `shortlink_clicks_dropped_total` 有增加，告警 `ShortlinkClicksLost` 会 firing；没有 Alertmanager，只在 Prometheus 的 Alerts 页能看到
+- `ori_build_info`：构建版本元数据常值指标（`service`、`version`、`commit`、`go_version`），三进程一启动就有
+- `go_sql_*`：连接池使用中连接数、等待时长等（`db_name="ori"`），每个进程各一份，一启动就有
+- `ori_http_*`：HTTP 请求数和耗时。`method` 为 `GET`、`HEAD`、`POST`、`PATCH`、`DELETE`，其余记成 `other`
+- `ori_store_*`：存储操作的耗时和结果（`operation` 为 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`stats`、`ban`、`unban`；`result` 为 `success`、`not_found`、`quota_exceeded`、`banned`、`canceled`、`timeout`、`error`）。redirector 要回源过才出现，console 的 HTTP 进程调过管理接口后出现对应操作；`ban`、`unban` 是装饰器的标签，`console link` 不经过它，也不会出现在 `/metrics` 里
+- `ori_rate_limited_total`：被按租户限流拒绝的管理请求数，没有 label。两个进程都暴露，只有 console 会累加；对照 `ori_http_requests_total{status="429"}` 看是哪个接口
+- `ori_cache_gets_total`：缓存查找结果（`hit`、`miss`、`fallback`）。`hit` 含负缓存。只有 redirector 读取，发生过跳转才出现
+- `ori_cache_shed_total`：回源并发已满被拒绝的请求数，`path` 为 `miss` 或 `fallback`。只有 redirector 有；按请求计数，singleflight 的等待者也各算一次；出现就表示回源上限正在生效
+- `ori_cache_writes_total`：写缓存结果（`success`、`skipped`、`error`）。两个进程都可能写：console 在创建、修改、删除后维护缓存，redirector 回源时写。`skipped` 表示回源的 `SET NX` 没写进去（key 已有更新的值，可能是并发的创建或管理写）
+- `ori_cache_operation_duration_seconds`：缓存操作耗时，`operation` 为 `get`、`set`，用来区分慢在 Redis 还是数据库
+- `ori_clicks_dropped_total`：点击缓冲满了没记下的次数。只有 redirector 有，一启动就是 0
+- `ori_clicks_written_total`：交给存储的点击数，`result` 为 `success` 或 `error`。只有 redirector 有，一启动两个序列都是 0。写失败时 dropped 仍是 0，要看 `error`。5 分钟内这个 `error` 或 `ori_clicks_dropped_total` 有增加，告警 `OriClicksLost` 会 firing；没有 Alertmanager，只在 Prometheus 的 Alerts 页能看到
 
 Prometheus 每 5 秒抓取一次 `/metrics`，抓取请求不计入访问日志和 HTTP 指标。
 
@@ -159,7 +159,7 @@ Prometheus 每 5 秒抓取一次 `/metrics`，抓取请求不计入访问日志�
 
 ## 缓存
 
-- 跳转查询先走 Redis：key 是 `shortlink:link:<code>`，value 是完整 `Link` 的 JSON。
+- 跳转查询先走 Redis：key 是 `ori:link:<code>`，value 是完整 `Link` 的 JSON。
 - 正缓存 TTL 取剩余寿命和 5 分钟里更短的那个；没有到期时间时是 5 分钟（[ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)）。查不到的短码写 JSON `null` 做负缓存，TTL 1 分钟。
 - 回源写缓存（正、负）都用 `SET NX`，只有 key 不存在时才写。console 在创建、修改、删除、封禁、解封提交后无条件覆盖缓存；删除和封禁写负缓存，修改后的链接不可跳转也写负缓存，解封后如果仍然停用或过期同样写负缓存。这样在途旧回源不会盖掉管理写的新值。
 - 并发未命中用 singleflight 合并回源。普通未命中和 Redis 读失败（fallback）各有一条回源限流：许可数分别是 `redirector.cache_miss_concurrency`（默认 8）和固定 8，拿不到许可立即返回 503。单次回源超时由 `cache.fetch_timeout`（默认 1s）控制，独立于 `http.request_timeout`。启动时 Ping 失败进程会退出，属于部署配置错误。
@@ -167,8 +167,8 @@ Prometheus 每 5 秒抓取一次 `/metrics`，抓取请求不计入访问日志�
 - 查看某个短码的缓存：
 
 ```bash
-redis-cli -h localhost -p 6379 GET shortlink:link:AbC123xy
-redis-cli -h localhost -p 6379 TTL shortlink:link:AbC123xy
+redis-cli -h localhost -p 6379 GET ori:link:AbC123xy
+redis-cli -h localhost -p 6379 TTL ori:link:AbC123xy
 ```
 
 设计背景见 [ADR 0006](adr/0006-redis-cache-design.md)。
@@ -198,7 +198,7 @@ export LOG_FORMAT=json
 
 ```bash
 curl -i -X POST localhost:8081/api/v1/links \
-  -H 'Authorization: Bearer slk_...' \
+  -H 'Authorization: Bearer orik_...' \
   -H 'Content-Type: application/json' \
   -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' \
   -d '{"url":"https://example.com/traced"}'
@@ -209,7 +209,7 @@ curl -i -X POST localhost:8081/api/v1/links \
 - **Jaeger UI（http://localhost:16686）**：按 `service=console` / `redirector` / `console-worker` 或直接搜索 `trace_id=4bf92f3577b34da6a3ce929d0e0e4736` 查看 `http -> cache -> singleflight -> store -> pg` 耗时分解；异步 `job.process *` 根 Span 的 `References/Links` 栏会指向入队源请求。
 - **日志与审计联查**：JSON 日志顶层自动附带 `trace_id`、`span_id` 与服务端 `request_id`，可与 `audit_logs.request_id` 互相跳转。详情见 [ADR 0032](adr/0032-opentelemetry-tracing-and-log-correlation.md)。
 
-告警规则在 `deploy/alerts.yml`，`make prometheus` 生成的配置会加载它，每 15 秒评估一次，当前共配置 11 条告警规则：`ShortlinkClicksLost`、`ShortlinkClickRecorderStopped`（写入协程 panic 停摆）、`ShortlinkHigh5xxRate`（>1%）、`ShortlinkRedirectHighLatency`（P99 > 200ms）、`ShortlinkCacheFallback`、`ShortlinkCacheShedding`、`ShortlinkJobsBacklog`、`ShortlinkJobsDead`、`ShortlinkWebhookHighFailureRate`、`ShortlinkWebhookAutoDisabled` 与 `ShortlinkWorkerDown`。没有接 Alertmanager，不会主动通知，到 http://localhost:9090/alerts 看。
+告警规则在 `deploy/alerts.yml`，`make prometheus` 生成的配置会加载它，每 15 秒评估一次，当前共配置 11 条告警规则：`OriClicksLost`、`OriClickRecorderStopped`（写入协程 panic 停摆）、`OriHigh5xxRate`（>1%）、`OriRedirectHighLatency`（P99 > 200ms）、`OriCacheFallback`、`OriCacheShedding`、`OriJobsBacklog`、`OriJobsDead`、`OriWebhookHighFailureRate`、`OriWebhookAutoDisabled` 与 `OriWorkerDown`。没有接 Alertmanager，不会主动通知，到 http://localhost:9090/alerts 看。
 
 ## 基线压测（无缓存）
 
@@ -251,18 +251,18 @@ curl -i -X POST localhost:8081/api/v1/links \
 5. 测量结束后用 Prometheus 的 30 秒窗口查询服务端 p50/p99、RPS、连接池和缓存：
 
    ```promql
-   histogram_quantile(0.50, sum by (le) (rate(shortlink_http_request_duration_seconds_bucket{route="GET /r/{code}",method="GET",status="302"}[30s])))
-   histogram_quantile(0.99, sum by (le) (rate(shortlink_http_request_duration_seconds_bucket{route="GET /r/{code}",method="GET",status="302"}[30s])))
-   histogram_quantile(0.50, sum by (le) (rate(shortlink_store_operation_duration_seconds_bucket{operation="get",result="success"}[30s])))
-   histogram_quantile(0.99, sum by (le) (rate(shortlink_store_operation_duration_seconds_bucket{operation="get",result="success"}[30s])))
-   sum(rate(shortlink_http_requests_total{route="GET /r/{code}",method="GET",status="302"}[30s]))
-   max_over_time(go_sql_in_use_connections{db_name="shortlink"}[30s])
-   rate(go_sql_wait_duration_seconds_total{db_name="shortlink"}[30s])
-   sum(rate(go_sql_wait_count_total{db_name="shortlink"}[30s]))
-   sum by (result) (rate(shortlink_cache_gets_total[30s]))
-   sum by (path) (rate(shortlink_cache_shed_total[30s]))
-   histogram_quantile(0.99, sum by (le) (rate(shortlink_cache_operation_duration_seconds_bucket{operation="get",result="hit"}[30s])))
-   histogram_quantile(0.99, sum by (le) (rate(shortlink_cache_operation_duration_seconds_bucket{operation="set",result="success"}[30s])))
+   histogram_quantile(0.50, sum by (le) (rate(ori_http_request_duration_seconds_bucket{route="GET /r/{code}",method="GET",status="302"}[30s])))
+   histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{route="GET /r/{code}",method="GET",status="302"}[30s])))
+   histogram_quantile(0.50, sum by (le) (rate(ori_store_operation_duration_seconds_bucket{operation="get",result="success"}[30s])))
+   histogram_quantile(0.99, sum by (le) (rate(ori_store_operation_duration_seconds_bucket{operation="get",result="success"}[30s])))
+   sum(rate(ori_http_requests_total{route="GET /r/{code}",method="GET",status="302"}[30s]))
+   max_over_time(go_sql_in_use_connections{db_name="ori"}[30s])
+   rate(go_sql_wait_duration_seconds_total{db_name="ori"}[30s])
+   sum(rate(go_sql_wait_count_total{db_name="ori"}[30s]))
+   sum by (result) (rate(ori_cache_gets_total[30s]))
+   sum by (path) (rate(ori_cache_shed_total[30s]))
+   histogram_quantile(0.99, sum by (le) (rate(ori_cache_operation_duration_seconds_bucket{operation="get",result="hit"}[30s])))
+   histogram_quantile(0.99, sum by (le) (rate(ori_cache_operation_duration_seconds_bucket{operation="set",result="success"}[30s])))
    ```
 
 6. 单轮预热加单轮测量。数字用于同一台机器上的前后对比，不作为容量规划依据。
@@ -309,13 +309,13 @@ Prometheus（服务端，30 秒窗口）：
 | `go_sql_wait_count_total` | 约 9.9k 次/s | 0 | — |
 | `go_sql_wait_duration_seconds_total` | 约 32.2 s/s | 0 | — |
 
-缓存指标：`shortlink_cache_gets_total{result="hit"}` 约 17.6k 次/s，`miss` 和 `fallback` 为 0；测量窗口内没有写缓存，预热时已经写入。缓存 `get` 命中 p99 4.5ms，和 HTTP p99 接近，说明请求时间基本都花在 Redis 读取上；无缓存时对应的存储 p99 是 21.4ms。
+缓存指标：`ori_cache_gets_total{result="hit"}` 约 17.6k 次/s，`miss` 和 `fallback` 为 0；测量窗口内没有写缓存，预热时已经写入。缓存 `get` 命中 p99 4.5ms，和 HTTP p99 接近，说明请求时间基本都花在 Redis 读取上；无缓存时对应的存储 p99 是 21.4ms。
 
 ### 读数注意
 
 - 创建短链时写穿就写入了正缓存，预热和测量期间全部命中；累计计数 782,077 次 `hit`、0 次 `miss`、1 次 `success` 写入（来自创建）。
 - 只压一个热 key，不能据此推断多 key、缓存过期或 Redis 故障时的表现。
-- 缓存命中时 `shortlink_store_*` 没有样本，存储 p50/p99 查出来是空值，这是预期结果。
+- 缓存命中时 `ori_store_*` 没有样本，存储 p50/p99 查出来是空值，这是预期结果。
 - 和基线一样，app、Redis、PostgreSQL、Prometheus、hey 共享同一台 WSL2 VM，绝对数字只用于本机前后对比。
 
 ## 多 key 压测（2026-11-14）
@@ -336,7 +336,7 @@ Prometheus（服务端，30 秒窗口）：
 | Redis | 7.4.12（Docker） |
 | 压测工具 | vegeta v12.13.0，`-redirects=-1` |
 | 应用配置 | `DB_MAX_OPEN_CONNS=10`、`DB_MAX_IDLE_CONNS=5`、`REQUEST_TIMEOUT=5s`、`CACHE_FETCH_TIMEOUT=1s`、`LOG_LEVEL=warn` |
-| 隔离 | 独立库 `shortlink_bench` 和 Redis DB 15，压测后删除；主库未写入 |
+| 隔离 | 独立库 `ori_bench` 和 Redis DB 15，压测后删除；主库未写入 |
 | 拓扑 | app、PostgreSQL、Redis、vegeta 在同一台机器上，共享 16 vCPU |
 
 ### 方法
@@ -369,8 +369,8 @@ Prometheus（服务端，30 秒窗口）：
 | 大量不存在，并发 8 | 1.48 / 15.64 ms | 0.80 / 19.14 ms | 8 | 0 | 0 | 364 |
 | 全部 miss，并发 16 | 2.48 / 18.78 ms | 1.57 / 20.73 ms | 10 | 94,007（4,700/s） | 80.39 s | 480 |
 
-缓存指标：miss 场景 `shortlink_cache_gets_total{result="miss"}` 等于请求数，
-`result="fallback"` 为 0；`shortlink_cache_shed_total{path="miss"}` 分别为
+缓存指标：miss 场景 `ori_cache_gets_total{result="miss"}` 等于请求数，
+`result="fallback"` 为 0；`ori_cache_shed_total{path="miss"}` 分别为
 142,778（并发 8）和 122,106（并发 16）。命中场景 400,000 次全部 `hit`，没有
 `miss`、`fallback` 或 `shed`。四轮都没有 504，说明 `CACHE_FETCH_TIMEOUT=1s`
 没有误伤正常查询。
@@ -422,10 +422,10 @@ redirector `/metrics`（20 秒窗口）：
 
 | 指标 | 数值 |
 | --- | --- |
-| `shortlink_cache_gets_total{result="hit"}` | 65,000（含预热） |
-| `shortlink_clicks_written_total{result="success"}` | 65,000 |
-| `shortlink_clicks_written_total{result="error"}` | 0 |
-| `shortlink_clicks_dropped_total` | 0 |
+| `ori_cache_gets_total{result="hit"}` | 65,000（含预热） |
+| `ori_clicks_written_total{result="success"}` | 65,000 |
+| `ori_clicks_written_total{result="error"}` | 0 |
+| `ori_clicks_dropped_total` | 0 |
 | `go_sql_in_use_connections` 峰值 | 1 |
 | `go_sql_wait_count_total` | 0 |
 
@@ -456,7 +456,7 @@ redirector `/metrics`（20 秒窗口）：
 | 数据 | 50 条热链接经管理 API 创建（写穿缓存）；30 万条冷链接直接写库，不进缓存 |
 
 每轮前后各抓一次三个副本的 `/metrics` 算增量，期间每 0.5 秒采一次连接池和 PostgreSQL 连接数。
-点击对账比较三个数：客户端收到的 302、`shortlink_clicks_written_total` 加 `shortlink_clicks_dropped_total`、
+点击对账比较三个数：客户端收到的 302、`ori_clicks_written_total` 加 `ori_clicks_dropped_total`、
 `links.clicks` 的增量。
 
 ### 点击对账和写入上限
@@ -590,7 +590,7 @@ GET 50 条热链接，全部命中缓存。
   `/healthz` 仍是 200，这 5 秒里请求照常 302。进程大约 6 秒后退出，退出码 0，30 秒的停止宽限够用。
   本仓库的 nginx 不探 `/readyz`。监听关闭之后它仍会打到这个副本；不重试时 502 从 27 个变成 241 个，
   因为连向已停止地址的握手要等 TCP 重传，200 个并发工人会被拖住。慢请求就是这一段，不是摘流本身。
-- **点击丢失有告警**：`deploy/alerts.yml` 的 `ShortlinkClicksLost` 在 5 分钟内出现 dropped
+- **点击丢失有告警**：`deploy/alerts.yml` 的 `OriClicksLost` 在 5 分钟内出现 dropped
   或写出失败时变为 firing。没有 Alertmanager。加副本不能线性提高写入能力，合计上限约 6,300 次/秒，这条没有变。
 - **连接预算按副本数算**：每个 redirector 最多占 `DB_MAX_OPEN_CONNS` 个连接，实际用到 9 个；
   默认配置下 `max_connections=100` 大约能放 9 个 redirector 加 1 个 console。
@@ -752,7 +752,7 @@ make console ARGS="member invite --tenant 1 --role member"
 规则：
 
 - `--role` 必填，取 `owner`、`admin`、`member`、`viewer`；`--expires` 省略表示永不过期；`--email` 可选，省略时生成不限邮箱的直兑邀请链接。
-- 成功时会在标准输出末尾打印一次性 `invite_token`（`sli_` 前缀），可拼接为 `{CONSOLE_PUBLIC_URL}/invitations/accept?token=<invite_token>` 发给受邀人（库里只存 SHA-256 `token_hash`，明文只输出这一次）。
+- 成功时会在标准输出末尾打印一次性 `invite_token`（`orii_` 前缀），可拼接为 `{CONSOLE_PUBLIC_URL}/invitations/accept?token=<invite_token>` 发给受邀人（库里只存 SHA-256 `token_hash`，明文只输出这一次）。
 - 指定邮箱时邮箱会转小写并去除首尾空白，同一租户对同一指定邮箱同时只能有一条待兑现邀请；无邮箱直兑链接可并存多条。若配置了 `smtp.host` 且填写了邮箱，同事务还会入队 `invitation.email` 由 `console worker` 发送直兑邮件。
 - 指定邮箱邀请同时支持直兑链接与受邀人通过 OIDC / GitHub / Email OTP 登录携带已验证同一邮箱时自动被动兑现；无邮箱邀请仅能通过直兑链接显式确认加入，全登录方式（含手机号 OTP、邮箱验证码与已登录账号）通用。
 - 如果用户已经是该组织的成员，指定邮箱邀请会标记已兑现并保留原有角色不变；无邮箱直兑链接则返回幂等提示且不消耗该一次性链接（[ADR 0036](adr/0036-direct-invitation-links.md)）。
@@ -767,7 +767,7 @@ make console ARGS="member invite --tenant 1 --role member"
    make deps-up
    ```
 
-2. 在 `config.yaml`（设置 `SHORTLINK_CONFIG=config.yaml`）中配置控制台基址与 OIDC 提供方（回调地址自动推导为 `http://127.0.0.1:8081/api/v1/auth/oidc/callback`），并在 `.env` 中注入密钥：
+2. 在 `config.yaml`（设置 `ORI_CONFIG=config.yaml`）中配置控制台基址与 OIDC 提供方（回调地址自动推导为 `http://127.0.0.1:8081/api/v1/auth/oidc/callback`），并在 `.env` 中注入密钥：
 
    ```yaml
    # config.yaml
@@ -776,13 +776,13 @@ make console ARGS="member invite --tenant 1 --role member"
      auth:
        oidc:
          issuer: "http://127.0.0.1:5556/dex"
-         client_id: "shortlink-console"
+         client_id: "ori-console"
    ```
 
    ```txt
    # .env
-   SHORTLINK_CONFIG=config.yaml
-   OIDC_CLIENT_SECRET=shortlink-console-secret
+   ORI_CONFIG=config.yaml
+   OIDC_CLIENT_SECRET=ori-console-secret
    ```
 
 3. 预先把至少一个租户和静态账号的邀请写入库（`--tenant` 填 `key issue` 输出的 `tenant_id`，空库首次签发为 `1`），然后启动 `make run-console`（另一终端可同时启动 `make run-redirector`）：
@@ -794,7 +794,7 @@ make console ARGS="member invite --tenant 1 --role member"
    ```
 
 4. 完成 OIDC 登录（测试账号 `alice@example.com` / `bob@example.com`，密码均为 `password`）：
-   - 浏览器打开 `http://127.0.0.1:8081/api/v1/auth/oidc/login` 登录后，回调返回 `200`；`sl_session` 是 `HttpOnly` Cookie，可在浏览器 DevTools 的 Cookie 面板复制其值并在 `curl` 里传 `-H 'Cookie: sl_session=...'`。
+   - 浏览器打开 `http://127.0.0.1:8081/api/v1/auth/oidc/login` 登录后，回调返回 `200`；`ori_session` 是 `HttpOnly` Cookie，可在浏览器 DevTools 的 Cookie 面板复制其值并在 `curl` 里传 `-H 'Cookie: ori_session=...'`。
    - 或直接用 `curl` 走完 Dex 表单登录把会话存进 `cookies.txt`：
 
    ```bash
@@ -850,7 +850,7 @@ make console ARGS="member invite --tenant 1 --role member"
 | `account.profile_updated` | `INFO` | — | `PATCH /api/v1/account/profile` 修改 `users.name` 成功 |
 | `account.identity_bound` | `INFO` | `provider`、`identity_id`、`already_bound`、`target`（脱敏） | 通过 `/auth/{id}/link` 或 `/auth/{id}/bind` 绑定身份成功（幂等重绑时 `already_bound=true`） |
 | `account.identity_bind_conflict` | `WARN` | `provider`、`target`（脱敏） | 尝试绑定的外部凭据已属于平台内另一个 `user_id`（拒绝自动合并，前端提示冲突） |
-| `account.identity_link_session_mismatch` | `WARN` | `provider`、`user_id`（流 Cookie 预期用户）、`session_id`（当前会话，无登录态为 `0`） | OAuth Link 回调时 `sl_session` 丢失、过期或与发起绑定时的 `BindUserID` 不一致，请求已在 `Exchange` 前拦截 |
+| `account.identity_link_session_mismatch` | `WARN` | `provider`、`user_id`（流 Cookie 预期用户）、`session_id`（当前会话，无登录态为 `0`） | OAuth Link 回调时 `ori_session` 丢失、过期或与发起绑定时的 `BindUserID` 不一致，请求已在 `Exchange` 前拦截 |
 | `account.identity_unlinked` | `INFO` | `identity_id`、`provider`、`target`（脱敏） | `DELETE /api/v1/account/identities/{id}` 解绑成功 |
 | `account.identity_unlink_blocked` | `WARN` | `identity_id` | 用户尝试解绑最后一个剩余登录凭据（被事务行锁拦截返回 `409`） |
 | `account.session_revoked` | `INFO` | `target_session_id` | 在活跃设备列表踢出指定会话（禁止传入当前会话） |
@@ -859,7 +859,7 @@ make console ARGS="member invite --tenant 1 --role member"
 ### 常见排查
 
 - **OAuth 绑定回调跳回 `?bind_error=conflict`**：该第三方账号（或同邮箱/同手机号）已登录并生成了另一条 `users` 记录，平台拒绝静默并户。让用户用目标凭据原账号登录后操作，或引导其从不需要的账号下转移组织所有权后再解绑。
-- **OAuth 绑定回调跳回 `?bind_error=session_mismatch`**：发起绑定到完成授权之间 `sl_session` 已退出、过期或被切换为另一用户（也可能是被拦截的 Link CSRF 尝试），重新确认当前登录账号后重试即可。
+- **OAuth 绑定回调跳回 `?bind_error=session_mismatch`**：发起绑定到完成授权之间 `ori_session` 已退出、过期或被切换为另一用户（也可能是被拦截的 Link CSRF 尝试），重新确认当前登录账号后重试即可。
 - **解绑失败返回 409**：`account must keep at least one login method`，需先绑定第二种登录方式后再解绑旧凭据。
 - **下线当前设备返回 400**：`/api/v1/account/sessions/{id}` 刻意禁止踢出当前会话（`cannot revoke current session; use logout instead`），请调用右上角“退出登录”或 `POST /api/v1/auth/logout`。
 - **最近活跃时间 `last_seen_at` 未每次刷新即刻变化**：为保护热会话行的 PostgreSQL HOT Update 效率，`sessions.last_seen_at` 未建二级索引，且鉴权读路径仅在距上次记录超过 5 分钟时尽力刷新一次，属设计预期（[ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)）。
@@ -930,7 +930,7 @@ WORKER_ADDR=127.0.0.1:8082 make run-worker
 ```
 
 - 写库路径通过 `postgres.TxHook`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)）在核心租户事务内按已启用特性分发异步任务：`features.risk_scan=true` 时创建短链、改 URL 与从回收站 `Restore` 入队 `link.risk_scan`；`features.analytics=true` 时手动彻底删除 `PermanentDelete` 与回收站到期清理入队 `link.purge_stats` 异步按 PK 元组分批清空统计残留行（`Delete` 软删入回收站期间保留统计）；配置 `WEBHOOK_SECRET_KEY` 时扇出 `webhook.deliver`；配置 `smtp.host` 时邀请入队 `invitation.email`。
-- `console worker` 按 `WorkerModule` 装配各特性消费者与周期维护任务，仅按已注册 `kind` 白名单通过 `FOR UPDATE SKIP LOCKED` 抢占任务并做单租户并发软上限（默认 `worker.max_per_tenant=4`，滚动发布新任务类型时旧 worker 不会误抢并标 `dead`，[ADR 0033](adr/0033-job-claim-kind-filtering.md)）；已关闭特性的历史残留任务由 `disabledSkipHandler` 自动按 `job.Skip` 归档，不污染 `dead` 队列。风控扫描按 [ADR 0034](adr/0034-layered-risk-scan-and-ai-judge.md) 分层执行：L0 先判 `worker.risk.{blocked_hosts, allowed_hosts, blocked_keywords}`；L1 可选查 Google Safe Browsing v4（`RISK_GSB_API_KEY`）；L2 在 `DialContext`、`CheckRedirect` 与重定向跨域名处做防 SSRF（私网/回环/云元数据/NAT64/6to4 与 `outbound.allowed_ports`）与按 host 限速，跳过二进制 `Content-Type` 并从 HTML 流式剥离脚本样式提取 `4 KiB` 可见净文本；L3 可选接 OpenAI 兼容 LLM（`worker.risk.llm.{base_url, model}` + `RISK_LLM_API_KEY`，支持 `mode: ban|shadow` 与每分钟预算限流），显式处理 `429 Retry-After` 与上游内容审核拦截（`outcome=filtered`）。命中风险后调用 `BanIfURL` 以 `ban_source=risk` 下架（若行在回收站则同步清零 `deleted_at` 拉回封禁态留证）；SSRF/端口拦截/超跳数或重试耗尽仍不可达的外部 URL 记入 `shortlink_risk_scans_total` 后按 `job.Skip` 收尾，不污染 `dead` 队列告警。
+- `console worker` 按 `WorkerModule` 装配各特性消费者与周期维护任务，仅按已注册 `kind` 白名单通过 `FOR UPDATE SKIP LOCKED` 抢占任务并做单租户并发软上限（默认 `worker.max_per_tenant=4`，滚动发布新任务类型时旧 worker 不会误抢并标 `dead`，[ADR 0033](adr/0033-job-claim-kind-filtering.md)）；已关闭特性的历史残留任务由 `disabledSkipHandler` 自动按 `job.Skip` 归档，不污染 `dead` 队列。风控扫描按 [ADR 0034](adr/0034-layered-risk-scan-and-ai-judge.md) 分层执行：L0 先判 `worker.risk.{blocked_hosts, allowed_hosts, blocked_keywords}`；L1 可选查 Google Safe Browsing v4（`RISK_GSB_API_KEY`）；L2 在 `DialContext`、`CheckRedirect` 与重定向跨域名处做防 SSRF（私网/回环/云元数据/NAT64/6to4 与 `outbound.allowed_ports`）与按 host 限速，跳过二进制 `Content-Type` 并从 HTML 流式剥离脚本样式提取 `4 KiB` 可见净文本；L3 可选接 OpenAI 兼容 LLM（`worker.risk.llm.{base_url, model}` + `RISK_LLM_API_KEY`，支持 `mode: ban|shadow` 与每分钟预算限流），显式处理 `429 Retry-After` 与上游内容审核拦截（`outcome=filtered`）。命中风险后调用 `BanIfURL` 以 `ban_source=risk` 下架（若行在回收站则同步清零 `deleted_at` 拉回封禁态留证）；SSRF/端口拦截/超跳数或重试耗尽仍不可达的外部 URL 记入 `ori_risk_scans_total` 后按 `job.Skip` 收尾，不污染 `dead` 队列告警。
 - Redis 可选：配置 `REDIS_URL` 时 `VerdictCache` 按 `ComputeRuleVersion` 规则指纹分版本存扫描结果（fail-open，4xx、降级与 `shadow`/低置信度/审核拦截结果不写入安全缓存），不承载任务队列；封禁遇 `cache.ErrNotUpdated` 记 Warn 日志返回，不重抓外网 URL，旧正缓存按 5 分钟 TTL 自然失效（[ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)）；未配置 `REDIS_URL` 时直接跳过缓存。
 - worker 启动时始终调用 `EnsureAuditPartitions` 预建 `audit_logs` 未来 2 个月分区，仅在 `features.analytics=true` 时调用 `EnsureStatsPartitions` 预建三张统计表未来分区；后台按 `worker.cleanup_interval`（默认 1 小时）分批清理过期 `sessions` / `done_jobs` / `webhook_deliveries`（`worker.retention.short` 默认 `168h`）、`dead_jobs` / `invitations` / 超期回收站短链 `links.cleanup_trashed`（`worker.retention.long` 默认 `720h`）、过期 OTP 挑战（默认 `24h`），运行 `audit_partitions.maintain`（`worker.retention.audit_days=180`），并按开关运行 `stats_partitions.maintain`（`worker.retention.stats_days=90`）（永不删除 `*_default` 兜底分区，[ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)）。
 - 仅本地联调或冒烟测试可用 `--allow-test-host 127.0.0.1:<port>` 精确放行单个回环测试站（命令行严格限制仅放行 `localhost` 或回环 IP），不提供关闭 SSRF 检查的全局环境变量。
@@ -993,7 +993,7 @@ console: 封禁 abc12345 已经写入数据库，但缓存没有更新：旧的�
 
 ```bash
 curl -i -X POST localhost:8081/api/v1/links \
-  -H 'Authorization: Bearer slk_...' \
+  -H 'Authorization: Bearer orik_...' \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://example.com"}'
 ```
@@ -1020,25 +1020,25 @@ curl -i localhost:8080/r/AbC123xy
 ```bash
 # 列表：默认按 id 降序，limit 最大 100
 curl -s 'localhost:8081/api/v1/links?limit=20&sort=clicks_today' \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 
 # 详情（响应头含 ETag: "v<N>"）、修改（推荐携带 expected_version 乐观锁）、软删移入回收站
-curl -i localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer slk_...'
+curl -i localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer orik_...'
 curl -i -X PATCH localhost:8081/api/v1/links/AbC123xy \
-  -H 'Authorization: Bearer slk_...' -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer orik_...' -H 'Content-Type: application/json' \
   -d '{"url":"https://example.com/new","title":"新落地页","expires_at":null,"expected_version":1}'
-curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer slk_...'
+curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer orik_...'
 
 # 回收站查询（30 天保留期）、恢复与彻底删除
-curl -s 'localhost:8081/api/v1/links?trashed=1&limit=20' -H 'Authorization: Bearer slk_...'
-curl -i -X POST localhost:8081/api/v1/links/AbC123xy/restore -H 'Authorization: Bearer slk_...'
-curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy/permanent -H 'Authorization: Bearer slk_...'
+curl -s 'localhost:8081/api/v1/links?trashed=1&limit=20' -H 'Authorization: Bearer orik_...'
+curl -i -X POST localhost:8081/api/v1/links/AbC123xy/restore -H 'Authorization: Bearer orik_...'
+curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy/permanent -H 'Authorization: Bearer orik_...'
 
 # 组织标签管理与多标签组合筛选（all 交集 / any 并集）
 curl -i -X POST localhost:8081/api/v1/tags \
-  -H 'Authorization: Bearer slk_...' -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer orik_...' -H 'Content-Type: application/json' \
   -d '{"name":"促销","color":"peach"}'
-curl -s 'localhost:8081/api/v1/links?tag_id=1,2&tag_mode=all' -H 'Authorization: Bearer slk_...'
+curl -s 'localhost:8081/api/v1/links?tag_id=1,2&tag_mode=all' -H 'Authorization: Bearer orik_...'
 ```
 
 软删除或修改之后 console 会维护 Redis 缓存；跳转进程不需要重启。列表和详情包含已过期链接，跳转仍然只认有效链接。`PATCH` 版本冲突时返回 `409 Conflict`（`link version conflict`）。游标是响应里的 `next_cursor`，原样传回即可；`console worker` 的 `links.cleanup_trashed` 周期任务会复用 `worker.retention.long`（默认 30 天）分批清理过期回收站短链并异步清零统计表。
@@ -1054,7 +1054,7 @@ curl -s -H 'Referer: https://news.ycombinator.com/' \
 
 sleep 2
 curl -s localhost:8081/api/v1/links/AbC123xy/stats \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 ```
 
 默认查最近 8 个 UTC 日（`to` 为今天，`from` 为 `to - 7 天`）。可以用 `?from=...&to=...` 指定 RFC3339 时间，跨度不超过 90 天。`total_clicks` 是终身累计，`clicks` 是日趋势；`devices` 和 `clients` 固定返回全部类别，没有数据的为 0。`unique_visitors` 是每天 UV 相加，不是跨天去重。
@@ -1076,17 +1076,17 @@ set -a; . ./.env; set +a
 psql "$DATABASE_URL" -c 'SELECT id, code, url, created_at FROM links ORDER BY id DESC LIMIT 5'
 ```
 
-排查多租户隔离时，可在事务内模拟控制面 RLS 视角（`shortlink_tenant` 为 `NOLOGIN NOBYPASSRLS`，仅受 7 张租户表的 `tenant_isolation` 策略约束，且不会泄露到连接池其他事务）：
+排查多租户隔离时，可在事务内模拟控制面 RLS 视角（`ori_tenant` 为 `NOLOGIN NOBYPASSRLS`，仅受 7 张租户表的 `tenant_isolation` 策略约束，且不会泄露到连接池其他事务）：
 
 ```sql
 BEGIN;
-SET LOCAL ROLE shortlink_tenant;
+SET LOCAL ROLE ori_tenant;
 SELECT set_config('app.tenant_id', '1', true);
 SELECT id, code, tenant_id FROM links ORDER BY id DESC LIMIT 5;
 ROLLBACK;
 ```
 
-> 生产环境建议：若独立收敛静态连接权限，`DATABASE_URL` / `WORKER_DATABASE_URL` / `REDIRECTOR_DATABASE_URL` 应使用非 `SUPERUSER`、非表属主且具备 `BYPASSRLS` + `GRANT shortlink_tenant` 的最小 DML 应用账号（仅 `MIGRATE_DATABASE_URL` 持有迁移与表属主 DDL 权限）；白名单跨租户路径正常工作，同时所有控制面 `withTenantTx` 事务通过 `SET LOCAL ROLE shortlink_tenant` 自动剥夺 `BYPASSRLS` 并强制执行 RLS。若托管库直接以单个非超管表属主运行，迁移 `016` 仅开启 `ENABLE ROW LEVEL SECURITY`（不启用 `FORCE`）同样能保证白名单跨租户路径可用且 `withTenantTx` 受 RLS 约束，见 [ADR 0028](adr/0028-postgres-rls-tenant-isolation.md)。
+> 生产环境建议：若独立收敛静态连接权限，`DATABASE_URL` / `WORKER_DATABASE_URL` / `REDIRECTOR_DATABASE_URL` 应使用非 `SUPERUSER`、非表属主且具备 `BYPASSRLS` + `GRANT ori_tenant` 的最小 DML 应用账号（仅 `MIGRATE_DATABASE_URL` 持有迁移与表属主 DDL 权限）；白名单跨租户路径正常工作，同时所有控制面 `withTenantTx` 事务通过 `SET LOCAL ROLE ori_tenant` 自动剥夺 `BYPASSRLS` 并强制执行 RLS。若托管库直接以单个非超管表属主运行，迁移 `016` 仅开启 `ENABLE ROW LEVEL SECURITY`（不启用 `FORCE`）同样能保证白名单跨租户路径可用且 `withTenantTx` 受 RLS 约束，见 [ADR 0028](adr/0028-postgres-rls-tenant-isolation.md)。
 
 ## 测试
 
@@ -1106,7 +1106,7 @@ make selfcheck        # verify + test-integration + smoke（各自独立重建�
 
 `make test-integration` 连接 `.env` 里的 `TEST_DATABASE_URL`，删掉 public schema，
 再用迁移工具升到最新、降到空、再升到最新，确认 down SQL 可用，然后带 `TEST_*` 跑 `go test -race`。
-测试库每次都会被清空。库名必须是 `shortlink_test`，或 `shortlink_` 开头并且以 `_test` 结尾，和 `cmd/migrate` 的 up、down 白名单一致；只以 `_test` 结尾并不够，准备脚本会在删库之前拒绝。应用的
+测试库每次都会被清空。库名必须是 `ori_test`，或 `ori_` 开头并且以 `_test` 结尾，和 `cmd/migrate` 的 up、down 白名单一致；只以 `_test` 结尾并不够，准备脚本会在删库之前拒绝。应用的
 `DATABASE_URL` 不会被测试使用。准备测试库不依赖 compose：本机没有 psql 时会用
 `postgres:17-alpine` 镜像里的客户端。使用项目自带的 compose 时先跑 `make deps-up`；
 使用自己的 PostgreSQL/Redis 时跳过它，确保 `.env` 指向已有实例即可。
@@ -1121,7 +1121,7 @@ make selfcheck        # verify + test-integration + smoke（各自独立重建�
 测试配置在 `.env` 里：
 
 ```txt
-TEST_DATABASE_URL=postgres://shortlink:shortlink@localhost:5432/shortlink_test?sslmode=disable
+TEST_DATABASE_URL=postgres://ori:ori@localhost:5432/ori_test?sslmode=disable
 TEST_REDIS_URL=redis://localhost:6379/15
 ```
 
@@ -1160,12 +1160,12 @@ Redis 缓存测试只读 `TEST_REDIS_URL`，未设置时自动跳过。`.env.exa
 | `console.auth.oidc.issuer, console.auth.oidc.client_id, and OIDC_CLIENT_SECRET must all be set or all be empty` | 只配了一部分 OIDC 参数；要么连同 `console.public_url` 一起配齐，要么全部留空 |
 | `console.auth.github.client_id and GITHUB_CLIENT_SECRET must both be set or both be empty` | 只配了一部分 GitHub 参数；要么连同 `console.public_url` 一起配齐，要么全部留空 |
 | 统计里 `unique_visitors` 一直是 0 | 检查 redirector 是否配置了 `VISITOR_SALT`；代理后面还需要配置 `trusted_proxies` / `TRUSTED_PROXIES`，否则所有请求的 IP 都一样 |
-| `PATCH` 成功后仍跳旧地址 | 看 console 的 `shortlink_cache_writes_total{result="error"}`；Redis 写失败时旧值最多保留到 TTL（5 分钟） |
-| 跳转大量 503 | 回源并发已满。先看 `shortlink_cache_shed_total{path}` 和 `shortlink_cache_gets_total{result}`：`path="fallback"` 查 Redis，`path="miss"` 说明长尾短码或随机扫描打满了 `redirector.cache_miss_concurrency` |
+| `PATCH` 成功后仍跳旧地址 | 看 console 的 `ori_cache_writes_total{result="error"}`；Redis 写失败时旧值最多保留到 TTL（5 分钟） |
+| 跳转大量 503 | 回源并发已满。先看 `ori_cache_shed_total{path}` 和 `ori_cache_gets_total{result}`：`path="fallback"` 查 Redis，`path="miss"` 说明长尾短码或随机扫描打满了 `redirector.cache_miss_concurrency` |
 | cache 测试被跳过 | `.env` 里没有 `TEST_REDIS_URL`；`make test` 会自动加载 `.env` |
 | `relation "links" does not exist` | 在仓库根目录执行 `make migrate` |
 | `relation "links" already exists` | 库是旧初始化脚本建的，没有 `schema_migrations`。学习用的 compose 库可以 `docker compose down -v`，再 `make deps-up` 和 `make migrate` |
-| `refusing to migrate "<库名>": not a shortlink database` | 库名不是 `shortlink` 也不是 `shortlink_` 开头；确认 `DATABASE_URL` 指向本项目的库 |
+| `refusing to migrate "<库名>": not an ori database` | 库名不是 `ori` 也不是 `ori_` 开头；确认 `DATABASE_URL` 指向本项目的库 |
 | `make up` / `make deps-up` 报端口占用 | 本机已有 PostgreSQL 占用 5432；不要启动 compose 的 PostgreSQL，把 `.env` 指向已有实例 |
-| 测试清空了链接 | 确认 `TEST_DATABASE_URL` 的库名是 `shortlink_test` 或以 `shortlink_` 开头并且以 `_test` 结尾；应用的 `DATABASE_URL` 不会被测试使用 |
-| 准备测试库报库名不符合 | 不要指向别的项目的测试库，只以 `_test` 结尾不够。改成 `shortlink_test` 后再跑 |
+| 测试清空了链接 | 确认 `TEST_DATABASE_URL` 的库名是 `ori_test` 或以 `ori_` 开头并且以 `_test` 结尾；应用的 `DATABASE_URL` 不会被测试使用 |
+| 准备测试库报库名不符合 | 不要指向别的项目的测试库，只以 `_test` 结尾不够。改成 `ori_test` 后再跑 |

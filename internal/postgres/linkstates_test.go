@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 func boolPtr(v bool) *bool { return &v }

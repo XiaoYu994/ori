@@ -13,16 +13,16 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/cache"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/safehttp"
+	"ori/internal/audit"
+	"ori/internal/cache"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/safehttp"
 )
 
 const (
-	riskTracerName  = "shortlink/risk"
-	scansMetricName = "shortlink_risk_scans_total"
+	riskTracerName  = "ori/risk"
+	scansMetricName = "ori_risk_scans_total"
 )
 
 // Metrics 统计风控扫描各阶段（cache / local_* / gsb / fetch / body_keyword / llm）与裁决结果的分布计数。
@@ -30,7 +30,7 @@ type Metrics struct {
 	scans *prometheus.CounterVec
 }
 
-// NewMetrics 构造风控指标并注册 shortlink_risk_scans_total{stage,outcome}。
+// NewMetrics 构造风控指标并注册 ori_risk_scans_total{stage,outcome}。
 func NewMetrics(registry *prometheus.Registry) *Metrics {
 	m := &Metrics{
 		scans: prometheus.NewCounterVec(prometheus.CounterOpts{

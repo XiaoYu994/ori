@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"shortlink/internal/console"
-	"shortlink/internal/mailer"
-	"shortlink/internal/sms"
+	"ori/internal/console"
+	"ori/internal/mailer"
+	"ori/internal/sms"
 )
 
 type otpCleaner interface {

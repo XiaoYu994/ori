@@ -56,7 +56,7 @@ func BuildInvitationMessage(target InvitationEmailTarget, consolePublicURL, invi
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "你好，\n\n")
-	fmt.Fprintf(&b, "%s 邀请你加入 Shortlink 组织「%s」，分配角色为 %s。\n\n", inviter, orgName, target.Role)
+	fmt.Fprintf(&b, "%s 邀请你加入 Ori 组织「%s」，分配角色为 %s。\n\n", inviter, orgName, target.Role)
 	fmt.Fprintf(&b, "受邀邮箱：%s\n", target.Email)
 	if target.ExpiresAt != nil {
 		fmt.Fprintf(&b, "邀请有效期至：%s\n", target.ExpiresAt.UTC().Format(time.RFC3339))
@@ -72,12 +72,12 @@ func BuildInvitationMessage(target InvitationEmailTarget, consolePublicURL, invi
 	case baseURL != "":
 		fmt.Fprintf(&b, "\n请使用邮箱 %s 登录控制台即可自动加入组织：\n%s/login\n", target.Email, baseURL)
 	default:
-		fmt.Fprintf(&b, "\n请向管理员获取 Shortlink 控制台地址，并使用邮箱 %s 登录，系统将自动兑现该邀请。\n", target.Email)
+		fmt.Fprintf(&b, "\n请向管理员获取 Ori 控制台地址，并使用邮箱 %s 登录，系统将自动兑现该邀请。\n", target.Email)
 	}
 
 	return Message{
 		To:      target.Email,
-		Subject: fmt.Sprintf("Shortlink 邀请：加入组织「%s」", orgName),
+		Subject: fmt.Sprintf("Ori 邀请：加入组织「%s」", orgName),
 		Body:    b.String(),
 	}
 }

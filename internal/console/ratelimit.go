@@ -8,14 +8,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/logx"
-	"shortlink/internal/ratelimit"
+	"ori/internal/httpx"
+	"ori/internal/logx"
+	"ori/internal/ratelimit"
 )
 
 const (
-	rateLimitedMetricName   = "shortlink_rate_limited_total"
-	ipRateLimitedMetricName = "shortlink_ip_rate_limited_total"
+	rateLimitedMetricName   = "ori_rate_limited_total"
+	ipRateLimitedMetricName = "ori_ip_rate_limited_total"
 	defaultMaxIPBuckets     = ratelimit.DefaultMaxBuckets
 )
 

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/config"
-	"shortlink/internal/identity"
-	"shortlink/internal/postgres"
+	"ori/internal/config"
+	"ori/internal/identity"
+	"ori/internal/postgres"
 )
 
 /*
@@ -132,7 +132,7 @@ func TestConsoleMemberInviteUsesDatabase(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n") ||
 		!strings.Contains(stdout.String(), "\t"+strconv.FormatInt(tenantID, 10)+"\t"+email+"\tadmin\t") ||
-		!strings.Contains(stdout.String(), "\tsli_") {
+		!strings.Contains(stdout.String(), "\torii_") {
 		t.Fatalf("member invite stdout = %q", stdout.String())
 	}
 
@@ -231,7 +231,7 @@ func openTestDB(t *testing.T) *sql.DB {
 		release()
 		_ = db.Close()
 	})
-	// openStore 读的是 DATABASE_URL 与可选 SHORTLINK_CONFIG。指到测试库并隔离宿主机配置，避免写进开发库或受相对路径影响。
+	// openStore 读的是 DATABASE_URL 与可选 ORI_CONFIG。指到测试库并隔离宿主机配置，避免写进开发库或受相对路径影响。
 	t.Setenv(config.EnvConfigPath, "")
 	t.Setenv("DATABASE_URL", dsn)
 	return db

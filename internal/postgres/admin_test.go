@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/click"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
+	"ori/internal/audit"
+	"ori/internal/click"
+	"ori/internal/job"
+	"ori/internal/link"
 )
 
 func insertTenant(t *testing.T, store *Store, name string) int64 {

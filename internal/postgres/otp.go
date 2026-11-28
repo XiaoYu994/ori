@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 const (

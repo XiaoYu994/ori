@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/logx"
-	"shortlink/internal/safehttp"
+	"ori/internal/logx"
+	"ori/internal/safehttp"
 )
 
 const (

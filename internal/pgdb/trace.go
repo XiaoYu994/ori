@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	pgTracerName     = "shortlink/pgdb"
+	pgTracerName     = "ori/pgdb"
 	maxSQLTextLength = 512
 )
 

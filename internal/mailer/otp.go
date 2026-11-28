@@ -25,12 +25,12 @@ func ValidOTPProvider(provider string) bool {
 func BuildOTPMessage(to, code string, ttl time.Duration) Message {
 	var b strings.Builder
 	fmt.Fprintf(&b, "你好，\n\n")
-	fmt.Fprintf(&b, "你的 Shortlink 登录验证码为：%s\n\n", strings.TrimSpace(code))
+	fmt.Fprintf(&b, "你的 Ori 登录验证码为：%s\n\n", strings.TrimSpace(code))
 	fmt.Fprintf(&b, "验证码有效期为 %s，仅限本人本次登录使用，切勿转发他人。\n", formatOTPTTL(ttl))
 	fmt.Fprintf(&b, "如非本人操作，请直接忽略此邮件。\n")
 	return Message{
 		To:      strings.TrimSpace(to),
-		Subject: "Shortlink 登录验证码",
+		Subject: "Ori 登录验证码",
 		Body:    b.String(),
 	}
 }

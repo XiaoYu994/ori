@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/audit"
+	"ori/internal/audit"
 )
 
 func TestMigration013PartitionedTablesAndDefault(t *testing.T) {

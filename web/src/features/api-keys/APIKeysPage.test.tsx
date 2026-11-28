@@ -21,7 +21,7 @@ describe('APIKeysPage', () => {
 
   it('issues read-only key by default with GET curl, masks secret until revealed, and guards dismiss', async () => {
     const user = userEvent.setup();
-    const plaintext = 'slk_' + 'a'.repeat(64);
+    const plaintext = 'orik_' + 'a'.repeat(64);
     let issued = false;
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -152,8 +152,8 @@ describe('APIKeysPage', () => {
 
   it('resets OneTimeSecretBanner mask and uses safe toast fallback on second key', async () => {
     const user = userEvent.setup();
-    const secret1 = 'slk_' + 'a'.repeat(64);
-    const secret2 = 'slk_' + 'b'.repeat(64);
+    const secret1 = 'orik_' + 'a'.repeat(64);
+    const secret2 = 'orik_' + 'b'.repeat(64);
     let seq = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {

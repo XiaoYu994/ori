@@ -186,11 +186,11 @@
 ## 缓存写路径与 Worker 模块装配做减法（[ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)，已完成）
 
 - [x] `internal/cache` 正缓存 TTL 收窄至 5 分钟，移除 `recheckAfterPositiveWrite` 写后查库复查与 `cache.reconcile` Outbox 全链路（`KindCacheReconcile`、`CacheReconcileHook`、`Reader.Reconcile`、`cacheWorkerModule`），保留压测验证的读路径保护与 `Ban`/`Unban` 的 `ErrNotUpdated` 幂等重跑提示
-- [x] `cmd/console/workermodule.go` 与 `cmd/console/features.go` 移除私有模块泛型校验框架、冗余 `shortlink_jobs_feature_disabled_skipped_total` 指标、`ShortlinkJobsFeatureDisabledSkipped` 告警及 `webhooks_fanout` 启动日志细分，复用 `job.Runner` 原生 `shortlink_jobs_processed_total{result="skipped"}` 指标
+- [x] `cmd/console/workermodule.go` 与 `cmd/console/features.go` 移除私有模块泛型校验框架、冗余 `ori_jobs_feature_disabled_skipped_total` 指标、`OriJobsFeatureDisabledSkipped` 告警及 `webhooks_fanout` 启动日志细分，复用 `job.Runner` 原生 `ori_jobs_processed_total{result="skipped"}` 指标
 
 ## SaaS 闭环演进（见 [演进规划](saas-evolution-plan.md)）
 
-- [x] 闭环 A1：全登录方式通用的邀请链接直兑闭环（迁移 `020` 允许 `invitations.email` 可空并新增 `sli_` 令牌 `token_hash`、严查 `user_identities.email_verified` 兼容被动兑现、新增 `POST /api/v1/invitations/preview`·`accept`、`invitation.email` 邮件携带直兑链接并于终态剥离载荷令牌、前端 `/invitations/accept` 双态落地页与无邮箱直兑创建界面，[ADR 0036](adr/0036-direct-invitation-links.md)）
+- [x] 闭环 A1：全登录方式通用的邀请链接直兑闭环（迁移 `020` 允许 `invitations.email` 可空并新增 `orii_` 令牌 `token_hash`、严查 `user_identities.email_verified` 兼容被动兑现、新增 `POST /api/v1/invitations/preview`·`accept`、`invitation.email` 邮件携带直兑链接并于终态剥离载荷令牌、前端 `/invitations/accept` 双态落地页与无邮箱直兑创建界面，[ADR 0036](adr/0036-direct-invitation-links.md)）
 - [x] 登录能力扩展：邮箱一次性验证码登录（Email OTP）与统一 `otp_challenges` 模型（迁移 `021` 合并 `otp_challenges` 并新增 `idx_user_identities_verified_email`、独立开关 `console.auth.email_otp.provider` 复用顶层 `smtp` 或 `log` 开发模式、已验证邮箱自动关联既有用户并触发邀请兑现、前端 `EmailOTPLoginForm` 与双通道 `SegmentedControl` 切换，[ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)）
 - [x] 点击分析详情 V2：多维度分析、Bot 去噪与小时趋势（迁移 `022` 扩展 `links.last_clicked_at`、`link_clicks_daily.bot_clicks` 与月分区小时表 `link_clicks_hourly`；引入 `go-useragent` + App WebView 优先级提取操作系统与浏览器、`trusted_proxies` 验真国家头 + `maxminddb-golang/v2` 离线地域解析、`?qr=1` 二维码扫码归因；明确保留 PG `link_visitors_daily` 作为 UV 唯一事实源；前端 `24 小时` 趋势图、“隐藏机器人”开关与国家/4 维环境卡及 `BenchmarkRecordClicks*` 基线验证，[ADR 0038](adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)）
 - [x] 闭环 A2：个人账号设置与多身份 / 多设备会话治理闭环（迁移 `023` 为 `sessions` 扩展无索引 `user_agent`/`last_ip`/`last_seen_at` 并以 5 分钟节流尽力更新保住 HOT Update；新增 `/api/v1/account/*` 与各 `AuthMethod` `/link`·`/bind` 接口、`users` 行锁防并发解绑最后凭据、`handleLinkCallback` 先验会话阻断 Link CSRF 并拒绝 409 静默并户、复用 `click.SummarizeUserAgent` 展示多设备列表与独立账号安全 `slog` 事件、前端 `/settings/account` 与 `UserRouteGuard` 解耦无组织访问，[ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)）

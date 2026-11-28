@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 func mustOTPParams(t *testing.T, channel identity.OTPChannel, target, code string, ttl, cooldown time.Duration, maxPerHour, maxAttempts int) identity.OTPChallengeParams {

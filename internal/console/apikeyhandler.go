@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 // APIKeyStore 定义组织内自助管理 API Key 所需的存储能力（3 个方法），由 postgres.Store 实现（ADR 0021）。

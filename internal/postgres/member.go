@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"strconv"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/pgdb"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/pgdb"
 )
 
 const (

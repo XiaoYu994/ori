@@ -1,5 +1,5 @@
 -- 手机号短信验证码登录挑战表（ADR 0030）。
--- 属于登录前平台级认证表（不含 tenant_id），不授予 shortlink_tenant 权限也不挂租户 RLS。
+-- 属于登录前平台级认证表（不含 tenant_id），不授予 ori_tenant 权限也不挂租户 RLS。
 -- 验证码绝不明文落库，仅存 16 字节随机盐与 HMAC-SHA256 摘要。
 
 CREATE TABLE phone_otp_challenges (

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/mailer"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/mailer"
 )
 
 func TestParseWorkerArgs(t *testing.T) {
@@ -28,9 +28,9 @@ func TestParseWorkerArgs(t *testing.T) {
 		},
 		{
 			name:       "with config flag",
-			args:       []string{"--config", "/etc/shortlink.yaml"},
+			args:       []string{"--config", "/etc/ori.yaml"},
 			wantOK:     true,
-			wantConfig: "/etc/shortlink.yaml",
+			wantConfig: "/etc/ori.yaml",
 		},
 		{
 			name:   "help flag",
@@ -259,10 +259,10 @@ func TestInvitationEmailHandler(t *testing.T) {
 			ExpiresAt:    &future,
 		}
 		h := newInvitationEmailHandler(fakeInvEmailStore{target: target}, sender, "https://console.example.com", nil)
-		if err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":5,"token":"sli_worker_tok"}`)}); err != nil {
+		if err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":5,"token":"orii_worker_tok"}`)}); err != nil {
 			t.Fatalf("send err = %v", err)
 		}
-		if len(sender.sent) != 1 || sender.sent[0].To != "bob@example.com" || !strings.Contains(sender.sent[0].Body, "https://console.example.com/invitations/accept?token=sli_worker_tok") {
+		if len(sender.sent) != 1 || sender.sent[0].To != "bob@example.com" || !strings.Contains(sender.sent[0].Body, "https://console.example.com/invitations/accept?token=orii_worker_tok") {
 			t.Fatalf("sent = %+v", sender.sent)
 		}
 		if err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":5}`)}); err != nil {

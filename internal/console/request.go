@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"os"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/link"
+	"ori/internal/httpx"
+	"ori/internal/link"
 )
 
 /*

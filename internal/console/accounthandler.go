@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"shortlink/internal/click"
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/click"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 const accountSettingsPath = "/settings/account"
@@ -30,7 +30,7 @@ type AccountStore interface {
 
 /*
 accountHandler 承接纯用户级账号治理 API（/api/v1/account/*），
-不依赖 X-Org-ID 也不受组织 RBAC 限制，仅认唯一 sl_session 会话 Cookie（ADR 0039）。
+不依赖 X-Org-ID 也不受组织 RBAC 限制，仅认唯一 ori_session 会话 Cookie（ADR 0039）。
 */
 type accountHandler struct {
 	logger *slog.Logger

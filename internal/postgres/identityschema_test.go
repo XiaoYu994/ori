@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 func TestMigration007APIKeyDefaultsAndConstraints(t *testing.T) {

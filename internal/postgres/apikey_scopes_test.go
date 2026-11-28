@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 func TestAuthScopesDropsUnknown(t *testing.T) {

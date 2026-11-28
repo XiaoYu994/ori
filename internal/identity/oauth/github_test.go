@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/identity/fakegithub"
-	"shortlink/internal/identity/oauth"
+	"ori/internal/identity"
+	"ori/internal/identity/fakegithub"
+	"ori/internal/identity/oauth"
 )
 
 func newTestGitHubProvider(t *testing.T, fake *fakegithub.Server, redirectURL, clientSecret string) *oauth.GitHubProvider {

@@ -204,15 +204,15 @@ func TestReplaceAttrRedaction(t *testing.T) {
 	logger, _ := New(&buf, Options{Format: FormatJSON, Level: slog.LevelInfo})
 
 	logger.Info("startup",
-		"database_url", "postgres://shortlink:pg-secret@db:5432/shortlink?sslmode=disable",
+		"database_url", "postgres://ori:pg-secret@db:5432/ori?sslmode=disable",
 		"redis_url", "redis://:redis-secret@redis:6379/0",
-		"authorization", "Bearer slk_topsecret",
+		"authorization", "Bearer orik_topsecret",
 		"client_secret", "oidc-secret",
-		"key", "shortlink:link:AbC123xy",
+		"key", "ori:link:AbC123xy",
 	)
 
 	raw := buf.String()
-	for _, secret := range []string{"pg-secret", "redis-secret", "slk_topsecret", "oidc-secret"} {
+	for _, secret := range []string{"pg-secret", "redis-secret", "orik_topsecret", "oidc-secret"} {
 		if strings.Contains(raw, secret) {
 			t.Errorf("log leaked secret %q: %s", secret, raw)
 		}
@@ -221,7 +221,7 @@ func TestReplaceAttrRedaction(t *testing.T) {
 	if entry["authorization"] != Redacted || entry["client_secret"] != Redacted {
 		t.Errorf("secret attrs not redacted: %+v", entry)
 	}
-	if entry["key"] != "shortlink:link:AbC123xy" {
+	if entry["key"] != "ori:link:AbC123xy" {
 		t.Errorf("cache key was unexpectedly redacted: %v", entry["key"])
 	}
 	dbURL, _ := entry["database_url"].(string)
@@ -248,9 +248,9 @@ func TestRedactURLAndSecret(t *testing.T) {
 		{name: "empty", raw: "", wantEmpty: true},
 		{
 			name:      "postgres dsn",
-			raw:       "postgres://user:supersecret@db:5432/shortlink?sslmode=disable",
+			raw:       "postgres://user:supersecret@db:5432/ori?sslmode=disable",
 			forbidden: []string{"supersecret"},
-			required:  []string{"postgres://", "db:5432/shortlink", "sslmode=disable"},
+			required:  []string{"postgres://", "db:5432/ori", "sslmode=disable"},
 		},
 		{
 			name:      "redis password only",

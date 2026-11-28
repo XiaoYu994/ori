@@ -11,9 +11,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/link"
-	"shortlink/internal/ratelimit"
+	"ori/internal/httpx"
+	"ori/internal/link"
+	"ori/internal/ratelimit"
 )
 
 /*

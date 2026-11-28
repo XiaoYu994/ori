@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/link"
+	"ori/internal/httpx"
+	"ori/internal/link"
 )
 
 // TagStore 定义短链标签管理 HTTP 接口所需的存储能力，由 postgres.Store 实现（ADR 0041）。

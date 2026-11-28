@@ -212,7 +212,7 @@ describe('MembersPage', () => {
               role: 'member',
               status: 'pending',
               created_at: '2026-11-26T09:00:00Z',
-              invite_token: `sli_${'ab'.repeat(32)}`,
+              invite_token: `orii_${'ab'.repeat(32)}`,
             },
             201,
           );
@@ -233,7 +233,7 @@ describe('MembersPage', () => {
       expect(screen.getByText(wantShown)).toBeInTheDocument();
       expect(screen.queryByText(wantHidden)).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: '复制邀请链接' })).toBeInTheDocument();
-      expect(screen.getByText(/\/invitations\/accept\?token=sli_/)).toBeInTheDocument();
+      expect(screen.getByText(/\/invitations\/accept\?token=orii_/)).toBeInTheDocument();
     },
   );
 
@@ -258,7 +258,7 @@ describe('MembersPage', () => {
             role: 'member',
             status: 'pending',
             created_at: '2026-11-27T09:00:00Z',
-            invite_token: `sli_${'ef'.repeat(32)}`,
+            invite_token: `orii_${'ef'.repeat(32)}`,
           },
           201,
         );

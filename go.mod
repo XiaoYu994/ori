@@ -1,4 +1,4 @@
-module shortlink
+module ori
 
 go 1.27.3
 

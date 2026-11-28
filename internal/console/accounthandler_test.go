@@ -14,10 +14,10 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/logx"
-	"shortlink/internal/mailer"
-	"shortlink/internal/sms"
+	"ori/internal/identity"
+	"ori/internal/logx"
+	"ori/internal/mailer"
+	"ori/internal/sms"
 )
 
 type stubAccountStore struct {

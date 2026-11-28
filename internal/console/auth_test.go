@@ -14,15 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/logx"
-	"shortlink/internal/memorystore"
-	"shortlink/internal/tenant"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/logx"
+	"ori/internal/memorystore"
+	"ori/internal/tenant"
 )
 
 func TestAuthenticate(t *testing.T) {
-	const otherKey = "slk_ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+	const otherKey = "orik_ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
 	scopedPrincipal := identity.Principal{
 		Tenant:    tenant.Tenant{ID: 7},
 		ActorKind: identity.ActorAPIKey,

@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"shortlink/internal/click"
-	"shortlink/internal/link"
+	"ori/internal/click"
+	"ori/internal/link"
 )
 
 /*

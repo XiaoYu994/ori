@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 // OTPChannel 标识一次性验证码登录的投递通道（ADR 0037）。
@@ -23,9 +23,9 @@ const (
 	OTPChannelEmail OTPChannel = "email"
 
 	// PhoneIssuer 是手机号验证码登录产出 ExternalIdentity 时使用的固定 Issuer（ADR 0030）。
-	PhoneIssuer = "urn:shortlink:phone"
+	PhoneIssuer = "urn:ori:phone"
 	// EmailIssuer 是邮箱验证码登录产出 ExternalIdentity 时使用的固定 Issuer（ADR 0037）。
-	EmailIssuer = "urn:shortlink:email"
+	EmailIssuer = "urn:ori:email"
 
 	// OTPCodeLength 是短信与邮箱一次性验证码的固定十进制位数。
 	OTPCodeLength = 6

@@ -16,15 +16,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
-	"shortlink/internal/buildinfo"
-	"shortlink/internal/console"
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
-	"shortlink/internal/identity/oauth"
-	"shortlink/internal/logx"
-	"shortlink/internal/postgres"
-	"shortlink/internal/storemetrics"
-	"shortlink/internal/tracex"
+	"ori/internal/buildinfo"
+	"ori/internal/console"
+	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/identity/oauth"
+	"ori/internal/logx"
+	"ori/internal/postgres"
+	"ori/internal/storemetrics"
+	"ori/internal/tracex"
 )
 
 func runServe(cliOpts serveCLIOptions) error {
@@ -79,7 +79,7 @@ func runServe(cliOpts serveCLIOptions) error {
 	registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		collectors.NewDBStatsCollector(db, "shortlink"),
+		collectors.NewDBStatsCollector(db, "ori"),
 		httpx.NewBuildInfoCollector("console", info.Version, info.Commit, info.GoVersion),
 	)
 

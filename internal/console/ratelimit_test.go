@@ -16,13 +16,13 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/memorystore"
-	"shortlink/internal/tenant"
+	"ori/internal/identity"
+	"ori/internal/memorystore"
+	"ori/internal/tenant"
 )
 
 // testAPIKeyOther 是第二个租户的固定密钥，格式和 testAPIKey 一样。
-var testAPIKeyOther = "slk_" + strings.Repeat("cd", 32)
+var testAPIKeyOther = "orik_" + strings.Repeat("cd", 32)
 
 // tenantKey 按密钥返回不同租户，用来验证按租户限流和改值生效。
 type tenantKey map[string]tenant.Tenant
@@ -214,7 +214,7 @@ func TestIPRateLimitBlocksForgedTokensBeforeAuth(t *testing.T) {
 				req.Header.Set("X-Forwarded-For", xff)
 			}
 			// 格式合法但不存在的伪造 Bearer Token，若未被限流会直接穿透到 Authenticate。
-			req.Header.Set("Authorization", "Bearer slk_"+strings.Repeat("12", 32))
+			req.Header.Set("Authorization", "Bearer orik_"+strings.Repeat("12", 32))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			return rec

@@ -11,9 +11,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/click"
-	"shortlink/internal/httpx"
-	"shortlink/internal/link"
+	"ori/internal/click"
+	"ori/internal/httpx"
+	"ori/internal/link"
 )
 
 // redirectPrefix 是公开短链的固定前缀。短链一旦发出去就是永久地址，不能改路径。

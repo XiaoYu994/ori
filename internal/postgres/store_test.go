@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/idgen"
-	"shortlink/internal/link"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/idgen"
+	"ori/internal/link"
 )
 
 func testAuditCtx(ctx context.Context) context.Context {
@@ -276,7 +276,7 @@ func TestStoreContextCanceled(t *testing.T) {
 	if _, err := store.GetByCode(ctx, "missing"); !errors.Is(err, context.Canceled) {
 		t.Errorf("GetByCode error = %v, want context.Canceled", err)
 	}
-	if _, err := store.Authenticate(ctx, "slk_"+strings.Repeat("ab", 32)); !errors.Is(err, context.Canceled) {
+	if _, err := store.Authenticate(ctx, "orik_"+strings.Repeat("ab", 32)); !errors.Is(err, context.Canceled) {
 		t.Errorf("Authenticate error = %v, want context.Canceled", err)
 	}
 }

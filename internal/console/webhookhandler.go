@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/safehttp"
-	"shortlink/internal/webhook"
+	"ori/internal/httpx"
+	"ori/internal/safehttp"
+	"ori/internal/webhook"
 )
 
 // WebhookReader 定义 Webhook 与投递记录只读查询能力。

@@ -14,8 +14,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/console"
-	"shortlink/internal/identity"
+	"ori/internal/console"
+	"ori/internal/identity"
 )
 
 /*

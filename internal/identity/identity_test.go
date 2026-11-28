@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"shortlink/internal/tenant"
+	"ori/internal/tenant"
 )
 
 func TestAllAPIKeyScopesReturnsCopy(t *testing.T) {

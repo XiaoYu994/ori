@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"shortlink/internal/audit"
+	"ori/internal/audit"
 )
 
 /*

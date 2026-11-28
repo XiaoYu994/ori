@@ -18,8 +18,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 
-	"shortlink/internal/link"
-	"shortlink/internal/logx"
+	"ori/internal/link"
+	"ori/internal/logx"
 )
 
 /*

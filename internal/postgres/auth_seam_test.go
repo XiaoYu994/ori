@@ -17,13 +17,13 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/console"
-	"shortlink/internal/identity"
-	"shortlink/internal/identity/fakegithub"
-	"shortlink/internal/identity/fakeoidc"
-	"shortlink/internal/identity/oauth"
-	"shortlink/internal/mailer"
-	"shortlink/internal/sms"
+	"ori/internal/console"
+	"ori/internal/identity"
+	"ori/internal/identity/fakegithub"
+	"ori/internal/identity/fakeoidc"
+	"ori/internal/identity/oauth"
+	"ori/internal/mailer"
+	"ori/internal/sms"
 )
 
 func TestHTTPOIDCLoginPersistsSession(t *testing.T) {
@@ -489,8 +489,8 @@ func TestHTTPMemberManagementImmediateEffect(t *testing.T) {
 func newOIDCSeamHandler(t *testing.T, ctx context.Context, store *Store) (*fakeoidc.Server, http.Handler) {
 	t.Helper()
 	const (
-		clientID     = "shortlink-console"
-		clientSecret = "shortlink-console-secret"
+		clientID     = "ori-console"
+		clientSecret = "ori-console-secret"
 		redirectURL  = "http://127.0.0.1:8081/api/v1/auth/oidc/callback"
 	)
 	fake := fakeoidc.Start(t, clientID, clientSecret)
@@ -601,11 +601,11 @@ func TestHTTPGitHubLoginIsolationAndInvitationRedemption(t *testing.T) {
 	store, tenant1 := newTestStore(t)
 	ctx := testAuditCtx(context.Background())
 
-	fakeOIDC := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	fakeOIDC := fakeoidc.Start(t, "ori-console", "ori-console-secret")
 	oidcProvider, err := oauth.NewOIDCProvider(ctx, oauth.OIDCConfig{
 		Issuer:       fakeOIDC.URL(),
-		ClientID:     "shortlink-console",
-		ClientSecret: "shortlink-console-secret",
+		ClientID:     "ori-console",
+		ClientSecret: "ori-console-secret",
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fakeOIDC.Client(),
 	})
@@ -770,11 +770,11 @@ func TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo(t *testing.T) {
 		t.Fatalf("disable tenant1 rate limit: %v", err)
 	}
 
-	fakeOIDC := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	fakeOIDC := fakeoidc.Start(t, "ori-console", "ori-console-secret")
 	oidcProvider, err := oauth.NewOIDCProvider(ctx, oauth.OIDCConfig{
 		Issuer:       fakeOIDC.URL(),
-		ClientID:     "shortlink-console",
-		ClientSecret: "shortlink-console-secret",
+		ClientID:     "ori-console",
+		ClientSecret: "ori-console-secret",
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fakeOIDC.Client(),
 	})
@@ -993,11 +993,11 @@ func TestHTTPEmailOTPLinkingAndInvitationFlow(t *testing.T) {
 		t.Fatalf("disable tenant1 rate limit: %v", err)
 	}
 
-	fakeOIDC := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	fakeOIDC := fakeoidc.Start(t, "ori-console", "ori-console-secret")
 	oidcProvider, err := oauth.NewOIDCProvider(ctx, oauth.OIDCConfig{
 		Issuer:       fakeOIDC.URL(),
-		ClientID:     "shortlink-console",
-		ClientSecret: "shortlink-console-secret",
+		ClientID:     "ori-console",
+		ClientSecret: "ori-console-secret",
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fakeOIDC.Client(),
 	})
@@ -1140,11 +1140,11 @@ func TestHTTPAccountSettingsMultiIdentityAndSessions(t *testing.T) {
 	store, _ := newTestStore(t)
 	ctx := testAuditCtx(context.Background())
 
-	fakeOIDC := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	fakeOIDC := fakeoidc.Start(t, "ori-console", "ori-console-secret")
 	oidcProvider, err := oauth.NewOIDCProvider(ctx, oauth.OIDCConfig{
 		Issuer:       fakeOIDC.URL(),
-		ClientID:     "shortlink-console",
-		ClientSecret: "shortlink-console-secret",
+		ClientID:     "ori-console",
+		ClientSecret: "ori-console-secret",
 		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 		HTTPClient:   fakeOIDC.Client(),
 	})

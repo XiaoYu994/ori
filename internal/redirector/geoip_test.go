@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"shortlink/internal/click"
+	"ori/internal/click"
 )
 
 // buildTestCountryMMDB 生成最小合法 MaxMind DB v2（IPv4, 24-bit 记录）测试库：

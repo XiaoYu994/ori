@@ -14,21 +14,21 @@
 | console | `GET` | `/api/v1/capabilities` | 查询当前已挂载的登录方式插件（`auth_methods`）、特性开关（`features`：`analytics`/`webhooks`/`risk_scan`/`email`）与公开跳转基地址（`public_base_url`），无需鉴权（[ADR 0029](adr/0029-modular-feature-plugins.md)） |
 | console | `GET` | `/api/v1/auth/oidc/login` | 发起 OIDC 授权码登录（支持可选相对路径 `?return_to=/...`，仅配置完整 `OIDC_*` 时注册） |
 | console | `GET` | `/api/v1/auth/oidc/callback` | OIDC 回调：校验 state、PKCE 与 ID Token 并建立服务端会话（有 `return_to` 时 302 跳转，否则返回 200 JSON；若带 `BindUserID` 则改为绑定流程并 302 跳回 `/settings/account`） |
-| console | `POST` | `/api/v1/auth/oidc/link` | 已登录用户发起 OIDC 身份绑定（需 `sl_session` + CSRF，返回 `authorize_url` 并写入绑定流 Cookie） |
+| console | `POST` | `/api/v1/auth/oidc/link` | 已登录用户发起 OIDC 身份绑定（需 `ori_session` + CSRF，返回 `authorize_url` 并写入绑定流 Cookie） |
 | console | `GET` | `/api/v1/auth/github/login` | 发起 GitHub OAuth 2.0 登录（支持可选 `?return_to=/...`，仅配置完整 `GITHUB_*` 时注册） |
 | console | `GET` | `/api/v1/auth/github/callback` | GitHub 回调并建立服务端会话或执行身份绑定（仅配置完整 `GITHUB_*` 时注册） |
-| console | `POST` | `/api/v1/auth/github/link` | 已登录用户发起 GitHub 身份绑定（需 `sl_session` + CSRF，返回 `authorize_url` 并写入绑定流 Cookie） |
+| console | `POST` | `/api/v1/auth/github/link` | 已登录用户发起 GitHub 身份绑定（需 `ori_session` + CSRF，返回 `authorize_url` 并写入绑定流 Cookie） |
 | console | `POST` | `/api/v1/auth/phone/send-code` | 发送手机号 6 位短信验证码（供登录与已登录绑定共用，受 IP 限流、CSRF、单号冷却与小时频控保护；仅配置 `console.auth.phone_otp.provider` 时注册，[ADR 0030](adr/0030-phone-otp-and-vertical-console-assembly.md)） |
-| console | `POST` | `/api/v1/auth/phone/verify` | 核验手机号验证码并建立服务端会话（一次性原子消费，写入 `sl_session` Cookie 并返回 200 JSON；仅配置 `console.auth.phone_otp.provider` 时注册） |
+| console | `POST` | `/api/v1/auth/phone/verify` | 核验手机号验证码并建立服务端会话（一次性原子消费，写入 `ori_session` Cookie 并返回 200 JSON；仅配置 `console.auth.phone_otp.provider` 时注册） |
 | console | `POST` | `/api/v1/auth/phone/bind` | 已登录用户核验手机号验证码并绑定手机身份（不重建会话，冲突返回 409；仅启用 Phone OTP 且会话开启时注册） |
 | console | `POST` | `/api/v1/auth/email/send-code` | 发送邮箱 6 位验证码（供登录与已登录绑定共用，受 IP 限流、CSRF、单邮箱冷却与小时频控保护；仅配置 `console.auth.email_otp.provider` 时注册，[ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)） |
-| console | `POST` | `/api/v1/auth/email/verify` | 核验邮箱验证码并建立服务端会话（支持按已验证邮箱关联既有用户并自动兑现指定邮箱邀请，写入 `sl_session` Cookie；仅配置 `console.auth.email_otp.provider` 时注册） |
+| console | `POST` | `/api/v1/auth/email/verify` | 核验邮箱验证码并建立服务端会话（支持按已验证邮箱关联既有用户并自动兑现指定邮箱邀请，写入 `ori_session` Cookie；仅配置 `console.auth.email_otp.provider` 时注册） |
 | console | `POST` | `/api/v1/auth/email/bind` | 已登录用户核验邮箱验证码并绑定邮箱身份（不触发静默邀请兑现，冲突返回 409；仅启用 Email OTP 且会话开启时注册） |
 | console | `POST` | `/api/v1/auth/logout` | 吊销当前服务端会话并清除会话 Cookie（启用任意用户登录方式时注册） |
 | console | `GET` | `/api/v1/me` | 返回当前登录用户信息与所属组织列表（启用任意用户登录方式时注册） |
-| console | `PATCH` | `/api/v1/account/profile` | 更新当前登录用户展示昵称（`name` 1..100 UTF-8 字节，需 `sl_session` + CSRF，[ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)） |
-| console | `GET` | `/api/v1/account/identities` | 列出当前用户已绑定登录方式与脱敏展示标签（需 `sl_session`） |
-| console | `DELETE` | `/api/v1/account/identities/{id}` | 解绑指定登录方式（至少保留 1 个凭据，最后一个返回 409，需 `sl_session` + CSRF） |
+| console | `PATCH` | `/api/v1/account/profile` | 更新当前登录用户展示昵称（`name` 1..100 UTF-8 字节，需 `ori_session` + CSRF，[ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)） |
+| console | `GET` | `/api/v1/account/identities` | 列出当前用户已绑定登录方式与脱敏展示标签（需 `ori_session`） |
+| console | `DELETE` | `/api/v1/account/identities/{id}` | 解绑指定登录方式（至少保留 1 个凭据，最后一个返回 409，需 `ori_session` + CSRF） |
 | console | `GET` | `/api/v1/account/sessions` | 列出当前用户活跃会话列表（最多 100 条，含 `click.SummarizeUserAgent` 解析出的设备摘要与 `current` 标记） |
 | console | `DELETE` | `/api/v1/account/sessions/{id}` | 下线指定其他设备会话（禁止传入当前会话 ID，否则返回 400） |
 | console | `DELETE` | `/api/v1/account/sessions` | 一键下线除当前会话以外的全部活跃设备（返回 `revoked_count`） |
@@ -40,7 +40,7 @@
 | console | `POST` | `/api/v1/invitations` | 发起组织邀请（支持指定邮箱或无邮箱直兑链接，明文 `invite_token` 仅返回一次，需要 `members:write`） |
 | console | `DELETE` | `/api/v1/invitations/{id}` | 撤销待兑现邀请（启用任意用户登录方式时注册，需要 `members:write`） |
 | console | `POST` | `/api/v1/invitations/preview` | 匿名或已登录预览一次性直兑邀请摘要（请求体传 `token`，防日志泄漏与防枚举，[ADR 0036](adr/0036-direct-invitation-links.md)） |
-| console | `POST` | `/api/v1/invitations/accept` | 已登录用户（OIDC/GitHub/Email OTP/Phone OTP）凭一次性直兑令牌加入组织（只认 `sl_session`，不要求 `X-Org-ID`） |
+| console | `POST` | `/api/v1/invitations/accept` | 已登录用户（OIDC/GitHub/Email OTP/Phone OTP）凭一次性直兑令牌加入组织（只认 `ori_session`，不要求 `X-Org-ID`） |
 | console | `GET` | `/api/v1/api-keys` | 当前组织 API Key 列表（不含明文，需要 `apikeys:read`，仅 `owner`/`admin` 会话） |
 | console | `POST` | `/api/v1/api-keys` | 为当前组织签发 API Key（明文只返回一次，需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
 | console | `DELETE` | `/api/v1/api-keys/{id}` | 吊销当前组织的 API Key（需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
@@ -70,8 +70,8 @@
 
 管理 API 支持两种凭证，按 `Authorization` 头优先且不回退：
 
-- **API Key**（带 `Authorization: Bearer slk_...`）：租户与权限只来自密钥本身，`X-Org-ID` 请求头和 `sl_session` Cookie 一律忽略，也不受跨站写保护约束。如果请求带了 `Authorization` 头但格式不对或密钥无效，直接返回 401，不会回退到会话 Cookie。
-- **用户会话**（不带 `Authorization` 头、携带 `sl_session` Cookie）：需要同时带 `X-Org-ID: <组织 ID>` 请求头。这条路径的响应一律带 `Cache-Control: no-store`。同名 Cookie 多于一份时返回 401，不选用其中任何一份，也不查库。缺失或格式非法的 `X-Org-ID` 返回 400，此时不查会话是否已失效。非安全方法（`POST`/`PATCH`/`DELETE`）会经过 Go 标准库 `http.CrossOriginProtection` 检查，跨站写请求返回 403 `{"error":"cross-origin request rejected"}`。令牌格式非法，或 `X-Org-ID` 合法但令牌无效、过期或已登出，返回 401，且不带 `WWW-Authenticate`。没有 Cookie，或未启用会话存储时，401 仍带 `Bearer`，方便只使用 API Key 的客户端。用户不是该组织成员或组织不存在一律返回 404 `{"error":"organization not found"}`，不暴露组织是否存在。成员角色变更、移出组织、登出或调整租户限流后，下一次请求立刻生效；管理 API 要带上合法的 `X-Org-ID` 才会表现为 401，否则仍是 400。
+- **API Key**（带 `Authorization: Bearer orik_...`）：租户与权限只来自密钥本身，`X-Org-ID` 请求头和 `ori_session` Cookie 一律忽略，也不受跨站写保护约束。如果请求带了 `Authorization` 头但格式不对或密钥无效，直接返回 401，不会回退到会话 Cookie。
+- **用户会话**（不带 `Authorization` 头、携带 `ori_session` Cookie）：需要同时带 `X-Org-ID: <组织 ID>` 请求头。这条路径的响应一律带 `Cache-Control: no-store`。同名 Cookie 多于一份时返回 401，不选用其中任何一份，也不查库。缺失或格式非法的 `X-Org-ID` 返回 400，此时不查会话是否已失效。非安全方法（`POST`/`PATCH`/`DELETE`）会经过 Go 标准库 `http.CrossOriginProtection` 检查，跨站写请求返回 403 `{"error":"cross-origin request rejected"}`。令牌格式非法，或 `X-Org-ID` 合法但令牌无效、过期或已登出，返回 401，且不带 `WWW-Authenticate`。没有 Cookie，或未启用会话存储时，401 仍带 `Bearer`，方便只使用 API Key 的客户端。用户不是该组织成员或组织不存在一律返回 404 `{"error":"organization not found"}`，不暴露组织是否存在。成员角色变更、移出组织、登出或调整租户限流后，下一次请求立刻生效；管理 API 要带上合法的 `X-Org-ID` 才会表现为 401，否则仍是 400。
 
 链接的 `tenant_id` 由服务端从鉴权结果写入，请求体、查询参数和路径里都不能传。其他租户的链接和不存在的链接一律返回 404，不透露链接是否存在；自己的被封禁链接是例外，修改和删除返回 403。每个管理请求按顺序经过鉴权、按租户限流和权限校验：凭证无效返回 401，超限返回 429 和 `Retry-After`，缺少当前接口所需权限（API Key 看 `scopes`，用户看组织角色映射）返回 403 和 `{"error":"forbidden"}`。每个租户还有每月创建数配额，满了返回 403。配额和限流都由租户配置决定，查看和调整见 [runbook](runbook.md)。公开跳转、探针、指标和未鉴权的 401 流量不经过限流。
 
@@ -79,12 +79,12 @@
 
 ```bash
 curl -i -X POST localhost:8081/api/v1/links \
-  -H 'Authorization: Bearer slk_...' \
+  -H 'Authorization: Bearer orik_...' \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://example.com/path?q=1"}'
 ```
 
-`slk_` 后面是 64 位小写十六进制。明文只在 `cmd/console key issue` 成功时出现一次，服务里只存 SHA-256。密钥代表一个租户，链接的 `tenant_id` 由服务端写入，请求体里不能传。签发、查看和吊销见 [runbook](runbook.md)。
+`orik_` 后面是 64 位小写十六进制。明文只在 `cmd/console key issue` 成功时出现一次，服务里只存 SHA-256。密钥代表一个租户，链接的 `tenant_id` 由服务端写入，请求体里不能传。签发、查看和吊销见 [runbook](runbook.md)。
 
 成功：
 
@@ -180,7 +180,7 @@ X-Request-ID: 6f1c0b5e9a2d47c8b3e1d4a607958f12
 
 ```bash
 curl -s localhost:8081/api/v1/links?limit=20 \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 ```
 
 查询参数：
@@ -213,7 +213,7 @@ curl -s localhost:8081/api/v1/links?limit=20 \
 
 ```bash
 curl -s localhost:8081/api/v1/links/AbC123xy \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 ```
 
 返回 200、响应头 `ETag: "v<N>"` 和链接对象。过期、停用和封禁的链接在管理视角仍然可见，`status` 标出它们的派生状态；被封禁的链接只读。不存在、已移入回收站、已彻底删除或其他租户的链接返回 404。
@@ -222,7 +222,7 @@ curl -s localhost:8081/api/v1/links/AbC123xy \
 
 ```bash
 curl -i -X PATCH localhost:8081/api/v1/links/AbC123xy \
-  -H 'Authorization: Bearer slk_...' \
+  -H 'Authorization: Bearer orik_...' \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://example.com/new","title":"新标题","expires_at":null,"tag_ids":[3],"expected_version":1}'
 ```
@@ -249,13 +249,13 @@ curl -i -X PATCH localhost:8081/api/v1/links/AbC123xy \
 
 ```bash
 curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 
 curl -i -X POST localhost:8081/api/v1/links/AbC123xy/restore \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 
 curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy/permanent \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 ```
 
 - `DELETE /api/v1/links/{code}`：软删除移入 30 天回收站，成功返回 204（记 `link.delete` 审计、触发 `link.deleted` Webhook 并立即写 Redis 负缓存），**保留历史统计与标签关联且不返还本月创建配额**。短链在回收站期间继续占位，跳转和主列表查不到，返回 404。
@@ -269,19 +269,19 @@ curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy/permanent \
 ## 标签管理（Tags）
 
 ```bash
-curl -s localhost:8081/api/v1/tags -H 'Authorization: Bearer slk_...'
+curl -s localhost:8081/api/v1/tags -H 'Authorization: Bearer orik_...'
 
 curl -i -X POST localhost:8081/api/v1/tags \
-  -H 'Authorization: Bearer slk_...' \
+  -H 'Authorization: Bearer orik_...' \
   -H 'Content-Type: application/json' \
   -d '{"name":"促销","color":"peach"}'
 
 curl -i -X PATCH localhost:8081/api/v1/tags/3 \
-  -H 'Authorization: Bearer slk_...' \
+  -H 'Authorization: Bearer orik_...' \
   -H 'Content-Type: application/json' \
   -d '{"name":"大促","color":"rose"}'
 
-curl -i -X DELETE localhost:8081/api/v1/tags/3 -H 'Authorization: Bearer slk_...'
+curl -i -X DELETE localhost:8081/api/v1/tags/3 -H 'Authorization: Bearer orik_...'
 ```
 
 - 标签接口通过管理通用鉴权链（同时支持会话 Cookie + `X-Org-ID` + CSRF 与 API Key）：`GET /api/v1/tags` 需要 `links:read`；`POST` / `PATCH` / `DELETE` 需要 `links:write`。
@@ -295,7 +295,7 @@ curl -i -X DELETE localhost:8081/api/v1/tags/3 -H 'Authorization: Bearer slk_...
 
 ```bash
 curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?granularity=day&from=2026-11-08T00:00:00Z&to=2026-11-15T00:00:00Z' \
-  -H 'Authorization: Bearer slk_...'
+  -H 'Authorization: Bearer orik_...'
 ```
 
 查询参数：
@@ -388,7 +388,7 @@ curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?granularity=day&from=2026-11
 所有跳转型登录插件（`/api/v1/auth/{id}/login`，例如 `/api/v1/auth/oidc/login` 与 `/api/v1/auth/github/login`）支持可选查询参数 `?return_to=/...`：
 
 - 仅接受以单个 `/` 开头的相对路径，拒绝 `//`、`\`、控制字符、超过 256 字节以及 `/api`、`/api/*`、`/r`、`/r/*`，不合法返回 `400`。
-- 合法值随 `state`/`nonce` 一起写入 HMAC 签名的流程 Cookie。回调建完会话并写入 `sl_session` 后，若 `return_to` 非空则返回 `302 Found` 跳回该相对路径；省略时维持原样返回 `200 OK` JSON，兼容现有脚本和 `curl` 流程。
+- 合法值随 `state`/`nonce` 一起写入 HMAC 签名的流程 Cookie。回调建完会话并写入 `ori_session` 后，若 `return_to` 非空则返回 `302 Found` 跳回该相对路径；省略时维持原样返回 `200 OK` JSON，兼容现有脚本和 `curl` 流程。
 
 ## OIDC 登录
 
@@ -400,7 +400,7 @@ curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?granularity=day&from=2026-11
 curl -i -c cookies.txt localhost:8081/api/v1/auth/oidc/login
 ```
 
-返回 `302 Found`，`Location` 指向身份提供方的授权端点（带 `response_type=code`、`scope=openid email profile`、随机 `state`、PKCE `S256` 的 `code_challenge` 和随机 `nonce`），同时写入短期流程 Cookie `sl_oidc_flow`：
+返回 `302 Found`，`Location` 指向身份提供方的授权端点（带 `response_type=code`、`scope=openid email profile`、随机 `state`、PKCE `S256` 的 `code_challenge` 和随机 `nonce`），同时写入短期流程 Cookie `ori_oidc_flow`：
 
 - `HttpOnly`、`SameSite=Lax`、`Path=/api/v1/auth/oidc/callback`、`Max-Age=600`（10 分钟）。
 - `console.public_url` 为 `https://` 时带 `Secure`；本地 HTTP 开发和冒烟（`http://127.0.0.1:...`）不带 `Secure`。
@@ -410,7 +410,7 @@ curl -i -c cookies.txt localhost:8081/api/v1/auth/oidc/login
 
 ```http
 GET /api/v1/auth/oidc/callback?code=...&state=...
-Cookie: sl_oidc_flow=...
+Cookie: ori_oidc_flow=...
 ```
 
 服务端行为：
@@ -419,8 +419,8 @@ Cookie: sl_oidc_flow=...
 2. 常量时间比对回调 `state` 与流程 Cookie 中的 `state`。不符同样返回 400，不删除 Cookie，也不联系身份提供方。
 3. `state` 相符后立即删除一次性流程 Cookie。上游返回 `error` 参数（如 `access_denied`）返回 401 `{"error":"authentication failed"}`；缺少 `code` 返回 400 `{"error":"missing authorization code"}`。
 4. 用 `code` 和 PKCE `code_verifier` 向令牌端点换令牌，用 `go-oidc` 校验 ID Token 的签名（JWKS）、`iss`、`aud`、`exp`，再与流程 Cookie 中的 `nonce` 做常量时间比对。ID Token 只在回调里消费一次，不持久化。
-5. 按 `(issuer, subject)` 在 PostgreSQL 里查找或创建用户（不按邮箱自动关联不同提供方）。再次登录只在新声明非空时覆盖邮箱和昵称；邮箱缺失时保留原来的 `email_verified`，同一邮箱已经验证过的不会被后来的 `false` 降回去。如果本次已校验的 ID Token 同时满足 `email_verified` 为 `true` 且邮箱非空，会在同一事务里把该邮箱名下尚未过期、未撤销的待兑现组织邀请全部兑现成 `memberships`（已经是组织成员时保留原有角色）。每次登录都用 `crypto/rand` 签发全新的服务端会话令牌（`sls_` 加 64 位小写十六进制，库里只存 SHA-256，默认有效期 7 天）。
-6. 写入会话 Cookie `sl_session`（`HttpOnly`、`SameSite=Lax`、`Path=/api/`、`Max-Age` 取数据库时钟下 `expires_at - now()`，`console.public_url` 为 `https://` 时带 `Secure`），返回 `200 OK` 和用户摘要：
+5. 按 `(issuer, subject)` 在 PostgreSQL 里查找或创建用户（不按邮箱自动关联不同提供方）。再次登录只在新声明非空时覆盖邮箱和昵称；邮箱缺失时保留原来的 `email_verified`，同一邮箱已经验证过的不会被后来的 `false` 降回去。如果本次已校验的 ID Token 同时满足 `email_verified` 为 `true` 且邮箱非空，会在同一事务里把该邮箱名下尚未过期、未撤销的待兑现组织邀请全部兑现成 `memberships`（已经是组织成员时保留原有角色）。每次登录都用 `crypto/rand` 签发全新的服务端会话令牌（`oris_` 加 64 位小写十六进制，库里只存 SHA-256，默认有效期 7 天）。
+6. 写入会话 Cookie `ori_session`（`HttpOnly`、`SameSite=Lax`、`Path=/api/`、`Max-Age` 取数据库时钟下 `expires_at - now()`，`console.public_url` 为 `https://` 时带 `Secure`），返回 `200 OK` 和用户摘要：
 
 ```json
 {
@@ -439,8 +439,8 @@ Cookie: sl_oidc_flow=...
 
 只有在 `console.auth.github.client_id`、`GITHUB_CLIENT_SECRET` 与 `console.public_url` 全部配置时，console 才注册 GitHub 登录和回调路由（回调自动推导为 `{console.public_url}/api/v1/auth/github/callback`；全空返回 404，只配一部分时启动失败），可与 OIDC 独立启用或同时启用。两个端点同样不走 API Key 鉴权和按租户限流，响应一律带 `Cache-Control: no-store` 且只接受 `GET`。
 
-- `GET /api/v1/auth/github/login`：返回 `302 Found` 跳转到 `https://github.com/login/oauth/authorize`（`scope=read:user user:email`，带随机 `state` 与 PKCE `S256` `code_challenge`，**不传 `nonce`**），并写入短期 `sl_github_flow` Cookie（`Path=/api/v1/auth/github/callback`、`HttpOnly`、`SameSite=Lax`、`Max-Age=600`、`console.public_url` 为 `https://` 时带 `Secure`）。
-- `GET /api/v1/auth/github/callback`：校验 `sl_github_flow` Cookie 与 `state` 后立即清除该 Cookie；用 `code` + PKCE `code_verifier` 换取 GitHub access token，再在线调用 `GET /user`（取不可变的数字用户 `id` 作为 `subject`、`name` 为空时回退到 `login`）与 `GET /user/emails`（只信任 `primary` 且 `verified` 的主邮箱），以 `(issuer="https://github.com", subject="<numeric id>")` 查找或创建用户、按已验证主邮箱兑现待兑现邀请，并签发同一个 `sl_session` 服务端会话（access token 只在本请求使用，不落库、不打日志）。
+- `GET /api/v1/auth/github/login`：返回 `302 Found` 跳转到 `https://github.com/login/oauth/authorize`（`scope=read:user user:email`，带随机 `state` 与 PKCE `S256` `code_challenge`，**不传 `nonce`**），并写入短期 `ori_github_flow` Cookie（`Path=/api/v1/auth/github/callback`、`HttpOnly`、`SameSite=Lax`、`Max-Age=600`、`console.public_url` 为 `https://` 时带 `Secure`）。
+- `GET /api/v1/auth/github/callback`：校验 `ori_github_flow` Cookie 与 `state` 后立即清除该 Cookie；用 `code` + PKCE `code_verifier` 换取 GitHub access token，再在线调用 `GET /user`（取不可变的数字用户 `id` 作为 `subject`、`name` 为空时回退到 `login`）与 `GET /user/emails`（只信任 `primary` 且 `verified` 的主邮箱），以 `(issuer="https://github.com", subject="<numeric id>")` 查找或创建用户、按已验证主邮箱兑现待兑现邀请，并签发同一个 `ori_session` 服务端会话（access token 只在本请求使用，不落库、不打日志）。
 - 与标准 OIDC 的协议差异对照：
 
 | 对比维度 | 标准 OIDC（Dex） | GitHub 纯 OAuth 2.0 |
@@ -479,7 +479,7 @@ curl -i -c cookies.txt -X POST localhost:8081/api/v1/auth/phone/verify \
 
 - `phone` 格式非法返回 400 `{"error":"invalid phone"}`；`code` 不是 6 位数字返回 400 `{"error":"invalid verification code"}`。
 - 验证码不存在、已过期、不匹配、已被消费或错误达到上限（默认 5 次自动作废）一律返回 401 `{"error":"invalid verification code"}`；并发重放受数据库行锁串行化，保证一码仅生效一次。
-- 核验通过后以 `(issuer="urn:shortlink:phone", subject="<E.164>", email="", email_verified=false, name="+86****8000")` 签发统一 `sl_session` Cookie 并返回 `200 OK` `loginResponse` JSON（不自动兑现邮箱邀请；用户随后可访问 `/api/v1/me` 或自助 `POST /api/v1/orgs`）。
+- 核验通过后以 `(issuer="urn:ori:phone", subject="<E.164>", email="", email_verified=false, name="+86****8000")` 签发统一 `ori_session` Cookie 并返回 `200 OK` `loginResponse` JSON（不自动兑现邮箱邀请；用户随后可访问 `/api/v1/me` 或自助 `POST /api/v1/orgs`）。
 
 ## 邮箱一次性验证码登录（Email OTP）
 
@@ -508,11 +508,11 @@ curl -i -c cookies.txt -X POST localhost:8081/api/v1/auth/email/verify \
 
 - `email` 格式非法返回 400 `{"error":"invalid email"}`；`code` 不是 6 位数字返回 400 `{"error":"invalid verification code"}`。
 - 验证码不存在、已过期、不匹配、已被消费或错误达到上限（默认 5 次自动作废）一律返回 401 `{"error":"invalid verification code"}`；并发重放受数据库行锁串行化，保证一码仅生效一次。
-- 核验通过后产出 `(issuer="urn:shortlink:email", subject="<email>", email="<email>", email_verified=true, LinkByVerifiedEmail=true)`：若平台内已存在 `email_verified=true` 的同邮箱账号（如历史 OIDC/GitHub 用户），自动将该邮箱 OTP 身份关联到同一 `user_id`（保留原昵称与组织成员关系）；若仅有未验证邮箱记录或无匹配记录，则新建独立用户。同时自动兑现该邮箱名下待加入的指定邮箱组织邀请并签发统一 `sl_session` Cookie。
+- 核验通过后产出 `(issuer="urn:ori:email", subject="<email>", email="<email>", email_verified=true, LinkByVerifiedEmail=true)`：若平台内已存在 `email_verified=true` 的同邮箱账号（如历史 OIDC/GitHub 用户），自动将该邮箱 OTP 身份关联到同一 `user_id`（保留原昵称与组织成员关系）；若仅有未验证邮箱记录或无匹配记录，则新建独立用户。同时自动兑现该邮箱名下待加入的指定邮箱组织邀请并签发统一 `ori_session` Cookie。
 
 ## 当前用户与登出
 
-启用任意用户登录方式（OIDC、GitHub、Email OTP 或 Phone OTP）后，console 同时注册 `GET /api/v1/me` 和 `POST /api/v1/auth/logout`（全部未配置时返回 404）。两个端点只认唯一的 `sl_session` Cookie，不走 `X-Org-ID` 校验和按租户限流，响应一律带 `Cache-Control: no-store`。同名 Cookie 多于一份时返回 401，不查询、不吊销。
+启用任意用户登录方式（OIDC、GitHub、Email OTP 或 Phone OTP）后，console 同时注册 `GET /api/v1/me` 和 `POST /api/v1/auth/logout`（全部未配置时返回 404）。两个端点只认唯一的 `ori_session` Cookie，不走 `X-Org-ID` 校验和按租户限流，响应一律带 `Cache-Control: no-store`。同名 Cookie 多于一份时返回 401，不查询、不吊销。
 
 ### 查询当前用户
 
@@ -520,7 +520,7 @@ curl -i -c cookies.txt -X POST localhost:8081/api/v1/auth/email/verify \
 curl -s -b cookies.txt localhost:8081/api/v1/me
 ```
 
-不需要传 `X-Org-ID`（传了也会忽略），即使尚未加入任何组织也能调用；只带 `Authorization: Bearer slk_...` 而没有有效会话 Cookie 时返回 401 `{"error":"unauthorized"}`。成功返回 `200 OK`：
+不需要传 `X-Org-ID`（传了也会忽略），即使尚未加入任何组织也能调用；只带 `Authorization: Bearer orik_...` 而没有有效会话 Cookie 时返回 401 `{"error":"unauthorized"}`。成功返回 `200 OK`：
 
 ```json
 {
@@ -550,11 +550,11 @@ curl -s -b cookies.txt localhost:8081/api/v1/me
 curl -i -X POST -b cookies.txt -c cookies.txt localhost:8081/api/v1/auth/logout
 ```
 
-经过 `http.CrossOriginProtection` 检查，跨站 `POST` 返回 403 `{"error":"cross-origin request rejected"}`（不吊销会话也不清 Cookie）。同源或非浏览器请求在数据库里将当前会话标记为已吊销并清除 `sl_session` Cookie，返回 `204 No Content`。无 Cookie、Cookie 格式无效或已吊销时同样返回 204（幂等）。请求里有多份 `sl_session` 时返回 401，不吊销、也不清 Cookie。登出后，下一次 `/api/v1/me` 立刻返回 401。管理 API 在 `X-Org-ID` 合法时立刻返回 401；`X-Org-ID` 缺失或非法时仍返回 400，不因会话已失效而改成 401。
+经过 `http.CrossOriginProtection` 检查，跨站 `POST` 返回 403 `{"error":"cross-origin request rejected"}`（不吊销会话也不清 Cookie）。同源或非浏览器请求在数据库里将当前会话标记为已吊销并清除 `ori_session` Cookie，返回 `204 No Content`。无 Cookie、Cookie 格式无效或已吊销时同样返回 204（幂等）。请求里有多份 `ori_session` 时返回 401，不吊销、也不清 Cookie。登出后，下一次 `/api/v1/me` 立刻返回 401。管理 API 在 `X-Org-ID` 合法时立刻返回 401；`X-Org-ID` 缺失或非法时仍返回 400，不因会话已失效而改成 401。
 
 ## 个人账号设置与多身份 / 多设备会话（ADR 0039）
 
-启用任意用户登录方式（OIDC、GitHub、Email OTP 或 Phone OTP）后，`console` 同步注册 `/api/v1/account/*` 与各已启用方式的 `/link`·`/bind` 绑定入口（全部未启用时返回 404）。所有端点仅认唯一 `sl_session` Cookie，不要求 `X-Org-ID`；所有 `POST`/`PATCH`/`DELETE` 均经过 `http.CrossOriginProtection` 校验，响应统一附带 `Cache-Control: no-store`。
+启用任意用户登录方式（OIDC、GitHub、Email OTP 或 Phone OTP）后，`console` 同步注册 `/api/v1/account/*` 与各已启用方式的 `/link`·`/bind` 绑定入口（全部未启用时返回 404）。所有端点仅认唯一 `ori_session` Cookie，不要求 `X-Org-ID`；所有 `POST`/`PATCH`/`DELETE` 均经过 `http.CrossOriginProtection` 校验，响应统一附带 `Cache-Control: no-store`。
 
 ### 更新个人资料（展示昵称）
 
@@ -599,7 +599,7 @@ curl -s -b cookies.txt localhost:8081/api/v1/account/identities
 
 - **OAuth 2.0 / OIDC 跳转绑定（`POST /api/v1/auth/{id}/link`，如 `oidc`、`github`）**：
   - 由已登录会话通过同源 `fetch` 发起 `POST`（受 `CrossOriginProtection` 与会话守卫保护），响应 `200 OK`：`{"authorize_url":"..."}`，并写入带 HMAC 签名及当前 `BindUserID` 的短期流 Cookie；前端随后整页跳转至 `authorize_url`。
-  - 外部提供方回跳 `/api/v1/auth/{id}/callback` 时，**先于 `Exchange` 核验当前请求的 `sl_session` 是否仍有效且所属 `user_id` 等于流 Cookie 中的 `BindUserID`**，不匹配则直接记录 `account.identity_link_session_mismatch` 并 `302` 重定向至 `/settings/account?bind_status=error&provider={id}&bind_error=session_mismatch`（阻断 Link CSRF）。
+  - 外部提供方回跳 `/api/v1/auth/{id}/callback` 时，**先于 `Exchange` 核验当前请求的 `ori_session` 是否仍有效且所属 `user_id` 等于流 Cookie 中的 `BindUserID`**，不匹配则直接记录 `account.identity_link_session_mismatch` 并 `302` 重定向至 `/settings/account?bind_status=error&provider={id}&bind_error=session_mismatch`（阻断 Link CSRF）。
   - 通过后以独立事务绑定到当前账号，并 `302` 重定向回 `/settings/account`：
     - 成功：`?bind_status=success&provider={id}`（同一账号重复绑定同一凭据额外带 `&already_bound=1`）。
     - 冲突：`?bind_status=error&provider={id}&bind_error=conflict`（该外部凭据已属于平台内另一个 `user_id`，拒绝自动合并账号）。
@@ -660,11 +660,11 @@ curl -s -X DELETE -b cookies.txt localhost:8081/api/v1/account/sessions
 
 - `DELETE /api/v1/account/sessions/{id}` 禁止传入当前会话 ID：若 `{id}` 等于当前会话，返回 `400 Bad Request` `{"error":"cannot revoke current session; use logout instead"}`（请改用 `POST /api/v1/auth/logout`）。
 - ID 非正整数返回 400 `{"error":"invalid session id"}`；会话不存在、已过期、已吊销或不属于当前用户返回 404 `{"error":"session not found"}`。
-- 成功下线后，被踢设备的 `sl_session` 在下一次请求立刻失效（401）。
+- 成功下线后，被踢设备的 `ori_session` 在下一次请求立刻失效（401）。
 
 ## 成员管理
 
-启用任意用户登录方式后，console 同时注册以下成员管理接口（全部未配置时返回 404）。三个接口都走管理 API 鉴权链（要求 `sl_session` + `X-Org-ID`、受按租户限流和 `CrossOriginProtection` 保护，响应带 `Cache-Control: no-store`）。API Key 永远不包含 `members:read` / `members:write` scope，携带有效 API Key 访问这三个接口固定返回 403 `{"error":"forbidden"}`。
+启用任意用户登录方式后，console 同时注册以下成员管理接口（全部未配置时返回 404）。三个接口都走管理 API 鉴权链（要求 `ori_session` + `X-Org-ID`、受按租户限流和 `CrossOriginProtection` 保护，响应带 `Cache-Control: no-store`）。API Key 永远不包含 `members:read` / `members:write` scope，携带有效 API Key 访问这三个接口固定返回 403 `{"error":"forbidden"}`。
 
 ### 列出成员
 
@@ -731,26 +731,26 @@ curl -i -X POST -b cookies.txt \
   localhost:8081/api/v1/orgs
 ```
 
-- 只认唯一的 `sl_session` Cookie，不要求 `X-Org-ID`，拒绝带 `Authorization` 头的请求（返回 401）；经过 `http.CrossOriginProtection` 检查，响应带 `Cache-Control: no-store`。
+- 只认唯一的 `ori_session` Cookie，不要求 `X-Org-ID`，拒绝带 `Authorization` 头的请求（返回 401）；经过 `http.CrossOriginProtection` 检查，响应带 `Cache-Control: no-store`。
 - 名称去除首尾空白后不能为空且不超过 100 字节（否则 400）；每个用户作为 `owner` 最多拥有 10 个组织（并发加行锁校验，超限返回 409 `{"error":"organization limit exceeded"}`）。
 - 成功在同一事务内创建 `tenants` 与 `memberships(role='owner')`，返回 `201 Created`：`{"id":2,"name":"Acme Corp","role":"owner","created_at":"..."}`。
 
 ### 组织邀请管理与直兑（ADR 0021、ADR 0036）
 
-管理端三个接口走管理 API 鉴权链（要求 `sl_session` + `X-Org-ID`，受限流和跨站写保护），权限沿用 `members:read` / `members:write`；直兑预览与接受两个接口走 `IPRateLimit` + `CrossOriginProtection` + `Cache-Control: no-store`，免传 `X-Org-ID`：
+管理端三个接口走管理 API 鉴权链（要求 `ori_session` + `X-Org-ID`，受限流和跨站写保护），权限沿用 `members:read` / `members:write`；直兑预览与接受两个接口走 `IPRateLimit` + `CrossOriginProtection` + `Cache-Control: no-store`，免传 `X-Org-ID`：
 
 - `GET /api/v1/invitations`（需要 `members:read`）：按 `id` 降序返回当前组织的全部邀请，含派生状态 `status`（`pending`/`accepted`/`revoked`/`expired`）、`email`（无邮箱直兑链接为空串）、`invited_by`、`created_at`、`expires_at`、`accepted_at`、`revoked_at`（绝不返回 `invite_token` 或 `token_hash`）。
-- `POST /api/v1/invitations`（需要 `members:write`）：请求体 `{"email":"bob@example.com","role":"member","expires_at":"..."}`（`email` 可省略或传空串以生成不限邮箱的直兑邀请链接；`expires_at` 可选，须为将来时间）。自动写入 `invited_by = 当前用户 ID`；遵循角色等级（`admin` 不可邀请 `owner`，返回 403）；指定邮箱时同组织同邮箱已存在待兑现邀请返回 409（无邮箱直兑链接可并存多条）。响应返回 `201 Created` 与仅此一次出现明文的 `"invite_token":"sli_<64位hex>"`。指定邮箱邀请在同事务原子入队 `invitation.email` 任务（配置 `smtp.host` 时异步发送含 `/invitations/accept?token=...` 直兑链接的邮件，任务进入 `done`/`dead` 终态时原子剔除载荷里的 `token`），且保留受邀人用同已验证邮箱经 OIDC/GitHub 登录时自动被动兑现的能力；无邮箱邀请不入队发信且不触发登录自动兑现。
+- `POST /api/v1/invitations`（需要 `members:write`）：请求体 `{"email":"bob@example.com","role":"member","expires_at":"..."}`（`email` 可省略或传空串以生成不限邮箱的直兑邀请链接；`expires_at` 可选，须为将来时间）。自动写入 `invited_by = 当前用户 ID`；遵循角色等级（`admin` 不可邀请 `owner`，返回 403）；指定邮箱时同组织同邮箱已存在待兑现邀请返回 409（无邮箱直兑链接可并存多条）。响应返回 `201 Created` 与仅此一次出现明文的 `"invite_token":"orii_<64位hex>"`。指定邮箱邀请在同事务原子入队 `invitation.email` 任务（配置 `smtp.host` 时异步发送含 `/invitations/accept?token=...` 直兑链接的邮件，任务进入 `done`/`dead` 终态时原子剔除载荷里的 `token`），且保留受邀人用同已验证邮箱经 OIDC/GitHub 登录时自动被动兑现的能力；无邮箱邀请不入队发信且不触发登录自动兑现。
 - `DELETE /api/v1/invitations/{id}`（需要 `members:write`）：撤销当前组织的待兑现邀请，成功返回 `204 No Content`。跨组织或不存在返回 404；非 `pending` 状态返回 409；`admin` 不可撤销 `owner` 邀请（403）。
-- `POST /api/v1/invitations/preview`（公开或已登录双态，拒绝跨站 403）：请求体 `{"token":"sli_..."}`（通过请求体传递避免明文令牌进入访问日志与 `Referer`）。令牌格式非法、不存在、已撤销、被取代、他人已兑现或组织已删统一返回 `404 {"error":"invitation is invalid or unavailable"}`（防枚举）；有效待兑现或已过期返回 `200 OK` 脱敏摘要：`organization_name`、`role`、`requires_email`、可选 `masked_email`（如 `a***e@example.com`）、可选 `expires_at`、`expired`（不暴露 `organization_id`）。若携带有效 `sl_session` 且当前用户正是已兑现人且仍为组织成员，则额外返回 `"already_accepted_by_me":true` 与 `"organization_id"`（失效会话静默回退匿名视角，绝不返回 401）。
-- `POST /api/v1/invitations/accept`（仅认唯一 `sl_session` Cookie，拒绝 `Authorization` API Key 返回 401）：请求体 `{"token":"sli_..."}`。已过期返回 `410 {"error":"invitation has expired"}`；指定邮箱邀请要求当前用户在 `user_identities` 中拥有一致且 `email_verified=true` 的记录，否则返回 `403 {"error":"invitation email does not match your verified account email"}`（手机号 OTP 仅可接受无邮箱邀请）；接受 `owner` 邀请受 `DefaultMaxOwnedOrgs`（10 个）上限校验，超限返回 `409`；其它无效态统一返回 `404`。成功返回 `200 OK`：`{"organization_id":1,"organization_name":"acme","role":"member","already_member":false}`；若已是该组织成员则返回 `already_member:true` 并保持原有角色不降级（无邮箱链接此时不消耗一次性令牌）。
+- `POST /api/v1/invitations/preview`（公开或已登录双态，拒绝跨站 403）：请求体 `{"token":"orii_..."}`（通过请求体传递避免明文令牌进入访问日志与 `Referer`）。令牌格式非法、不存在、已撤销、被取代、他人已兑现或组织已删统一返回 `404 {"error":"invitation is invalid or unavailable"}`（防枚举）；有效待兑现或已过期返回 `200 OK` 脱敏摘要：`organization_name`、`role`、`requires_email`、可选 `masked_email`（如 `a***e@example.com`）、可选 `expires_at`、`expired`（不暴露 `organization_id`）。若携带有效 `ori_session` 且当前用户正是已兑现人且仍为组织成员，则额外返回 `"already_accepted_by_me":true` 与 `"organization_id"`（失效会话静默回退匿名视角，绝不返回 401）。
+- `POST /api/v1/invitations/accept`（仅认唯一 `ori_session` Cookie，拒绝 `Authorization` API Key 返回 401）：请求体 `{"token":"orii_..."}`。已过期返回 `410 {"error":"invitation has expired"}`；指定邮箱邀请要求当前用户在 `user_identities` 中拥有一致且 `email_verified=true` 的记录，否则返回 `403 {"error":"invitation email does not match your verified account email"}`（手机号 OTP 仅可接受无邮箱邀请）；接受 `owner` 邀请受 `DefaultMaxOwnedOrgs`（10 个）上限校验，超限返回 `409`；其它无效态统一返回 `404`。成功返回 `200 OK`：`{"organization_id":1,"organization_name":"acme","role":"member","already_member":false}`；若已是该组织成员则返回 `already_member:true` 并保持原有角色不降级（无邮箱链接此时不消耗一次性令牌）。
 
 ### 组织 API Key 自助管理
 
 三个接口均走管理 API 鉴权链，使用新增权限 `apikeys:read` / `apikeys:write`（**仅授 `owner` 与 `admin` 会话**；API Key 永远不能拥有这两个 scope，携带 API Key 调用一律 403），响应一律带 `Cache-Control: no-store`：
 
 - `GET /api/v1/api-keys`（需要 `apikeys:read`）：返回当前组织全部 API Key 的元数据（`id`、可选 `name`、`scopes`、`status`、`created_by`、`created_at`、可选 `last_used_at`、`expires_at`、`revoked_at`），永不返回明文或哈希。`last_used_at` 在密钥通过鉴权时按 5 分钟节流窗口更新。
-- `POST /api/v1/api-keys`（需要 `apikeys:write`）：请求体 `{"name":"prod-ci","scopes":["links:read","links:write"],"expires_at":"..."}`（`name` 可选，最长 100 字节且不可含控制字符；`scopes` 必填且仅允许 `links:read`/`links:write`/`stats:read`；`expires_at` 可选且须为将来时间）。写入 `created_by = 当前用户 ID`，返回 `201 Created` 与仅此一次出现的明文 `"api_key":"slk_..."`。
+- `POST /api/v1/api-keys`（需要 `apikeys:write`）：请求体 `{"name":"prod-ci","scopes":["links:read","links:write"],"expires_at":"..."}`（`name` 可选，最长 100 字节且不可含控制字符；`scopes` 必填且仅允许 `links:read`/`links:write`/`stats:read`；`expires_at` 可选且须为将来时间）。写入 `created_by = 当前用户 ID`，返回 `201 Created` 与仅此一次出现的明文 `"api_key":"orik_..."`。
 - `DELETE /api/v1/api-keys/{id}`（需要 `apikeys:write`）：按 `(id, tenant_id)` 隔离吊销当前组织的 API Key，成功返回 `204 No Content`（立即生效）；其他组织或不存在的 ID 返回 404，已吊销返回 409。
 
 ### 组织操作审计日志
@@ -772,12 +772,12 @@ curl -i -b cookies.txt -H 'X-Org-ID: 1' \
 
 仅当 `console` 同时配置了 64 位小写 hex 主密钥 `WEBHOOK_SECRET_KEY` 且启用了至少一种会话登录方式时，才会挂载 `/api/v1/webhooks*`（任一缺失时路由返回 404，且 `GET /api/v1/capabilities` 返回 `"webhooks":false`）。详见 [ADR 0027](adr/0027-webhooks-and-async-invitation-email.md)。
 
-全部 Webhook 接口走管理 API 鉴权链（`sl_session` + `X-Org-ID` + 按租户限流 + `CrossOriginProtection`），**仅授予 `owner` 与 `admin` 会话**（`webhooks:read` / `webhooks:write`；API Key 永远返回 403），响应一律带 `Cache-Control: no-store`。每个组织最多配置 `5` 个 Webhook（并发加行锁校验，超限返回 409 `{"error":"webhook limit exceeded"}`）。
+全部 Webhook 接口走管理 API 鉴权链（`ori_session` + `X-Org-ID` + 按租户限流 + `CrossOriginProtection`），**仅授予 `owner` 与 `admin` 会话**（`webhooks:read` / `webhooks:write`；API Key 永远返回 403），响应一律带 `Cache-Control: no-store`。每个组织最多配置 `5` 个 Webhook（并发加行锁校验，超限返回 409 `{"error":"webhook limit exceeded"}`）。
 
 ### 订阅管理接口
 
 - `GET /api/v1/webhooks`（`webhooks:read`）：按 `id` 降序返回当前组织全部订阅元数据（`id`、`url`、可选 `description`、`events`、`secret_prefix`、`enabled`、`consecutive_failures`、可选 `disabled_reason`/`disabled_at`、可选 `created_by`、`created_at`、`updated_at`）。
-- `POST /api/v1/webhooks`（`webhooks:write`）：请求体 `{"url":"https://hooks.example.com/shortlink","description":"prod","events":["link.created","link.banned"]}`。URL 经过严格 SSRF 校验（禁止内网/回环/元数据网段，只允许 80/443 或 `outbound.allowed_ports` 白名单端口，最长 2048 字节）；`events` 为非空子集（可选：`link.created`、`link.updated`、`link.deleted`、`link.banned`、`link.unbanned`）。成功返回 `201 Created` 与仅出现一次的明文 `"secret":"whsec_<64位hex>"`（AES-256-GCM 密文绑定 `tenant_id` AAD 存库）。
+- `POST /api/v1/webhooks`（`webhooks:write`）：请求体 `{"url":"https://hooks.example.com/ori","description":"prod","events":["link.created","link.banned"]}`。URL 经过严格 SSRF 校验（禁止内网/回环/元数据网段，只允许 80/443 或 `outbound.allowed_ports` 白名单端口，最长 2048 字节）；`events` 为非空子集（可选：`link.created`、`link.updated`、`link.deleted`、`link.banned`、`link.unbanned`）。成功返回 `201 Created` 与仅出现一次的明文 `"secret":"whsec_<64位hex>"`（AES-256-GCM 密文绑定 `tenant_id` AAD 存库）。
 - `PATCH /api/v1/webhooks/{id}`（`webhooks:write`）：部分更新 `url`、`description`、`events`、`enabled`（至少传一个字段）。将 `enabled` 设为 `true` 时会清零 `consecutive_failures` 并清空 `disabled_reason`/`disabled_at`。
 - `DELETE /api/v1/webhooks/{id}`（`webhooks:write`）：在单事务内删除 `webhooks` 订阅行并写入 `webhook.delete` 审计日志，返回 `204 No Content`。尚未投递的排队任务回表查不到订阅时自动 `Skip`；关联的历史 `webhook_deliveries` 行不再对管理接口可见，由 worker 周期保留期清理任务分批删除。
 - `POST /api/v1/webhooks/{id}/rotate-secret`（`webhooks:write`）：立即生成新密钥覆盖密文并返回 `200 OK` + 新 `"secret":"whsec_..."`。
@@ -839,29 +839,29 @@ curl -i localhost:8081/metrics   # console
 
 两个进程各自返回 Prometheus 文本格式，指标名相同，用 Prometheus 的 `job` 区分。redirector 暴露 Go 运行时、进程、HTTP、缓存、存储、连接池和点击指标；console 暴露 Go 运行时、进程、HTTP、存储和连接池指标，以及创建、修改、删除时写缓存的计数。目前暴露的指标：
 
-- `shortlink_http_requests_total`、`shortlink_http_request_duration_seconds`（`method` 为 `GET`、`HEAD`、`POST`、`PATCH`、`DELETE`，其余记成 `other`）
-- `shortlink_rate_limited_total`（被按租户限流拒绝的管理请求数；没有 label。两个进程都暴露，只有 console 会累加，redirector 恒为 0）
-- `shortlink_ip_rate_limited_total`（管理面鉴权前按客户端 IP 限流拒绝的请求数；仅 console 暴露，防伪造凭证穿透数据库）
-- `shortlink_cache_gets_total`（`result` 为 `hit`、`miss`、`fallback`。负缓存记成 `hit`）
-- `shortlink_cache_writes_total`（`result` 为 `success`、`skipped`、`error`。创建、修改、删除和回源写缓存都会计数；`skipped` 表示回源的 `SET NX` 发现 key 已有更新的值，可能是并发的创建或管理写。封禁和解封的缓存写入发生在 `console link` 命令里，不进这个进程的 `/metrics`）
-- `shortlink_cache_operation_duration_seconds`（缓存操作耗时，`operation` 为 `get`、`set`，`result` 取值同上面两个计数器）
-- `shortlink_store_operations_total`、`shortlink_store_operation_duration_seconds`（`operation` 为 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`restore`、`permanent_delete`、`stats`、`ban`、`unban`；`result` 为 `success`、`not_found`、`quota_exceeded`、`banned`、`url_changed`、`version_conflict`、`canceled`、`timeout`、`error`。租户修改或删除被封禁的链接记成 `banned`，乐观锁版本冲突记成 `version_conflict`，风控封禁前发现 URL 已被改写记成 `url_changed`，都是策略或并发冲突生效，不算存储失败。`console link` 不经过这个装饰器，`ban`、`unban` 出现在 `console worker` 的 `/metrics` 里）
-- `go_sql_*`（连接池，`db_name="shortlink"`）
+- `ori_http_requests_total`、`ori_http_request_duration_seconds`（`method` 为 `GET`、`HEAD`、`POST`、`PATCH`、`DELETE`，其余记成 `other`）
+- `ori_rate_limited_total`（被按租户限流拒绝的管理请求数；没有 label。两个进程都暴露，只有 console 会累加，redirector 恒为 0）
+- `ori_ip_rate_limited_total`（管理面鉴权前按客户端 IP 限流拒绝的请求数；仅 console 暴露，防伪造凭证穿透数据库）
+- `ori_cache_gets_total`（`result` 为 `hit`、`miss`、`fallback`。负缓存记成 `hit`）
+- `ori_cache_writes_total`（`result` 为 `success`、`skipped`、`error`。创建、修改、删除和回源写缓存都会计数；`skipped` 表示回源的 `SET NX` 发现 key 已有更新的值，可能是并发的创建或管理写。封禁和解封的缓存写入发生在 `console link` 命令里，不进这个进程的 `/metrics`）
+- `ori_cache_operation_duration_seconds`（缓存操作耗时，`operation` 为 `get`、`set`，`result` 取值同上面两个计数器）
+- `ori_store_operations_total`、`ori_store_operation_duration_seconds`（`operation` 为 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`restore`、`permanent_delete`、`stats`、`ban`、`unban`；`result` 为 `success`、`not_found`、`quota_exceeded`、`banned`、`url_changed`、`version_conflict`、`canceled`、`timeout`、`error`。租户修改或删除被封禁的链接记成 `banned`，乐观锁版本冲突记成 `version_conflict`，风控封禁前发现 URL 已被改写记成 `url_changed`，都是策略或并发冲突生效，不算存储失败。`console link` 不经过这个装饰器，`ban`、`unban` 出现在 `console worker` 的 `/metrics` 里）
+- `go_sql_*`（连接池，`db_name="ori"`）
 - `process_*`（进程 CPU、内存、文件描述符）
-- `shortlink_build_info`（构建版本元数据常值指标，`service`、`version`、`commit`、`go_version`，三进程启动即暴露）
-- `shortlink_clicks_dropped_total`（缓冲满、没能记下的点击。启动后就是 0，没有 label；只有 redirector 有）
-- `shortlink_clicks_written_total`（交给存储的点击数，`result` 为 `success` 或 `error`。启动后两个序列都是 0。写失败时 dropped 仍是 0，要看 `error`；只有 redirector 有）
-- `shortlink_clicks_recorder_stopped`（`ClickRecorder` 后台写入协程因 panic 停机时置 `1`，触发紧急告警）
-- `shortlink_jobs_processed_total`（后台任务完成计数，`kind` 包括 `link.risk_scan`、`link.purge_stats`、`webhook.deliver`、`invitation.email`，`result` 为 `done`、`skipped`、`retry`、`dead`；仅 `console worker` 配置 `WORKER_ADDR` 时暴露）
-- `shortlink_job_duration_seconds`（后台任务执行耗时直方图，`kind`；仅 `console worker`）
-- `shortlink_jobs_in_flight`（当前执行中的后台任务数，`kind`；仅 `console worker`）
-- `shortlink_jobs_reaped_total`（超时租约回收次数，`kind`；仅 `console worker`）
-- `shortlink_jobs_oldest_pending_age_seconds`（最老待执行任务等待秒数，`kind`，反映异步风控暴露窗口；仅 `console worker`）
-- `shortlink_risk_cache_lookups_total`（风控扫描结果缓存查找次数，`result` 为 `hit`、`miss`、`fallback`；仅 `console worker`）
-- `shortlink_risk_scans_total`（风控各阶段与裁决结果计数，`stage` 为 `cache`、`local_allow`、`local_host`、`local_keyword`、`gsb`、`fetch`、`body_keyword`、`llm`，`outcome` 为 `safe`、`unsafe`、`shadow_unsafe`、`low_confidence`、`filtered`、`budget_limited`、`rate_limited`、`blocked_address`、`blocked_port`、`invalid_scheme`、`too_many_redirects`、`unreachable`、`binary_skipped`、`http_4xx`、`error`；仅 `console worker`）
-- `shortlink_webhook_deliveries_total`（Webhook 出站投递结果计数，`event` 为订阅事件或 `webhook.ping`，`result` 为 `success`、`retry`、`failed`、`skipped`、`deferred`；仅 `console worker`）
-- `shortlink_webhook_delivery_duration_seconds`（Webhook 出站 HTTP 投递耗时直方图，`event`；仅 `console worker`）
-- `shortlink_webhook_auto_disabled_total`（Webhook 连续终态失败触发自动熔断停用的累计次数；仅 `console worker`）
+- `ori_build_info`（构建版本元数据常值指标，`service`、`version`、`commit`、`go_version`，三进程启动即暴露）
+- `ori_clicks_dropped_total`（缓冲满、没能记下的点击。启动后就是 0，没有 label；只有 redirector 有）
+- `ori_clicks_written_total`（交给存储的点击数，`result` 为 `success` 或 `error`。启动后两个序列都是 0。写失败时 dropped 仍是 0，要看 `error`；只有 redirector 有）
+- `ori_clicks_recorder_stopped`（`ClickRecorder` 后台写入协程因 panic 停机时置 `1`，触发紧急告警）
+- `ori_jobs_processed_total`（后台任务完成计数，`kind` 包括 `link.risk_scan`、`link.purge_stats`、`webhook.deliver`、`invitation.email`，`result` 为 `done`、`skipped`、`retry`、`dead`；仅 `console worker` 配置 `WORKER_ADDR` 时暴露）
+- `ori_job_duration_seconds`（后台任务执行耗时直方图，`kind`；仅 `console worker`）
+- `ori_jobs_in_flight`（当前执行中的后台任务数，`kind`；仅 `console worker`）
+- `ori_jobs_reaped_total`（超时租约回收次数，`kind`；仅 `console worker`）
+- `ori_jobs_oldest_pending_age_seconds`（最老待执行任务等待秒数，`kind`，反映异步风控暴露窗口；仅 `console worker`）
+- `ori_risk_cache_lookups_total`（风控扫描结果缓存查找次数，`result` 为 `hit`、`miss`、`fallback`；仅 `console worker`）
+- `ori_risk_scans_total`（风控各阶段与裁决结果计数，`stage` 为 `cache`、`local_allow`、`local_host`、`local_keyword`、`gsb`、`fetch`、`body_keyword`、`llm`，`outcome` 为 `safe`、`unsafe`、`shadow_unsafe`、`low_confidence`、`filtered`、`budget_limited`、`rate_limited`、`blocked_address`、`blocked_port`、`invalid_scheme`、`too_many_redirects`、`unreachable`、`binary_skipped`、`http_4xx`、`error`；仅 `console worker`）
+- `ori_webhook_deliveries_total`（Webhook 出站投递结果计数，`event` 为订阅事件或 `webhook.ping`，`result` 为 `success`、`retry`、`failed`、`skipped`、`deferred`；仅 `console worker`）
+- `ori_webhook_delivery_duration_seconds`（Webhook 出站 HTTP 投递耗时直方图，`event`；仅 `console worker`）
+- `ori_webhook_auto_disabled_total`（Webhook 连续终态失败触发自动熔断停用的累计次数；仅 `console worker`）
 
 它是运维端点，不版本化，公网隔离由部署层保证。
 

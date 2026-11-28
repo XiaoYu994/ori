@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/safehttp"
+	"ori/internal/safehttp"
 )
 
 const (

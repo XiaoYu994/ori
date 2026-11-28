@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/click"
-	"shortlink/internal/link"
+	"ori/internal/click"
+	"ori/internal/link"
 )
 
 func TestStatsResponseZeroFill(t *testing.T) {

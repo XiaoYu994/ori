@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
+	"ori/internal/audit"
+	"ori/internal/identity"
 )
 
 const (

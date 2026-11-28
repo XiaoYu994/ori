@@ -20,8 +20,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"shortlink/internal/job"
-	"shortlink/internal/safehttp"
+	"ori/internal/job"
+	"ori/internal/safehttp"
 )
 
 func TestSecretCipherRoundTripAndAAD(t *testing.T) {

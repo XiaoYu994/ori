@@ -2,7 +2,7 @@
 -- 1. links 新增可空 last_clicked_at，严禁建索引以保护 HOT Update；
 -- 2. link_clicks_daily 新增 bot_clicks 独立计数列并约束 0 <= bot_clicks <= clicks；
 -- 3. link_dimension_daily 扩展 dimension CHECK 约束以承载 country/os/browser/trigger（保留 'client' 兼容存量行与滚动窗口）；
--- 4. 新建按 hour TIMESTAMPTZ 月范围分区表 link_clicks_hourly 及 _default 兜底分区，授予 shortlink_tenant 只读权限。
+-- 4. 新建按 hour TIMESTAMPTZ 月范围分区表 link_clicks_hourly 及 _default 兜底分区，授予 ori_tenant 只读权限。
 SET lock_timeout = '3s';
 
 ALTER TABLE links
@@ -60,7 +60,7 @@ END $$;
 
 CREATE TABLE link_clicks_hourly_default PARTITION OF link_clicks_hourly DEFAULT;
 
-GRANT SELECT ON link_clicks_hourly TO shortlink_tenant;
+GRANT SELECT ON link_clicks_hourly TO ori_tenant;
 
 COMMENT ON TABLE link_clicks_hourly IS '每条链接按 UTC 整点小时的点击聚合（按 hour 月分区，默认保留 30 天）';
 COMMENT ON COLUMN link_clicks_hourly.hour IS 'UTC 整点时间';

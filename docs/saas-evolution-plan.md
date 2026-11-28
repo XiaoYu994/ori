@@ -25,7 +25,7 @@
 | 维度 | 当前真实缺口（对照代码与迁移现状） |
 | :--- | :--- |
 | **业务闭环** | 1. **协作与身份断点**：[007 迁移](../migrations/007_add_users_and_rbac.up.sql) 中 `invitations.email NOT NULL` 且 [session.go](../internal/postgres/session.go) 仅在 OIDC/GitHub 登录携带 `email_verified=true` 时被动兑现，导致 [017 迁移](../migrations/017_phone_otp_challenges.up.sql) 引入的**手机号 OTP 用户无法受邀加入组织**；已登录老用户点邀请无法直接接受；缺少多登录方式主动绑定（往同一 `user_id` 下挂第二条 `user_identities`）与多设备会话管理页。<br>2. **团队短链资产属性偏薄**：`links` 缺 `title`、创建者 `created_by`（目前仅散落在 180 天保留的 `audit_logs` 中）、团队标签/分组、多人并发编辑冲突保护，以及误删容错（当前 `Delete` 直接物理删行并入队 `link.purge_stats`）。<br>3. **商业化与运营闭环缺失**：缺少自定义品牌域名（`domains`）、组织级宏观统计看板、批量 CSV 导入导出、长任务/风控结果实时推送、订阅套餐/额度包计费，以及 `tenants` 平台级冻结（目前仅有单链封禁）。 |
-| **表结构与 SQL** | 1. **RLS 第二道防线不对称**：[016 迁移](../migrations/016_tenant_rls.up.sql) 给 `shortlink_tenant` 授予了 `tenants`（`SELECT, UPDATE`）与 `link_clicks_daily`（`SELECT`）权限，但这两张表未开 RLS，应用漏写条件时仍存在越权隐患。<br>2. **`audit_logs` 分区裁剪失效**：[013 迁移](../migrations/013_partition_timeseries_tables.up.sql) 按 `created_at` 月分区，但 [audit.go](../internal/postgres/audit.go) 仅按 `(tenant_id, id DESC)` 游标查询，无法触发分区裁剪，保留期拉长后扇出增加；且 `metadata` JSONB 只存不查。<br>3. **短链搜索与 HOT Update 张力**：[admin.go](../internal/postgres/admin.go) 的 `q` 搜索采用 `code ILIKE ... OR url ILIKE ...`，无索引在大租户下会全租户扫表；另 `links.clicks` 带着 `idx_links_tenant_clicks` 索引高频更新，在超高并发点击下会阻碍 `links` 的 HOT Update（现阶段保持观察，触及压测瓶颈再垂直拆分 `link_counters`）。<br>4. **待补练的高频 SQL/建模能力**：Online DDL（`CONCURRENTLY` / `NOT VALID` / Expand-Contract）、窗口函数与多维报表 SQL、`pg_trgm` GIN / JSONB 索引、乐观锁 CAS、软删部分唯一索引、多对多集合筛选、时间区间排他约束（`EXCLUDE USING gist`）、Append-Only 账本流水建模、`pg_stat_statements` 与 `pg_locks` 阻塞诊断。 |
+| **表结构与 SQL** | 1. **RLS 第二道防线不对称**：[016 迁移](../migrations/016_tenant_rls.up.sql) 给 `ori_tenant` 授予了 `tenants`（`SELECT, UPDATE`）与 `link_clicks_daily`（`SELECT`）权限，但这两张表未开 RLS，应用漏写条件时仍存在越权隐患。<br>2. **`audit_logs` 分区裁剪失效**：[013 迁移](../migrations/013_partition_timeseries_tables.up.sql) 按 `created_at` 月分区，但 [audit.go](../internal/postgres/audit.go) 仅按 `(tenant_id, id DESC)` 游标查询，无法触发分区裁剪，保留期拉长后扇出增加；且 `metadata` JSONB 只存不查。<br>3. **短链搜索与 HOT Update 张力**：[admin.go](../internal/postgres/admin.go) 的 `q` 搜索采用 `code ILIKE ... OR url ILIKE ...`，无索引在大租户下会全租户扫表；另 `links.clicks` 带着 `idx_links_tenant_clicks` 索引高频更新，在超高并发点击下会阻碍 `links` 的 HOT Update（现阶段保持观察，触及压测瓶颈再垂直拆分 `link_counters`）。<br>4. **待补练的高频 SQL/建模能力**：Online DDL（`CONCURRENTLY` / `NOT VALID` / Expand-Contract）、窗口函数与多维报表 SQL、`pg_trgm` GIN / JSONB 索引、乐观锁 CAS、软删部分唯一索引、多对多集合筛选、时间区间排他约束（`EXCLUDE USING gist`）、Append-Only 账本流水建模、`pg_stat_statements` 与 `pg_locks` 阻塞诊断。 |
 | **后端进阶** | 1. 限流目前是单进程内存令牌桶，多副本下总量放大；缺少跨副本分布式的 Redis + Lua 原子限流与降级。<br>2. `POST /api/v1/links` 等写接口缺少 `Idempotency-Key` 幂等保障，超时重试会重复建链并多扣配额。<br>3. 全仓均为短请求，缺少 SSE 长连接推送 + Redis Pub/Sub 跨副本广播及优雅关停衔接。<br>4. [api.md](api.md) 与前端 TS 类型手写同步，缺 OpenAPI 3.1 单一契约源；缺慢依赖故障注入验证。 |
 | **前端进阶** | 1. [LinksPage.tsx](../web/src/features/links/LinksPage.tsx) 的筛选、排序、搜索、视图模式停留在 `useState`，未与 URL Query 同步（刷新或详情返回后条件丢失）。<br>2. [router.tsx](../web/src/app/router.tsx) 全部页面同步 `import`，未做路由级 `React.lazy` 拆包与新版发布 chunk 404 恢复。<br>3. [links/api.ts](../web/src/features/links/api.ts) 写操作后粗暴 `invalidateQueries`，未练 TanStack Query `onMutate` 乐观更新回滚与 `prefetchQuery`。<br>4. 复杂弹窗表单缺 Zod Schema 校验与服务端字段级错误映射；缺真实浏览器 Playwright E2E、SSE 实时状态同步、大列表虚拟滚动、批量操作、`Cmd+K` 全局命令面板与深色模式。 |
 
@@ -168,7 +168,7 @@
   2. **自定义后缀创建与冲突处理**：创建短链时可选已验证的品牌域名（默认走平台域）和自定义 `slug`（正则白名单 + 保留路径黑名单如 `healthz`/`api`/`metrics`），唯一冲突返回清晰 `409`。
   3. **在线零停机数据结构迁移（Expand-Contract 三步实战）**：
      * **Expand**：`links` 新增可空 `domain_id`（`NULL` 表示平台默认域），使用 **`CREATE UNIQUE INDEX CONCURRENTLY`** 新建 `(COALESCE(domain_id, 0), code) WHERE deleted_at IS NULL`（或分两条部分唯一索引），`ADD CONSTRAINT ... NOT VALID` 后 `VALIDATE CONSTRAINT`；
-     * **Dual-Read/Write**：应用与 `redirector` 支持按 `(Host, code)` 查库与构造缓存键 `shortlink:v2:link:<host>:<code>`；分批回填历史数据；
+     * **Dual-Read/Write**：应用与 `redirector` 支持按 `(Host, code)` 查库与构造缓存键 `ori:v2:link:<host>:<code>`；分批回填历史数据；
      * **Contract**：确认无旧路径流量与数据对账无误后，再移除旧全局 `links_code_key`。
   4. **域名下线闭环**：停用或删除自定义域名时，检查是否仍有活跃短链（或要求显式确认批量失效并同步驱逐缓存），防止悬空跳转。
 * **表结构与 SQL 训练点**：真实生产级 **Expand-Contract 零停机迁移全流程**、部分唯一索引隔离平台默认域与租户品牌域、跨域名路由索引设计。
@@ -196,7 +196,7 @@
 每个功能合并或进入下一阶段前，必须逐项核对以下 6 个闭环是否全部闭合：
 
 1. **入口与降级闭环**：用户能否从控制台自然找到并走通流程（含空状态、移动端布局与快捷键）？功能开关关闭或角色权限不足时，导航、按钮、API 与 `worker` 是否一致降级（参见 [ADR 0029](adr/0029-modular-feature-plugins.md)）？
-2. **数据与安全闭环**：含 `tenant_id` 的新表是否全部在迁移中完成 `shortlink_tenant` 授权、开启 `ENABLE ROW LEVEL SECURITY`（不加 `FORCE`）并配好零 `OR` fail-closed 策略？写操作是否全部经 `withTenantTx` 写了必选 `audit_logs` 且不阻塞公开跳转路径？涉及缓存的新增/修改/删停路径是否处理了一致性？
+2. **数据与安全闭环**：含 `tenant_id` 的新表是否全部在迁移中完成 `ori_tenant` 授权、开启 `ENABLE ROW LEVEL SECURITY`（不加 `FORCE`）并配好零 `OR` fail-closed 策略？写操作是否全部经 `withTenantTx` 写了必选 `audit_logs` 且不阻塞公开跳转路径？涉及缓存的新增/修改/删停路径是否处理了一致性？
 3. **并发闭环**：是否存在双人并发编辑覆盖（乐观锁 CAS）、并发重复点击/网络重试重复创建（`Idempotency-Key`）、或跨多表更新锁序不一致引发死锁的隐患？
 4. **异常与幂等闭环**：第三方调用或异步任务超时、部分失败、回调乱序、Redis 抖动或慢延迟时，是否会留下半截脏数据（如扣了配额没建链、短信发失败却占着冷却额度）？
 5. **生命周期闭环**：**每一张新增的数据表**，都必须回答“一年后它会有多少行？谁来按什么索引分批清理或整月 `DROP TABLE`？”绝不允许只增不减的日志/流水/状态表上线裸奔。

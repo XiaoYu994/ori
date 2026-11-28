@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"shortlink/internal/idgen"
-	"shortlink/internal/link"
+	"ori/internal/idgen"
+	"ori/internal/link"
 )
 
 // Store 是内存版的链接存储。

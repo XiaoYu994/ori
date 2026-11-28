@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
+	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/link"
 )
 
 type createLinkRequest struct {

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 /*

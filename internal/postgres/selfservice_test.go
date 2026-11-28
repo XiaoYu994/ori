@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 func TestCreateOrgForUserAndLimitConcurrency(t *testing.T) {

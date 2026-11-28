@@ -23,12 +23,12 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/buildinfo"
-	"shortlink/internal/cache"
-	"shortlink/internal/config"
-	"shortlink/internal/logx"
-	"shortlink/internal/postgres"
+	"ori/internal/audit"
+	"ori/internal/buildinfo"
+	"ori/internal/cache"
+	"ori/internal/config"
+	"ori/internal/logx"
+	"ori/internal/postgres"
 )
 
 func main() {

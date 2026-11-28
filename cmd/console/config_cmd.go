@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 type configDumpOptions struct {
@@ -29,7 +29,7 @@ func parseConfigCommand(args []string, stderr io.Writer) (configDumpOptions, boo
 	}
 
 	fs := newFlagSet("config dump", stderr)
-	configFlag := fs.String("config", "", "YAML 配置文件路径（覆盖 SHORTLINK_CONFIG）")
+	configFlag := fs.String("config", "", "YAML 配置文件路径（覆盖 ORI_CONFIG）")
 	formatFlag := fs.String("format", logx.FormatJSON, "输出格式：json 或 text")
 	ok, err := parseFlags(fs, args[1:], stderr)
 	if !ok {

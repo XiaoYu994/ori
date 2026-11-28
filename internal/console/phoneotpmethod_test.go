@@ -12,8 +12,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/sms"
+	"ori/internal/identity"
+	"ori/internal/sms"
 )
 
 type stubOTPStore struct {
@@ -160,7 +160,7 @@ func TestPhoneOTPAuthMethodCapabilitiesAndFullFlow(t *testing.T) {
 		t.Fatalf("wrong OTP produced session side effects: calls=%d", sessions.calls)
 	}
 
-	// 4. 正确验证码核验通过，签发 sl_session Cookie 且 ExternalIdentity 使用 PhoneIssuer 与脱敏展示名。
+	// 4. 正确验证码核验通过，签发 ori_session Cookie 且 ExternalIdentity 使用 PhoneIssuer 与脱敏展示名。
 	okRec := httptest.NewRecorder()
 	h.ServeHTTP(okRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/phone/verify",
 		strings.NewReader(`{"phone":"+8613800138000","code":"`+code+`"}`)))
@@ -168,7 +168,7 @@ func TestPhoneOTPAuthMethodCapabilitiesAndFullFlow(t *testing.T) {
 		t.Fatalf("verify valid code = %d %s, want 200", okRec.Code, okRec.Body.String())
 	}
 	if findCookie(okRec.Result().Cookies(), SessionCookieName) == nil {
-		t.Fatal("verify valid code missing sl_session cookie")
+		t.Fatal("verify valid code missing ori_session cookie")
 	}
 	if sessions.calls != 1 {
 		t.Fatalf("sessions.calls = %d, want 1", sessions.calls)

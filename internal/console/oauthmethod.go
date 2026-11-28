@@ -16,15 +16,15 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 const (
 	// OIDCFlowCookieName 是 id="oidc" 时的短期流程 Cookie 名，只发往 OIDC 回调路径。
-	OIDCFlowCookieName = "sl_oidc_flow"
+	OIDCFlowCookieName = "ori_oidc_flow"
 	// GitHubFlowCookieName 是 id="github" 时的短期流程 Cookie 名，只发往 GitHub 回调路径。
-	GitHubFlowCookieName = "sl_github_flow"
+	GitHubFlowCookieName = "ori_github_flow"
 
 	flowCookieTTL      = 10 * time.Minute
 	maxFlowCookieBytes = 1536
@@ -74,7 +74,7 @@ func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error)
 	}
 	// 将插件 ID 绑定进流程 Cookie HMAC 密钥派生，防止多 OAuth 实例误用相同密钥时跨回调重放。
 	h := sha256.New()
-	h.Write([]byte("shortlink-oauth-method:"))
+	h.Write([]byte("ori-oauth-method:"))
 	h.Write([]byte(id))
 	h.Write([]byte{0})
 	h.Write(rawKey)
@@ -85,7 +85,7 @@ func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error)
 		loginPath:    base + "/login",
 		linkPath:     base + "/link",
 		callbackPath: base + "/callback",
-		cookieName:   "sl_" + id + "_flow",
+		cookieName:   "ori_" + id + "_flow",
 		client:       client,
 		flowKey:      key,
 		now:          time.Now,

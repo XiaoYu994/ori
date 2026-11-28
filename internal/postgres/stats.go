@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"shortlink/internal/link"
-	"shortlink/internal/pgredirect"
+	"ori/internal/link"
+	"ori/internal/pgredirect"
 )
 
 const readFixedDimensionsSQL = `SELECT dimension, value, sum(clicks)

@@ -17,16 +17,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 const (
-	riskCacheKeyPrefix = "shortlink:risk:url:"
+	riskCacheKeyPrefix = "ori:risk:url:"
 	defaultSafeTTL     = 10 * time.Minute
 	defaultUnsafeTTL   = 5 * time.Minute
 	cacheOpTimeout     = 500 * time.Millisecond
 
-	cacheLookupsMetricName = "shortlink_risk_cache_lookups_total"
+	cacheLookupsMetricName = "ori_risk_cache_lookups_total"
 	cacheResultHit         = "hit"
 	cacheResultMiss        = "miss"
 	cacheResultFallback    = "fallback"
@@ -119,7 +119,7 @@ func ComputeRuleVersion(in RuleVersionInput) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// NewVerdictCache 构造风控结果缓存并注册 shortlink_risk_cache_lookups_total 指标。
+// NewVerdictCache 构造风控结果缓存并注册 ori_risk_cache_lookups_total 指标。
 func NewVerdictCache(rdb *redis.Client, registry *prometheus.Registry, opts VerdictCacheOptions) *VerdictCache {
 	if opts.SafeTTL <= 0 {
 		opts.SafeTTL = defaultSafeTTL

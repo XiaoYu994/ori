@@ -22,7 +22,7 @@ LEFTHOOK_VERSION ?= v2.2.4
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-BUILD_LDFLAGS := -X shortlink/internal/buildinfo.Version=$(VERSION) -X shortlink/internal/buildinfo.Commit=$(COMMIT) -X shortlink/internal/buildinfo.BuildTime=$(BUILD_TIME)
+BUILD_LDFLAGS := -X ori/internal/buildinfo.Version=$(VERSION) -X ori/internal/buildinfo.Commit=$(COMMIT) -X ori/internal/buildinfo.BuildTime=$(BUILD_TIME)
 
 # 让 make lint 能找到 go install 安装到 GOPATH/bin 的工具。
 export PATH := $(shell go env GOPATH)/bin:$(PATH)
@@ -96,7 +96,7 @@ clean: ## 清理本地编译产物与热更新临时目录
 console: ## 运维命令。例如 make console ARGS="key issue --name acme"
 	go run ./cmd/console $(ARGS)
 
-migrate: ## 把 DATABASE_URL 迁到最新。只允许 shortlink 库
+migrate: ## 把 DATABASE_URL 迁到最新。只允许 ori 库
 	go run ./cmd/migrate up
 
 test: ## 跑全部测试，使用当前 .env 里的 TEST_*（带竞争检测，不使用缓存）
@@ -173,7 +173,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		pkg=$$1; shift; \
 		self=$$(go list "$$pkg"); \
 		deps=$$(go list -deps "$$pkg"); \
-		bad=$$(printf '%s\n' "$$deps" | grep -Fxv "$$self" | grep -E '^shortlink/internal/' || true); \
+		bad=$$(printf '%s\n' "$$deps" | grep -Fxv "$$self" | grep -E '^ori/internal/' || true); \
 		if [ "$$#" -gt 0 ]; then \
 			for allow in "$$@"; do \
 				if [ -z "$$bad" ]; then break; fi; \
@@ -187,7 +187,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		fi; \
 	}; \
 	check_absent ./cmd/redirector \
-		'^shortlink/internal/(console|identity|risk|job|audit|postgres|safehttp|webhook|mailer|sms)(/|$$)' \
+		'^ori/internal/(console|identity|risk|job|audit|postgres|safehttp|webhook|mailer|sms)(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/buildinfo; \
@@ -206,12 +206,12 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/httpx \
-		shortlink/internal/logx; \
+		ori/internal/logx; \
 	check_internal_allow ./internal/config \
-		shortlink/internal/logx \
-		shortlink/internal/pgdb; \
+		ori/internal/logx \
+		ori/internal/pgdb; \
 	check_internal_allow ./internal/safehttp \
-		shortlink/internal/ratelimit; \
+		ori/internal/ratelimit; \
 	check_internal_allow ./internal/pgdb; \
 	check_absent ./internal/pgdb \
 		'^github\.com/redis/go-redis' \
@@ -219,16 +219,16 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/pgredirect \
-		shortlink/internal/pgdb \
-		shortlink/internal/link \
-		shortlink/internal/click; \
+		ori/internal/pgdb \
+		ori/internal/link \
+		ori/internal/click; \
 	check_absent ./internal/pgredirect \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/identity \
-		shortlink/internal/tenant \
-		shortlink/internal/logx; \
+		ori/internal/tenant \
+		ori/internal/logx; \
 	check_absent ./internal/identity \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2' \
@@ -248,7 +248,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/tracex; \
-	for p in $$(go list ./internal/... | grep -Fxv 'shortlink/internal/tracex'); do \
+	for p in $$(go list ./internal/... | grep -Fxv 'ori/internal/tracex'); do \
 		check_absent "$$p" '^go\.opentelemetry\.io/otel/(sdk|exporters)(/|$$)'; \
 	done; \
 	for p in ./internal/ratelimit ./internal/safehttp ./internal/mailer ./internal/link ./internal/tenant ./internal/idgen ./internal/audit; do \
@@ -258,9 +258,9 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		check_direct_absent "$$p" '^go\.opentelemetry\.io/'; \
 	done; \
 	check_internal_allow ./internal/sms \
-		shortlink/internal/safehttp \
-		shortlink/internal/ratelimit \
-		shortlink/internal/logx; \
+		ori/internal/safehttp \
+		ori/internal/ratelimit \
+		ori/internal/logx; \
 	check_absent ./internal/sms \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
@@ -332,13 +332,14 @@ down: ## 停止依赖（数据保留；加 -v 才会清空）
 	docker compose down
 
 psql: ## 进入 PostgreSQL 命令行
-	docker compose exec postgres psql -U shortlink -d shortlink
+	docker compose exec postgres psql -U ori -d ori
 
 redis-cli: ## 进入 Redis 命令行
 	docker compose exec redis redis-cli
 
 web-install: ## 安装最小前端控制台依赖（需要 Node.js 与 pnpm）
 	pnpm --dir web install
+
 
 web-dev: ## 启动前端开发服务器（同源代理到 console 与 redirector）
 	VITE_CONSOLE_ORIGIN=http://127.0.0.1:$(console_port) VITE_REDIRECTOR_ORIGIN=http://127.0.0.1:$(redirector_port) pnpm --dir web dev

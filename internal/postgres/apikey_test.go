@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 func TestIssueAPIKeyRejectsBadParams(t *testing.T) {
@@ -316,7 +316,7 @@ func TestAPIKeyNameAndLastUsedAtThrottle(t *testing.T) {
 	refreshedAt := *keys[0].LastUsedAt
 
 	// 5. 失败鉴权（错误 token、过期、吊销）不得更新 last_used_at。
-	if _, err := store.Authenticate(ctx, "slk_"+strings.Repeat("00", 32)); !errors.Is(err, identity.ErrUnauthenticated) {
+	if _, err := store.Authenticate(ctx, "orik_"+strings.Repeat("00", 32)); !errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("wrong token err = %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx,

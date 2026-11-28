@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/click"
-	"shortlink/internal/link"
-	"shortlink/internal/pgredirect"
+	"ori/internal/click"
+	"ori/internal/link"
+	"ori/internal/pgredirect"
 )
 
 func TestRecordClicksWritesAggregates(t *testing.T) {

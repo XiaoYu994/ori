@@ -18,15 +18,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
-	"shortlink/internal/buildinfo"
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/logx"
-	"shortlink/internal/postgres"
-	"shortlink/internal/risk"
-	"shortlink/internal/storemetrics"
-	"shortlink/internal/tracex"
+	"ori/internal/buildinfo"
+	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/logx"
+	"ori/internal/postgres"
+	"ori/internal/risk"
+	"ori/internal/storemetrics"
+	"ori/internal/tracex"
 )
 
 const (
@@ -109,7 +109,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		collectors.NewDBStatsCollector(db, "shortlink"),
+		collectors.NewDBStatsCollector(db, "ori"),
 		httpx.NewBuildInfoCollector("console-worker", info.Version, info.Commit, info.GoVersion),
 	)
 

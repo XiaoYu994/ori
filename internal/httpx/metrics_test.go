@@ -16,7 +16,7 @@ import (
 /*
 TestMetricsEndpoint 验证 /metrics 从注入的 Registry 收集指标。
 先打一次 /healthz：HTTP 计数写在响应完成之后，没观测过的 label 也不会输出，
-刚启动后的第一次抓取正文里还没有 shortlink_http_*。
+刚启动后的第一次抓取正文里还没有 ori_http_*。
 */
 func TestMetricsEndpoint(t *testing.T) {
 	srv := newTestServer()
@@ -37,11 +37,11 @@ func TestMetricsEndpoint(t *testing.T) {
 	if !strings.Contains(body, "go_goroutines") {
 		t.Error("GET /metrics body does not contain go_goroutines")
 	}
-	if !strings.Contains(body, "shortlink_http_requests_total") {
-		t.Error("GET /metrics body does not contain shortlink_http_requests_total")
+	if !strings.Contains(body, "ori_http_requests_total") {
+		t.Error("GET /metrics body does not contain ori_http_requests_total")
 	}
-	if strings.Contains(body, "shortlink_rate_limited_total") {
-		t.Error("httpx registered console-only metric shortlink_rate_limited_total")
+	if strings.Contains(body, "ori_rate_limited_total") {
+		t.Error("httpx registered console-only metric ori_rate_limited_total")
 	}
 }
 

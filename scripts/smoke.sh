@@ -196,7 +196,7 @@ CONSOLE_BIN=${CONSOLE_BIN:-./bin/console}
 [ -x "$CONSOLE_BIN" ] || fail "$CONSOLE_BIN 不存在"
 
 # 隔离宿主机 .env / config.yaml 中的覆盖项，仅保留数据库连接与测试 Redis。
-unset SHORTLINK_CONFIG ADDR OPS_ADDR CONSOLE_ADDR CONSOLE_OPS_ADDR WORKER_ADDR \
+unset ORI_CONFIG ADDR OPS_ADDR CONSOLE_ADDR CONSOLE_OPS_ADDR WORKER_ADDR \
 	LOG_LEVEL LOG_FORMAT DRAIN_DELAY TRUSTED_PROXIES OTEL_EXPORTER_OTLP_ENDPOINT \
 	FEATURE_ANALYTICS FEATURE_RISK_SCAN OIDC_CLIENT_SECRET GITHUB_CLIENT_SECRET \
 	SMS_WEBHOOK_TOKEN WEBHOOK_SECRET_KEY SMTP_PASSWORD RISK_GSB_API_KEY RISK_LLM_API_KEY
@@ -237,8 +237,8 @@ export VISITOR_SALT
 
 # 冒烟只让 console 连接本地 Dex 测试提供方（回调由 console.public_url 自动推导）。
 SMOKE_OIDC_ISSUER=${SMOKE_OIDC_ISSUER:-http://127.0.0.1:5556/dex}
-SMOKE_OIDC_CLIENT_ID=${SMOKE_OIDC_CLIENT_ID:-shortlink-console}
-SMOKE_OIDC_CLIENT_SECRET=${SMOKE_OIDC_CLIENT_SECRET:-shortlink-console-secret}
+SMOKE_OIDC_CLIENT_ID=${SMOKE_OIDC_CLIENT_ID:-ori-console}
+SMOKE_OIDC_CLIENT_SECRET=${SMOKE_OIDC_CLIENT_SECRET:-ori-console-secret}
 SMOKE_OIDC_USER_EMAIL=${SMOKE_OIDC_USER_EMAIL:-alice@example.com}
 SMOKE_OIDC_USER_PASSWORD=${SMOKE_OIDC_USER_PASSWORD:-password}
 
@@ -246,8 +246,8 @@ curl -fsS --max-time 5 "$SMOKE_OIDC_ISSUER/.well-known/openid-configuration" >/d
 	|| fail "OIDC 服务不可达: $SMOKE_OIDC_ISSUER（使用项目自带 compose 时先运行 make deps-up）"
 
 # 64 位小写十六进制。只存在于测试库，和开发库无关。
-SMOKE_API_KEY=slk_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
-SMOKE_OTHER_KEY=slk_ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100
+SMOKE_API_KEY=orik_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
+SMOKE_OTHER_KEY=orik_ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100
 seed_key smoke "$SMOKE_API_KEY"
 seed_key smoke-other "$SMOKE_OTHER_KEY"
 # 主体阶段一次发出几十个管理请求，默认的 10/s 桶会在中途 429。
@@ -419,7 +419,7 @@ worker:
 smtp:
   host: 127.0.0.1
   port: $smtp_stub_port
-  from: noreply@shortlink.local
+  from: noreply@ori.local
   tls_mode: none
 EOF
 
@@ -444,7 +444,7 @@ for secret in "$SMOKE_OIDC_CLIENT_SECRET" "$SMOKE_SMS_TOKEN" "$SMOKE_WEBHOOK_KEY
 done
 grep -Fq '[REDACTED]' "$TMP/config_dump.json" || fail "console config dump 缺少脱敏标记: $(cat "$TMP/config_dump.json")"
 
-export SHORTLINK_CONFIG="$TMP/smoke.yaml"
+export ORI_CONFIG="$TMP/smoke.yaml"
 
 # 前缀赋值只影响这一条命令，覆盖监听地址与各服务密钥。
 ADDR=$redirector_addr \
@@ -926,7 +926,7 @@ status=$(curl -sS --max-time 10 -L \
 	"$dex_login_url") || fail '提交 Dex 登录表单失败'
 assert_eq "$status" 200 'OIDC callback 登录状态码'
 grep -Fq "\"email\":\"$SMOKE_OIDC_USER_EMAIL\"" "$TMP/body" || fail "OIDC callback 响应体缺少邮箱: $(cat "$TMP/body")"
-grep -q 'sl_session' "$oidc_cookies" || fail 'OIDC callback 未写入 sl_session Cookie'
+grep -q 'ori_session' "$oidc_cookies" || fail 'OIDC callback 未写入 ori_session Cookie'
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-b "$oidc_cookies" "$CONSOLE_BASE/api/v1/me")
@@ -1029,7 +1029,7 @@ assert_eq "$status" 201 'POST /api/v1/api-keys 签发组织 API Key 状态码'
 assert_eq "$(header Cache-Control)" 'no-store' 'POST /api/v1/api-keys Cache-Control'
 grep -Fq '"name":"smoke-ci-key"' "$TMP/body" || fail "签发响应缺少 name=smoke-ci-key: $(cat "$TMP/body")"
 self_key_id=$(sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' "$TMP/body")
-self_api_key=$(sed -n 's/.*"api_key":"\(slk_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
+self_api_key=$(sed -n 's/.*"api_key":"\(orik_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
 [ -n "$self_key_id" ] && [ -n "$self_api_key" ] || fail "无法解析自助 API Key: $(cat "$TMP/body")"
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
@@ -1086,7 +1086,7 @@ for act in invitation.redeem link.ban link.unban; do
 	grep -Fq "\"action\":\"$act\"" "$TMP/body" || fail "smoke 租户审计日志缺少动作 $act: $(cat "$TMP/body")"
 done
 
-# 验证带 ?return_to=/ 的登录回调返回 302 并落到 SPA 首页且写入 sl_session。
+# 验证带 ?return_to=/ 的登录回调返回 302 并落到 SPA 首页且写入 ori_session。
 return_cookies=$TMP/return_to_cookies.txt
 return_meta=$(curl -sS --max-time 10 -L \
 	-c "$return_cookies" -b "$return_cookies" \
@@ -1102,7 +1102,7 @@ return_end=$(curl -sS --max-time 10 -L \
 assert_eq "${return_end%% *}" 200 'return_to=/ 登录后落地首页状态码'
 assert_eq "${return_end#* }" "$CONSOLE_BASE/" 'return_to=/ 登录后落地 URL'
 grep -q 'smoke-web-console' "$TMP/body" || fail 'return_to=/ 落地页不是 SPA 首页'
-grep -q 'sl_session' "$return_cookies" || fail 'return_to=/ 登录后未写入 sl_session'
+grep -q 'ori_session' "$return_cookies" || fail 'return_to=/ 登录后未写入 ori_session'
 
 # 保存登出前的 Cookie 再调登出，用旧 Cookie 重放才能证明服务端已吊销会话。
 cp "$oidc_cookies" "$TMP/oidc_cookies_before_logout.txt"
@@ -1188,7 +1188,7 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	"$CONSOLE_BASE/api/v1/auth/phone/verify")
 assert_eq "$status" 200 '正确验证码核验应返回 200'
 assert_eq "$(header Cache-Control)" 'no-store' 'verify Cache-Control'
-grep -q 'sl_session' "$phone_cookies" || fail '手机号登录成功后未写入 sl_session Cookie'
+grep -q 'ori_session' "$phone_cookies" || fail '手机号登录成功后未写入 ori_session Cookie'
 grep -Fq '"name":"+86****8099"' "$TMP/body" || fail "手机号登录用户展示名未脱敏: $(cat "$TMP/body")"
 
 # 同一验证码不可重放。
@@ -1283,9 +1283,9 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError:
             secret = ""
 
-        sig_hdr = self.headers.get("X-Shortlink-Signature", "")
-        delivery_id = self.headers.get("X-Shortlink-Delivery", "")
-        event_hdr = self.headers.get("X-Shortlink-Event", "")
+        sig_hdr = self.headers.get("X-Ori-Signature", "")
+        delivery_id = self.headers.get("X-Ori-Delivery", "")
+        event_hdr = self.headers.get("X-Ori-Event", "")
 
         if not verify_sig(secret, sig_hdr, body):
             status = 401
@@ -1602,7 +1602,7 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	-d '{"email":"invitee-smoke@example.com","role":"member"}' \
 	"$CONSOLE_BASE/api/v1/invitations")
 assert_eq "$status" 201 '创建触发异步邮件的邀请状态码'
-email_invite_token=$(sed -n 's/.*"invite_token":"\(sli_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
+email_invite_token=$(sed -n 's/.*"invite_token":"\(orii_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
 [ -n "$email_invite_token" ] || fail "创建邮箱邀请响应缺少 invite_token: $(cat "$TMP/body")"
 
 i=0
@@ -1640,7 +1640,7 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	-d '{"role":"member"}' \
 	"$CONSOLE_BASE/api/v1/invitations")
 assert_eq "$status" 201 '创建无邮箱直兑邀请链接状态码'
-link_inv_token=$(sed -n 's/.*"invite_token":"\(sli_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
+link_inv_token=$(sed -n 's/.*"invite_token":"\(orii_[0-9a-f]\{64\}\)".*/\1/p' "$TMP/body")
 [ -n "$link_inv_token" ] || fail "无邮箱邀请缺少 invite_token: $(cat "$TMP/body")"
 email_job_cnt=$(psql_cmd "$TEST_DATABASE_URL" -Atqc "SELECT count(*) FROM jobs WHERE kind = 'invitation.email'")
 assert_eq "$email_job_cnt" 1 '无邮箱邀请不得入队 invitation.email 任务'
@@ -1766,7 +1766,7 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	"$CONSOLE_BASE/api/v1/auth/email/verify")
 assert_eq "$status" 200 '正确邮箱验证码核验应返回 200'
 assert_eq "$(header Cache-Control)" 'no-store' 'email verify Cache-Control'
-grep -q 'sl_session' "$email_oidc_cookies" || fail 'Email OTP 登录成功后未写入 sl_session Cookie'
+grep -q 'ori_session' "$email_oidc_cookies" || fail 'Email OTP 登录成功后未写入 ori_session Cookie'
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
 	-X POST -H 'Content-Type: application/json' \
@@ -1993,35 +1993,35 @@ grep -Fq '"name":"Alice Smoke"' "$TMP/body" || fail "/me 未反映更新后的�
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)
 assert_eq "$status" 200 'redirector GET /metrics 状态码'
-grep -q 'shortlink_build_info{' "$TMP/body" || fail 'redirector 指标里没有 shortlink_build_info'
-grep -q 'shortlink_http_requests_total' "$TMP/body" || fail 'redirector 指标里没有 shortlink_http_requests_total'
-grep -q 'shortlink_cache_gets_total{result="hit"}' "$TMP/body" || fail 'redirector 没有缓存命中，创建可能没有写穿'
+grep -q 'ori_build_info{' "$TMP/body" || fail 'redirector 指标里没有 ori_build_info'
+grep -q 'ori_http_requests_total' "$TMP/body" || fail 'redirector 指标里没有 ori_http_requests_total'
+grep -q 'ori_cache_gets_total{result="hit"}' "$TMP/body" || fail 'redirector 没有缓存命中，创建可能没有写穿'
 # 正常短码的首次 GET 必须命中 console 写穿的正缓存，不能留下成功的数据库查询。
-# 否则 shortlink_cache_gets_total{hit} 可能只是 redirector 自己回源后写缓存造成的。
-if grep -q 'shortlink_store_operations_total{operation="get",result="success"}' "$TMP/body"; then
+# 否则 ori_cache_gets_total{hit} 可能只是 redirector 自己回源后写缓存造成的。
+if grep -q 'ori_store_operations_total{operation="get",result="success"}' "$TMP/body"; then
 	fail 'redirector 首次跳转回源了数据库，console 可能没有写穿缓存'
 fi
-grep -q 'shortlink_clicks_' "$TMP/body" || fail 'redirector 指标里没有点击指标'
+grep -q 'ori_clicks_' "$TMP/body" || fail 'redirector 指标里没有点击指标'
 
 status=$(request "$CONSOLE_OPS_BASE" GET /metrics)
 assert_eq "$status" 200 'console GET /metrics 状态码'
-grep -q 'shortlink_build_info{' "$TMP/body" || fail 'console 指标里没有 shortlink_build_info'
-grep -q 'shortlink_http_requests_total' "$TMP/body" || fail 'console 指标里没有 shortlink_http_requests_total'
-grep -q 'shortlink_cache_writes_total{result="success"}' "$TMP/body" || fail 'console 没有成功写缓存，创建可能没有写穿'
-grep -q 'shortlink_store_operations_total{operation="create",result="success"}' "$TMP/body" || fail 'console 指标里没有创建存储操作'
-if grep -q 'shortlink_clicks_' "$TMP/body"; then
+grep -q 'ori_build_info{' "$TMP/body" || fail 'console 指标里没有 ori_build_info'
+grep -q 'ori_http_requests_total' "$TMP/body" || fail 'console 指标里没有 ori_http_requests_total'
+grep -q 'ori_cache_writes_total{result="success"}' "$TMP/body" || fail 'console 没有成功写缓存，创建可能没有写穿'
+grep -q 'ori_store_operations_total{operation="create",result="success"}' "$TMP/body" || fail 'console 指标里没有创建存储操作'
+if grep -q 'ori_clicks_' "$TMP/body"; then
 	fail 'console 不应启动 ClickRecorder'
 fi
 
 status=$(request "$WORKER_BASE" GET /metrics)
 assert_eq "$status" 200 'worker GET /metrics 状态码'
-grep -q 'shortlink_build_info{' "$TMP/body" || fail 'worker 指标里没有 shortlink_build_info'
-grep -q 'shortlink_jobs_processed_total{kind="link.risk_scan",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成风控任务计数'
-grep -q 'shortlink_jobs_processed_total{kind="webhook.deliver",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成 Webhook 投递任务计数'
-grep -q 'shortlink_jobs_processed_total{kind="invitation.email",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成邀请邮件任务计数'
-grep -q 'shortlink_webhook_deliveries_total{event="link.created",result="retry"}' "$TMP/body" || fail 'worker 指标缺少 Webhook 重试计数'
-grep -q 'shortlink_webhook_deliveries_total{event="link.created",result="success"}' "$TMP/body" || fail 'worker 指标缺少 Webhook 成功计数'
-grep -q 'shortlink_jobs_oldest_pending_age_seconds{kind="link.risk_scan"}' "$TMP/body" || fail 'worker 指标缺少最老待执行任务时长'
+grep -q 'ori_build_info{' "$TMP/body" || fail 'worker 指标里没有 ori_build_info'
+grep -q 'ori_jobs_processed_total{kind="link.risk_scan",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成风控任务计数'
+grep -q 'ori_jobs_processed_total{kind="webhook.deliver",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成 Webhook 投递任务计数'
+grep -q 'ori_jobs_processed_total{kind="invitation.email",result="done"}' "$TMP/body" || fail 'worker 指标缺少已完成邀请邮件任务计数'
+grep -q 'ori_webhook_deliveries_total{event="link.created",result="retry"}' "$TMP/body" || fail 'worker 指标缺少 Webhook 重试计数'
+grep -q 'ori_webhook_deliveries_total{event="link.created",result="success"}' "$TMP/body" || fail 'worker 指标缺少 Webhook 成功计数'
+grep -q 'ori_jobs_oldest_pending_age_seconds{kind="link.risk_scan"}' "$TMP/body" || fail 'worker 指标缺少最老待执行任务时长'
 
 echo 'smoke: shutdown'
 # 看门狗：服务卡在关停流程里时最多等 20 秒，避免冒烟把 CI 拖到 job 超时。
@@ -2063,7 +2063,7 @@ echo 'smoke: minimal single-pg mode (no redis, no analytics, no risk scan)'
 psql_cmd "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c "DELETE FROM jobs" \
 	|| fail '清理极简模式前置 jobs 失败'
 
-SHORTLINK_CONFIG='' \
+ORI_CONFIG='' \
 OTEL_EXPORTER_OTLP_ENDPOINT='' \
 REDIS_URL='' \
 VISITOR_SALT='' \
@@ -2074,7 +2074,7 @@ OPS_ADDR=$redirector_ops_addr \
 	./bin/redirector >"$REDIRECTOR_LOG" 2>&1 &
 REDIRECTOR_PID=$!
 
-SHORTLINK_CONFIG='' \
+ORI_CONFIG='' \
 OTEL_EXPORTER_OTLP_ENDPOINT='' \
 REDIS_URL='' \
 FEATURE_ANALYTICS=false \

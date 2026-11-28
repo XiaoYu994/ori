@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 // AuthFlowKind 标识登录插件的前端交互形态，避免前端按提供方名称硬编码。

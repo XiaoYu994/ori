@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/link"
+	"ori/internal/httpx"
+	"ori/internal/link"
 )
 
 const (

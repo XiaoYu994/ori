@@ -13,7 +13,7 @@ import (
 )
 
 // EnvConfigPath 指定共享 YAML 配置文件路径的环境变量名。
-const EnvConfigPath = "SHORTLINK_CONFIG"
+const EnvConfigPath = "ORI_CONFIG"
 
 /*
 Duration 封装 YAML 中的 Go 时长字符串（如 "5s"、"168h"）。
@@ -68,7 +68,7 @@ type File struct {
 	SMTP           yaml.Node `yaml:"smtp"`
 }
 
-// ResolvePath 按优先级解析配置文件路径：CLI --config 优先于 SHORTLINK_CONFIG。
+// ResolvePath 按优先级解析配置文件路径：CLI --config 优先于 ORI_CONFIG。
 func ResolvePath(flagPath string) string {
 	if p := strings.TrimSpace(flagPath); p != "" {
 		return p

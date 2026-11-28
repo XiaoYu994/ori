@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 // OrgStore 定义自助创建组织需要的存储能力，由 postgres.Store 实现（ADR 0021）。
@@ -18,7 +18,7 @@ type OrgStore interface {
 
 /*
 orgHandler 独立承接 POST /api/v1/orgs（ADR 0019、ADR 0021）。
-与 /api/v1/me 一样只认唯一 sl_session 会话 Cookie，不要求 X-Org-ID（新用户尚未加入任何组织），
+与 /api/v1/me 一样只认唯一 ori_session 会话 Cookie，不要求 X-Org-ID（新用户尚未加入任何组织），
 并且作为写请求必须经过 CrossOriginProtection，拒绝 API Key 调用。
 */
 type orgHandler struct {

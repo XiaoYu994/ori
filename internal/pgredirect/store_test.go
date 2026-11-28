@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/click"
-	"shortlink/internal/link"
-	"shortlink/internal/pgdb"
+	"ori/internal/click"
+	"ori/internal/link"
+	"ori/internal/pgdb"
 )
 
 func openTestRedirectStore(t *testing.T) (*Store, *sql.DB, int64) {

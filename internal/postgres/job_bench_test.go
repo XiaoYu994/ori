@@ -15,11 +15,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/idgen"
-	"shortlink/internal/job"
-	"shortlink/internal/risk"
-	"shortlink/internal/safehttp"
+	"ori/internal/cache"
+	"ori/internal/idgen"
+	"ori/internal/job"
+	"ori/internal/risk"
+	"ori/internal/safehttp"
 )
 
 /*

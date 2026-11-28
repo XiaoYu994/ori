@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"shortlink/internal/job"
-	"shortlink/internal/mailer"
+	"ori/internal/job"
+	"ori/internal/mailer"
 )
 
 /*

@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/identity/fakegithub"
+	"ori/internal/identity"
+	"ori/internal/identity/fakegithub"
 )
 
 func TestLogout(t *testing.T) {
-	validToken := "sls_" + strings.Repeat("12", 32)
+	validToken := "oris_" + strings.Repeat("12", 32)
 
 	t.Run("revokes session and clears cookie", func(t *testing.T) {
 		sessions := &stubSessionStore{}
@@ -103,7 +103,7 @@ func TestLogout(t *testing.T) {
 		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
 		req := httptest.NewRequest(http.MethodPost, authLogoutPath, nil)
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
-		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sls_" + strings.Repeat("ab", 32)})
+		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "oris_" + strings.Repeat("ab", 32)})
 		rec := httptest.NewRecorder()
 		srv.Routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized {
@@ -145,7 +145,7 @@ func TestLogout(t *testing.T) {
 }
 
 func TestMe(t *testing.T) {
-	validToken := "sls_" + strings.Repeat("34", 32)
+	validToken := "oris_" + strings.Repeat("34", 32)
 	expires := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 
 	t.Run("returns user and organizations and ignores X-Org-ID", func(t *testing.T) {
@@ -261,7 +261,7 @@ func TestMe(t *testing.T) {
 				req: func() *http.Request {
 					r := httptest.NewRequest(http.MethodGet, mePath, nil)
 					r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
-					r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sls_" + strings.Repeat("ab", 32)})
+					r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "oris_" + strings.Repeat("ab", 32)})
 					return r
 				},
 			},
@@ -340,7 +340,7 @@ func TestGitHubAuthFlows(t *testing.T) {
 		}
 	})
 
-	t.Run("login redirect sets sl_github_flow cookie without nonce", func(t *testing.T) {
+	t.Run("login redirect sets ori_github_flow cookie without nonce", func(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			redirectURL string

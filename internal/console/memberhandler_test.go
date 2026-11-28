@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/memorystore"
-	"shortlink/internal/tenant"
+	"ori/internal/identity"
+	"ori/internal/memorystore"
+	"ori/internal/tenant"
 )
 
 type stubMemberStore struct {
@@ -124,7 +124,7 @@ func TestMemberRoutesDisabledWhenNil(t *testing.T) {
 }
 
 func TestMemberRoutesAuthAndPermissionMatrix(t *testing.T) {
-	sessionToken := "sls_" + strings.Repeat("aa", 32)
+	sessionToken := "oris_" + strings.Repeat("aa", 32)
 	routes := []struct {
 		name     string
 		method   string
@@ -321,7 +321,7 @@ func TestMemberRoutesAuthAndPermissionMatrix(t *testing.T) {
 }
 
 func TestMemberUpdateAndRemoveValidation(t *testing.T) {
-	sessionToken := "sls_" + strings.Repeat("bb", 32)
+	sessionToken := "oris_" + strings.Repeat("bb", 32)
 	for _, tc := range []struct {
 		name       string
 		role       identity.Role
@@ -368,7 +368,7 @@ func TestMemberUpdateAndRemoveValidation(t *testing.T) {
 }
 
 func TestMemberStoreErrorMappingsAndSuccessResponses(t *testing.T) {
-	sessionToken := "sls_" + strings.Repeat("cc", 32)
+	sessionToken := "oris_" + strings.Repeat("cc", 32)
 
 	t.Run("error mappings", func(t *testing.T) {
 		for _, tc := range []struct {

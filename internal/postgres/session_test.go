@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/tenant"
+	"ori/internal/identity"
+	"ori/internal/tenant"
 )
 
 func TestCreateSessionForIdentityFirstAndRepeatLogin(t *testing.T) {

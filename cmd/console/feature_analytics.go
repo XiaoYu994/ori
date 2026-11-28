@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"shortlink/internal/console"
-	"shortlink/internal/job"
+	"ori/internal/console"
+	"ori/internal/job"
 )
 
 type statsMaintenanceStore interface {

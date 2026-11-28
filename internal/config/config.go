@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/logx"
-	"shortlink/internal/pgdb"
+	"ori/internal/logx"
+	"ori/internal/pgdb"
 )
 
 const (

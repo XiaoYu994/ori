@@ -1,4 +1,4 @@
-const LAST_ORG_STORAGE_KEY = 'shortlink_last_org_id';
+const LAST_ORG_STORAGE_KEY = 'ori_last_org_id';
 
 export function getLastOrgId(): number | null {
   try {

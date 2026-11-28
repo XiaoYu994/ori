@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 // requestIDHeader 是响应里带回的请求编号，调用方报障时可以拿出这个值来查日志。

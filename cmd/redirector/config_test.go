@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/config"
-	"shortlink/internal/logx"
-	"shortlink/internal/pgdb"
+	"ori/internal/cache"
+	"ori/internal/config"
+	"ori/internal/logx"
+	"ori/internal/pgdb"
 )
 
 func baseRedirectorTestEnv() map[string]string {
@@ -24,7 +24,7 @@ func baseRedirectorTestEnv() map[string]string {
 		config.EnvConfigPath:          "",
 		"ADDR":                        "",
 		"OPS_ADDR":                    "",
-		"DATABASE_URL":                "postgres://localhost/shortlink",
+		"DATABASE_URL":                "postgres://localhost/ori",
 		"REDIS_URL":                   "redis://localhost:6379/0",
 		"VISITOR_SALT":                "test-salt",
 		"TRUSTED_PROXIES":             "",
@@ -41,7 +41,7 @@ func defaultRedirectorConfig() RedirectorConfig {
 	return RedirectorConfig{
 		BaseConfig: config.BaseConfig{
 			Addr:              defaultRedirectorAddr,
-			DatabaseURL:       "postgres://localhost/shortlink",
+			DatabaseURL:       "postgres://localhost/ori",
 			RedisURL:          "redis://localhost:6379/0",
 			Pool:              pgdb.DefaultPoolConfig(),
 			RequestTimeout:    config.DefaultRequestTimeout,
@@ -62,8 +62,8 @@ func defaultRedirectorConfig() RedirectorConfig {
 
 func TestParseRedirectorArgs(t *testing.T) {
 	var stderr bytes.Buffer
-	path, showVersion, ok, err := parseRedirectorArgs([]string{"--config", "/etc/shortlink.yaml"}, &stderr)
-	if !ok || err != nil || showVersion || path != "/etc/shortlink.yaml" {
+	path, showVersion, ok, err := parseRedirectorArgs([]string{"--config", "/etc/ori.yaml"}, &stderr)
+	if !ok || err != nil || showVersion || path != "/etc/ori.yaml" {
 		t.Fatalf("parseRedirectorArgs = (%q, %v, %v, %v)", path, showVersion, ok, err)
 	}
 	path, showVersion, ok, err = parseRedirectorArgs([]string{"--version"}, &stderr)
@@ -120,7 +120,7 @@ redirector:
   access_log_slow_threshold: 150ms
   geoip:
     country_header: "cf-ipcountry"
-    mmdb_path: "/var/lib/shortlink/GeoLite2-Country.mmdb"
+    mmdb_path: "/var/lib/ori/GeoLite2-Country.mmdb"
 console:
   auth:
     oidc:
@@ -128,7 +128,7 @@ console:
 `,
 			env: map[string]string{
 				"ADDR":         ":19090",
-				"DATABASE_URL": "postgres://user:pass@db:5432/shortlink?sslmode=disable",
+				"DATABASE_URL": "postgres://user:pass@db:5432/ori?sslmode=disable",
 				"REDIS_URL":    "rediss://user:pass@redis:6380/1",
 				"VISITOR_SALT": "prod-salt",
 				"DRAIN_DELAY":  "3s",
@@ -138,7 +138,7 @@ console:
 				BaseConfig: config.BaseConfig{
 					Addr:        ":19090",
 					OpsAddr:     "127.0.0.1:9091",
-					DatabaseURL: "postgres://user:pass@db:5432/shortlink?sslmode=disable",
+					DatabaseURL: "postgres://user:pass@db:5432/ori?sslmode=disable",
 					RedisURL:    "rediss://user:pass@redis:6380/1",
 					Pool: pgdb.PoolConfig{
 						MaxOpenConns:    20,
@@ -166,12 +166,12 @@ console:
 				AccessLogSlowThreshold: 150 * time.Millisecond,
 				GeoIP: GeoIPConfig{
 					CountryHeader: "Cf-Ipcountry",
-					MMDBPath:      "/var/lib/shortlink/GeoLite2-Country.mmdb",
+					MMDBPath:      "/var/lib/ori/GeoLite2-Country.mmdb",
 				},
 			},
 		},
 		{
-			name:    "flag config overrides SHORTLINK_CONFIG",
+			name:    "flag config overrides ORI_CONFIG",
 			yaml:    "redirector:\n  cache_miss_concurrency: 12\n",
 			env:     map[string]string{config.EnvConfigPath: "/does/not/exist.yaml"},
 			flagCfg: true,
@@ -285,7 +285,7 @@ func redirectorConfigEqual(a, b RedirectorConfig) bool {
 
 func TestRedirectorConfigRedaction(t *testing.T) {
 	cfg := defaultRedirectorConfig()
-	cfg.DatabaseURL = "postgres://shortlink:pg-secret@db:5432/shortlink?sslmode=disable"
+	cfg.DatabaseURL = "postgres://ori:pg-secret@db:5432/ori?sslmode=disable"
 	cfg.RedisURL = "rediss://:redis-secret@redis:6380/0"
 	cfg.VisitorSalt = "top-secret-salt"
 

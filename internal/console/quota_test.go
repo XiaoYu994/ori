@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 // quotaStore 的 Create 返回包了一层的配额错误，验证 handler 用 errors.Is 判断。

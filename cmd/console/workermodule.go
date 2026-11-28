@@ -7,9 +7,9 @@ import (
 	"log/slog"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/job"
-	"shortlink/internal/logx"
+	"ori/internal/audit"
+	"ori/internal/job"
+	"ori/internal/logx"
 )
 
 /*

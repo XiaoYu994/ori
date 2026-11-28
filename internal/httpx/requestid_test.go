@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 func TestRequestIDGeneratesServerIDAndTracksValidClientHeader(t *testing.T) {

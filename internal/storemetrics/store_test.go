@@ -14,7 +14,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 // stubStore 返回预设的结果，用来验证装饰器只观察、不改写返回值。

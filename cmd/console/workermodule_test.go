@@ -14,14 +14,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/console"
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/mailer"
-	"shortlink/internal/sms"
-	"shortlink/internal/webhook"
+	"ori/internal/audit"
+	"ori/internal/console"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/mailer"
+	"ori/internal/sms"
+	"ori/internal/webhook"
 )
 
 const testWebhookSecretHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
@@ -636,14 +636,14 @@ func TestDisabledWorkerModulesThroughRunnerMarkDoneAndRecordSkippedMetric(t *tes
 		{job.KindWebhookDeliver, "webhooks"},
 		{job.KindLinkRiskScan, "risk_scan"},
 	} {
-		if got := counterValue(t, registry, "shortlink_jobs_processed_total", map[string]string{"kind": tc.kind, "result": "skipped"}); got != 1 {
-			t.Errorf("shortlink_jobs_processed_total{kind=%q,result=skipped} = %v, want 1", tc.kind, got)
+		if got := counterValue(t, registry, "ori_jobs_processed_total", map[string]string{"kind": tc.kind, "result": "skipped"}); got != 1 {
+			t.Errorf("ori_jobs_processed_total{kind=%q,result=skipped} = %v, want 1", tc.kind, got)
 		}
-		if got := counterValue(t, registry, "shortlink_jobs_processed_total", map[string]string{"kind": tc.kind, "result": "dead"}); got != 0 {
-			t.Errorf("shortlink_jobs_processed_total{kind=%q,result=dead} = %v, want 0", tc.kind, got)
+		if got := counterValue(t, registry, "ori_jobs_processed_total", map[string]string{"kind": tc.kind, "result": "dead"}); got != 0 {
+			t.Errorf("ori_jobs_processed_total{kind=%q,result=dead} = %v, want 0", tc.kind, got)
 		}
-		if got := counterValue(t, registry, "shortlink_jobs_processed_total", map[string]string{"kind": tc.kind, "result": "retry"}); got != 0 {
-			t.Errorf("shortlink_jobs_processed_total{kind=%q,result=retry} = %v, want 0", tc.kind, got)
+		if got := counterValue(t, registry, "ori_jobs_processed_total", map[string]string{"kind": tc.kind, "result": "retry"}); got != 0 {
+			t.Errorf("ori_jobs_processed_total{kind=%q,result=retry} = %v, want 0", tc.kind, got)
 		}
 	}
 

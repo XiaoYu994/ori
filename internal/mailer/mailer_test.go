@@ -184,7 +184,7 @@ func TestSMTPSenderSendModesAndErrors(t *testing.T) {
 		sender, err := NewSMTPSender(SMTPConfig{
 			Host:    host,
 			Port:    port,
-			From:    "Shortlink <noreply@example.com>",
+			From:    "Ori <noreply@example.com>",
 			TLSMode: TLSModeNone,
 			Timeout: 2 * time.Second,
 		})
@@ -198,14 +198,14 @@ func TestSMTPSenderSendModesAndErrors(t *testing.T) {
 			Email:        "alice@example.com",
 			Role:         "admin",
 			InviterName:  "Bob",
-		}, "https://console.example.com", "sli_testtoken123")
+		}, "https://console.example.com", "orii_testtoken123")
 		if err := sender.Send(context.Background(), msg); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 		if srv.gotTo != "<alice@example.com>" {
 			t.Errorf("RCPT TO = %q, want <alice@example.com>", srv.gotTo)
 		}
-		if !strings.Contains(srv.gotData, "https://console.example.com/invitations/accept?token=sli_testtoken123") || !strings.Contains(srv.gotData, "Acme") {
+		if !strings.Contains(srv.gotData, "https://console.example.com/invitations/accept?token=orii_testtoken123") || !strings.Contains(srv.gotData, "Acme") {
 			t.Errorf("unexpected DATA payload:\n%s", srv.gotData)
 		}
 		fallbackMsg := BuildInvitationMessage(InvitationEmailTarget{
@@ -401,7 +401,7 @@ func TestSMTPConfigValidate(t *testing.T) {
 		Port:     587,
 		Username: "mailer",
 		Password: "secret",
-		From:     "Shortlink <noreply@example.com>",
+		From:     "Ori <noreply@example.com>",
 		TLSMode:  TLSModeStartTLS,
 		Timeout:  5 * time.Second,
 	}

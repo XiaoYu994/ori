@@ -116,5 +116,5 @@ func (c *SecretCipher) Decrypt(tenantID int64, ciphertext []byte) (string, error
 }
 
 func tenantAAD(tenantID int64) []byte {
-	return []byte("shortlink:webhook-secret:v1:tenant:" + strconv.FormatInt(tenantID, 10))
+	return []byte("ori:webhook-secret:v1:tenant:" + strconv.FormatInt(tenantID, 10))
 }

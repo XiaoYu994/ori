@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/memorystore"
-	"shortlink/internal/tenant"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/memorystore"
+	"ori/internal/tenant"
 )
 
 type stubSessionAuth struct {
@@ -32,7 +32,7 @@ func (s *stubSessionAuth) AuthenticateSessionForOrg(ctx context.Context, token s
 }
 
 func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
-	validToken := "sls_" + strings.Repeat("ab", 32)
+	validToken := "oris_" + strings.Repeat("ab", 32)
 	userPrincipal := identity.Principal{
 		Tenant:    tenant.Tenant{ID: 42, ExternalID: "org-42", RateLimit: 15},
 		ActorKind: identity.ActorUser,
@@ -155,7 +155,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			name: "duplicate session cookies return 401 without querying store",
 			setupReq: func(r *http.Request) {
 				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
-				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sls_" + strings.Repeat("ef", 32)})
+				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "oris_" + strings.Repeat("ef", 32)})
 				r.Header.Set(orgIDHeader, "42")
 			},
 			sessions: &stubSessionAuth{
@@ -337,7 +337,7 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 }
 
 func TestCrossOriginProtection(t *testing.T) {
-	validToken := "sls_" + strings.Repeat("cd", 32)
+	validToken := "oris_" + strings.Repeat("cd", 32)
 	member := identity.Principal{
 		Tenant:    tenant.Tenant{ID: 1},
 		ActorKind: identity.ActorUser,
@@ -486,7 +486,7 @@ func TestCrossOriginProtection(t *testing.T) {
 }
 
 func TestConsoleRouteUserRolePermissions(t *testing.T) {
-	validToken := "sls_" + strings.Repeat("ef", 32)
+	validToken := "oris_" + strings.Repeat("ef", 32)
 	routes := []struct {
 		name     string
 		method   string
@@ -569,7 +569,7 @@ func TestConsoleRouteUserRolePermissions(t *testing.T) {
 }
 
 func TestSessionRateLimit(t *testing.T) {
-	validToken := "sls_" + strings.Repeat("99", 32)
+	validToken := "oris_" + strings.Repeat("99", 32)
 	sessions := &stubSessionAuth{
 		fn: func(context.Context, string, int64) (identity.Principal, error) {
 			return identity.Principal{

@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/idgen"
+	"ori/internal/httpx"
+	"ori/internal/idgen"
 )
 
 /*

@@ -23,7 +23,7 @@
 ## 目录结构
 
 ```txt
-shortlink/
+ori/
 ├── cmd/redirector/      # 公开跳转进程：GET /r/{code}、/healthz、/readyz、/metrics
 ├── cmd/console/         # 管理进程：按 feature_*.go 垂直特性自包含装配 serve/worker（ADR 0030），并提供租户、API Key、链接与成员运维命令
 ├── cmd/migrate/         # 数据库迁移。启动 HTTP 进程时不执行
@@ -114,7 +114,7 @@ POST /api/v1/links
   -> recoverer
   -> timeout
   -> ipRateLimit：鉴权前按客户端 IP 有界令牌桶限流（防 401 穿透数据库），超限 429
-  -> authenticate：Authorization 优先走 API Key（忽略 sl_session 和 X-Org-ID）；否则校验唯一的 sl_session、CrossOriginProtection 与 X-Org-ID 成员关系，构造 identity.Principal 并注入 audit.WithMeta 放进 context。会话路径的响应带 Cache-Control: no-store
+  -> authenticate：Authorization 优先走 API Key（忽略 ori_session 和 X-Org-ID）；否则校验唯一的 ori_session、CrossOriginProtection 与 X-Org-ID 成员关系，构造 identity.Principal 并注入 audit.WithMeta 放进 context。会话路径的响应带 Cache-Control: no-store
   -> rateLimit：按租户的进程内令牌桶，超限 429 + Retry-After
   -> requirePerm：通过 Authorizer 检查 Principal 权限，不足返回 403
   -> handleCreate
@@ -184,13 +184,13 @@ GET /api/v1/links/{code}/stats
 - `internal/cache`：`GetByCode` 的 Redis 读缓存。值、TTL（正缓存 5 分钟 / 负缓存 1 分钟）、singleflight、故障降级和指标见 [ADR 0006](adr/0006-redis-cache-design.md)，冷缓存回源保护见 [ADR 0008](adr/0008-cold-cache-read-path.md)，管理写和回源的两种 `SET` 见 [ADR 0011](adr/0011-link-crud-api.md)，写路径减法与短 TTL 取舍见 [ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)。
 - `internal/click`：点击分类和异步批量写出。投递和关停见 [ADR 0007](adr/0007-async-click-recording.md)，日聚合、维度和访客哈希见 [ADR 0012](adr/0012-click-analytics.md)。
 - 进程指标和连接池指标见 [ADR 0005](adr/0005-prometheus-before-tracing.md)。
-- 表 `links`、`tenants`、`tags`、`link_tags`、`api_keys`、`users`、`user_identities`、`memberships`、`sessions`、`invitations`、`otp_challenges`、`jobs`、`webhooks`、`webhook_deliveries`、按月范围分区表 `link_clicks_daily` / `link_dimension_daily` / `link_visitors_daily` / `audit_logs` 的列与分区定义以 `migrations/` 为准。短码见 [ADR 0002](adr/0002-random-short-codes.md)，不建外键见 [ADR 0010](adr/0010-app-level-referential-integrity.md)，API Key 和运维命令见 [ADR 0009](adr/0009-process-split-and-credentials.md)，停用和封禁见 [ADR 0016](adr/0016-link-states-and-takedown.md)，用户、组织和权限见 [ADR 0018](adr/0018-users-orgs-and-rbac.md)，全登录方式通用直兑邀请链接（`sli_` 令牌、`token_hash` 存储、`/invitations/preview` 与 `/accept` 双态闭环、以及 `jobs` 终态令牌剔除）见 [ADR 0036](adr/0036-direct-invitation-links.md)，邮箱验证码登录、统一 `otp_challenges` 与已验证邮箱账号关联见 [ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)，个人账号设置、多身份防并户/防锁死、Link CSRF 拦截以及 `sessions` 扩展字段（`user_agent`/`last_ip`/`last_seen_at` 不建索引以保留 PostgreSQL HOT Update 并按 5 分钟节流尽力刷新）见 [ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)，团队协作属性（`title`/`created_by`）、乐观锁 `version`、软删除回收站（与封禁严格互斥、`Restore` 重扫风控、30 天批清理 `links.cleanup_trashed`）以及 `tenants`/`link_clicks_daily` 引擎级 RLS 全覆盖见 [ADR 0040](adr/0040-rls-hardening-and-link-collaboration.md)，多对多短链标签（`tags`/`link_tags`、绑标签按 `tags` 行 `id ASC FOR SHARE` 防删标签孤儿行、交并集筛选、单事务批量回填消除 N+1、标签不进公开跳转 Redis 缓存）与前端 `React.lazy` 拆包自愈见 [ADR 0041](adr/0041-link-tags-and-lazy-routing.md)，可靠后台任务与异步 URL 风控见 [ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md) 及按 `kind` 抢占隔离见 [ADR 0033](adr/0033-job-claim-kind-filtering.md)，审计日志与 fail-closed 元数据约束见 [ADR 0023](adr/0023-audit-logs.md)、[ADR 0025](adr/0025-reconcile-cache-async-purge-and-audit-hardening.md)，时序按月分区与自动淘汰见 [ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)，Webhook 订阅投递与异步邀请邮件见 [ADR 0027](adr/0027-webhooks-and-async-invitation-email.md)，PostgreSQL 行级安全（RLS）第二道租户隔离防线（`shortlink_tenant` 角色与 `SET LOCAL` 事务上下文）见 [ADR 0028](adr/0028-postgres-rls-tenant-isolation.md)。
+- 表 `links`、`tenants`、`tags`、`link_tags`、`api_keys`、`users`、`user_identities`、`memberships`、`sessions`、`invitations`、`otp_challenges`、`jobs`、`webhooks`、`webhook_deliveries`、按月范围分区表 `link_clicks_daily` / `link_dimension_daily` / `link_visitors_daily` / `audit_logs` 的列与分区定义以 `migrations/` 为准。短码见 [ADR 0002](adr/0002-random-short-codes.md)，不建外键见 [ADR 0010](adr/0010-app-level-referential-integrity.md)，API Key 和运维命令见 [ADR 0009](adr/0009-process-split-and-credentials.md)，停用和封禁见 [ADR 0016](adr/0016-link-states-and-takedown.md)，用户、组织和权限见 [ADR 0018](adr/0018-users-orgs-and-rbac.md)，全登录方式通用直兑邀请链接（`orii_` 令牌、`token_hash` 存储、`/invitations/preview` 与 `/accept` 双态闭环、以及 `jobs` 终态令牌剔除）见 [ADR 0036](adr/0036-direct-invitation-links.md)，邮箱验证码登录、统一 `otp_challenges` 与已验证邮箱账号关联见 [ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)，个人账号设置、多身份防并户/防锁死、Link CSRF 拦截以及 `sessions` 扩展字段（`user_agent`/`last_ip`/`last_seen_at` 不建索引以保留 PostgreSQL HOT Update 并按 5 分钟节流尽力刷新）见 [ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)，团队协作属性（`title`/`created_by`）、乐观锁 `version`、软删除回收站（与封禁严格互斥、`Restore` 重扫风控、30 天批清理 `links.cleanup_trashed`）以及 `tenants`/`link_clicks_daily` 引擎级 RLS 全覆盖见 [ADR 0040](adr/0040-rls-hardening-and-link-collaboration.md)，多对多短链标签（`tags`/`link_tags`、绑标签按 `tags` 行 `id ASC FOR SHARE` 防删标签孤儿行、交并集筛选、单事务批量回填消除 N+1、标签不进公开跳转 Redis 缓存）与前端 `React.lazy` 拆包自愈见 [ADR 0041](adr/0041-link-tags-and-lazy-routing.md)，可靠后台任务与异步 URL 风控见 [ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md) 及按 `kind` 抢占隔离见 [ADR 0033](adr/0033-job-claim-kind-filtering.md)，审计日志与 fail-closed 元数据约束见 [ADR 0023](adr/0023-audit-logs.md)、[ADR 0025](adr/0025-reconcile-cache-async-purge-and-audit-hardening.md)，时序按月分区与自动淘汰见 [ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)，Webhook 订阅投递与异步邀请邮件见 [ADR 0027](adr/0027-webhooks-and-async-invitation-email.md)，PostgreSQL 行级安全（RLS）第二道租户隔离防线（`ori_tenant` 角色与 `SET LOCAL` 事务上下文）见 [ADR 0028](adr/0028-postgres-rls-tenant-isolation.md)。
 - 租户配额和限流见 [ADR 0014](adr/0014-per-tenant-rate-limit-and-quota.md)、[ADR 0015](adr/0015-monthly-link-quota.md)。
 - 点击日聚合和统计查询见 [ADR 0012](adr/0012-click-analytics.md)。
 
 ## 配置
 
-配置采用**「代码默认值 < 可选共享 YAML（`--config` 优先于 `SHORTLINK_CONFIG`） < 环境变量」**分层模型（[ADR 0035](adr/0035-layered-config-and-secret-separation.md)）：`config.example.yaml` 承载结构化调优与策略参数，`.env` / 环境变量仅保留 10 个连接串与密钥及 13 个高频运行期覆盖（未指定 YAML 时可零配置按默认值启动）。`config.LoadBaseConfig` 与各进程入口的 `cmd/redirector/config.go`（`loadRedirectorConfig`）、`cmd/console/config.go`（`loadConsoleConfig`）及 `cmd/console/config_worker.go`（`loadWorkerConfig`）分别按 `yaml.Node` 延迟解码公共节与自身专属节，保持 `redirector` 零控制面依赖（可通过 `console config dump` 校验并脱敏输出生效配置）：
+配置采用**「代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量」**分层模型（[ADR 0035](adr/0035-layered-config-and-secret-separation.md)）：`config.example.yaml` 承载结构化调优与策略参数，`.env` / 环境变量仅保留 10 个连接串与密钥及 13 个高频运行期覆盖（未指定 YAML 时可零配置按默认值启动）。`config.LoadBaseConfig` 与各进程入口的 `cmd/redirector/config.go`（`loadRedirectorConfig`）、`cmd/console/config.go`（`loadConsoleConfig`）及 `cmd/console/config_worker.go`（`loadWorkerConfig`）分别按 `yaml.Node` 延迟解码公共节与自身专属节，保持 `redirector` 零控制面依赖（可通过 `console config dump` 校验并脱敏输出生效配置）：
 
 - **Env-only 连接串与密钥（10 个，禁止写入 YAML）**：
   - `DATABASE_URL`：必填，PostgreSQL 连接串
@@ -201,7 +201,7 @@ GET /api/v1/links/{code}/stats
   - `SMTP_PASSWORD`：SMTP 认证密码（与 YAML `smtp.username` 同开或同空）
   - `RISK_GSB_API_KEY` / `RISK_LLM_API_KEY`：Google Safe Browsing v4 与 OpenAI 兼容 LLM 风控 API 密钥
 - **配置入口与高频运行期覆盖（13 个，非空时覆盖 YAML/默认值）**：
-  - `SHORTLINK_CONFIG`：可选共享 YAML 文件路径（CLI `--config` 优先级更高）
+  - `ORI_CONFIG`：可选共享 YAML 文件路径（CLI `--config` 优先级更高）
   - `ADDR` / `OPS_ADDR`：跳转进程业务监听地址（默认 `:8080`）与可选独立运维端口（[ADR 0024](adr/0024-process-boundary-and-ops-isolation.md)）
   - `CONSOLE_ADDR` / `CONSOLE_OPS_ADDR`：管理进程业务监听地址（默认 `:8081`）与可选独立运维端口（不读 `ADDR`）
   - `WORKER_ADDR`：后台任务进程可选运维端口（默认空不开启）

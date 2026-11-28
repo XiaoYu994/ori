@@ -9,8 +9,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/storemetrics"
+	"ori/internal/cache"
+	"ori/internal/storemetrics"
 )
 
 /*

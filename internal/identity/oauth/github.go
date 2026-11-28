@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/logx"
+	"ori/internal/identity"
+	"ori/internal/logx"
 )
 
 const (
@@ -27,7 +27,7 @@ const (
 	defaultGitHubAPIBaseURL = "https://api.github.com"
 
 	githubAPIVersion       = "2022-11-28"
-	githubUserAgent        = "shortlink"
+	githubUserAgent        = "ori"
 	maxGitHubResponseBytes = 1 << 20
 )
 
@@ -132,7 +132,7 @@ func NewGitHubProvider(cfg GitHubConfig) (*GitHubProvider, error) {
 		apiBaseURL:    apiBaseURL,
 		httpClient:    httpClient,
 		secureCookies: strings.EqualFold(redirectURL.Scheme, "https"),
-		flowCookieKey: deriveFlowCookieKey("shortlink-github-flow-v1", cfg.ClientSecret),
+		flowCookieKey: deriveFlowCookieKey("ori-github-flow-v1", cfg.ClientSecret),
 	}, nil
 }
 

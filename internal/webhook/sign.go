@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	HeaderEvent     = "X-Shortlink-Event"
-	HeaderDelivery  = "X-Shortlink-Delivery"
-	HeaderSignature = "X-Shortlink-Signature"
-	UserAgent       = "shortlink-webhook/1.0"
+	HeaderEvent     = "X-Ori-Event"
+	HeaderDelivery  = "X-Ori-Delivery"
+	HeaderSignature = "X-Ori-Signature"
+	UserAgent       = "ori-webhook/1.0"
 )
 
 // FormatDeliveryID 返回随任务全重试周期保持不变的投递幂等编号（dlv_<job_id>）。
@@ -33,7 +33,7 @@ func Sign(secret string, ts time.Time, payload []byte) string {
 }
 
 /*
-VerifySignature 校验 X-Shortlink-Signature 请求头与当前时间重放窗口（tolerance <= 0 时跳过时间窗检查）。
+VerifySignature 校验 X-Ori-Signature 请求头与当前时间重放窗口（tolerance <= 0 时跳过时间窗检查）。
 使用 hmac.Equal 执行常量时间比对，避免时序侧信道泄露。
 */
 func VerifySignature(secret, header string, payload []byte, now time.Time, tolerance time.Duration) error {

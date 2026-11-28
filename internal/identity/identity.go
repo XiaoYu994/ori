@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode"
 
-	"shortlink/internal/tenant"
+	"ori/internal/tenant"
 )
 
 var (

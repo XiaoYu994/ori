@@ -3,7 +3,7 @@ package config
 import (
 	"log/slog"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 // LogValue 掩码 DatabaseURL 与 RedisURL 中的凭据，避免配置直接进日志时泄漏密码。

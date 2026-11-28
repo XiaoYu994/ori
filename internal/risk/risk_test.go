@@ -25,11 +25,11 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/cache"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/safehttp"
+	"ori/internal/audit"
+	"ori/internal/cache"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/safehttp"
 )
 
 func TestRuleScannerBodyLimitAndRules(t *testing.T) {

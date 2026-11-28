@@ -8,4 +8,4 @@
 - [ ] **代码与边界检查**：已运行 `make verify`（含 `fmt-check` / `vet` / `test-unit` / `arch-check` / `mod-check` / `docker-version-check` / `lint` / `build`）
 - [ ] **集成与冒烟**：改动 Go 行为或数据库迁移时，已运行 `make selfcheck`
 - [ ] **前端检查**：改动 `web/` 时，已运行 `make web-check`
-- [ ] **数据与安全**：新增租户表已授权 `shortlink_tenant` 并配置 fail-closed RLS；无硬编码密钥或绕过边界逻辑
+- [ ] **数据与安全**：新增租户表已授权 `ori_tenant` 并配置 fail-closed RLS；无硬编码密钥或绕过边界逻辑

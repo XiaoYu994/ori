@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/mailer"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/mailer"
 )
 
 // invitationEmailStore 定义 invitation.email 任务处理器依赖的最小只读查询接口。

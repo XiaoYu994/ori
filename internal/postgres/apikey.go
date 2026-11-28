@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/pgdb"
-	"shortlink/internal/tenant"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/pgdb"
+	"ori/internal/tenant"
 )
 
 const (

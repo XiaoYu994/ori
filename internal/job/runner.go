@@ -21,11 +21,11 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 const (
-	jobTracerName = "shortlink/job"
+	jobTracerName = "ori/job"
 
 	DefaultConcurrency     = 8
 	DefaultMaxPerTenant    = 4
@@ -38,11 +38,11 @@ const (
 	DefaultShutdownTimeout = 10 * time.Second
 	DefaultMetricsInterval = 5 * time.Second
 
-	processedMetricName  = "shortlink_jobs_processed_total"
-	durationMetricName   = "shortlink_job_duration_seconds"
-	inFlightMetricName   = "shortlink_jobs_in_flight"
-	reapedMetricName     = "shortlink_jobs_reaped_total"
-	oldestPendingAgeName = "shortlink_jobs_oldest_pending_age_seconds"
+	processedMetricName  = "ori_jobs_processed_total"
+	durationMetricName   = "ori_job_duration_seconds"
+	inFlightMetricName   = "ori_jobs_in_flight"
+	reapedMetricName     = "ori_jobs_reaped_total"
+	oldestPendingAgeName = "ori_jobs_oldest_pending_age_seconds"
 
 	resultDone    = "done"
 	resultSkipped = "skipped"
@@ -382,7 +382,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			r.logCommitError(commitCtx, span, "complete job", j, cerr)
 			return
 		}
-		span.SetAttributes(attribute.String("shortlink.job.result", resultDone))
+		span.SetAttributes(attribute.String("ori.job.result", resultDone))
 		r.processed.WithLabelValues(j.Kind, resultDone).Inc()
 
 	case IsSkipped(err):
@@ -390,7 +390,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			r.logCommitError(commitCtx, span, "complete skipped job", j, cerr)
 			return
 		}
-		span.SetAttributes(attribute.String("shortlink.job.result", resultSkipped))
+		span.SetAttributes(attribute.String("ori.job.result", resultSkipped))
 		r.processed.WithLabelValues(j.Kind, resultSkipped).Inc()
 
 	case isDeferred(err):
@@ -406,7 +406,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			r.logCommitError(commitCtx, span, "defer job", j, rerr)
 			return
 		}
-		span.SetAttributes(attribute.String("shortlink.job.result", resultRetry))
+		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
 
 	case parentCtx.Err() != nil && !IsPermanent(err):
@@ -421,7 +421,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			r.logCommitError(commitCtx, span, "requeue job on shutdown", j, rerr)
 			return
 		}
-		span.SetAttributes(attribute.String("shortlink.job.result", resultRetry))
+		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
 		r.logger.WarnContext(commitCtx, "job requeued on worker shutdown", "attempts", j.Attempts)
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
 
@@ -430,7 +430,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			r.logCommitError(commitCtx, span, "mark job dead", j, derr)
 			return
 		}
-		span.SetAttributes(attribute.String("shortlink.job.result", resultDead))
+		span.SetAttributes(attribute.String("ori.job.result", resultDead))
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		r.logger.WarnContext(commitCtx, "job moved to dead", "attempts", j.Attempts, "err", err)
@@ -452,7 +452,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			r.logCommitError(commitCtx, span, "retry job", j, rerr)
 			return
 		}
-		span.SetAttributes(attribute.String("shortlink.job.result", resultRetry))
+		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		r.logger.WarnContext(commitCtx, "job scheduled for retry",
@@ -464,12 +464,12 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 func startJobSpan(ctx context.Context, j Job) (context.Context, trace.Span) {
 	attrs := make([]attribute.KeyValue, 0, 5)
 	attrs = append(attrs,
-		attribute.Int64("shortlink.job.id", j.ID),
-		attribute.String("shortlink.job.kind", j.Kind),
-		attribute.Int("shortlink.job.attempt", j.Attempts),
+		attribute.Int64("ori.job.id", j.ID),
+		attribute.String("ori.job.kind", j.Kind),
+		attribute.Int("ori.job.attempt", j.Attempts),
 	)
 	if tid := jobTenantID(j); tid > 0 {
-		attrs = append(attrs, attribute.Int64("shortlink.tenant_id", tid))
+		attrs = append(attrs, attribute.Int64("ori.tenant_id", tid))
 	}
 
 	spanOpts := []trace.SpanStartOption{
@@ -482,7 +482,7 @@ func startJobSpan(ctx context.Context, j Job) (context.Context, trace.Span) {
 		if producerSC := trace.SpanContextFromContext(extracted); producerSC.IsValid() {
 			spanOpts = append(spanOpts,
 				trace.WithLinks(trace.Link{SpanContext: producerSC}),
-				trace.WithAttributes(attribute.String("shortlink.job.source_trace_id", producerSC.TraceID().String())),
+				trace.WithAttributes(attribute.String("ori.job.source_trace_id", producerSC.TraceID().String())),
 			)
 		}
 	}

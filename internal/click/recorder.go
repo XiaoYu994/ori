@@ -17,16 +17,16 @@ import (
 )
 
 const (
-	clickTracerName = "shortlink/click"
+	clickTracerName = "ori/click"
 
 	defaultBuffer       = 1024
 	defaultBatchSize    = 100
 	defaultInterval     = time.Second
 	defaultWriteTimeout = 2 * time.Second
 
-	droppedMetricName = "shortlink_clicks_dropped_total"
-	writtenMetricName = "shortlink_clicks_written_total"
-	stoppedMetricName = "shortlink_clicks_recorder_stopped"
+	droppedMetricName = "ori_clicks_dropped_total"
+	writtenMetricName = "ori_clicks_written_total"
+	stoppedMetricName = "ori_clicks_recorder_stopped"
 
 	resultSuccess = "success"
 	resultError   = "error"

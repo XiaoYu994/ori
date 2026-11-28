@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"syscall"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 type errorResponse struct {

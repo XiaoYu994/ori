@@ -5,9 +5,9 @@ import (
 	"os"
 	"strings"
 
-	"shortlink/internal/config"
-	"shortlink/internal/postgres"
-	"shortlink/internal/webhook"
+	"ori/internal/config"
+	"ori/internal/postgres"
+	"ori/internal/webhook"
 )
 
 /*

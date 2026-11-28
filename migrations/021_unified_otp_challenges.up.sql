@@ -1,7 +1,7 @@
 -- 统一验证码挑战模型与邮箱验证码账号合并索引（ADR 0037）。
 -- 1. 将 phone_otp_challenges 演进为统一的 otp_challenges (channel, target)，共用冷却/频控/锁行状态机；
 -- 2. 新增 user_identities 已验证邮箱部分索引，支撑 Email OTP 首次登录时确定性关联已有账号；
--- 3. 属于平台级认证数据（无 tenant_id），不授予 shortlink_tenant 权限也不挂租户 RLS。
+-- 3. 属于平台级认证数据（无 tenant_id），不授予 ori_tenant 权限也不挂租户 RLS。
 SET lock_timeout = '3s';
 
 ALTER TABLE phone_otp_challenges RENAME TO otp_challenges;

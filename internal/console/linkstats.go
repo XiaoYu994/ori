@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/click"
-	"shortlink/internal/httpx"
-	"shortlink/internal/link"
+	"ori/internal/click"
+	"ori/internal/httpx"
+	"ori/internal/link"
 )
 
 type statsHandler struct {

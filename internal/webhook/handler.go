@@ -20,17 +20,17 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/job"
-	"shortlink/internal/safehttp"
+	"ori/internal/audit"
+	"ori/internal/job"
+	"ori/internal/safehttp"
 )
 
 const (
-	webhookTracerName = "shortlink/webhook"
+	webhookTracerName = "ori/webhook"
 
-	deliveriesMetricName   = "shortlink_webhook_deliveries_total"
-	deliveryDurationName   = "shortlink_webhook_delivery_duration_seconds"
-	autoDisabledMetricName = "shortlink_webhook_auto_disabled_total"
+	deliveriesMetricName   = "ori_webhook_deliveries_total"
+	deliveryDurationName   = "ori_webhook_delivery_duration_seconds"
+	autoDisabledMetricName = "ori_webhook_auto_disabled_total"
 )
 
 var webhookDurationBuckets = prometheus.ExponentialBuckets(0.005, 2, 12)

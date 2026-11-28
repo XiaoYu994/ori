@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 const otpRollbackTimeout = 2 * time.Second

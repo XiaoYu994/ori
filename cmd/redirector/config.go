@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/config"
-	"shortlink/internal/logx"
+	"ori/internal/cache"
+	"ori/internal/config"
+	"ori/internal/logx"
 )
 
 const (

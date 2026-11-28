@@ -16,15 +16,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/idgen"
-	"shortlink/internal/link"
-	"shortlink/internal/memorystore"
-	"shortlink/internal/tenant"
+	"ori/internal/identity"
+	"ori/internal/idgen"
+	"ori/internal/link"
+	"ori/internal/memorystore"
+	"ori/internal/tenant"
 )
 
-// testAPIKey 是测试用的固定密钥，符合 slk_ 加 64 位小写十六进制。
-const testAPIKey = "slk_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+// testAPIKey 是测试用的固定密钥，符合 orik_ 加 64 位小写十六进制。
+const testAPIKey = "orik_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 // allowKey 只接受 testAPIKey，并把它映射成租户 1 的全权限 API Key。
 type allowKey struct{}
@@ -80,7 +80,7 @@ func httpRequestCount(t *testing.T, reg *prometheus.Registry, route, method stri
 	}
 	wantStatus := fmt.Sprintf("%d", status)
 	for _, mf := range families {
-		if mf.GetName() != "shortlink_http_requests_total" {
+		if mf.GetName() != "ori_http_requests_total" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {

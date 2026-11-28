@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/logx"
-	"shortlink/internal/pgdb"
+	"ori/internal/logx"
+	"ori/internal/pgdb"
 )
 
 func baseTestEnv() map[string]string {
 	return map[string]string{
 		EnvConfigPath:                 "",
-		"DATABASE_URL":                "postgres://localhost/shortlink",
+		"DATABASE_URL":                "postgres://localhost/ori",
 		"REDIS_URL":                   "redis://localhost:6379/0",
 		"LOG_LEVEL":                   "",
 		"LOG_FORMAT":                  "",
@@ -51,7 +51,7 @@ func TestLoadBaseConfig(t *testing.T) {
 	base := baseTestEnv()
 	defaults := BaseConfig{
 		Addr:              ":8080",
-		DatabaseURL:       "postgres://localhost/shortlink",
+		DatabaseURL:       "postgres://localhost/ori",
 		RedisURL:          "redis://localhost:6379/0",
 		Pool:              pgdb.DefaultPoolConfig(),
 		RequestTimeout:    DefaultRequestTimeout,
@@ -93,7 +93,7 @@ tracing:
   sample_rate: 0
 `,
 			env: map[string]string{
-				"DATABASE_URL":                "postgres://user:pass@db:5432/shortlink?sslmode=disable",
+				"DATABASE_URL":                "postgres://user:pass@db:5432/ori?sslmode=disable",
 				"REDIS_URL":                   "rediss://user:pass@redis:6380/1",
 				"LOG_FORMAT":                  "json",
 				"LOG_LEVEL":                   "debug",
@@ -102,7 +102,7 @@ tracing:
 			},
 			want: BaseConfig{
 				Addr:        ":8080",
-				DatabaseURL: "postgres://user:pass@db:5432/shortlink?sslmode=disable",
+				DatabaseURL: "postgres://user:pass@db:5432/ori?sslmode=disable",
 				RedisURL:    "rediss://user:pass@redis:6380/1",
 				Pool: pgdb.PoolConfig{
 					MaxOpenConns:    20,
@@ -290,7 +290,7 @@ func TestBaseConfigRedaction(t *testing.T) {
 	base := BaseConfig{
 		Addr:        ":8080",
 		OpsAddr:     ":9090",
-		DatabaseURL: "postgres://shortlink:pg-secret-pass@db:5432/shortlink?sslmode=disable",
+		DatabaseURL: "postgres://ori:pg-secret-pass@db:5432/ori?sslmode=disable",
 		RedisURL:    "rediss://:redis-secret-pass@redis:6380/0",
 		LogFormat:   LogFormatJSON,
 		Tracing: TracingConfig{
@@ -308,7 +308,7 @@ func TestBaseConfigRedaction(t *testing.T) {
 			t.Errorf("secret %q leaked in config output: %s", secret, combined)
 		}
 	}
-	if !strings.Contains(buf.String(), "postgres://shortlink:xxxxx@db:5432/shortlink?sslmode=disable") {
+	if !strings.Contains(buf.String(), "postgres://ori:xxxxx@db:5432/ori?sslmode=disable") {
 		t.Errorf("expected url-redacted placeholder in log output: %s", buf.String())
 	}
 	if !strings.Contains(buf.String(), "sslmode=disable") {

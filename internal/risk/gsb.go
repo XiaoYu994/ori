@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 const (
@@ -113,7 +113,7 @@ func (c *GSBClient) Check(ctx context.Context, rawURL string) (Verdict, error) {
 	defer span.End()
 
 	reqBody := gsbRequest{
-		Client: gsbClientInfo{ClientID: "shortlink-go", ClientVersion: "1.0"},
+		Client: gsbClientInfo{ClientID: "ori", ClientVersion: "1.0"},
 		ThreatInfo: gsbThreatInfo{
 			ThreatTypes:      []string{"MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION"},
 			PlatformTypes:    []string{"ANY_PLATFORM"},

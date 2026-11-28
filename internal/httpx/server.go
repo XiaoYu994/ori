@@ -19,7 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 const (

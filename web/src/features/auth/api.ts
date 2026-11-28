@@ -156,7 +156,7 @@ function useVerifyOTPMutation<TVars extends { url: string }>(
         skipAuthRedirect: true,
       }),
     onSuccess: () => {
-      // 清掉登录页缓存的 401 状态，让目标页守卫用新 sl_session 拉取最新会话，避免双重跳转竞态。
+      // 清掉登录页缓存的 401 状态，让目标页守卫用新 ori_session 拉取最新会话，避免双重跳转竞态。
       queryClient.removeQueries({ queryKey: authKeys.me });
     },
   });

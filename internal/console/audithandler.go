@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/httpx"
+	"ori/internal/audit"
+	"ori/internal/httpx"
 )
 
 // AuditLogStore 定义查询组织审计日志所需的存储能力（1 个方法），由 postgres.Store 实现（ADR 0023）。

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/memorystore"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/memorystore"
 )
 
 /*

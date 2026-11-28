@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/postgres"
+	"ori/internal/cache"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/postgres"
 )
 
 // errUsage 表示参数不对。main 用它选择退出码 2，并且不再重复打印错误。
@@ -34,7 +34,7 @@ const usageText = `用法:
   console link ban --code CODE --reason REASON
   console link unban --code CODE
 
---config FILE 指定共享 YAML 配置文件路径（优先级高于 SHORTLINK_CONFIG）。
+--config FILE 指定共享 YAML 配置文件路径（优先级高于 ORI_CONFIG）。
 serve 启动管理 HTTP（短链增删改查和统计），需要 DATABASE_URL，REDIS_URL 可选（留空时直连数据库）。
 worker 启动后台任务引擎（异步 URL 风控、租约回收与过期会话/已完成任务清理），需要 DATABASE_URL，REDIS_URL 可选。
 config dump 加载并校验配置后，将脱敏的生效配置打印到标准输出。

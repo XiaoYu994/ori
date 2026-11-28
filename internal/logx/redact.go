@@ -90,7 +90,7 @@ func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 	case "authorization", "cookie", "set-cookie",
 		"password", "passwd", "secret", "client_secret",
 		"token", "access_token", "refresh_token", "id_token",
-		"api_key", "apikey", "visitor_salt", "sl_session":
+		"api_key", "apikey", "visitor_salt", "ori_session":
 		if a.Value.String() != "" {
 			return slog.String(a.Key, Redacted)
 		}

@@ -2,7 +2,7 @@
 #
 # 使用方式：
 #   1. 复制为 config.yaml（已被 .gitignore / .dockerignore 忽略）按需修改；
-#   2. 通过 SHORTLINK_CONFIG=config.yaml 或启动参数 --config config.yaml 加载；
+#   2. 通过 ORI_CONFIG=config.yaml 或启动参数 --config config.yaml 加载；
 #   3. 本文件内的值均与代码内置默认值严格一致（由单测守门防漂移），未配置节可直接删除；
 #   4. 敏感密钥与连接串禁止写入本文件，请通过环境变量（.env / Secret）注入：
 #      DATABASE_URL, REDIS_URL, VISITOR_SALT, OIDC_CLIENT_SECRET, GITHUB_CLIENT_SECRET,

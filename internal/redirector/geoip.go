@@ -6,7 +6,7 @@ import (
 
 	"github.com/oschwald/maxminddb-golang/v2"
 
-	"shortlink/internal/click"
+	"ori/internal/click"
 )
 
 // CountryLookup 按客户端 IP 解析两位 ISO 国家/地区码；未命中或无配置返回 click.CountryUnknown。

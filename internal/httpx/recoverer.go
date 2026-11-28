@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"runtime/debug"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 /*

@@ -12,8 +12,8 @@ import (
 	"errors"
 	"fmt"
 
-	"shortlink/internal/link"
-	"shortlink/internal/pgdb"
+	"ori/internal/link"
+	"ori/internal/pgdb"
 )
 
 const (

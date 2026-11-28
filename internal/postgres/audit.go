@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/pgdb"
+	"ori/internal/audit"
+	"ori/internal/pgdb"
 )
 
 const (

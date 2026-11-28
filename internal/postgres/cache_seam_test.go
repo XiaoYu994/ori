@@ -11,8 +11,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/link"
+	"ori/internal/cache"
+	"ori/internal/link"
 )
 
 /*
@@ -67,7 +67,7 @@ func TestCacheOriginWriteKeepsPostgresUpdate(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	// key 前缀和 cache.keyPrefix 一致。创建没经过缓存，删一次是为了清掉上次中断留下的同名 key。
 	t.Cleanup(func() {
-		_ = rdb.Del(context.Background(), "shortlink:link:"+l.Code).Err()
+		_ = rdb.Del(context.Background(), "ori:link:"+l.Code).Err()
 	})
 
 	gate := &gateStore{Store: store, started: make(chan struct{}), release: make(chan struct{})}

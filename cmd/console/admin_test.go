@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/cache"
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
-	"shortlink/internal/postgres"
-	"shortlink/internal/tenant"
+	"ori/internal/audit"
+	"ori/internal/cache"
+	"ori/internal/identity"
+	"ori/internal/link"
+	"ori/internal/postgres"
+	"ori/internal/tenant"
 )
 
 // failAdminOpen 给 link 命令的测试用：走到这里就说明打开错了存储。
@@ -178,7 +178,7 @@ func TestConsoleRejectsBadScopeWithoutOpeningStore(t *testing.T) {
 func TestConsoleIssueListRevoke(t *testing.T) {
 	expires := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	lastUsed := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-	plaintext := "slk_" + strings.Repeat("ab", 32)
+	plaintext := "orik_" + strings.Repeat("ab", 32)
 	store := &fakeAdmin{issued: postgres.IssuedAPIKey{
 		Tenant: tenant.Tenant{ID: 7, ExternalID: "platform-1"},
 		Key: postgres.APIKey{
@@ -279,7 +279,7 @@ func TestConsoleIssueWithScopes(t *testing.T) {
 			store := &fakeAdmin{issued: postgres.IssuedAPIKey{
 				Tenant:    tenant.Tenant{ID: 3},
 				Key:       postgres.APIKey{ID: 4, TenantID: 3, Scopes: tt.want, CreatedAt: time.Unix(0, 0).UTC()},
-				Plaintext: "slk_" + strings.Repeat("ef", 32),
+				Plaintext: "orik_" + strings.Repeat("ef", 32),
 			}}
 			var stdout, stderr bytes.Buffer
 			err := run(tt.args, &stdout, &stderr, func(context.Context) (adminStore, io.Closer, error) {
@@ -302,7 +302,7 @@ func TestConsoleIssueForExistingTenant(t *testing.T) {
 	store := &fakeAdmin{issued: postgres.IssuedAPIKey{
 		Tenant:    tenant.Tenant{ID: 3},
 		Key:       postgres.APIKey{ID: 4, TenantID: 3, CreatedAt: time.Unix(0, 0).UTC()},
-		Plaintext: "slk_" + strings.Repeat("cd", 32),
+		Plaintext: "orik_" + strings.Repeat("cd", 32),
 	}}
 	var stdout, stderr bytes.Buffer
 	err := run([]string{"key", "issue", "--tenant", "3"}, &stdout, &stderr, func(context.Context) (adminStore, io.Closer, error) {
@@ -494,7 +494,7 @@ func TestConsoleKeyAndTenantDoNotOpenLinkStore(t *testing.T) {
 		limits: postgres.TenantLimits{ID: 1, Name: "acme"},
 		invitation: identity.IssuedInvitation{
 			Invitation: identity.Invitation{ID: 1, TenantID: 1, Email: "alice@example.com", Role: identity.RoleOwner, CreatedAt: time.Unix(0, 0).UTC()},
-			Token:      "sli_test",
+			Token:      "orii_test",
 		},
 	}
 	open := func(context.Context) (adminStore, io.Closer, error) {
@@ -567,7 +567,7 @@ func TestConsoleMemberInvite(t *testing.T) {
 					Role:      identity.RoleOwner,
 					CreatedAt: created,
 				},
-				Token: "sli_testtoken01",
+				Token: "orii_testtoken01",
 			},
 		}
 		var stdout, stderr bytes.Buffer
@@ -582,7 +582,7 @@ func TestConsoleMemberInvite(t *testing.T) {
 			t.Fatalf("inviteParams = %+v", store.inviteParams)
 		}
 		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n" +
-			"12\t7\talice@example.com\towner\t2026-11-22T04:00:00Z\t-\tsli_testtoken01\n"
+			"12\t7\talice@example.com\towner\t2026-11-22T04:00:00Z\t-\torii_testtoken01\n"
 		if stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}
@@ -600,7 +600,7 @@ func TestConsoleMemberInvite(t *testing.T) {
 					Role:      identity.RoleMember,
 					CreatedAt: created,
 				},
-				Token: "sli_linkonly01",
+				Token: "orii_linkonly01",
 			},
 		}
 		var stdout, stderr bytes.Buffer
@@ -615,7 +615,7 @@ func TestConsoleMemberInvite(t *testing.T) {
 			t.Fatalf("inviteParams = %+v", store.inviteParams)
 		}
 		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n" +
-			"14\t7\t-\tmember\t2026-11-22T04:00:00Z\t-\tsli_linkonly01\n"
+			"14\t7\t-\tmember\t2026-11-22T04:00:00Z\t-\torii_linkonly01\n"
 		if stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}
@@ -632,7 +632,7 @@ func TestConsoleMemberInvite(t *testing.T) {
 					CreatedAt: created,
 					ExpiresAt: &expires,
 				},
-				Token: "sli_testtoken02",
+				Token: "orii_testtoken02",
 			},
 		}
 		var stdout, stderr bytes.Buffer
@@ -647,7 +647,7 @@ func TestConsoleMemberInvite(t *testing.T) {
 			t.Fatalf("ExpiresAt = %v, want %v", store.inviteParams.ExpiresAt, expires)
 		}
 		want := "id\ttenant_id\temail\trole\tcreated_at\texpires_at\tinvite_token\n" +
-			"13\t7\tbob@example.com\tviewer\t2026-11-22T04:00:00Z\t2026-12-01T00:00:00Z\tsli_testtoken02\n"
+			"13\t7\tbob@example.com\tviewer\t2026-11-22T04:00:00Z\t2026-12-01T00:00:00Z\torii_testtoken02\n"
 		if stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}

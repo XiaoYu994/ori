@@ -23,7 +23,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 type fakeQueue struct {
@@ -954,8 +954,8 @@ func TestRunnerTracingConsumerSpanLinkAndLogCorrelation(t *testing.T) {
 		t.Errorf("done span status = %v, want Unset", doneSpan.Status.Code)
 	}
 	doneAttrs := jobAttrMap(doneSpan.Attributes)
-	if doneAttrs["shortlink.job.result"] != resultDone ||
-		doneAttrs["shortlink.job.source_trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" {
+	if doneAttrs["ori.job.result"] != resultDone ||
+		doneAttrs["ori.job.source_trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" {
 		t.Errorf("done span attrs = %+v", doneAttrs)
 	}
 
@@ -974,7 +974,7 @@ func TestRunnerTracingConsumerSpanLinkAndLogCorrelation(t *testing.T) {
 	if !ok {
 		t.Fatalf("missing skip span in %+v", spans)
 	}
-	if skipSpan.Status.Code != codes.Unset || jobAttrMap(skipSpan.Attributes)["shortlink.job.result"] != resultSkipped {
+	if skipSpan.Status.Code != codes.Unset || jobAttrMap(skipSpan.Attributes)["ori.job.result"] != resultSkipped {
 		t.Errorf("skip span = (%v, %+v)", skipSpan.Status.Code, skipSpan.Attributes)
 	}
 

@@ -15,17 +15,17 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/cache"
-	"shortlink/internal/config"
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/logx"
-	"shortlink/internal/mailer"
-	"shortlink/internal/pgdb"
-	"shortlink/internal/risk"
-	"shortlink/internal/sms"
-	"shortlink/internal/webhook"
+	"ori/internal/cache"
+	"ori/internal/config"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/logx"
+	"ori/internal/mailer"
+	"ori/internal/pgdb"
+	"ori/internal/risk"
+	"ori/internal/sms"
+	"ori/internal/webhook"
 )
 
 func baseConsoleTestEnv() map[string]string {
@@ -35,7 +35,7 @@ func baseConsoleTestEnv() map[string]string {
 		"CONSOLE_ADDR":                "",
 		"CONSOLE_OPS_ADDR":            "",
 		"WORKER_ADDR":                 "",
-		"DATABASE_URL":                "postgres://localhost/shortlink",
+		"DATABASE_URL":                "postgres://localhost/ori",
 		"REDIS_URL":                   "redis://localhost:6379/0",
 		"LOG_LEVEL":                   "",
 		"LOG_FORMAT":                  "",
@@ -57,7 +57,7 @@ func baseConsoleTestEnv() map[string]string {
 func defaultBaseConfig(addr string) config.BaseConfig {
 	return config.BaseConfig{
 		Addr:              addr,
-		DatabaseURL:       "postgres://localhost/shortlink",
+		DatabaseURL:       "postgres://localhost/ori",
 		RedisURL:          "redis://localhost:6379/0",
 		Pool:              pgdb.DefaultPoolConfig(),
 		RequestTimeout:    config.DefaultRequestTimeout,
@@ -259,18 +259,18 @@ console:
   auth:
     oidc:
       issuer: http://127.0.0.1:5556/dex
-      client_id: shortlink-console
+      client_id: ori-console
 `,
 			env: map[string]string{
-				"OIDC_CLIENT_SECRET": "shortlink-console-secret",
+				"OIDC_CLIENT_SECRET": "ori-console-secret",
 			},
 			want: func() ConsoleConfig {
 				c := defaults
 				c.PublicURL = "http://127.0.0.1:8081"
 				c.OIDC = OIDCConfig{
 					Issuer:       "http://127.0.0.1:5556/dex",
-					ClientID:     "shortlink-console",
-					ClientSecret: "shortlink-console-secret",
+					ClientID:     "ori-console",
+					ClientSecret: "ori-console-secret",
 					RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
 				}
 				return c
@@ -278,19 +278,19 @@ console:
 		},
 		{
 			name:    "oidc partially set without secret",
-			yaml:    "console:\n  public_url: http://127.0.0.1:8081\n  auth:\n    oidc:\n      issuer: http://127.0.0.1:5556/dex\n      client_id: shortlink-console\n",
+			yaml:    "console:\n  public_url: http://127.0.0.1:8081\n  auth:\n    oidc:\n      issuer: http://127.0.0.1:5556/dex\n      client_id: ori-console\n",
 			wantErr: "OIDC_CLIENT_SECRET",
 		},
 		{
 			name:    "oidc requires console.public_url",
-			yaml:    "console:\n  auth:\n    oidc:\n      issuer: http://127.0.0.1:5556/dex\n      client_id: shortlink-console\n",
-			env:     map[string]string{"OIDC_CLIENT_SECRET": "shortlink-console-secret"},
+			yaml:    "console:\n  auth:\n    oidc:\n      issuer: http://127.0.0.1:5556/dex\n      client_id: ori-console\n",
+			env:     map[string]string{"OIDC_CLIENT_SECRET": "ori-console-secret"},
 			wantErr: "console.public_url is required when OIDC auth is enabled",
 		},
 		{
 			name:    "oidc invalid issuer scheme",
-			yaml:    "console:\n  public_url: http://127.0.0.1:8081\n  auth:\n    oidc:\n      issuer: ftp://127.0.0.1:5556/dex\n      client_id: shortlink-console\n",
-			env:     map[string]string{"OIDC_CLIENT_SECRET": "shortlink-console-secret"},
+			yaml:    "console:\n  public_url: http://127.0.0.1:8081\n  auth:\n    oidc:\n      issuer: ftp://127.0.0.1:5556/dex\n      client_id: ori-console\n",
+			env:     map[string]string{"OIDC_CLIENT_SECRET": "ori-console-secret"},
 			wantErr: "console.auth.oidc.issuer",
 		},
 		{
@@ -630,7 +630,7 @@ smtp:
   host: smtp.example.com
   port: 2525
   username: mailer
-  from: "Shortlink <noreply@example.com>"
+  from: "Ori <noreply@example.com>"
   tls_mode: NONE
   timeout: 8s
 `,
@@ -653,7 +653,7 @@ smtp:
 					Port:     2525,
 					Username: "mailer",
 					Password: "mail-pass",
-					From:     "Shortlink <noreply@example.com>",
+					From:     "Ori <noreply@example.com>",
 					TLSMode:  mailer.TLSModeNone,
 					Timeout:  8 * time.Second,
 				}
@@ -893,7 +893,7 @@ func TestRunConfigDump(t *testing.T) {
 	t.Run("outputs valid redacted json", func(t *testing.T) {
 		webhookKey := strings.Repeat("cd", 32)
 		applyEnv(t, baseConsoleTestEnv(), map[string]string{
-			"DATABASE_URL":         "postgres://shortlink:pg-secret@db:5432/shortlink?sslmode=disable",
+			"DATABASE_URL":         "postgres://ori:pg-secret@db:5432/ori?sslmode=disable",
 			"REDIS_URL":            "rediss://:redis-secret@redis:6380/0",
 			"OIDC_CLIENT_SECRET":   "oidc-top-secret",
 			"WEBHOOK_SECRET_KEY":   webhookKey,
@@ -909,7 +909,7 @@ console:
   auth:
     oidc:
       issuer: https://dex.example.com
-      client_id: shortlink-console
+      client_id: ori-console
     github:
       client_id: gh-id
     phone_otp:
@@ -1024,12 +1024,12 @@ func workerConfigEqual(a, b WorkerConfig) bool {
 
 func TestConsoleConfigRedaction(t *testing.T) {
 	base := defaultBaseConfig(":8081")
-	base.DatabaseURL = "postgres://shortlink:pg-secret@db:5432/shortlink?sslmode=disable"
+	base.DatabaseURL = "postgres://ori:pg-secret@db:5432/ori?sslmode=disable"
 	base.RedisURL = "rediss://:redis-secret@redis:6380/0"
 
 	oidcCfg := OIDCConfig{
 		Issuer:       "https://dex.example.com",
-		ClientID:     "shortlink-console",
+		ClientID:     "ori-console",
 		ClientSecret: "oidc-top-secret",
 		RedirectURL:  "https://console.example.com/api/v1/auth/oidc/callback",
 	}

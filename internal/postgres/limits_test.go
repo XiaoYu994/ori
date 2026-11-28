@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/link"
+	"ori/internal/identity"
+	"ori/internal/link"
 )
 
 // setTenantQuota 直接改测试租户的配额，模拟运维用 console tenant set 之后的库状态。

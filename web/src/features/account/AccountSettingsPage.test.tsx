@@ -167,7 +167,7 @@ describe('AccountSettingsPage', () => {
       {
         id: 2,
         provider: 'phone',
-        issuer: 'urn:shortlink:phone',
+        issuer: 'urn:ori:phone',
         label: '+86****8000',
         email: '',
         email_verified: false,
@@ -240,7 +240,7 @@ describe('AccountSettingsPage', () => {
         const added = {
           id: 3,
           provider: 'email',
-          issuer: 'urn:shortlink:email',
+          issuer: 'urn:ori:email',
           label: 'backup@example.com',
           email: 'backup@example.com',
           email_verified: true,

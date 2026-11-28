@@ -1,7 +1,7 @@
 -- 闭环 A3-2：多对多短链标签系统（tags + link_tags）（ADR 0041）。
 -- 1. 新增租户级 tags 与 link_tags 表，沿用 ADR 0010 不建数据库外键，完整性与级联清理由应用层在事务内保证；
 -- 2. 同租户大小写不敏感标签名唯一（uq_tags_tenant_lower_name），限定 7 色枚举与标题字节长度上限；
--- 3. 为双表授予 shortlink_tenant 读写权并开启零 OR fail-closed RLS（不加 FORCE）。
+-- 3. 为双表授予 ori_tenant 读写权并开启零 OR fail-closed RLS（不加 FORCE）。
 SET lock_timeout = '3s';
 
 CREATE TABLE tags (
@@ -39,19 +39,19 @@ CREATE INDEX idx_link_tags_tenant_tag_link
 CREATE INDEX idx_link_tags_tenant_link_tag
     ON link_tags (tenant_id, link_id, tag_id);
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON tags, link_tags TO shortlink_tenant;
+GRANT SELECT, INSERT, UPDATE, DELETE ON tags, link_tags TO ori_tenant;
 
 ALTER TABLE tags ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON tags
     FOR ALL
-    TO shortlink_tenant
+    TO ori_tenant
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint);
 
 ALTER TABLE link_tags ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON link_tags
     FOR ALL
-    TO shortlink_tenant
+    TO ori_tenant
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::bigint);
 

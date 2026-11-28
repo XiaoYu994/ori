@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 const (

@@ -1,11 +1,11 @@
-# shortlink
+# ori
 
 用来学 Go 的短链接服务。配套笔记：Notion《Go 学习笔记：从 Java 到 Go（短链接 SaaS 项目）》。
 
 ## 快速开始
 
 ```bash
-# 先按 docs/runbook.md 准备 .env（DATABASE_URL 必填，可选复制 config.example.yaml 为 config.yaml 并设置 SHORTLINK_CONFIG=config.yaml；极简单 PG 模式可留空 REDIS_URL 并设 FEATURE_ANALYTICS=false），并启动数据库
+# 先按 docs/runbook.md 准备 .env（DATABASE_URL 必填，可选复制 config.example.yaml 为 config.yaml 并设置 ORI_CONFIG=config.yaml；极简单 PG 模式可留空 REDIS_URL 并设 FEATURE_ANALYTICS=false），并启动数据库
 make migrate
 make install-air      # 首次运行需安装 air（GOPATH/bin），之后 run-* 默认热更新
 make run-redirector   # 终端 1：公开跳转，默认 :8080，用 ADDR 改（传 HOT_RELOAD=0 可关闭热更新）
@@ -28,7 +28,7 @@ make console ARGS="key issue --name acme"
 
 ```bash
 curl -i -X POST localhost:8081/api/v1/links \
-  -H 'Authorization: Bearer slk_...' \
+  -H 'Authorization: Bearer orik_...' \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://example.com"}'
 ```

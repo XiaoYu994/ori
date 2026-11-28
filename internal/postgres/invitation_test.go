@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/job"
 )
 
 func TestCreateInvitation(t *testing.T) {

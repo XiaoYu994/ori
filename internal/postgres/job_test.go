@@ -15,10 +15,10 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/webhook"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/webhook"
 )
 
 type riskScanPayload struct {
@@ -881,7 +881,7 @@ func TestJobInvitationEmailTokenSanitization(t *testing.T) {
 	idComplete, err := store.EnqueueJob(ctx, EnqueueJobParams{
 		Kind:        job.KindInvitationEmail,
 		TenantID:    &tenantID,
-		Payload:     map[string]any{"invitation_id": 101, "token": "sli_secret_complete"},
+		Payload:     map[string]any{"invitation_id": 101, "token": "orii_secret_complete"},
 		MaxAttempts: 3,
 	})
 	if err != nil {
@@ -906,7 +906,7 @@ func TestJobInvitationEmailTokenSanitization(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Retry: %v", err)
 	}
-	if afterRetry := readPayload(idComplete); !strings.Contains(afterRetry, "sli_secret_complete") {
+	if afterRetry := readPayload(idComplete); !strings.Contains(afterRetry, "orii_secret_complete") {
 		t.Fatalf("payload after Retry lost token: %s", afterRetry)
 	}
 
@@ -931,7 +931,7 @@ func TestJobInvitationEmailTokenSanitization(t *testing.T) {
 	idDead, err := store.EnqueueJob(ctx, EnqueueJobParams{
 		Kind:        job.KindInvitationEmail,
 		TenantID:    &tenantID,
-		Payload:     map[string]any{"invitation_id": 102, "token": "sli_secret_dead"},
+		Payload:     map[string]any{"invitation_id": 102, "token": "orii_secret_dead"},
 		MaxAttempts: 3,
 	})
 	if err != nil {
@@ -958,7 +958,7 @@ func TestJobInvitationEmailTokenSanitization(t *testing.T) {
 	idReapRetry, err := store.EnqueueJob(ctx, EnqueueJobParams{
 		Kind:        job.KindInvitationEmail,
 		TenantID:    &tenantID,
-		Payload:     map[string]any{"invitation_id": 103, "token": "sli_secret_reap_retry"},
+		Payload:     map[string]any{"invitation_id": 103, "token": "orii_secret_reap_retry"},
 		MaxAttempts: 3,
 	})
 	if err != nil {
@@ -967,7 +967,7 @@ func TestJobInvitationEmailTokenSanitization(t *testing.T) {
 	idReapDead, err := store.EnqueueJob(ctx, EnqueueJobParams{
 		Kind:        job.KindInvitationEmail,
 		TenantID:    &tenantID,
-		Payload:     map[string]any{"invitation_id": 104, "token": "sli_secret_reap_dead"},
+		Payload:     map[string]any{"invitation_id": 104, "token": "orii_secret_reap_dead"},
 		MaxAttempts: 1,
 	})
 	if err != nil {
@@ -987,7 +987,7 @@ func TestJobInvitationEmailTokenSanitization(t *testing.T) {
 	if _, err := store.ReapExpired(ctx, 0, 10); err != nil {
 		t.Fatalf("ReapExpired: %v", err)
 	}
-	if got := readPayload(idReapRetry); !strings.Contains(got, "sli_secret_reap_retry") {
+	if got := readPayload(idReapRetry); !strings.Contains(got, "orii_secret_reap_retry") {
 		t.Fatalf("payload after ReapExpired->pending lost token: %s", got)
 	}
 	if got := readPayload(idReapDead); strings.Contains(got, "token") || !strings.Contains(got, "104") {

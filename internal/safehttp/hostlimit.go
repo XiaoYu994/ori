@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/ratelimit"
+	"ori/internal/ratelimit"
 )
 
 /*

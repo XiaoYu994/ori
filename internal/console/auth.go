@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"strings"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
-	"shortlink/internal/logx"
+	"ori/internal/audit"
+	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/logx"
 )
 
 const orgIDHeader = "X-Org-ID"
@@ -60,8 +60,8 @@ func principalOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *htt
 /*
 authenticate 只包管理 API。/healthz、/readyz、/metrics、登录与 /me 不经过它。
 支持两种凭证，按 Authorization 头优先且绝不回退（ADR 0018）：
-  - 带 Authorization 头时只按 API Key 鉴权，忽略 sl_session Cookie 和 X-Org-ID，不受 CSRF 限制；
-  - 不带 Authorization 头时校验 sl_session Cookie：先过 CrossOriginProtection，
+  - 带 Authorization 头时只按 API Key 鉴权，忽略 ori_session Cookie 和 X-Org-ID，不受 CSRF 限制；
+  - 不带 Authorization 头时校验 ori_session Cookie：先过 CrossOriginProtection，
     再拒绝同名 Cookie 多于一份的请求，然后校验令牌格式、解析 X-Org-ID 并查库验证成员关系（非成员返回 404）。
     这条路径的响应一律 Cache-Control: no-store。带了会话 Cookie 却失败时返回 401，且不带 WWW-Authenticate。
 */
@@ -139,7 +139,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 	}
 	/*
 		同名 Cookie 多于一份时不取第一份。
-		父域上的另一份子域可以种下 Domain 版 sl_session，浏览器会把两份都带上，
+		父域上的另一份子域可以种下 Domain 版 ori_session，浏览器会把两份都带上，
 		静默选中先出现的那份会把请求算进别人的组织。
 	*/
 	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
@@ -259,7 +259,7 @@ func (s *Server) writeSessionUnauthorized(r *http.Request, w http.ResponseWriter
 }
 
 /*
-sessionCookies 返回请求里全部的 sl_session。
+sessionCookies 返回请求里全部的 ori_session。
 net/http 的 Request.Cookie 只给第一份，Cookie 投毒时不够用。
 */
 func sessionCookies(r *http.Request) []*http.Cookie {

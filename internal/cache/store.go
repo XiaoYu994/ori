@@ -18,15 +18,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 
-	"shortlink/internal/link"
-	"shortlink/internal/logx"
+	"ori/internal/link"
+	"ori/internal/logx"
 )
 
 const (
-	cacheTracerName = "shortlink/cache"
+	cacheTracerName = "ori/cache"
 
 	// keyPrefix 把缓存 key 和 Redis 里其他应用的 key 隔开。
-	keyPrefix = "shortlink:link:"
+	keyPrefix = "ori:link:"
 	/*
 		positiveTTL 是正缓存上限（5 分钟，见 ADR 0031）。
 		相比早期的 1 小时，短 TTL 把管理写瞬间 Redis 闪断或微秒级并发写交错的最坏陈旧窗口
@@ -63,10 +63,10 @@ const (
 	*/
 	committedWriteTimeout = time.Second
 
-	getsMetricName     = "shortlink_cache_gets_total"
-	writesMetricName   = "shortlink_cache_writes_total"
-	durationMetricName = "shortlink_cache_operation_duration_seconds"
-	shedMetricName     = "shortlink_cache_shed_total"
+	getsMetricName     = "ori_cache_gets_total"
+	writesMetricName   = "ori_cache_writes_total"
+	durationMetricName = "ori_cache_operation_duration_seconds"
+	shedMetricName     = "ori_cache_shed_total"
 
 	operationGet = "get"
 	operationSet = "set"

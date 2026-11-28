@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 func TestTagsCRUDAndLimits(t *testing.T) {

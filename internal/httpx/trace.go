@@ -10,10 +10,10 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
-const httpTracerName = "shortlink/httpx"
+const httpTracerName = "ori/httpx"
 
 func startRequestSpan(r *http.Request, route string) (*http.Request, trace.Span) {
 	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
@@ -26,7 +26,7 @@ func startRequestSpan(r *http.Request, route string) (*http.Request, trace.Span)
 		attrs = append(attrs, attribute.String("http.route", httpRoute))
 	}
 	if reqID := RequestIDFrom(ctx); reqID != "" {
-		attrs = append(attrs, attribute.String("shortlink.request_id", reqID))
+		attrs = append(attrs, attribute.String("ori.request_id", reqID))
 	}
 
 	ctx, span := otel.Tracer(httpTracerName).Start(ctx, spanName,
@@ -43,16 +43,16 @@ func finishRequestSpan(span trace.Span, status, bytesWritten int, snap logx.Requ
 		attribute.Int("http.response.body.size", bytesWritten),
 	)
 	if snap.TenantID > 0 {
-		attrs = append(attrs, attribute.Int64("shortlink.tenant_id", snap.TenantID))
+		attrs = append(attrs, attribute.Int64("ori.tenant_id", snap.TenantID))
 	}
 	if snap.ActorKind != "" {
-		attrs = append(attrs, attribute.String("shortlink.actor.kind", snap.ActorKind))
+		attrs = append(attrs, attribute.String("ori.actor.kind", snap.ActorKind))
 	}
 	if snap.Cache != "" {
-		attrs = append(attrs, attribute.String("shortlink.cache.result", snap.Cache))
+		attrs = append(attrs, attribute.String("ori.cache.result", snap.Cache))
 	}
 	if snap.RateLimited {
-		attrs = append(attrs, attribute.Bool("shortlink.rate_limited", true))
+		attrs = append(attrs, attribute.Bool("ori.rate_limited", true))
 	}
 	span.SetAttributes(attrs...)
 

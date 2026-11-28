@@ -3,7 +3,7 @@ package console
 import (
 	"net/http"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 const (

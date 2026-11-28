@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"time"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 type linkCreatorResponse struct {

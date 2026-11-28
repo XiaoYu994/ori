@@ -14,11 +14,11 @@ import (
 	"fmt"
 	"time"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/idgen"
-	"shortlink/internal/link"
-	"shortlink/internal/pgdb"
-	"shortlink/internal/pgredirect"
+	"ori/internal/audit"
+	"ori/internal/idgen"
+	"ori/internal/link"
+	"ori/internal/pgdb"
+	"ori/internal/pgredirect"
 )
 
 const (

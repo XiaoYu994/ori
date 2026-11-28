@@ -3,8 +3,8 @@ package console
 import (
 	"net/http"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
+	"ori/internal/httpx"
+	"ori/internal/identity"
 )
 
 /*

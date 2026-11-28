@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 const (

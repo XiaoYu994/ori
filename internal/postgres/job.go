@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"shortlink/internal/job"
+	"ori/internal/job"
 )
 
 const (

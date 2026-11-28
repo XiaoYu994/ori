@@ -7,7 +7,7 @@ import { ENDPOINTS } from '@/lib/endpoints';
 import { jsonResponse } from '@/test/test-utils';
 import { AcceptInvitationPage } from './AcceptInvitationPage';
 
-const TEST_TOKEN = `sli_${'ab'.repeat(32)}`;
+const TEST_TOKEN = `orii_${'ab'.repeat(32)}`;
 
 function LocationEcho({ prefix }: { prefix: string }) {
   const loc = useLocation();

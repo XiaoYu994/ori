@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 func createTestMember(t *testing.T, store *Store, tenantID int64, sub, email string, role identity.Role) int64 {

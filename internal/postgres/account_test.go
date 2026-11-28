@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"shortlink/internal/identity"
+	"ori/internal/identity"
 )
 
 func TestSessionMetadataCreateAndThrottledTouch(t *testing.T) {

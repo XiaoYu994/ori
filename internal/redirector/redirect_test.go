@@ -18,8 +18,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
-	"shortlink/internal/click"
-	"shortlink/internal/link"
+	"ori/internal/click"
+	"ori/internal/link"
 )
 
 func newTestRegistry() *prometheus.Registry {
@@ -501,10 +501,10 @@ func TestRedirectMetricsRouteLabel(t *testing.T) {
 	var gotCount float64
 	var found bool
 	for _, mf := range families {
-		if mf.GetName() == "shortlink_rate_limited_total" {
-			t.Fatal("redirector registered console-only metric shortlink_rate_limited_total")
+		if mf.GetName() == "ori_rate_limited_total" {
+			t.Fatal("redirector registered console-only metric ori_rate_limited_total")
 		}
-		if mf.GetName() != "shortlink_http_requests_total" {
+		if mf.GetName() != "ori_http_requests_total" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {

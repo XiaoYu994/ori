@@ -18,7 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
-	"shortlink/internal/logx"
+	"ori/internal/logx"
 )
 
 func setupHTTPTestTracer(t *testing.T) *tracetest.InMemoryExporter {
@@ -81,8 +81,8 @@ func TestObserveTracingPropagationAndLogCorrelation(t *testing.T) {
 
 	attrs := attrMap(sp.Attributes)
 	if attrs["http.route"] != "/r/{code}" || attrs["http.response.status_code"] != int64(302) ||
-		attrs["shortlink.tenant_id"] != int64(42) || attrs["shortlink.actor.kind"] != "api_key" ||
-		attrs["shortlink.cache.result"] != "hit" {
+		attrs["ori.tenant_id"] != int64(42) || attrs["ori.actor.kind"] != "api_key" ||
+		attrs["ori.cache.result"] != "hit" {
 		t.Errorf("unexpected span attributes: %+v", attrs)
 	}
 

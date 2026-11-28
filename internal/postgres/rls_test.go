@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 func execExpectDenied(t *testing.T, ctx context.Context, tx *sql.Tx, label, query string, args ...any) {

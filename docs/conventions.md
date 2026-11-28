@@ -39,7 +39,7 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 
 - **SQL 组织与参数**：多行 SQL 抽到文件顶部包级 `const`，单行短 SQL 可就近内联；单条 SQL 控制在 6–8 个位置参数以内且编号严格按出现顺序递增；JSON 载荷优先在 Go 侧用结构体序列化，避免在 SQL 里多层手拼 `jsonb_build_object`。
 - **事务编排**：控制面多步写一律在事务闭包（`withTenantTx` / `s.withTx` / `pgdb.WithTx`）内编排单职责 `xxxTx` 小函数，必选审计复用 `insertAuditLogTx`，外围副作用通过 `TxHook` 挂载；需在提交状态更新后再向调用方返回哨兵错误（如 `VerifyOTPChallenge`）时，在闭包外捕获该错误并返回 `nil` 显式提交（与 Java `@Transactional` 依赖异常类型自动判定回滚不同，Go 保持控制流一目了然）。简单只读列表统一经 `pgdb.QueryAll` 收口 `rows.Close()` 与 `rows.Err()`（0 行按 Go 惯例返回 `nil` 切片，需非 `nil` 时由调用方显式兜底）；禁止用多业务域巨型写 CTE 堆叠副作用或通过“跳号插参”往旧 SQL 叠加需求。
-- **租户隔离与 RLS**：所有租户读写经 `withTenantTx` / `withTenantReadTx`（`internal/postgres/tenanttx.go`）在事务内降权为受限角色 `shortlink_tenant` 并通过 `SET LOCAL` 绑定 `app.tenant_id`；新增含 `tenant_id` 的表时，迁移需同步授权 `shortlink_tenant`、`ENABLE ROW LEVEL SECURITY`（不加 `FORCE`，以免阻塞托管库非超管属主在跨租户白名单路径的查询）并建立零 `OR` 分支的 fail-closed policy。
+- **租户隔离与 RLS**：所有租户读写经 `withTenantTx` / `withTenantReadTx`（`internal/postgres/tenanttx.go`）在事务内降权为受限角色 `ori_tenant` 并通过 `SET LOCAL` 绑定 `app.tenant_id`；新增含 `tenant_id` 的表时，迁移需同步授权 `ori_tenant`、`ENABLE ROW LEVEL SECURITY`（不加 `FORCE`，以免阻塞托管库非超管属主在跨租户白名单路径的查询）并建立零 `OR` 分支的 fail-closed policy。
 - **索引与 HOT Update**：新增索引或改动查询/清理 SQL 时，在合成数据量上用 `EXPLAIN (ANALYZE, BUFFERS)` 确认命中预期索引；禁止用 `OR` 混合有索引列与无索引列导致全表扫描；避免给高频更新计数列建索引以保留 PostgreSQL HOT Update（仅在不更新索引列时调整 `fillfactor` 配合 HOT）。
 - **分批清理、租约与分区 DDL**：后台清理与租约回收 SQL 一律带 `LIMIT` 分批执行；范围分区表分批删改必须依据完整主键元组，禁止跨分区不唯一的 `ctid`；租约回写校验单调递增 Fencing Token（`jobs.lock_version`）；分区 DDL 在事务内设 `SET LOCAL lock_timeout = '3s'` 且不碰 `*_default` 分区。
 

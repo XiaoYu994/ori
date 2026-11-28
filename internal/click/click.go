@@ -18,7 +18,7 @@ import (
 	"github.com/medama-io/go-useragent"
 	"github.com/medama-io/go-useragent/agents"
 
-	"shortlink/internal/link"
+	"ori/internal/link"
 )
 
 /*

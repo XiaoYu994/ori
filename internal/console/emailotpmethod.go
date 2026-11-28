@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
-	"shortlink/internal/mailer"
+	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/mailer"
 )
 
 // EmailOTPOptions 控制邮箱验证码登录插件的存储、发信通道、有效期与防刷参数（ADR 0037）。

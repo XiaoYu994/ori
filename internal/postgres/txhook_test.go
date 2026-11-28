@@ -7,11 +7,11 @@ import (
 	"errors"
 	"testing"
 
-	"shortlink/internal/audit"
-	"shortlink/internal/identity"
-	"shortlink/internal/job"
-	"shortlink/internal/link"
-	"shortlink/internal/webhook"
+	"ori/internal/audit"
+	"ori/internal/identity"
+	"ori/internal/job"
+	"ori/internal/link"
+	"ori/internal/webhook"
 )
 
 func countJobsByKind(t *testing.T, s *Store, kind string) int {
