@@ -23,12 +23,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 
-	"ori/internal/cache"
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/job"
 	"ori/internal/link"
-	"ori/internal/memorystore"
+	"ori/internal/link/linkapi"
+	"ori/internal/link/linkcache"
+	"ori/internal/link/linkmem"
 	"ori/internal/pgdb"
 	"ori/internal/safehttp"
 	"ori/internal/tenant"
@@ -129,7 +130,7 @@ func (k chaosTenantAuth) Authenticate(_ context.Context, token string) (identity
 }
 
 type chaosLinkStore struct {
-	*memorystore.Store
+	*linkmem.Store
 }
 
 func (s *chaosLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
@@ -212,7 +213,7 @@ func TestChaosRedisSlowRateLimitFallback(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rdb, err := cache.Open(ctx, proxiedURL)
+	rdb, err := linkcache.Open(ctx, proxiedURL)
 	if err != nil {
 		t.Fatalf("open proxied redis: %v", err)
 	}
@@ -238,7 +239,6 @@ func TestChaosRedisSlowRateLimitFallback(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	srv := console.New(
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		&chaosLinkStore{Store: memorystore.New()},
 		5*time.Second,
 		reg,
 		console.Options{
@@ -246,7 +246,10 @@ func TestChaosRedisSlowRateLimitFallback(t *testing.T) {
 				key1: {ID: tenantID1, RateLimit: 1},
 				key2: {ID: tenantID2, RateLimit: 5},
 			},
-			Authorizer:       identity.NewMapAuthorizer(),
+			Authorizer: identity.NewMapAuthorizer(),
+			Modules: []console.Module{
+				linkapi.NewLinksModule(&chaosLinkStore{Store: linkmem.New()}),
+			},
 			IPRateLimit:      20,
 			IPRateBurst:      20,
 			RateLimitRedis:   rdb,
@@ -361,7 +364,7 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 		t.Fatalf("rewrite redis url: %v", err)
 	}
 
-	rdb, err := cache.Open(context.Background(), proxiedURL)
+	rdb, err := linkcache.Open(context.Background(), proxiedURL)
 	if err != nil {
 		t.Fatalf("open proxied redis: %v", err)
 	}
@@ -391,7 +394,7 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 
 	reg := prometheus.NewRegistry()
 	origin := &slowOriginReader{delay: 150 * time.Millisecond}
-	reader := cache.NewReader(origin, rdb, reg, cache.Options{FetchTimeout: 2 * time.Second})
+	reader := linkcache.NewReader(origin, rdb, reg, linkcache.Options{FetchTimeout: 2 * time.Second})
 
 	// 注入 500ms Redis 响应卡顿（超过 cache 200ms ReadTimeout），触发 fallback + fallbackConcurrency=8 舱壁保护。
 	proxy.SetDelay(500 * time.Millisecond)

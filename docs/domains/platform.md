@@ -9,7 +9,7 @@
 ## 1. 进程边界、运维隔离与静态门禁
 
 - **同模块三进程（互不 RPC 调用）**：
-  - `cmd/redirector`：公开跳转面，严禁引入 `console`/`identity`/`risk`/`job`/`audit`/`pgtx`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms`/`events`/`sse`/`analytics`（`analytics/click` 除外）；
+  - `cmd/redirector`：公开跳转面，严禁引入 `console`/`identity`/`risk`/`job`/`audit`/`pgtx`/`safehttp`/`webhook`/`mailer`/`sms`/`events`/`sse`/`analytics`（`analytics/click` 除外）及 `link/(linkpg|linkapi|linkmem)`；
   - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`WEB_DIST_DIR`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
   - `cmd/console worker`：独立后台任务与定期维护进程；
   - **依赖守护**：由 `Makefile` `arch-check` 自动锁定各底座包单向依赖、隔离 `internal/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/tracex`。
@@ -46,7 +46,7 @@
 - **Logs / Metrics / Traces 协同**：
   - `internal/logx`：根 `slog` 统一包装（本地 `tint` 彩色 text / 生产 JSON），自动把顶层 `request_id`/`tenant_id`/`job_id`/`job_kind`/`trace_id`/`span_id` 带入全部层级日志、`RequestEvent` 汇聚宽访问日志（`redirector` 支持正常 `INFO` 采样与慢请求全保）、`LogValuer` 密钥脱敏；
   - Prometheus `/metrics`：自建 Registry 注入（含 13 条 `deploy/alerts.yml` 告警，完整指标清单见 [docs/api.md](../api.md)）；
-  - `internal/tracex`：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用（否则零开销 Noop），覆盖 HTTP 入口、`singleflight` 等待者 Span Link、`storemetrics`、`pgx.QueryTracer`（脱敏不记参数值）及 `jobs.traceparent` `SpanKindConsumer` 跨进程异步串联。
+  - `internal/tracex`：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用（否则零开销 Noop），覆盖 HTTP 入口、`singleflight` 等待者 Span Link、`link/linkmetrics`、`pgx.QueryTracer`（脱敏不记参数值）及 `jobs.traceparent` `SpanKindConsumer` 跨进程异步串联。
 
 ## 6. 关键源码
 

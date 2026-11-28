@@ -11,13 +11,11 @@ import (
 const (
 	// APIV1Prefix 是管理 API 的版本前缀。
 	APIV1Prefix = "/api/v1"
-	// redirectPrefix 用于创建响应里的 Location 拼装（/r/{code}）。
-	redirectPrefix = "/r/"
 )
 
 /*
-Routes 返回管理进程的路由：能力发现、已注册 AuthMethod 与会话路由、核心短链 CRUD、
-可选业务模块、前端 SPA 以及运维端点。
+Routes 返回管理进程的路由：能力发现、已注册 AuthMethod 与会话路由、业务模块、
+前端 SPA 以及运维端点。
 鉴权和限流只包受保护的管理 API。能力发现、登录流程、登出、/me、存活/就绪检查与指标不经过按租户限流。
 每个管理路由单独包：ServeMux 没有路由组，套在 /api/v1/ 前缀上的中间件不会被更具体的路由继承。
 */
@@ -34,6 +32,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		UserConsole:   s.userConsoleRoute,
 		NoStoreCSRF:   s.noStoreCSRFRoute,
 		Idempotency:   s.idempotencyRoute,
+		HasModule:     s.hasModule,
 		CSRF:          s.csrf,
 		Authorizer:    s.authz,
 		ShutdownCh:    s.shutdownCh,
@@ -42,13 +41,6 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	for _, m := range s.modules {
 		m.RegisterRoutes(reg)
 	}
-	mux.Handle("POST "+APIV1Prefix+"/links", s.consoleRoute(identity.PermLinksWrite, s.idempotencyRoute(IdempotencyScopeTenant, "POST "+APIV1Prefix+"/links", s.handleCreate)))
-	mux.Handle("GET "+APIV1Prefix+"/links", s.consoleRoute(identity.PermLinksRead, s.handleList))
-	mux.Handle("GET "+APIV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksRead, s.handleGet))
-	mux.Handle("PATCH "+APIV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleUpdate))
-	mux.Handle("DELETE "+APIV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleDelete))
-	mux.Handle("POST "+APIV1Prefix+"/links/{code}/restore", s.consoleRoute(identity.PermLinksWrite, s.handleRestore))
-	mux.Handle("DELETE "+APIV1Prefix+"/links/{code}/permanent", s.consoleRoute(identity.PermLinksWrite, s.handlePermanentDelete))
 	if s.web != nil {
 		mux.Handle("/", s.web)
 	}

@@ -16,8 +16,8 @@ import (
 	"ori/internal/analytics/click"
 	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/link/redirect"
 	"ori/internal/pgdb"
-	"ori/internal/pgredirect"
 	"ori/internal/pgtx"
 )
 
@@ -195,7 +195,7 @@ func TestStatsAggregates(t *testing.T) {
 			Referrer: "b.example", VisitorHash: visitorA,
 		},
 	}
-	if err := pgredirect.NewStore(store.db).RecordClicks(ctx, clicks); err != nil {
+	if err := redirect.NewStore(store.db).RecordClicks(ctx, clicks); err != nil {
 		t.Fatalf("RecordClicks: %v", err)
 	}
 
@@ -278,7 +278,7 @@ func TestStatsHourlyGranularityAndCrossDayDimensions(t *testing.T) {
 	outOfWindow := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
 	visitor := []byte("0123456789abcdef")
 
-	if err := pgredirect.NewStore(store.db).RecordClicks(ctx, []click.Click{
+	if err := redirect.NewStore(store.db).RecordClicks(ctx, []click.Click{
 		{
 			LinkID: linkID, At: outOfWindow, Referrer: "early.example", Device: click.DeviceDesktop,
 			OS: click.OSLinux, Browser: click.BrowserFirefox, Country: "DE", Trigger: click.TriggerClick,
@@ -339,7 +339,7 @@ func TestStatsReferrersTopTen(t *testing.T) {
 			})
 		}
 	}
-	if err := pgredirect.NewStore(store.db).RecordClicks(ctx, clicks); err != nil {
+	if err := redirect.NewStore(store.db).RecordClicks(ctx, clicks); err != nil {
 		t.Fatalf("RecordClicks: %v", err)
 	}
 
@@ -368,7 +368,7 @@ func TestStatsIncludesExpiredLink(t *testing.T) {
 	linkID, linkCode := seedTestLink(t, store.db, tenantID, seedLinkOpts{URL: "https://example.com/expired-stats"})
 
 	day := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
-	if err := pgredirect.NewStore(store.db).RecordClicks(ctx, []click.Click{{
+	if err := redirect.NewStore(store.db).RecordClicks(ctx, []click.Click{{
 		LinkID: linkID, At: day, Referrer: "example.com",
 		Device: click.DeviceDesktop, OS: click.OSMacOS, Browser: click.BrowserSafari,
 	}}); err != nil {

@@ -16,20 +16,8 @@ import (
 
 	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/link"
-	"ori/internal/memorystore"
 	"ori/internal/tenant"
 )
-
-type countingLinkCreator struct {
-	LinkCreator
-	calls int
-}
-
-func (c *countingLinkCreator) Create(ctx context.Context, l *link.Link) error {
-	c.calls++
-	return c.LinkCreator.Create(ctx, l)
-}
 
 type fakeIdempotencyEntry struct {
 	id          int64
@@ -350,27 +338,31 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 	}
 }
 
-func TestSecretEndpointsDoNotCacheIdempotencyResponses(t *testing.T) {
-	// 通过真实 Server 路由校验 POST /api/v1/links 接入幂等，同一键只建一条短链。
+func TestServerModuleIdempotencyWiring(t *testing.T) {
+	// 通过真实 Server + RouteRegistrar 校验 WrapModuleIdempotency 接入，同一键只执行一次写回调。
 	idemStore := newFakeIdempotencyStore()
-	creator := &countingLinkCreator{LinkCreator: memorystore.New()}
-	srv := newServer(serverDeps{
-		logger:         slog.New(slog.DiscardHandler),
-		store:          creator,
-		admin:          &stubAdmin{},
-		keys:           tenantKey{testAPIKey: {ID: 1}},
-		authorizer:     identity.NewMapAuthorizer(),
-		idempotency:    idemStore,
-		requestTimeout: 5 * time.Second,
-		registry:       newTestRegistry(),
+	calls := 0
+	srv := New(slog.New(slog.DiscardHandler), 5*time.Second, newTestRegistry(), Options{
+		Keys:        tenantKey{testAPIKey: {ID: 1}},
+		Authorizer:  identity.NewMapAuthorizer(),
+		Idempotency: idemStore,
+		Modules: []Module{probeConsoleModule{
+			writeIdem: true,
+			onWrite: func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("ETag", `"v1"`)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = fmt.Fprintf(w, `{"seq":%d}`, calls)
+			},
+		}},
 	})
 	handler := srv.Routes()
 
-	var firstCode string
 	for i := range 2 {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/idem"}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", strings.NewReader(`{"v":1}`))
 		authorize(req)
-		req.Header.Set(IdempotencyHeader, "srv-link-key")
+		req.Header.Set(IdempotencyHeader, "srv-probe-key")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusCreated {
@@ -380,25 +372,17 @@ func TestSecretEndpointsDoNotCacheIdempotencyResponses(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		code, _ := out["code"].(string)
-		if code == "" {
-			t.Fatalf("empty short code: %v", out)
+		if out["seq"] != float64(1) {
+			t.Fatalf("attempt %d seq = %v, want 1", i, out["seq"])
 		}
-		if i == 0 {
-			firstCode = code
-			if rec.Header().Get(IdempotencyReplayedHeader) != "" {
-				t.Fatalf("attempt 0 unexpectedly replayed")
-			}
-		} else {
-			if code != firstCode {
-				t.Fatalf("replayed code = %q, want %q", code, firstCode)
-			}
-			if rec.Header().Get(IdempotencyReplayedHeader) != "true" {
-				t.Fatalf("attempt 1 missing Idempotency-Replayed: true")
-			}
+		if i == 0 && rec.Header().Get(IdempotencyReplayedHeader) != "" {
+			t.Fatalf("attempt 0 unexpectedly replayed")
+		}
+		if i == 1 && rec.Header().Get(IdempotencyReplayedHeader) != "true" {
+			t.Fatalf("attempt 1 missing Idempotency-Replayed: true")
 		}
 	}
-	if creator.calls != 1 {
-		t.Fatalf("creator.calls = %d, want 1 (replay must not invoke store.Create again)", creator.calls)
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1 (replay must not invoke handler again)", calls)
 	}
 }

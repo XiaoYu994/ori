@@ -17,8 +17,6 @@ import (
 	"ori/internal/identity/fakegithub"
 	"ori/internal/identity/fakeoidc"
 	"ori/internal/identity/oauth"
-	"ori/internal/link"
-	"ori/internal/memorystore"
 	"ori/internal/tenant"
 )
 
@@ -54,7 +52,7 @@ type capabilitiesResponse struct {
 }
 
 func newTestServer() *console.Server {
-	return console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), newNoopLinkStore(), 5*time.Second, newTestRegistry(), console.Options{
+	return console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       allowKey{},
 		Authorizer: identity.NewMapAuthorizer(),
 	})
@@ -142,29 +140,6 @@ func (*stubSessionAuth) GetSessionInfo(context.Context, string) (identity.Sessio
 	return identity.SessionInfo{}, identity.ErrUnauthenticated
 }
 func (*stubSessionAuth) RevokeSession(context.Context, string) error { return nil }
-
-type noopLinkStore struct {
-	*memorystore.Store
-}
-
-func newNoopLinkStore() noopLinkStore {
-	return noopLinkStore{Store: memorystore.New()}
-}
-
-func (noopLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-	return []link.AdminLink{}, nil
-}
-func (noopLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (noopLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (noopLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (noopLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (noopLinkStore) PermanentDelete(context.Context, int64, string) error { return link.ErrNotFound }
 
 type stubSessionStore struct {
 	calls        int
@@ -296,7 +271,7 @@ func newOIDCTestServerWithMethod(t *testing.T, redirectURL string, sessions cons
 		t.Fatalf("NewOIDCProvider: %v", err)
 	}
 	method := mustOAuthMethod(t, "oidc", provider)
-	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), newNoopLinkStore(), 5*time.Second, reg, console.Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, reg, console.Options{
 		Keys:        allowKey{},
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
@@ -330,7 +305,7 @@ func newGitHubTestServerWithRegistry(t *testing.T, redirectURL string, sessions 
 	if err != nil {
 		t.Fatalf("NewGitHubProvider: %v", err)
 	}
-	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), newNoopLinkStore(), 5*time.Second, reg, console.Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, reg, console.Options{
 		Keys:        allowKey{},
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
@@ -367,7 +342,7 @@ func newDualAuthTestServer(t *testing.T, sessions console.SessionStore) (*consol
 	if err != nil {
 		t.Fatalf("NewGitHubProvider: %v", err)
 	}
-	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), newNoopLinkStore(), 5*time.Second, newTestRegistry(), console.Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       allowKey{},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sessions,

@@ -1,0 +1,120 @@
+// Package linkapi 实现管理进程（console）的短链 CRUD 与标签管理 HTTP 业务模块。
+package linkapi
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+
+	"ori/internal/console"
+	"ori/internal/identity"
+	"ori/internal/link"
+)
+
+// redirectPrefix 用于创建响应里的 Location 拼装（/r/{code}）。
+const redirectPrefix = "/r/"
+
+/*
+LinkCreator 是管理创建接口需要的存储能力。
+接口定义在使用方；内存版、PostgreSQL 版和装饰器都只要满足它。
+*/
+type LinkCreator interface {
+	Create(ctx context.Context, l *link.Link) error
+}
+
+/*
+LinkAdminStore 是管理接口的存储能力。
+所有方法都带 tenantID，由 handler 从鉴权 context 取出，不能来自请求体。
+*/
+type LinkAdminStore interface {
+	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
+	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
+	Delete(ctx context.Context, tenantID int64, code string) error
+	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string) error
+}
+
+// LinkStore 是管理进程核心短链接口需要的存储能力。
+type LinkStore interface {
+	LinkCreator
+	LinkAdminStore
+}
+
+// TagStore 定义短链标签管理 HTTP 接口所需的存储能力，由 linkpg.Store 实现。
+type TagStore interface {
+	ListTags(ctx context.Context, tenantID int64) ([]link.Tag, error)
+	CreateTag(ctx context.Context, tenantID int64, name string, color link.TagColor) (*link.Tag, error)
+	UpdateTag(ctx context.Context, tenantID, tagID int64, u link.TagUpdate) (*link.Tag, error)
+	DeleteTag(ctx context.Context, tenantID, tagID int64) error
+}
+
+type linkHandler struct {
+	logger           *slog.Logger
+	store            LinkCreator
+	admin            LinkAdminStore
+	authz            console.Authorizer
+	analyticsEnabled bool
+}
+
+/*
+handleAdminStoreError 统一管理接口的存储错误映射：
+找不到（包括其他租户）一律 404；被封禁的链接 403，链接存在这件事不需要隐藏，
+租户要能分清是自己删了还是被封了；其余交给 httpx.HandleStoreError。
+*/
+func (h *linkHandler) handleAdminStoreError(w http.ResponseWriter, r *http.Request, op string, err error, code string) {
+	console.WriteMappedError(h.logger, w, r, op, err, "code", code)
+}
+
+type linksModule struct {
+	store LinkStore
+}
+
+// NewLinksModule 构造核心短链 CRUD 管理模块（/api/v1/links*，同时支持会话与 API Key 鉴权）。
+func NewLinksModule(store LinkStore) console.Module {
+	if store == nil {
+		return nil
+	}
+	return &linksModule{store: store}
+}
+
+func (m *linksModule) Name() string { return console.ModuleLinks }
+
+func (m *linksModule) RegisterRoutes(r console.RouteRegistrar) {
+	h := &linkHandler{
+		logger:           r.Logger,
+		store:            m.store,
+		admin:            m.store,
+		authz:            r.Authorizer,
+		analyticsEnabled: r.HasModule != nil && r.HasModule(console.ModuleAnalytics),
+	}
+	r.Mux.Handle("POST "+console.APIV1Prefix+"/links", r.Console(identity.PermLinksWrite, console.WrapModuleIdempotency(r, console.IdempotencyScopeTenant, "POST "+console.APIV1Prefix+"/links", h.handleCreate)))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/links", r.Console(identity.PermLinksRead, h.handleList))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/links/{code}", r.Console(identity.PermLinksRead, h.handleGet))
+	r.Mux.Handle("PATCH "+console.APIV1Prefix+"/links/{code}", r.Console(identity.PermLinksWrite, h.handleUpdate))
+	r.Mux.Handle("DELETE "+console.APIV1Prefix+"/links/{code}", r.Console(identity.PermLinksWrite, h.handleDelete))
+	r.Mux.Handle("POST "+console.APIV1Prefix+"/links/{code}/restore", r.Console(identity.PermLinksWrite, h.handleRestore))
+	r.Mux.Handle("DELETE "+console.APIV1Prefix+"/links/{code}/permanent", r.Console(identity.PermLinksWrite, h.handlePermanentDelete))
+}
+
+type tagsModule struct {
+	tags TagStore
+}
+
+// NewTagsModule 构造短链多对多标签管理模块（/api/v1/tags*，同时支持会话与 API Key 鉴权）。
+func NewTagsModule(tags TagStore) console.Module {
+	if tags == nil {
+		return nil
+	}
+	return &tagsModule{tags: tags}
+}
+
+func (m *tagsModule) Name() string { return console.ModuleTags }
+
+func (m *tagsModule) RegisterRoutes(r console.RouteRegistrar) {
+	h := newTagHandler(r.Logger, m.tags)
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/tags", r.Console(identity.PermLinksRead, h.handleList))
+	r.Mux.Handle("POST "+console.APIV1Prefix+"/tags", r.Console(identity.PermLinksWrite, console.WrapModuleIdempotency(r, console.IdempotencyScopeTenant, "POST "+console.APIV1Prefix+"/tags", h.handleCreate)))
+	r.Mux.Handle("PATCH "+console.APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleUpdate))
+	r.Mux.Handle("DELETE "+console.APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleDelete))
+}

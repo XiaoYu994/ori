@@ -16,10 +16,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/idgen"
-	"ori/internal/link"
-	"ori/internal/memorystore"
 	"ori/internal/tenant"
 )
 
@@ -45,17 +43,45 @@ func authorize(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+testAPIKey)
 }
 
-// testServer 用测试密钥组装 Server，避免每个用例都传一遍 authenticator。
-// 只注入 LinkCreator；需要管理路由的用例用 newAdminTestServer 或 New。
-func testServer(logger *slog.Logger, store LinkCreator, requestTimeout time.Duration, registry *prometheus.Registry) *Server {
-	return newServer(serverDeps{
-		logger:         logger,
-		store:          store,
-		requestTimeout: requestTimeout,
-		registry:       registry,
-		keys:           allowKey{},
-		authorizer:     identity.NewMapAuthorizer(),
-	})
+// probeConsoleModule 是 console 壳层测试用的轻量业务探针模块，用于验证路由挂载、鉴权、限流、超时、CSRF 与幂等。
+type probeConsoleModule struct {
+	name      string
+	onWrite   func(w http.ResponseWriter, r *http.Request)
+	onRead    func(w http.ResponseWriter, r *http.Request)
+	writeIdem bool
+}
+
+func (m probeConsoleModule) Name() string {
+	if m.name != "" {
+		return m.name
+	}
+	return "probe"
+}
+
+func (m probeConsoleModule) RegisterRoutes(r RouteRegistrar) {
+	writeFn := m.onWrite
+	if writeFn == nil {
+		writeFn = func(w http.ResponseWriter, req *http.Request) {
+			if httpx.IsClientGone(r.Logger, req) {
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		}
+	}
+	readFn := m.onRead
+	if readFn == nil {
+		readFn = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+	postHandler := writeFn
+	if m.writeIdem {
+		postHandler = WrapModuleIdempotency(r, IdempotencyScopeTenant, "POST "+APIV1Prefix+"/probe", writeFn)
+	}
+	r.Mux.Handle("POST "+APIV1Prefix+"/probe", r.Console(identity.PermLinksWrite, postHandler))
+	r.Mux.Handle("GET "+APIV1Prefix+"/probe", r.Console(identity.PermLinksRead, readFn))
+	r.Mux.Handle("PATCH "+APIV1Prefix+"/probe/{id}", r.Console(identity.PermLinksWrite, writeFn))
+	r.Mux.Handle("DELETE "+APIV1Prefix+"/probe/{id}", r.Console(identity.PermLinksWrite, writeFn))
 }
 
 // newTestRegistry 返回一个独立的 Registry，并注册 Go 运行时指标。
@@ -64,12 +90,6 @@ func newTestRegistry() *prometheus.Registry {
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector())
 	return registry
-}
-
-// newTestServer 返回一个不输出日志、使用内存存储的 Server，供各个测试复用。
-// 请求超时给得足够宽，只有专门测超时的用例才用短时限。
-func newTestServer() *Server {
-	return testServer(slog.New(slog.NewTextHandler(io.Discard, nil)), memorystore.New(), 5*time.Second, newTestRegistry())
 }
 
 func httpRequestCount(t *testing.T, reg *prometheus.Registry, route, method string, status int) float64 {
@@ -122,39 +142,21 @@ func logStatus(t *testing.T, entry map[string]any) int {
 	return int(status)
 }
 
-// stubStore 只满足 New 的 LinkStore 接口，供不访问链接存储的成员路由或隔离测试使用。
-type stubStore struct{}
-
-func (*stubStore) Create(context.Context, *link.Link) error { return nil }
-func (*stubStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-	return nil, nil
-}
-func (*stubStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (*stubStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (*stubStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (*stubStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (*stubStore) PermanentDelete(context.Context, int64, string) error { return link.ErrNotFound }
-
 /*
 TestConsoleRouteIsolation 验证 console 进程的路由边界：
 只挂载管理 API 与运维端点，公开跳转与剖析端点一律 404。
 */
 func TestConsoleRouteIsolation(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	console := New(logger, &stubStore{}, 5*time.Second, newTestRegistry(), Options{
+	srv := New(logger, 5*time.Second, newTestRegistry(), Options{
 		Keys:       allowKey{},
 		Authorizer: identity.NewMapAuthorizer(),
+		Modules:    []Module{probeConsoleModule{}},
 	})
-	handler := console.Routes()
+	handler := srv.Routes()
 
-	t.Run("console creates", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/new"}`))
+	t.Run("console mounts module routes", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 		authorize(req)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -191,164 +193,22 @@ func TestConsoleRouteIsolation(t *testing.T) {
 	})
 }
 
-func TestCreateLink(t *testing.T) {
-	mem := memorystore.New()
-	srv := testServer(slog.New(slog.NewTextHandler(io.Discard, nil)), mem, 5*time.Second, newTestRegistry())
-	handler := srv.Routes()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/path?q=1"}`))
-	req.Header.Set("Content-Type", "application/json")
-	authorize(req)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
-	}
-
-	var resp linkResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if len(resp.Code) != idgen.CodeLength {
-		t.Errorf("code length = %d, want %d", len(resp.Code), idgen.CodeLength)
-	}
-	if resp.URL != "https://example.com/path?q=1" {
-		t.Errorf("url = %q, want %q", resp.URL, "https://example.com/path?q=1")
-	}
-	if resp.ExpiresAt != nil {
-		t.Errorf("expires_at = %v, want nil", resp.ExpiresAt)
-	}
-	if got, want := rec.Header().Get("Location"), "/r/"+resp.Code; got != want {
-		t.Errorf("Location = %q, want %q", got, want)
-	}
-
-	saved, err := mem.GetByCode(context.Background(), resp.Code)
-	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
-	}
-	if saved.URL != "https://example.com/path?q=1" {
-		t.Errorf("stored url = %q, want %q", saved.URL, "https://example.com/path?q=1")
-	}
-}
-
-func TestCreateWithExpiresAt(t *testing.T) {
-	mem := memorystore.New()
-	srv := testServer(slog.New(slog.NewTextHandler(io.Discard, nil)), mem, 5*time.Second, newTestRegistry())
-	handler := srv.Routes()
-
-	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	body := `{"url":"https://example.com/exp","expires_at":"` + expires.Format(time.RFC3339) + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(body))
-	authorize(req)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
-	}
-	var resp linkResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if resp.ExpiresAt == nil || !resp.ExpiresAt.Equal(expires) {
-		t.Fatalf("expires_at = %v, want %v", resp.ExpiresAt, expires)
-	}
-
-	saved, err := mem.GetByCode(context.Background(), resp.Code)
-	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
-	}
-	if saved.ExpiresAt == nil || !saved.ExpiresAt.Equal(expires) {
-		t.Fatalf("stored expires_at = %v, want %v", saved.ExpiresAt, expires)
-	}
-}
-
-func TestCreateBadRequest(t *testing.T) {
-	srv := newTestServer()
-	handler := srv.Routes()
-
-	tests := []struct {
-		name   string
-		body   string
-		want   int
-		errSub string
-	}{
-		{"empty body", "", http.StatusBadRequest, "invalid JSON body"},
-		{"invalid json", `{`, http.StatusBadRequest, "invalid JSON body"},
-		{"missing url", `{}`, http.StatusBadRequest, ""},
-		{"invalid url", `{"url":"ftp://example.com"}`, http.StatusBadRequest, ""},
-		{"expired", `{"url":"https://example.com","expires_at":"2000-01-01T00:00:00Z"}`, http.StatusBadRequest, "must be in the future"},
-		{"expires_at not a time", `{"url":"https://example.com","expires_at":"tomorrow"}`, http.StatusBadRequest, "invalid expires_at"},
-		{"expires_at number", `{"url":"https://example.com","expires_at":1}`, http.StatusBadRequest, "invalid expires_at"},
-		{"unknown field", `{"url":"https://example.com","expire_at":"2030-01-01T00:00:00Z"}`, http.StatusBadRequest, `unknown field`},
-		{"tenant in body", `{"url":"https://example.com","tenant_id":1}`, http.StatusBadRequest, "unknown field"},
-		{"url with space", `{"url":"https://example.com/a b"}`, http.StatusBadRequest, ""},
-		{"trailing garbage", `{"url":"https://example.com"}x`, http.StatusBadRequest, "invalid JSON body"},
-		{"second value", `{"url":"https://example.com"}{"url":"https://example.com"}`, http.StatusBadRequest, "invalid JSON body"},
-		{"too large", `{"url":"` + strings.Repeat("a", maxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge, ""},
-		{"valid prefix + oversized tail", `{"url":"https://example.com/ok"}` + strings.Repeat(" ", maxBodyBytes), http.StatusRequestEntityTooLarge, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(tt.body))
-			authorize(req)
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-
-			if rec.Code != tt.want {
-				t.Errorf("status = %d, want %d, body = %s", rec.Code, tt.want, rec.Body.String())
-			}
-			if tt.errSub != "" && !strings.Contains(rec.Body.String(), tt.errSub) {
-				t.Errorf("body = %s, want substring %q", rec.Body.String(), tt.errSub)
-			}
-		})
-	}
-}
-
-func TestCreateFullyEscapedURLWithExpiresAt(t *testing.T) {
-	const prefix = "https://example.com/"
-	raw := prefix + strings.Repeat("a", link.MaxURLLength-len(prefix))
-	var b strings.Builder
-	b.WriteString(`{"url":"`)
-	for i := 0; i < len(raw); i++ {
-		fmt.Fprintf(&b, `\u%04x`, raw[i])
-	}
-	b.WriteString(`","expires_at":"2030-01-01T00:00:00.000000000+00:00"}`)
-	b.WriteString(strings.Repeat(" ", 32))
-
-	srv := newTestServer()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(b.String()))
-	authorize(req)
-	rec := httptest.NewRecorder()
-	srv.Routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want %d, body bytes = %d, limit = %d, resp = %s",
-			rec.Code, http.StatusCreated, b.Len(), maxBodyBytes, rec.Body.String())
-	}
-}
-
-// TestCreateMaxLengthURLAccepted 验证 URL 上限内的合法 URL 不会因为 JSON 转义后请求体变大而被 413 误杀。
-func TestCreateMaxLengthURLAccepted(t *testing.T) {
-	const prefix = "https://example.com/?q="
-	u := prefix + strings.Repeat("&", link.MaxURLLength-len(prefix))
-	if len(u) != link.MaxURLLength {
-		t.Fatalf("url length = %d, want %d", len(u), link.MaxURLLength)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"`+u+`"}`))
-	authorize(req)
-	rec := httptest.NewRecorder()
-	newTestServer().Routes().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Errorf("status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
-	}
-}
-
 func TestConsoleClientCanceled(t *testing.T) {
-	srv := newTestServer()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com"}`))
+	called := 0
+	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), Options{
+		Keys:       allowKey{},
+		Authorizer: identity.NewMapAuthorizer(),
+		Modules: []Module{probeConsoleModule{
+			onWrite: func(w http.ResponseWriter, r *http.Request) {
+				if httpx.IsClientGone(slog.New(slog.DiscardHandler), r) {
+					return
+				}
+				called++
+				w.WriteHeader(http.StatusCreated)
+			},
+		}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 	authorize(req)
 	ctx, cancel := context.WithCancel(req.Context())
 	cancel()
@@ -363,20 +223,26 @@ func TestConsoleClientCanceled(t *testing.T) {
 	if rec.Body.Len() != 0 {
 		t.Errorf("body = %q, want empty", rec.Body.String())
 	}
-}
-
-type timeoutCreatorStore struct{}
-
-func (timeoutCreatorStore) Create(ctx context.Context, _ *link.Link) error {
-	<-ctx.Done()
-	return fmt.Errorf("create link: %w", ctx.Err())
+	if called != 0 {
+		t.Errorf("handler called = %d, want 0", called)
+	}
 }
 
 func TestConsoleGatewayTimeout(t *testing.T) {
 	var buf bytes.Buffer
-	srv := testServer(slog.New(slog.NewJSONHandler(&buf, nil)), timeoutCreatorStore{}, 20*time.Millisecond, newTestRegistry())
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	srv := New(logger, 20*time.Millisecond, newTestRegistry(), Options{
+		Keys:       allowKey{},
+		Authorizer: identity.NewMapAuthorizer(),
+		Modules: []Module{probeConsoleModule{
+			onWrite: func(w http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+				WriteMappedError(logger, w, r, "slow probe", fmt.Errorf("slow probe: %w", r.Context().Err()))
+			},
+		}},
+	})
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 	authorize(req)
 	rec := httptest.NewRecorder()
 	srv.Routes().ServeHTTP(rec, req)
@@ -406,31 +272,35 @@ func TestConsoleGatewayTimeout(t *testing.T) {
 }
 
 /*
-TestConsoleMetricsRouteLabel 验证 console 的创建路由用 ServeMux 模式做 route label。
+TestConsoleMetricsRouteLabel 验证 console 的模块路由用 ServeMux 模式做 route label。
 */
 func TestConsoleMetricsRouteLabel(t *testing.T) {
 	reg := newTestRegistry()
-	srv := testServer(slog.New(slog.NewTextHandler(io.Discard, nil)), memorystore.New(), 5*time.Second, reg)
+	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, reg, Options{
+		Keys:       allowKey{},
+		Authorizer: identity.NewMapAuthorizer(),
+		Modules:    []Module{probeConsoleModule{}},
+	})
 	handler := srv.Routes()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 	authorize(req)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want %d, body = %s", rec.Code, http.StatusCreated, rec.Body.String())
 	}
-	if got := httpRequestCount(t, reg, "POST /api/v1/links", http.MethodPost, http.StatusCreated); got != 1 {
-		t.Errorf("requests{route=%q, method=%q, status=%d} = %v, want 1", "POST /api/v1/links", http.MethodPost, http.StatusCreated, got)
+	if got := httpRequestCount(t, reg, "POST /api/v1/probe", http.MethodPost, http.StatusCreated); got != 1 {
+		t.Errorf("requests{route=%q, method=%q, status=%d} = %v, want 1", "POST /api/v1/probe", http.MethodPost, http.StatusCreated, got)
 	}
 
 	// 没有密钥也走同一个路由，route label 不应该是 unmatched。
 	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com"}`)))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
-	if got := httpRequestCount(t, reg, "POST /api/v1/links", http.MethodPost, http.StatusUnauthorized); got != 1 {
-		t.Errorf("requests{route=%q, method=%q, status=%d} = %v, want 1", "POST /api/v1/links", http.MethodPost, http.StatusUnauthorized, got)
+	if got := httpRequestCount(t, reg, "POST /api/v1/probe", http.MethodPost, http.StatusUnauthorized); got != 1 {
+		t.Errorf("requests{route=%q, method=%q, status=%d} = %v, want 1", "POST /api/v1/probe", http.MethodPost, http.StatusUnauthorized, got)
 	}
 }

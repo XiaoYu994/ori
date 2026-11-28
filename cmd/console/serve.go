@@ -27,11 +27,12 @@ import (
 	"ori/internal/identity"
 	"ori/internal/identity/identityapi"
 	"ori/internal/identity/oauth"
+	"ori/internal/link/linkapi"
+	"ori/internal/link/linkmetrics"
 	"ori/internal/logx"
-	"ori/internal/postgres"
+	"ori/internal/pgdb"
 	"ori/internal/ratelimit/redisrl"
 	"ori/internal/sse"
-	"ori/internal/storemetrics"
 	"ori/internal/tracex"
 	"ori/internal/webhook"
 )
@@ -75,7 +76,7 @@ func runServe(cliOpts serveCLIOptions) error {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	db, err := postgres.Open(ctx, cfg.DatabaseURL, cfg.Pool)
+	db, err := pgdb.Open(ctx, cfg.DatabaseURL, cfg.Pool)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("connect postgres: %w", err)
@@ -95,8 +96,8 @@ func runServe(cliOpts serveCLIOptions) error {
 	storeFeatures := cfg.StoreFeatures()
 
 	/*
-		配置 REDIS_URL 时创建必须走 cache.Store：成功后写穿正缓存，盖掉 redirector 可能已经写入的负缓存。
-		REDIS_URL 为空时跳过缓存层直接经 storemetrics 访问 PostgreSQL。
+		配置 REDIS_URL 时创建必须走 linkcache.Store：成功后写穿正缓存，盖掉 redirector 可能已经写入的负缓存。
+		REDIS_URL 为空时跳过缓存层直接经 linkmetrics 访问 PostgreSQL。
 		console 不跳转，不启动 ClickRecorder。
 	*/
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
@@ -104,8 +105,8 @@ func runServe(cliOpts serveCLIOptions) error {
 	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	auditStore := auditpg.NewStore(db)
 	idemStore := consolepg.NewIdempotencyStore(db)
-	metricsStore := storemetrics.New(pgStore, registry)
-	var store console.LinkStore = metricsStore
+	metricsStore := linkmetrics.New(pgStore, registry)
+	var store linkapi.LinkStore = metricsStore
 	cachedStore, rdb, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
 	if err != nil {
 		return err
@@ -141,13 +142,16 @@ func runServe(cliOpts serveCLIOptions) error {
 		identityBinder console.IdentityBinder
 		modules        []console.Module
 	)
+	if m := linkapi.NewLinksModule(store); m != nil {
+		modules = append(modules, m)
+	}
 	if m := analyticsConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
 		modules = append(modules, m)
 	}
 	if m := overviewConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
 		modules = append(modules, m)
 	}
-	if m := console.NewTagsModule(pgStore); m != nil {
+	if m := linkapi.NewTagsModule(pgStore); m != nil {
 		modules = append(modules, m)
 	}
 	/*
@@ -198,7 +202,7 @@ func runServe(cliOpts serveCLIOptions) error {
 	)
 
 	// 鉴权、会话和成员管理都直接用 identityStore，缓存不参与身份与成员校验。
-	srv := console.New(logger, store, cfg.RequestTimeout, registry, console.Options{
+	srv := console.New(logger, cfg.RequestTimeout, registry, console.Options{
 		Keys:              identityStore,
 		Authorizer:        identity.NewMapAuthorizer(),
 		Sessions:          sessions,

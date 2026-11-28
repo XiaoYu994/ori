@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"ori/internal/cache"
 	"ori/internal/config"
 	"ori/internal/identity"
+	"ori/internal/link/linkcache"
 	"ori/internal/logx"
 	"ori/internal/mailer"
 	"ori/internal/sms"
@@ -296,7 +296,7 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	base, err := config.LoadBaseConfig(file, config.BaseConfigDefaults{
 		Addr:              addr,
 		OpsAddr:           opsAddr,
-		CacheFetchTimeout: cache.DefaultFetchTimeout,
+		CacheFetchTimeout: linkcache.DefaultFetchTimeout,
 	})
 	if err != nil {
 		return ConsoleConfig{}, err

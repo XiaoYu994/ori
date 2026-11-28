@@ -103,7 +103,7 @@ func TestPhoneOTPAuthMethodCapabilitiesAndFullFlow(t *testing.T) {
 		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
 	}
 
-	srv := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
 		AuthMethods: []console.AuthMethod{method},
@@ -203,7 +203,7 @@ func TestPhoneOTPAuthMethodBoundariesAndNegativeSideEffects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
 	}
-	srv := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
 		AuthMethods: []console.AuthMethod{method},

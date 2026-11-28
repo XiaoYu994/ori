@@ -84,7 +84,7 @@ func newMemberTestServer(role identity.Role, members MemberStore, sessions conso
 			},
 		}
 	}
-	return console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), newNoopLinkStore(), 5*time.Second, newTestRegistry(), console.Options{
+	return console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       allowKey{},
 		Sessions:   sessions,
 		Modules:    []console.Module{NewMembersModule(members)},
@@ -94,7 +94,7 @@ func newMemberTestServer(role identity.Role, members MemberStore, sessions conso
 
 func TestMemberRoutesDisabledWhenNil(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := console.New(logger, newNoopLinkStore(), 5*time.Second, newTestRegistry(), console.Options{
+	srv := console.New(logger, 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       allowKey{},
 		Authorizer: identity.NewMapAuthorizer(),
 	})
@@ -207,7 +207,7 @@ func TestMemberRoutesAuthAndPermissionMatrix(t *testing.T) {
 					}, nil
 				},
 			}
-			srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), newNoopLinkStore(), 5*time.Second, newTestRegistry(), console.Options{
+			srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 				Keys:       allowKey{},
 				Sessions:   sessions,
 				Modules:    []console.Module{NewMembersModule(members)},

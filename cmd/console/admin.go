@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"ori/internal/cache"
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
 	"ori/internal/link"
+	"ori/internal/link/linkcache"
 )
 
 // errUsage 表示参数不对。main 用它选择退出码 2，并且不再重复打印错误。
@@ -68,8 +68,8 @@ type adminStore interface {
 }
 
 /*
-linkStore 是 link 命令用到的下架能力。它背后是 cache.Store：
-先写 PostgreSQL，再维护 Redis，缓存写失败会返回 cache.ErrNotUpdated。
+linkStore 是 link 命令用到的下架能力。它背后是 linkcache.Store：
+先写 PostgreSQL，再维护 Redis，缓存写失败会返回 linkcache.ErrNotUpdated。
 */
 type linkStore interface {
 	Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
@@ -216,7 +216,7 @@ explainTakedownError 把「库写成功、缓存没更新」翻译成操作提�
 其他错误原样返回：短码不存在、数据库错误由 main 打印。
 */
 func explainTakedownError(action, code string, err error) error {
-	if !errors.Is(err, cache.ErrNotUpdated) {
+	if !errors.Is(err, linkcache.ErrNotUpdated) {
 		return err
 	}
 	return fmt.Errorf("%s %s 已经写入数据库，但缓存没有更新：旧的正缓存最长还能跳转 5 分钟；"+

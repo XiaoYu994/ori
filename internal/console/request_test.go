@@ -105,7 +105,7 @@ func TestReadSmallRequestBodyErrorHandlingAndLogLevels(t *testing.T) {
 		{
 			name: "body too large returns 413 without error log",
 			setupReq: func() (*http.Request, *spyReadCloser) {
-				req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(strings.Repeat("a", maxBodyBytes+1)))
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(strings.Repeat("a", MaxRequestBodyBytes+1)))
 				return req, nil
 			},
 			wantStatus: http.StatusRequestEntityTooLarge,

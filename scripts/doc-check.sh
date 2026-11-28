@@ -37,7 +37,7 @@ for rel in [
     "README.md",
     "web/AGENTS.md",
     "web/README.md",
-    "internal/postgres/AGENTS.md",
+    "internal/pgtx/AGENTS.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
 ]:
     p = ROOT / rel
@@ -191,7 +191,7 @@ for rel in [
     "AGENTS.md",
     "README.md",
     "web/README.md",
-    "internal/postgres/AGENTS.md",
+    "internal/pgtx/AGENTS.md",
 ]:
     p = ROOT / rel
     if p.is_file():

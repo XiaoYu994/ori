@@ -358,7 +358,7 @@ func (s *stubSessionStore) RevokeSession(ctx context.Context, token string) erro
 
 func newSessionTestServer(t *testing.T, secure bool, sessions SessionStore, reg *prometheus.Registry) *Server {
 	t.Helper()
-	return New(selfServiceLogger(), &stubStore{}, 5*time.Second, reg, Options{
+	return New(selfServiceLogger(), 5*time.Second, reg, Options{
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
 		AuthMethods: []AuthMethod{stubRedirectAuthMethod{id: "oidc", secure: secure}},

@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"ori/internal/audit"
-	"ori/internal/cache"
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
 	"ori/internal/link"
+	"ori/internal/link/linkcache"
 	"ori/internal/tenant"
 )
 
@@ -464,7 +464,7 @@ func TestConsoleLinkCacheNotUpdated(t *testing.T) {
 			Code: "abc12345",
 			Ban:  &link.Ban{At: time.Now(), Reason: link.BanReasonSpam, Source: link.BanSourceOperator},
 		},
-		err: fmt.Errorf("ban link: %w", cache.ErrNotUpdated),
+		err: fmt.Errorf("ban link: %w", linkcache.ErrNotUpdated),
 	}
 	var stdout, stderr bytes.Buffer
 	err := run([]string{"link", "ban", "--code", "abc12345", "--reason", "spam"},
@@ -474,8 +474,8 @@ func TestConsoleLinkCacheNotUpdated(t *testing.T) {
 	if err == nil || errors.Is(err, errUsage) {
 		t.Fatalf("run error = %v, want non-usage error", err)
 	}
-	if !errors.Is(err, cache.ErrNotUpdated) {
-		t.Fatalf("run error = %v, want cache.ErrNotUpdated", err)
+	if !errors.Is(err, linkcache.ErrNotUpdated) {
+		t.Fatalf("run error = %v, want linkcache.ErrNotUpdated", err)
 	}
 	for _, want := range []string{"已经写入数据库", "缓存没有更新", "5 分钟", "重跑"} {
 		if !strings.Contains(err.Error(), want) {

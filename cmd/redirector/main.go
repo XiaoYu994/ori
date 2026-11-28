@@ -22,13 +22,13 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/buildinfo"
-	"ori/internal/cache"
 	"ori/internal/httpx"
+	"ori/internal/link/linkcache"
+	"ori/internal/link/linkmetrics"
+	"ori/internal/link/redirect"
 	"ori/internal/logx"
 	"ori/internal/pgdb"
-	"ori/internal/pgredirect"
 	"ori/internal/redirector"
-	"ori/internal/storemetrics"
 	"ori/internal/tracex"
 )
 
@@ -140,11 +140,11 @@ func run(configPath string) error {
 		httpx.NewBuildInfoCollector("redirector", info.Version, info.Commit, info.GoVersion),
 	)
 
-	pgStore := pgredirect.NewStore(db)
-	var store redirector.LinkStore = storemetrics.NewReader(pgStore, registry)
+	pgStore := redirect.NewStore(db)
+	var store redirector.LinkStore = linkmetrics.NewReader(pgStore, registry)
 	if cfg.RedisURL != "" {
 		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-		rdb, err := cache.Open(ctx, cfg.RedisURL)
+		rdb, err := linkcache.Open(ctx, cfg.RedisURL)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("connect redis: %w", err)
@@ -153,10 +153,10 @@ func run(configPath string) error {
 		logger.Info("connected to redis")
 
 		/*
-			组合顺序：HTTP -> cache.Reader -> storemetrics.Reader -> pgredirect.Store。
+			组合顺序：HTTP -> linkcache.Reader -> linkmetrics.Reader -> redirect.Store。
 			指标装饰器贴着数据库，缓存命中不会计入存储耗时。
 		*/
-		store = cache.NewReader(store, rdb, registry, cache.Options{
+		store = linkcache.NewReader(store, rdb, registry, linkcache.Options{
 			MissConcurrency: cfg.CacheMissConcurrency,
 			FetchTimeout:    cfg.CacheFetchTimeout,
 			Logger:          logger,

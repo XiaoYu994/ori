@@ -9,15 +9,15 @@ import (
 	"ori/internal/config"
 	"ori/internal/identity/identitypg"
 	"ori/internal/identity/invitejob"
+	"ori/internal/link/linkpg"
 	"ori/internal/pgtx"
-	"ori/internal/postgres"
 	"ori/internal/risk"
 	"ori/internal/webhook"
 )
 
 /*
 StoreFeatures 汇总 console serve、console worker 与运维 CLI 共用的存储级外围特性开关。
-三类入口共用 newConfiguredPostgresStore 构造 postgres.Store，确保无论通过 HTTP、后台风控
+三类入口共用 newConfiguredPostgresStore 构造 linkpg.Store，确保无论通过 HTTP、后台风控
 还是 CLI（link ban/unban、member invite）写库，挂载的事务钩子完全一致。
 */
 type StoreFeatures struct {
@@ -109,7 +109,7 @@ func loadLinkCLIStoreFeatures() (StoreFeatures, error) {
 	}, nil
 }
 
-func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *postgres.Store {
+func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *linkpg.Store {
 	var hooks []pgtx.TxHook
 	if f.RiskScan {
 		hooks = append(hooks, risk.ScanHook())
@@ -120,9 +120,9 @@ func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *postgres.Store {
 	if f.Analytics {
 		hooks = append(hooks, analytics.PurgeHook())
 	}
-	return postgres.NewStore(db,
-		postgres.WithAnalytics(f.Analytics),
-		postgres.WithTxHooks(hooks...),
+	return linkpg.NewStore(db,
+		linkpg.WithAnalytics(f.Analytics),
+		linkpg.WithTxHooks(hooks...),
 	)
 }
 

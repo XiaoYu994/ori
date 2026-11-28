@@ -206,7 +206,7 @@ func TestAccountModuleEndpointsAndGuards(t *testing.T) {
 		},
 	}
 
-	h := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	h := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       middlewareAPIKeyAuth{},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sessions,
@@ -368,7 +368,7 @@ func TestOAuthLinkAndOTPBindMethods(t *testing.T) {
 	}
 
 	// 1. 未传入 IdentityBinder 时，/api/v1/capabilities 不暴露 link_url/bind_url，且 /link、/bind 返回 404。
-	noBindSrv := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	noBindSrv := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
 		AuthMethods: []console.AuthMethod{oauthMethod, emailMethod, phoneMethod},
@@ -390,7 +390,7 @@ func TestOAuthLinkAndOTPBindMethods(t *testing.T) {
 
 	// 2. 启用 IdentityBinder 后暴露 link_url / bind_url。
 	binder := &stubIdentityBinder{}
-	h := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	h := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer:     identity.NewMapAuthorizer(),
 		Sessions:       sessions,
 		IdentityBinder: binder,
@@ -552,7 +552,7 @@ func TestAccountSecurityLogSingleRequestID(t *testing.T) {
 		},
 	}
 
-	h := console.New(logger, newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	h := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       middlewareAPIKeyAuth{},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sessions,

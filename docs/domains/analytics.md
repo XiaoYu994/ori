@@ -6,7 +6,7 @@
 
 - 关联核心 ADR：[ADR 0007](../adr/0007-async-click-recording.md)（异步单写入者）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（按月分区与保留期）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`FEATURE_ANALYTICS` 裁剪）、[ADR 0038](../adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)（UV 持久边界与 Bot/GeoIP 决策）
 
-## 1. 异步采集与单写入者写入链（`analytics/click` + `pgredirect`）
+## 1. 异步采集与单写入者写入链（`analytics/click` + `link/redirect`）
 
 - **非阻塞热路径**：仅 `GET /r/{code}` 在返回 `302` 前且客户端未断开时调用 `click.NewClick` 并将事件投入有界缓冲（`1024`）；`HEAD`、404/失效链接不计点击；缓冲满立即返回并递增 `ori_clicks_dropped_total`（不重试、不阻塞跳转）。
 - **单写入者批量落库**：后台单协程按 `100` 条或 `1s` 聚合成批，在单个 PostgreSQL 事务内按 **`link_id ASC` 先锁 `links FOR UPDATE`**（与删链清理保持同一锁序防死锁），依次写入：
@@ -48,5 +48,5 @@
 ## 5. 关键源码
 
 - 点击分类与采集：[internal/analytics/click/click.go](../../internal/analytics/click/click.go)、[internal/analytics/click/recorder.go](../../internal/analytics/click/recorder.go)、[internal/redirector/geoip.go](../../internal/redirector/geoip.go)
-- 写库与查询：[internal/pgredirect/clicks.go](../../internal/pgredirect/clicks.go)、[internal/analytics/store.go](../../internal/analytics/store.go)、[internal/analytics/store_overview.go](../../internal/analytics/store_overview.go)、[internal/analytics/hook.go](../../internal/analytics/hook.go)
+- 写库与查询：[internal/link/redirect/clicks.go](../../internal/link/redirect/clicks.go)、[internal/analytics/store.go](../../internal/analytics/store.go)、[internal/analytics/store_overview.go](../../internal/analytics/store_overview.go)、[internal/analytics/hook.go](../../internal/analytics/hook.go)
 - 接口与前端：[internal/analytics/api.go](../../internal/analytics/api.go)、[internal/analytics/api_overview.go](../../internal/analytics/api_overview.go)、[web/src/features/overview/](../../web/src/features/overview)

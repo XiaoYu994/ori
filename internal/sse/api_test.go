@@ -25,7 +25,6 @@ import (
 	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/link"
 	"ori/internal/tenant"
 )
 
@@ -53,26 +52,6 @@ func sseTestRegistry() *prometheus.Registry {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector())
 	return reg
-}
-
-type sseTestLinkStore struct{}
-
-func (sseTestLinkStore) Create(context.Context, *link.Link) error { return nil }
-func (sseTestLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-	return nil, nil
-}
-func (sseTestLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (sseTestLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (sseTestLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (sseTestLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (sseTestLinkStore) PermanentDelete(context.Context, int64, string) error {
-	return link.ErrNotFound
 }
 
 type sseStubSessionAuth struct {
@@ -192,7 +171,7 @@ func newSSETestServer(t *testing.T, sub events.Subscriber, evOpts Options, sessi
 	if m := NewConsoleModule(sub, evOpts); m != nil {
 		modules = append(modules, m)
 	}
-	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, reqTimeout, reg, console.Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), reqTimeout, reg, console.Options{
 		Keys:       keys,
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sessions,
@@ -496,7 +475,7 @@ func TestEventsConcurrencyLimitTimeoutAndBrokerError(t *testing.T) {
 			return identity.Principal{}, ctx.Err()
 		},
 	}
-	slowAuthSrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, 25*time.Millisecond, sseTestRegistry(), console.Options{
+	slowAuthSrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 25*time.Millisecond, sseTestRegistry(), console.Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   &combinedSessionStore{sseStubSessionAuth: slowAuth},
 		Modules:    []console.Module{NewConsoleModule(broker, Options{})},
@@ -650,7 +629,7 @@ func TestEventsHeartbeatLifetimeSlowConsumerAndWriteTimeout(t *testing.T) {
 			WriteTimeout:      time.Second,
 			Registry:          reg,
 		})
-		srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, time.Second, reg, console.Options{
+		srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), time.Second, reg, console.Options{
 			Keys:       sseAllowKey{},
 			Authorizer: identity.NewMapAuthorizer(),
 			Modules:    []console.Module{mod},
@@ -688,7 +667,7 @@ func TestEventsHeartbeatLifetimeSlowConsumerAndWriteTimeout(t *testing.T) {
 			WriteTimeout:      50 * time.Millisecond,
 			Registry:          reg,
 		})
-		srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, time.Second, reg, console.Options{
+		srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), time.Second, reg, console.Options{
 			Keys:       sseAllowKey{},
 			Authorizer: identity.NewMapAuthorizer(),
 			Modules:    []console.Module{mod},

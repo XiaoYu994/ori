@@ -26,10 +26,10 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"ori/internal/audit"
-	"ori/internal/cache"
 	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/link/linkcache"
 	"ori/internal/safehttp"
 )
 
@@ -384,7 +384,7 @@ func TestVerdictCacheRedisAndFailOpen(t *testing.T) {
 			t.Skip("TEST_REDIS_URL is not set")
 		}
 		ctx := context.Background()
-		rdb, err := cache.Open(ctx, redisURL)
+		rdb, err := linkcache.Open(ctx, redisURL)
 		if err != nil {
 			t.Fatalf("open redis: %v", err)
 		}
@@ -486,7 +486,7 @@ func TestRiskHandlerOutcomes(t *testing.T) {
 				return Verdict{Unsafe: true, Reason: link.BanReasonMalware}, nil
 			}},
 			Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
-				return &link.Link{Code: "AbC12345"}, fmt.Errorf("ban: %w", cache.ErrNotUpdated)
+				return &link.Link{Code: "AbC12345"}, fmt.Errorf("ban: %w", linkcache.ErrNotUpdated)
 			}},
 		})
 		if err := h(context.Background(), makeJob(ScanPayload{Code: "AbC12345", URL: "https://bad.example"})); err != nil {
@@ -627,7 +627,7 @@ func TestRiskTracingScanSpanDoesNotLeakTraceparent(t *testing.T) {
 		}
 		var sawCacheMiss, sawSafe bool
 		for _, a := range sp.Attributes {
-			if a.Key == attribute.Key("risk.cache.hit") && !a.Value.AsBool() {
+			if a.Key == attribute.Key("risk.linkcache.hit") && !a.Value.AsBool() {
 				sawCacheMiss = true
 			}
 			if a.Key == attribute.Key("risk.verdict.unsafe") && !a.Value.AsBool() {
@@ -688,7 +688,7 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 				return Verdict{Unsafe: true, Reason: link.BanReasonPhishing}, nil
 			}},
 			Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
-				return &link.Link{Code: "bad01", TenantID: 99}, fmt.Errorf("cache: %w", cache.ErrNotUpdated)
+				return &link.Link{Code: "bad01", TenantID: 99}, fmt.Errorf("cache: %w", linkcache.ErrNotUpdated)
 			}},
 			Events: pub,
 		})

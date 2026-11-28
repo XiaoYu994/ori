@@ -1,8 +1,7 @@
-// Package console 放管理进程（console）的 HTTP handler、路由、鉴权、按租户限流与可插拔业务模块。
+// Package console 放管理进程（console）的 HTTP 壳层：路由装配、鉴权、CSRF、幂等、按租户/IP 限流、能力发现与可插拔业务模块接口。
 package console
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -12,36 +11,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/httpx"
-	"ori/internal/link"
 	"ori/internal/ratelimit/redisrl"
 )
-
-/*
-LinkCreator 是管理创建接口需要的存储能力。
-接口定义在使用方；内存版、PostgreSQL 版和装饰器都只要满足它。
-*/
-type LinkCreator interface {
-	Create(ctx context.Context, l *link.Link) error
-}
-
-/*
-LinkAdminStore 是管理接口的存储能力。
-所有方法都带 tenantID，由 handler 从鉴权 context 取出，不能来自请求体。
-*/
-type LinkAdminStore interface {
-	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
-	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	Delete(ctx context.Context, tenantID int64, code string) error
-	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	PermanentDelete(ctx context.Context, tenantID int64, code string) error
-}
-
-// LinkStore 是管理进程核心短链接口需要的存储能力。
-type LinkStore interface {
-	LinkCreator
-	LinkAdminStore
-}
 
 // Options 是管理进程的鉴权、授权、可插拔认证方式与业务模块装配选项。
 type Options struct {
@@ -53,7 +24,7 @@ type Options struct {
 	IdentityBinder IdentityBinder
 	// AuthMethods 是启用的用户登录方式插件（如 OIDC、GitHub、邮箱/手机号 OTP）。
 	AuthMethods []AuthMethod
-	// Modules 是启用的可选 HTTP 业务模块（orgs、members、invitations、api_keys、audit、webhooks、analytics 等）。
+	// Modules 是启用的 HTTP 业务模块（links、tags、orgs、members、invitations、api_keys、audit、webhooks、analytics 等）。
 	Modules []Module
 	// Idempotency 非空时为 POST /links、POST /tags、POST /orgs 开启 Idempotency-Key 去重与响应重放。
 	Idempotency IdempotencyStore
@@ -77,13 +48,11 @@ type Options struct {
 	RateLimitTimeout time.Duration
 }
 
-// Server 持有管理进程核心依赖与已注册的可选模块，复用 httpx 提供的运维端点与通用中间件。
+// Server 持有管理进程壳层核心依赖与已注册的业务模块，复用 httpx 提供的运维端点与通用中间件。
 type Server struct {
 	base            *httpx.Server
 	logger          *slog.Logger
 	requestTimeout  time.Duration
-	store           LinkCreator
-	admin           LinkAdminStore
 	keys            APIKeyAuthenticator
 	sessions        SessionAuthenticator
 	authz           Authorizer
@@ -110,8 +79,6 @@ type Server struct {
 // serverDeps 是 newServer 的参数，避免一长串容易错位的位置参数。
 type serverDeps struct {
 	logger            *slog.Logger
-	store             LinkCreator
-	admin             LinkAdminStore
 	keys              APIKeyAuthenticator
 	sessions          SessionAuthenticator
 	authorizer        Authorizer
@@ -141,11 +108,9 @@ Authorizer 为 nil 时，已经通过鉴权的管理请求返回 500，而不是
 Keys 为 nil 时，带 Authorization 的请求返回 500；不带 Authorization 且 Sessions 非空时仍走会话鉴权。
 Keys 和 Sessions 都为空时，管理请求返回 500。
 */
-func New(logger *slog.Logger, store LinkStore, requestTimeout time.Duration, registry *prometheus.Registry, opts Options) *Server {
+func New(logger *slog.Logger, requestTimeout time.Duration, registry *prometheus.Registry, opts Options) *Server {
 	return newServer(serverDeps{
 		logger:            logger,
-		store:             store,
-		admin:             store,
 		keys:              opts.Keys,
 		sessions:          opts.Sessions,
 		authorizer:        opts.Authorizer,
@@ -209,8 +174,6 @@ func newServer(d serverDeps) *Server {
 		base:                   base,
 		logger:                 logger,
 		requestTimeout:         d.requestTimeout,
-		store:                  d.store,
-		admin:                  d.admin,
 		keys:                   d.keys,
 		sessions:               d.sessions,
 		authz:                  d.authorizer,
@@ -256,17 +219,4 @@ func (s *Server) SetDraining() {
 			close(s.shutdownCh)
 		})
 	}
-}
-
-/*
-handleAdminStoreError 统一管理接口的存储错误映射：
-找不到（包括其他租户）一律 404；被封禁的链接 403，链接存在这件事不需要隐藏，
-租户要能分清是自己删了还是被封了；其余交给 httpx.HandleStoreError。
-*/
-func (s *Server) handleAdminStoreError(w http.ResponseWriter, r *http.Request, op string, err error, code string) {
-	handleAdminStoreError(s.logger, w, r, op, err, code)
-}
-
-func handleAdminStoreError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, code string) {
-	WriteMappedError(logger, w, r, op, err, "code", code)
 }

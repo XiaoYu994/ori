@@ -11,7 +11,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/identity/invitejob"
 	"ori/internal/link"
-	"ori/internal/memorystore"
+	"ori/internal/link/linkmem"
 	"ori/internal/pgdb"
 )
 
@@ -123,11 +123,11 @@ func countJobsByKind(t *testing.T, store *Store, kind string) int {
 }
 
 type seamLinkStore struct {
-	*memorystore.Store
+	*linkmem.Store
 }
 
 func newSeamLinkStore() seamLinkStore {
-	return seamLinkStore{Store: memorystore.New()}
+	return seamLinkStore{Store: linkmem.New()}
 }
 
 func (seamLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {

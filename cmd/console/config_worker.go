@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"ori/internal/cache"
 	"ori/internal/config"
 	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/link/linkcache"
 	"ori/internal/logx"
 	"ori/internal/mailer"
 	"ori/internal/risk"
@@ -258,7 +258,7 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 
 	base, err := config.LoadBaseConfig(file, config.BaseConfigDefaults{
 		Addr:              addr,
-		CacheFetchTimeout: cache.DefaultFetchTimeout,
+		CacheFetchTimeout: linkcache.DefaultFetchTimeout,
 	})
 	if err != nil {
 		return WorkerConfig{}, err

@@ -17,7 +17,7 @@ import (
 	"ori/internal/config"
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
-	"ori/internal/postgres"
+	"ori/internal/pgdb"
 	"ori/internal/tenant"
 )
 
@@ -220,11 +220,11 @@ func openTestDB(t *testing.T) *sql.DB {
 	}
 
 	ctx := context.Background()
-	db, err := postgres.Open(ctx, dsn, postgres.DefaultPoolConfig())
+	db, err := pgdb.Open(ctx, dsn, pgdb.DefaultPoolConfig())
 	if err != nil {
 		t.Fatalf("open postgres: %v", err)
 	}
-	release, err := postgres.HoldTestDBLock(ctx, db)
+	release, err := pgdb.HoldTestDBLock(ctx, db)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("lock test database: %v", err)

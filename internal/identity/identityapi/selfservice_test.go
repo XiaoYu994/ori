@@ -166,7 +166,7 @@ func (a selfServiceAPIKeyAuth) Authenticate(context.Context, string) (identity.P
 
 func TestCapabilitiesAndReturnTo(t *testing.T) {
 	sess := &selfServiceSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1}
-	srv := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer:      identity.NewMapAuthorizer(),
 		AuthMethods:     []console.AuthMethod{mustOAuthMethod(t, "oidc", selfServiceOIDC{})},
 		Sessions:        sess,
@@ -247,7 +247,7 @@ func TestCreateOrgHandler(t *testing.T) {
 			return identity.CreatedOrg{ID: 42, Name: name, Role: identity.RoleOwner, CreatedAt: time.Now().UTC()}, nil
 		},
 	}
-	srv := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sess,
@@ -349,7 +349,7 @@ func TestInvitationsAndAPIKeysPermissions(t *testing.T) {
 
 	makeHandler := func(role identity.Role) http.Handler {
 		sess := &selfServiceSessionStore{userID: 7, role: role, orgID: 1}
-		return console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+		return console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 			Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 			Authorizer: identity.NewMapAuthorizer(),
 			Sessions:   sess,
@@ -448,7 +448,7 @@ func TestWebSPAHandlerIsolation(t *testing.T) {
 		t.Fatalf("write app.js: %v", err)
 	}
 
-	srv := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		WebDistDir: dir,
 	})
@@ -554,7 +554,7 @@ func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
 		},
 	}
 
-	h := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	h := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sess,

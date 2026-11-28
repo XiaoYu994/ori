@@ -9,6 +9,8 @@ import (
 )
 
 const (
+	// ModuleLinks 是核心短链 CRUD 管理模块名。
+	ModuleLinks = "links"
 	// ModuleOrgs 是自助创建组织模块名。
 	ModuleOrgs = "orgs"
 	// ModuleMembers 是组织成员管理模块名。
@@ -45,6 +47,7 @@ type RouteRegistrar struct {
 	UserConsole   func(perm identity.Perm, h http.HandlerFunc) http.Handler
 	NoStoreCSRF   func(h http.HandlerFunc) http.Handler
 	Idempotency   func(scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
+	HasModule     func(name string) bool
 	CSRF          *http.CrossOriginProtection
 	Authorizer    Authorizer
 	ShutdownCh    <-chan struct{}
@@ -93,26 +96,4 @@ func indexModules(modules []Module) ([]Module, map[string]struct{}) {
 		filtered = append(filtered, m)
 	}
 	return filtered, seen
-}
-
-type tagsModule struct {
-	tags TagStore
-}
-
-// NewTagsModule 构造短链多对多标签管理模块（/api/v1/tags*，同时支持会话与 API Key 鉴权）。
-func NewTagsModule(tags TagStore) Module {
-	if tags == nil {
-		return nil
-	}
-	return &tagsModule{tags: tags}
-}
-
-func (m *tagsModule) Name() string { return ModuleTags }
-
-func (m *tagsModule) RegisterRoutes(r RouteRegistrar) {
-	h := newTagHandler(r.Logger, m.tags)
-	r.Mux.Handle("GET "+APIV1Prefix+"/tags", r.Console(identity.PermLinksRead, h.handleList))
-	r.Mux.Handle("POST "+APIV1Prefix+"/tags", r.Console(identity.PermLinksWrite, WrapModuleIdempotency(r, IdempotencyScopeTenant, "POST "+APIV1Prefix+"/tags", h.handleCreate)))
-	r.Mux.Handle("PATCH "+APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleUpdate))
-	r.Mux.Handle("DELETE "+APIV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleDelete))
 }

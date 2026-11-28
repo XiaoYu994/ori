@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/cache"
 	"ori/internal/config"
+	"ori/internal/link/linkcache"
 	"ori/internal/logx"
 	"ori/internal/pgdb"
 )
@@ -49,12 +49,12 @@ func defaultRedirectorConfig() RedirectorConfig {
 			DrainDelay:        config.DefaultDrainDelay,
 			LogLevel:          slog.LevelInfo,
 			LogFormat:         config.LogFormatText,
-			CacheFetchTimeout: cache.DefaultFetchTimeout,
+			CacheFetchTimeout: linkcache.DefaultFetchTimeout,
 			Tracing:           config.DefaultTracingConfig(),
 		},
 		Features:               config.FeatureFlags{Analytics: true, RiskScan: true},
 		VisitorSalt:            "test-salt",
-		CacheMissConcurrency:   cache.DefaultMissConcurrency,
+		CacheMissConcurrency:   linkcache.DefaultMissConcurrency,
 		AccessLogSampleRate:    defaultAccessLogSampleRate,
 		AccessLogSlowThreshold: defaultAccessLogSlowThreshold,
 	}

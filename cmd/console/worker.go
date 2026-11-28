@@ -28,10 +28,10 @@ import (
 	"ori/internal/identity/identitypg"
 	"ori/internal/job"
 	"ori/internal/job/jobpg"
+	"ori/internal/link/linkmetrics"
 	"ori/internal/logx"
-	"ori/internal/postgres"
+	"ori/internal/pgdb"
 	"ori/internal/risk"
-	"ori/internal/storemetrics"
 	"ori/internal/tracex"
 	"ori/internal/webhook"
 )
@@ -104,7 +104,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	db, err := postgres.Open(ctx, cfg.DatabaseURL, cfg.Pool)
+	db, err := pgdb.Open(ctx, cfg.DatabaseURL, cfg.Pool)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("connect postgres: %w", err)
@@ -131,7 +131,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	idemStore := consolepg.NewIdempotencyStore(db)
 	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	whStore := webhook.NewStore(db)
-	metricsStore := storemetrics.New(pgStore, registry)
+	metricsStore := linkmetrics.New(pgStore, registry)
 	var banner risk.LinkBanner = metricsStore
 	cachedStore, rdb, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 	"ori/internal/analytics/click"
 	"ori/internal/identity"
 	"ori/internal/link"
-	"ori/internal/pgredirect"
+	"ori/internal/link/redirect"
 	"ori/internal/pgtx"
 )
 
@@ -213,7 +213,7 @@ func TestOrgOverviewAggregatesWindowComparisonAndTags(t *testing.T) {
 			VisitorHash: v1,
 		})
 	}
-	if err := pgredirect.NewStore(store.db).RecordClicks(ctx, clicks); err != nil {
+	if err := redirect.NewStore(store.db).RecordClicks(ctx, clicks); err != nil {
 		t.Fatalf("RecordClicks: %v", err)
 	}
 

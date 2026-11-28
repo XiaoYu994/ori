@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/cache"
 	"ori/internal/config"
 	"ori/internal/identity"
 	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/link/linkcache"
 	"ori/internal/logx"
 	"ori/internal/mailer"
 	"ori/internal/pgdb"
@@ -65,7 +65,7 @@ func defaultBaseConfig(addr string) config.BaseConfig {
 		DrainDelay:        config.DefaultDrainDelay,
 		LogLevel:          slog.LevelInfo,
 		LogFormat:         config.LogFormatText,
-		CacheFetchTimeout: cache.DefaultFetchTimeout,
+		CacheFetchTimeout: linkcache.DefaultFetchTimeout,
 		Tracing:           config.DefaultTracingConfig(),
 	}
 }

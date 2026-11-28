@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"ori/internal/audit"
@@ -217,11 +218,28 @@ func parseOrgIDHeader(h http.Header) (int64, string, bool) {
 
 // ParsePositiveInt64 解析严格正整数路径参数或查询参数（> 0）。
 func ParsePositiveInt64(raw string) (int64, bool) {
-	id, ok := parseNonNegative(raw)
+	id, ok := ParseNonNegativeInt64(raw)
 	if !ok || id <= 0 {
 		return 0, false
 	}
 	return id, true
+}
+
+// ParseNonNegativeInt64 只接受纯数字的十进制非负整数，拒绝符号、空白和溢出。
+func ParseNonNegativeInt64(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 /*

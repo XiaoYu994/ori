@@ -10,7 +10,6 @@ import (
 	"ori/internal/console"
 	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/idgen"
 	"ori/internal/link"
 )
 
@@ -149,7 +148,7 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := r.PathValue("code")
-	if !idgen.ValidCode(code) {
+	if !link.ValidCode(code) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, console.CodeLinkNotFound, "link not found")
 		return
 	}

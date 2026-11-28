@@ -557,7 +557,7 @@ func TestOAuthAuthMethodIsolatesFlowCookieByID(t *testing.T) {
 	methodB := mustOAuthMethod(t, "oidc-b", sharedClient)
 	sessions := &stubSessionStore{}
 
-	srv := console.New(selfServiceLogger(), newNoopLinkStore(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
 		AuthMethods: []console.AuthMethod{methodA, methodB},

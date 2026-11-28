@@ -21,7 +21,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ori/internal/identity"
-	"ori/internal/memorystore"
 	"ori/internal/ratelimit/redisrl"
 	"ori/internal/tenant"
 )
@@ -48,18 +47,18 @@ func (k tenantKey) Authenticate(_ context.Context, token string) (identity.Princ
 func newLimitTestServer(keys APIKeyAuthenticator) *Server {
 	return newServer(serverDeps{
 		logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		store:          memorystore.New(),
 		requestTimeout: 5 * time.Second,
 		registry:       newTestRegistry(),
 		keys:           keys,
 		authorizer:     identity.NewMapAuthorizer(),
+		modules:        []Module{probeConsoleModule{}},
 	})
 }
 
-// doRateLimitedRequest 用指定密钥创建一条链接，返回响应。
+// doRateLimitedRequest 用指定密钥请求受保护的探针路由，返回响应。
 func doRateLimitedRequest(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/limited"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 	req.Header.Set("Authorization", "Bearer "+key)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -203,11 +202,11 @@ func TestIPRateLimitBlocksForgedTokensBeforeAuth(t *testing.T) {
 		auth := &countingAuth{}
 		srv := newServer(serverDeps{
 			logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
-			store:             memorystore.New(),
 			requestTimeout:    5 * time.Second,
 			registry:          newTestRegistry(),
 			keys:              auth,
 			authorizer:        identity.NewMapAuthorizer(),
+			modules:           []Module{probeConsoleModule{}},
 			trustProxyHeaders: true,
 			trustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 			ipRateLimit:       1,
@@ -216,7 +215,7 @@ func TestIPRateLimitBlocksForgedTokensBeforeAuth(t *testing.T) {
 		handler := srv.Routes()
 
 		send := func(ip, xff string) *httptest.ResponseRecorder {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/links", nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil)
 			req.RemoteAddr = ip
 			if xff != "" {
 				req.Header.Set("X-Forwarded-For", xff)
@@ -352,11 +351,11 @@ func TestDistributedTenantRateLimitAcrossReplicas(t *testing.T) {
 	newReplica := func() *Server {
 		return newServer(serverDeps{
 			logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-			store:          memorystore.New(),
 			requestTimeout: 5 * time.Second,
 			registry:       newTestRegistry(),
 			keys:           keys,
 			authorizer:     identity.NewMapAuthorizer(),
+			modules:        []Module{probeConsoleModule{}},
 			rateLimitRedis: rdb,
 		})
 	}
@@ -406,11 +405,11 @@ func TestDistributedIPRateLimitAcrossReplicas(t *testing.T) {
 	newReplica := func() *Server {
 		return newServer(serverDeps{
 			logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
-			store:             memorystore.New(),
 			requestTimeout:    5 * time.Second,
 			registry:          newTestRegistry(),
 			keys:              auth,
 			authorizer:        identity.NewMapAuthorizer(),
+			modules:           []Module{probeConsoleModule{}},
 			trustProxyHeaders: true,
 			trustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 			ipRateLimit:       1,
@@ -422,7 +421,7 @@ func TestDistributedIPRateLimitAcrossReplicas(t *testing.T) {
 	h2 := newReplica().Routes()
 
 	send := func(h http.Handler) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/links", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil)
 		req.RemoteAddr = "10.0.0.5:1234"
 		req.Header.Set("X-Forwarded-For", clientIP+", 10.0.0.9")
 		req.Header.Set("Authorization", "Bearer orik_"+strings.Repeat("12", 32))
@@ -455,11 +454,11 @@ func TestRateLimitRedisFallbackAndMetrics(t *testing.T) {
 	reg := newTestRegistry()
 	srv := newServer(serverDeps{
 		logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-		store:            memorystore.New(),
 		requestTimeout:   5 * time.Second,
 		registry:         reg,
 		keys:             tenantKey{testAPIKey: {ID: 42, RateLimit: 1}},
 		authorizer:       identity.NewMapAuthorizer(),
+		modules:          []Module{probeConsoleModule{}},
 		ipRateLimit:      10,
 		ipRateBurst:      10,
 		rateLimitRedis:   fake,
@@ -505,11 +504,11 @@ func TestRateLimitCanceledAndTimedOutContextDoNotCharge429(t *testing.T) {
 		fake := &fakeRateLimitScripter{}
 		srv := newServer(serverDeps{
 			logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-			store:          memorystore.New(),
 			requestTimeout: 5 * time.Second,
 			registry:       newTestRegistry(),
 			keys:           tenantKey{testAPIKey: {ID: 7, RateLimit: 1}},
 			authorizer:     identity.NewMapAuthorizer(),
+			modules:        []Module{probeConsoleModule{}},
 			ipRateLimit:    1,
 			ipRateBurst:    1,
 			rateLimitRedis: fake,
@@ -517,7 +516,7 @@ func TestRateLimitCanceledAndTimedOutContextDoNotCharge429(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/links", nil).WithContext(ctx)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil).WithContext(ctx)
 		rec := httptest.NewRecorder()
 		srv.ipRateLimit(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			t.Fatal("next handler should not run on canceled context")
@@ -549,11 +548,11 @@ func TestRateLimitCanceledAndTimedOutContextDoNotCharge429(t *testing.T) {
 		}
 		srv := newServer(serverDeps{
 			logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
-			store:            memorystore.New(),
 			requestTimeout:   25 * time.Millisecond,
 			registry:         newTestRegistry(),
 			keys:             tenantKey{testAPIKey: {ID: 8, RateLimit: 1}},
 			authorizer:       identity.NewMapAuthorizer(),
+			modules:          []Module{probeConsoleModule{}},
 			ipRateLimit:      1,
 			ipRateBurst:      1,
 			rateLimitRedis:   fake,

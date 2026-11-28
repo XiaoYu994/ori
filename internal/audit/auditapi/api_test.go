@@ -19,7 +19,6 @@ import (
 	"ori/internal/audit"
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/link"
 	"ori/internal/tenant"
 )
 
@@ -34,24 +33,6 @@ func (f *fakeAuditLogStore) ListAuditLogs(ctx context.Context, opts audit.ListOp
 	f.lastOpts = opts
 	return f.listFn(ctx, opts)
 }
-
-type noopLinkStore struct{}
-
-func (noopLinkStore) Create(context.Context, *link.Link) error { return nil }
-func (noopLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-	return nil, nil
-}
-func (noopLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (noopLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (noopLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (noopLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (noopLinkStore) PermanentDelete(context.Context, int64, string) error { return link.ErrNotFound }
 
 type stubSessionStore struct {
 	userID int64
@@ -187,7 +168,7 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 	handler.now = func() time.Time { return fixedNow }
 
 	makeHandler := func(role identity.Role, authz console.Authorizer) http.Handler {
-		return console.New(logger, noopLinkStore{}, 2*time.Second, newTestRegistry(), console.Options{
+		return console.New(logger, 2*time.Second, newTestRegistry(), console.Options{
 			Keys:       allowAPIKeyAuth{},
 			Authorizer: authz,
 			Sessions:   &stubSessionStore{userID: 7, role: role, orgID: 1},

@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"ori/internal/identity"
-	"ori/internal/link"
-	"ori/internal/memorystore"
 	"ori/internal/tenant"
 )
 
@@ -286,14 +284,13 @@ func TestAuthenticateSessionAndOrgHeader(t *testing.T) {
 			})
 			srv := newServer(serverDeps{
 				logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-				store:          memorystore.New(),
 				requestTimeout: 5 * time.Second,
 				registry:       newTestRegistry(),
 				keys:           tt.keys,
 				sessions:       tt.sessions,
 			})
 
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/links", nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 			tt.setupReq(req)
 			rec := httptest.NewRecorder()
 			srv.authenticate(next).ServeHTTP(rec, req)
@@ -349,17 +346,15 @@ func TestCrossOriginProtection(t *testing.T) {
 		name          string
 		method        string
 		path          string
-		body          string
 		setupReq      func(*http.Request)
 		wantStatus    int
 		wantAuthCalls int
-		wantCreates   int
+		wantWrites    int
 	}{
 		{
 			name:   "cross-site POST with session cookie rejected with 403",
 			method: http.MethodPost,
-			path:   "/api/v1/links",
-			body:   `{"url":"https://example.com/csrf"}`,
+			path:   "/api/v1/probe",
 			setupReq: func(r *http.Request) {
 				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 				r.Header.Set(orgIDHeader, "1")
@@ -367,13 +362,12 @@ func TestCrossOriginProtection(t *testing.T) {
 			},
 			wantStatus:    http.StatusForbidden,
 			wantAuthCalls: 0,
-			wantCreates:   0,
+			wantWrites:    0,
 		},
 		{
 			name:   "same-site PATCH with session cookie rejected with 403",
 			method: http.MethodPatch,
-			path:   "/api/v1/links/AbC123xy",
-			body:   `{"disabled":true}`,
+			path:   "/api/v1/probe/1",
 			setupReq: func(r *http.Request) {
 				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 				r.Header.Set(orgIDHeader, "1")
@@ -385,7 +379,7 @@ func TestCrossOriginProtection(t *testing.T) {
 		{
 			name:   "cross-origin Origin header DELETE with session cookie rejected with 403",
 			method: http.MethodDelete,
-			path:   "/api/v1/links/AbC123xy",
+			path:   "/api/v1/probe/1",
 			setupReq: func(r *http.Request) {
 				r.Host = "console.example.com"
 				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
@@ -398,8 +392,7 @@ func TestCrossOriginProtection(t *testing.T) {
 		{
 			name:   "same-origin POST with session cookie allowed",
 			method: http.MethodPost,
-			path:   "/api/v1/links",
-			body:   `{"url":"https://example.com/same-origin"}`,
+			path:   "/api/v1/probe",
 			setupReq: func(r *http.Request) {
 				r.Host = "console.example.com"
 				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
@@ -409,12 +402,12 @@ func TestCrossOriginProtection(t *testing.T) {
 			},
 			wantStatus:    http.StatusCreated,
 			wantAuthCalls: 1,
-			wantCreates:   1,
+			wantWrites:    1,
 		},
 		{
 			name:   "cross-site safe GET with session cookie allowed",
 			method: http.MethodGet,
-			path:   "/api/v1/links",
+			path:   "/api/v1/probe",
 			setupReq: func(r *http.Request) {
 				r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 				r.Header.Set(orgIDHeader, "1")
@@ -426,8 +419,7 @@ func TestCrossOriginProtection(t *testing.T) {
 		{
 			name:   "cross-site POST with API key bypasses CSRF check",
 			method: http.MethodPost,
-			path:   "/api/v1/links",
-			body:   `{"url":"https://example.com/api-key"}`,
+			path:   "/api/v1/probe",
 			setupReq: func(r *http.Request) {
 				authorize(r)
 				r.Header.Set("Sec-Fetch-Site", "cross-site")
@@ -435,16 +427,13 @@ func TestCrossOriginProtection(t *testing.T) {
 			},
 			wantStatus:    http.StatusCreated,
 			wantAuthCalls: 0,
-			wantCreates:   1,
+			wantWrites:    1,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &countingStore{}
-			admin := &stubAdmin{
-				listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) { return nil, nil },
-			}
+			writes := 0
 			sessions := &stubSessionAuth{
 				fn: func(context.Context, string, int64) (identity.Principal, error) {
 					return member, nil
@@ -452,9 +441,7 @@ func TestCrossOriginProtection(t *testing.T) {
 			}
 			srv := newServer(serverDeps{
 				logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-				store:          store,
-				admin:          admin,
-				modules:        []Module{stubStatsPermModule{}},
+				modules:        []Module{probeConsoleModule{onWrite: func(w http.ResponseWriter, _ *http.Request) { writes++; w.WriteHeader(http.StatusCreated) }}},
 				requestTimeout: 5 * time.Second,
 				registry:       newTestRegistry(),
 				keys:           allowKey{},
@@ -462,7 +449,7 @@ func TestCrossOriginProtection(t *testing.T) {
 				authorizer:     identity.NewMapAuthorizer(),
 			})
 
-			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
+			req := httptest.NewRequest(tt.method, tt.path, nil)
 			tt.setupReq(req)
 			rec := httptest.NewRecorder()
 			srv.Routes().ServeHTTP(rec, req)
@@ -478,90 +465,10 @@ func TestCrossOriginProtection(t *testing.T) {
 			if sessions.calls != tt.wantAuthCalls {
 				t.Errorf("session auth calls = %d, want %d", sessions.calls, tt.wantAuthCalls)
 			}
-			if store.creates != tt.wantCreates {
-				t.Errorf("store creates = %d, want %d", store.creates, tt.wantCreates)
+			if writes != tt.wantWrites {
+				t.Errorf("writes = %d, want %d", writes, tt.wantWrites)
 			}
 		})
-	}
-}
-
-func TestConsoleRouteUserRolePermissions(t *testing.T) {
-	validToken := "oris_" + strings.Repeat("ef", 32)
-	routes := []struct {
-		name     string
-		method   string
-		path     string
-		body     string
-		needPerm identity.Perm
-		wantOK   int
-	}{
-		{name: "create", method: http.MethodPost, path: "/api/v1/links", body: `{"url":"https://example.com/s"}`, needPerm: identity.PermLinksWrite, wantOK: http.StatusCreated},
-		{name: "list", method: http.MethodGet, path: "/api/v1/links", needPerm: identity.PermLinksRead, wantOK: http.StatusOK},
-		{name: "detail", method: http.MethodGet, path: "/api/v1/links/AbC123xy", needPerm: identity.PermLinksRead, wantOK: http.StatusOK},
-		{name: "update", method: http.MethodPatch, path: "/api/v1/links/AbC123xy", body: `{"disabled":true}`, needPerm: identity.PermLinksWrite, wantOK: http.StatusOK},
-		{name: "delete", method: http.MethodDelete, path: "/api/v1/links/AbC123xy", needPerm: identity.PermLinksWrite, wantOK: http.StatusNoContent},
-		{name: "stats", method: http.MethodGet, path: "/api/v1/links/AbC123xy/stats", needPerm: identity.PermStatsRead, wantOK: http.StatusOK},
-	}
-
-	roles := []identity.Role{
-		identity.RoleViewer,
-		identity.RoleMember,
-		identity.RoleAdmin,
-		identity.RoleOwner,
-	}
-
-	authz := identity.NewMapAuthorizer()
-	for _, role := range roles {
-		for _, rt := range routes {
-			t.Run(string(role)+"/"+rt.name, func(t *testing.T) {
-				store := &countingStore{}
-				admin := &stubAdmin{
-					listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) { return nil, nil },
-					getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
-						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
-					},
-					updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
-					},
-					delFn: func(context.Context, int64, string) error { return nil },
-				}
-				sessions := &stubSessionAuth{
-					fn: func(context.Context, string, int64) (identity.Principal, error) {
-						return identity.Principal{
-							Tenant:    tenant.Tenant{ID: 1},
-							ActorKind: identity.ActorUser,
-							ActorID:   10,
-							Role:      role,
-						}, nil
-					},
-				}
-				srv := newServer(serverDeps{
-					logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-					store:          store,
-					admin:          admin,
-					modules:        []Module{stubStatsPermModule{}},
-					requestTimeout: 5 * time.Second,
-					registry:       newTestRegistry(),
-					keys:           allowKey{},
-					sessions:       sessions,
-					authorizer:     authz,
-				})
-
-				req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(rt.body))
-				req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
-				req.Header.Set(orgIDHeader, "1")
-				rec := httptest.NewRecorder()
-				srv.Routes().ServeHTTP(rec, req)
-
-				want := http.StatusForbidden
-				if authz.Can(identity.Principal{ActorKind: identity.ActorUser, Role: role}, rt.needPerm) {
-					want = rt.wantOK
-				}
-				if rec.Code != want {
-					t.Fatalf("status = %d, want %d, body = %s", rec.Code, want, rec.Body.String())
-				}
-			})
-		}
 	}
 }
 
@@ -579,17 +486,17 @@ func TestSessionRateLimit(t *testing.T) {
 	}
 	srv := newServer(serverDeps{
 		logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		store:          memorystore.New(),
 		requestTimeout: 5 * time.Second,
 		registry:       newTestRegistry(),
 		keys:           allowKey{},
 		sessions:       sessions,
 		authorizer:     identity.NewMapAuthorizer(),
+		modules:        []Module{probeConsoleModule{}},
 	})
 	handler := srv.Routes()
 
 	for i, want := range []int{http.StatusCreated, http.StatusTooManyRequests} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/rl"}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validToken})
 		req.Header.Set(orgIDHeader, "5")
 		rec := httptest.NewRecorder()

@@ -93,7 +93,7 @@ func newOverviewTestServer(store OverviewReader, keys console.APIKeyAuthenticato
 	if store != nil {
 		modules = append(modules, NewOverviewModule(store))
 	}
-	return console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), apiTestLinkStore{}, 5*time.Second, newTestRegistry(), console.Options{
+	return console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       keys,
 		Sessions:   sessions,
 		Authorizer: identity.NewMapAuthorizer(),
@@ -373,7 +373,7 @@ func TestOverviewHandlerAuthAndCapabilitiesGating(t *testing.T) {
 			return nil, fmt.Errorf("org overview: %w", link.ErrAnalyticsDisabled)
 		},
 	}
-	errSrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), apiTestLinkStore{}, 5*time.Second, newTestRegistry(), console.Options{
+	errSrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       allowAllStatsKey{},
 		Authorizer: identity.NewMapAuthorizer(),
 		Modules:    []console.Module{NewOverviewModule(errStore)},

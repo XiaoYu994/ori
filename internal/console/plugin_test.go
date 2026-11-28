@@ -3,7 +3,6 @@ package console
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 
 	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/link"
 )
 
 /*
@@ -75,7 +73,7 @@ func TestCustomDirectAuthMethodIssuesSession(t *testing.T) {
 		},
 	}
 	phone := &stubPhoneOTPMethod{}
-	srv := New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
+	srv := New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), Options{
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
 		AuthMethods: []AuthMethod{phone},
@@ -176,7 +174,7 @@ func TestAuthMethodAndModuleDuplicatePanics(t *testing.T) {
 				t.Fatal("expected panic on duplicate auth method")
 			}
 		}()
-		New(selfServiceLogger(), &stubStore{}, time.Second, prometheus.NewRegistry(), Options{
+		New(selfServiceLogger(), time.Second, prometheus.NewRegistry(), Options{
 			AuthMethods: []AuthMethod{m1, m2},
 		})
 	})
@@ -187,7 +185,7 @@ func TestAuthMethodAndModuleDuplicatePanics(t *testing.T) {
 				t.Fatal("expected panic on duplicate module")
 			}
 		}()
-		New(selfServiceLogger(), &stubStore{}, time.Second, prometheus.NewRegistry(), Options{
+		New(selfServiceLogger(), time.Second, prometheus.NewRegistry(), Options{
 			Modules: []Module{stubNamedModule{name: ModuleAnalytics}, stubNamedModule{name: ModuleAnalytics}},
 		})
 	})
@@ -201,7 +199,7 @@ func (m stubNamedModule) Name() string                  { return m.name }
 func (m stubNamedModule) RegisterRoutes(RouteRegistrar) {}
 
 func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
-	srv := New(selfServiceLogger(), &stubStore{}, time.Second, prometheus.NewRegistry(), Options{
+	srv := New(selfServiceLogger(), time.Second, prometheus.NewRegistry(), Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		AuthMethods: []AuthMethod{
 			stubRedirectAuthMethod{id: "oidc"},
@@ -233,7 +231,7 @@ func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
 	}
 
 	// 空装配时 auth_methods 必须序列化为 [] 而非 null，且所有特性为 false。
-	emptySrv := New(selfServiceLogger(), &stubStore{}, time.Second, prometheus.NewRegistry(), Options{
+	emptySrv := New(selfServiceLogger(), time.Second, prometheus.NewRegistry(), Options{
 		Authorizer: identity.NewMapAuthorizer(),
 	})
 	emptyRec := httptest.NewRecorder()
@@ -243,97 +241,6 @@ func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
 	}
 	if !strings.Contains(emptyRec.Body.String(), `"auth_methods":[]`) {
 		t.Errorf("empty body = %s, want auth_methods:[]", emptyRec.Body.String())
-	}
-}
-
-func TestAnalyticsDisabledOmitsClickFieldsAndRejectsClickSort(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	var listCalls int
-	admin := &stubAdmin{
-		listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-			listCalls++
-			return []link.AdminLink{{
-				Link:        link.Link{ID: 1, Code: "AbC123xy", URL: "https://example.com", CreatedAt: now},
-				Clicks:      99,
-				ClicksToday: 12,
-			}}, nil
-		},
-		getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
-			return &link.AdminLink{
-				Link:        link.Link{ID: 1, Code: "AbC123xy", URL: "https://example.com", CreatedAt: now},
-				Clicks:      99,
-				ClicksToday: 12,
-			}, nil
-		},
-		updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
-			return &link.AdminLink{
-				Link:        link.Link{ID: 1, Code: code, URL: *u.URL, CreatedAt: now},
-				Clicks:      99,
-				ClicksToday: 12,
-			}, nil
-		},
-	}
-
-	// 不挂载 ModuleAnalytics 时，统计端点 404，clicks/clicks_today 字段省略，按点击排序返回 400 且不查库。
-	srv := newServer(serverDeps{
-		logger:         selfServiceLogger(),
-		store:          &stubStore{},
-		admin:          admin,
-		requestTimeout: 5 * time.Second,
-		registry:       newTestRegistry(),
-		keys:           allowKey{},
-		authorizer:     identity.NewMapAuthorizer(),
-	})
-	h := srv.Routes()
-
-	assertNoClickFields := func(label string, body []byte) {
-		t.Helper()
-		s := string(body)
-		if strings.Contains(s, `"clicks"`) || strings.Contains(s, `"clicks_today"`) {
-			t.Errorf("%s leaked click fields when analytics disabled: %s", label, s)
-		}
-	}
-
-	createRec := doAdminRequest(t, h, http.MethodPost, "/api/v1/links", `{"url":"https://example.com/a"}`)
-	if createRec.Code != http.StatusCreated {
-		t.Fatalf("POST /links = %d, want 201 (%s)", createRec.Code, createRec.Body.String())
-	}
-	assertNoClickFields("POST /links", createRec.Body.Bytes())
-
-	getRec := doAdminRequest(t, h, http.MethodGet, "/api/v1/links/AbC123xy", "")
-	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET /links/code = %d, want 200", getRec.Code)
-	}
-	assertNoClickFields("GET /links/code", getRec.Body.Bytes())
-
-	patchRec := doAdminRequest(t, h, http.MethodPatch, "/api/v1/links/AbC123xy", `{"url":"https://example.com/b"}`)
-	if patchRec.Code != http.StatusOK {
-		t.Fatalf("PATCH /links/code = %d, want 200", patchRec.Code)
-	}
-	assertNoClickFields("PATCH /links/code", patchRec.Body.Bytes())
-
-	listRec := doAdminRequest(t, h, http.MethodGet, "/api/v1/links?sort=id", "")
-	if listRec.Code != http.StatusOK {
-		t.Fatalf("GET /links?sort=id = %d, want 200", listRec.Code)
-	}
-	assertNoClickFields("GET /links?sort=id", listRec.Body.Bytes())
-	if listCalls != 1 {
-		t.Fatalf("listCalls = %d, want 1", listCalls)
-	}
-
-	for _, sortVal := range []string{"clicks", "clicks_today"} {
-		rec := doAdminRequest(t, h, http.MethodGet, "/api/v1/links?sort="+sortVal, "")
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "analytics is disabled") {
-			t.Errorf("GET /links?sort=%s = %d %s, want 400 analytics is disabled", sortVal, rec.Code, rec.Body.String())
-		}
-	}
-	if listCalls != 1 {
-		t.Errorf("listCalls after rejected click sorts = %d, want 1 (must not query store)", listCalls)
-	}
-
-	statsRec := doAdminRequest(t, h, http.MethodGet, "/api/v1/links/AbC123xy/stats", "")
-	if statsRec.Code != http.StatusNotFound {
-		t.Errorf("GET /stats when analytics disabled = %d, want 404", statsRec.Code)
 	}
 }
 
@@ -359,7 +266,7 @@ func (m *stubReturnToAuthMethod) RegisterRoutes(tk AuthToolkit) {
 
 func TestIssueSessionRejectsInvalidReturnTo(t *testing.T) {
 	sessions := &stubSessionStore{}
-	srv := New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
+	srv := New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), Options{
 		Authorizer:  identity.NewMapAuthorizer(),
 		Sessions:    sessions,
 		AuthMethods: []AuthMethod{&stubReturnToAuthMethod{}},
@@ -379,28 +286,5 @@ func TestIssueSessionRejectsInvalidReturnTo(t *testing.T) {
 	}
 	if sessions.calls != 0 {
 		t.Fatalf("sessions.calls = %d, want 0 when return_to is invalid", sessions.calls)
-	}
-}
-
-func TestHandleListMapsErrAnalyticsDisabledToBadRequest(t *testing.T) {
-	admin := &stubAdmin{
-		listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-			return nil, fmt.Errorf("list links: %w", link.ErrAnalyticsDisabled)
-		},
-	}
-	srv := newServer(serverDeps{
-		logger:         selfServiceLogger(),
-		store:          &stubStore{},
-		admin:          admin,
-		requestTimeout: 5 * time.Second,
-		registry:       newTestRegistry(),
-		keys:           allowKey{},
-		authorizer:     identity.NewMapAuthorizer(),
-		modules:        []Module{stubNamedModule{name: ModuleAnalytics}},
-	})
-
-	rec := doAdminRequest(t, srv.Routes(), http.MethodGet, "/api/v1/links?sort=clicks", "")
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), link.ErrAnalyticsDisabled.Error()) {
-		t.Fatalf("GET /links?sort=clicks = %d %s, want 400 %q", rec.Code, rec.Body.String(), link.ErrAnalyticsDisabled.Error())
 	}
 }

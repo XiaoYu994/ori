@@ -17,7 +17,7 @@
 
 ## 第 4 批 `EXPLAIN (ANALYZE, BUFFERS)` 实测证据
 
-在 PostgreSQL 16（迁移 013 已落地）构造跨 3 个自然月（`2026_09`、`2026_10`、`2026_11`）的千行级多租户/多链接背景数据集并执行 `ANALYZE` 后，默认查询规划器下的实测执行计划（测试文件：[partition_test.go](../../internal/postgres/partition_test.go)）：
+在 PostgreSQL 16（迁移 013 已落地）构造跨 3 个自然月（`2026_09`、`2026_10`、`2026_11`）的千行级多租户/多链接背景数据集并执行 `ANALYZE` 后，默认查询规划器下的实测执行计划（测试文件：[partition_test.go](../../internal/link/linkpg/partition_test.go)）：
 
 1. **日点击趋势查询（分区裁剪验证）**：
 

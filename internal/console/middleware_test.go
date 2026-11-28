@@ -14,7 +14,6 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/identity"
-	"ori/internal/link"
 	"ori/internal/tenant"
 )
 
@@ -60,91 +59,6 @@ func (middlewareAPIKeyAuth) Authenticate(context.Context, string) (identity.Prin
 	}, nil
 }
 
-type middlewareSpyStore struct {
-	calls int
-}
-
-func (s *middlewareSpyStore) Create(context.Context, *link.Link) error { s.calls++; return nil }
-func (s *middlewareSpyStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-	s.calls++
-	return nil, nil
-}
-func (s *middlewareSpyStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
-	s.calls++
-	return nil, link.ErrNotFound
-}
-func (s *middlewareSpyStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-	s.calls++
-	return nil, link.ErrNotFound
-}
-func (s *middlewareSpyStore) Delete(context.Context, int64, string) error { s.calls++; return nil }
-func (s *middlewareSpyStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
-	s.calls++
-	return nil, link.ErrNotFound
-}
-func (s *middlewareSpyStore) PermanentDelete(context.Context, int64, string) error {
-	s.calls++
-	return link.ErrNotFound
-}
-
-func (s *middlewareSpyStore) ListMembers(context.Context, int64) ([]identity.Member, error) {
-	s.calls++
-	return nil, nil
-}
-func (s *middlewareSpyStore) UpdateMemberRole(context.Context, identity.UpdateMemberRoleParams) (identity.Member, error) {
-	s.calls++
-	return identity.Member{}, nil
-}
-func (s *middlewareSpyStore) RemoveMember(context.Context, identity.RemoveMemberParams) error {
-	s.calls++
-	return nil
-}
-
-func (s *middlewareSpyStore) ListInvitations(context.Context, int64) ([]identity.Invitation, error) {
-	s.calls++
-	return nil, nil
-}
-func (s *middlewareSpyStore) CreateOrgInvitation(context.Context, identity.CreateInvitationParams) (identity.IssuedInvitation, error) {
-	s.calls++
-	return identity.IssuedInvitation{}, nil
-}
-func (s *middlewareSpyStore) RevokeInvitation(context.Context, identity.RevokeInvitationParams) error {
-	s.calls++
-	return nil
-}
-func (s *middlewareSpyStore) PreviewInvitation(context.Context, string, int64) (identity.InvitationPreview, error) {
-	s.calls++
-	return identity.InvitationPreview{}, nil
-}
-func (s *middlewareSpyStore) AcceptInvitation(context.Context, identity.AcceptInvitationParams) (identity.AcceptedInvitation, error) {
-	s.calls++
-	return identity.AcceptedInvitation{}, nil
-}
-
-func (s *middlewareSpyStore) ListOrgAPIKeys(context.Context, int64) ([]identity.APIKeyInfo, error) {
-	s.calls++
-	return nil, nil
-}
-func (s *middlewareSpyStore) IssueOrgAPIKey(context.Context, identity.IssueOrgAPIKeyParams) (identity.IssuedOrgAPIKey, error) {
-	s.calls++
-	return identity.IssuedOrgAPIKey{}, nil
-}
-func (s *middlewareSpyStore) RevokeOrgAPIKey(context.Context, int64, int64) error {
-	s.calls++
-	return nil
-}
-
-type metaCaptureStore struct {
-	stubStore
-	createMeta audit.Meta
-	hasMeta    bool
-}
-
-func (m *metaCaptureStore) Create(ctx context.Context, l *link.Link) error {
-	m.createMeta, m.hasMeta = audit.MetaFrom(ctx)
-	return m.stubStore.Create(ctx, l)
-}
-
 type stubUserConsoleModule struct {
 	calls *int
 }
@@ -181,15 +95,15 @@ func (m stubSessionWriteModule) RegisterRoutes(r RouteRegistrar) {
 
 func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	spy := &middlewareSpyStore{}
+	calls := 0
 	sess := &middlewareCountingSessionMgr{}
 	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
 
-	h := New(logger, spy, 2*time.Second, prometheus.NewRegistry(), Options{
+	h := New(logger, 2*time.Second, prometheus.NewRegistry(), Options{
 		Keys:       middlewareAPIKeyAuth{},
 		Authorizer: middlewareAllowAllAuthorizer{},
 		Sessions:   sess,
-		Modules:    []Module{stubUserConsoleModule{calls: &spy.calls}},
+		Modules:    []Module{stubUserConsoleModule{calls: &calls}},
 	}).Routes()
 
 	routes := []struct {
@@ -215,8 +129,8 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 				t.Fatalf("Cache-Control = %q, want no-store", got)
 			}
-			if spy.calls != 0 {
-				t.Fatalf("store calls = %d, want 0", spy.calls)
+			if calls != 0 {
+				t.Fatalf("calls = %d, want 0", calls)
 			}
 		})
 	}
@@ -226,25 +140,36 @@ func TestAuditMetaPropagationInMiddlewareAndOrgCreate(t *testing.T) {
 	sessionTok, _, _ := identity.SessionToken.Generate()
 	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
 
-	capture := &metaCaptureStore{}
-	var orgMeta audit.Meta
-	var hasOrgMeta bool
+	var (
+		createMeta audit.Meta
+		hasMeta    bool
+		orgMeta    audit.Meta
+		hasOrgMeta bool
+	)
 
 	sess := &selfServiceSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1}
-	h := New(selfServiceLogger(), capture, 2*time.Second, prometheus.NewRegistry(), Options{
+	h := New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), Options{
 		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sess,
-		Modules: []Module{stubSessionWriteModule{
-			sessions: sess,
-			onCall: func(ctx context.Context) {
-				orgMeta, hasOrgMeta = audit.MetaFrom(ctx)
+		Modules: []Module{
+			probeConsoleModule{
+				onWrite: func(w http.ResponseWriter, r *http.Request) {
+					createMeta, hasMeta = audit.MetaFrom(r.Context())
+					w.WriteHeader(http.StatusCreated)
+				},
 			},
-		}},
+			stubSessionWriteModule{
+				sessions: sess,
+				onCall: func(ctx context.Context) {
+					orgMeta, hasOrgMeta = audit.MetaFrom(ctx)
+				},
+			},
+		},
 	}).Routes()
 
-	// 会话创建短链：ActorUser + ActorID=7 + 服务端签发 RequestID（忽略伪造 X-Request-ID）。
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/a"}`))
+	// 会话调用 Console 写路由：ActorUser + ActorID=7 + 服务端签发 RequestID（忽略伪造 X-Request-ID）。
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
 	req.Header.Set("X-Org-ID", "1")
 	req.Header.Set("X-Request-ID", "req-session-create")
@@ -257,13 +182,13 @@ func TestAuditMetaPropagationInMiddlewareAndOrgCreate(t *testing.T) {
 	if sessReqID == "" || sessReqID == "req-session-create" {
 		t.Fatalf("server X-Request-ID = %q", sessReqID)
 	}
-	if !capture.hasMeta || capture.createMeta.ActorKind != audit.ActorUser || capture.createMeta.ActorID == nil || *capture.createMeta.ActorID != 7 || capture.createMeta.RequestID != sessReqID {
-		t.Fatalf("session create audit meta = (%+v, %v), want RequestID=%q", capture.createMeta, capture.hasMeta, sessReqID)
+	if !hasMeta || createMeta.ActorKind != audit.ActorUser || createMeta.ActorID == nil || *createMeta.ActorID != 7 || createMeta.RequestID != sessReqID {
+		t.Fatalf("session create audit meta = (%+v, %v), want RequestID=%q", createMeta, hasMeta, sessReqID)
 	}
 
-	// API Key 创建短链：ActorAPIKey + ActorID=99 + 服务端签发 RequestID。
-	capture.hasMeta = false
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://example.com/b"}`))
+	// API Key 调用 Console 写路由：ActorAPIKey + ActorID=99 + 服务端签发 RequestID。
+	hasMeta = false
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/probe", nil)
 	req.Header.Set("Authorization", "Bearer "+apiKeyTok)
 	req.Header.Set("X-Request-ID", "req-key-create")
 	rec = httptest.NewRecorder()
@@ -275,8 +200,8 @@ func TestAuditMetaPropagationInMiddlewareAndOrgCreate(t *testing.T) {
 	if keyReqID == "" || keyReqID == "req-key-create" {
 		t.Fatalf("server X-Request-ID = %q", keyReqID)
 	}
-	if !capture.hasMeta || capture.createMeta.ActorKind != audit.ActorAPIKey || capture.createMeta.ActorID == nil || *capture.createMeta.ActorID != 99 || capture.createMeta.RequestID != keyReqID {
-		t.Fatalf("api key create audit meta = (%+v, %v), want RequestID=%q", capture.createMeta, capture.hasMeta, keyReqID)
+	if !hasMeta || createMeta.ActorKind != audit.ActorAPIKey || createMeta.ActorID == nil || *createMeta.ActorID != 99 || createMeta.RequestID != keyReqID {
+		t.Fatalf("api key create audit meta = (%+v, %v), want RequestID=%q", createMeta, hasMeta, keyReqID)
 	}
 
 	// 纯用户会话写请求（RequireSession WriteAction）：ActorUser + ActorID=7 + 服务端签发 RequestID。

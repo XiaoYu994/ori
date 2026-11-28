@@ -7,7 +7,6 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/httpx"
-	"ori/internal/idgen"
 	"ori/internal/link"
 )
 
@@ -24,7 +23,7 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request) {
 
 	code := r.PathValue("code")
 	// 非法短码不可能存在。先 404，避免超长 code 变成超长缓存 key。
-	if !idgen.ValidCode(code) {
+	if !link.ValidCode(code) {
 		s.writeNotFound(r, w)
 		return
 	}

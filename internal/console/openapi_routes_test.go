@@ -2,7 +2,9 @@ package console_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,6 +28,8 @@ import (
 	"ori/internal/identity"
 	"ori/internal/identity/identityapi"
 	"ori/internal/link"
+	"ori/internal/link/linkapi"
+	"ori/internal/link/linkmem"
 	"ori/internal/mailer"
 	"ori/internal/safehttp"
 	"ori/internal/sms"
@@ -183,25 +187,77 @@ func (a contractAPIKeyAuth) Authenticate(_ context.Context, tok string) (identit
 	return identity.Principal{}, identity.ErrUnauthenticated
 }
 
-type contractNoopLinkStore struct{}
+type contractLinkStore struct {
+	mem    *linkmem.Store
+	listFn func(context.Context, link.ListOptions) ([]link.AdminLink, error)
+	updFn  func(context.Context, int64, string, link.Update) (*link.AdminLink, error)
+}
 
-func (contractNoopLinkStore) Create(context.Context, *link.Link) error { return nil }
-func (contractNoopLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
+func (c *contractLinkStore) Create(ctx context.Context, l *link.Link) error {
+	if c.mem != nil {
+		return c.mem.Create(ctx, l)
+	}
+	return nil
+}
+func (c *contractLinkStore) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
+	if c.listFn != nil {
+		return c.listFn(ctx, opts)
+	}
 	return nil, nil
 }
-func (contractNoopLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+func (c *contractLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (contractNoopLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+func (c *contractLinkStore) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
+	if c.updFn != nil {
+		return c.updFn(ctx, tenantID, code, u)
+	}
 	return nil, link.ErrNotFound
 }
-func (contractNoopLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (contractNoopLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+func (c *contractLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
+func (c *contractLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (contractNoopLinkStore) PermanentDelete(context.Context, int64, string) error {
+func (c *contractLinkStore) PermanentDelete(context.Context, int64, string) error {
 	return link.ErrNotFound
 }
+
+type contractTagStore struct {
+	items []link.Tag
+}
+
+func (c *contractTagStore) ListTags(context.Context, int64) ([]link.Tag, error) {
+	return c.items, nil
+}
+func (c *contractTagStore) CreateTag(_ context.Context, tenantID int64, name string, color link.TagColor) (*link.Tag, error) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	return &link.Tag{ID: 7, TenantID: tenantID, Name: name, Color: color, CreatedAt: now, UpdatedAt: now}, nil
+}
+func (c *contractTagStore) UpdateTag(_ context.Context, tenantID, tagID int64, u link.TagUpdate) (*link.Tag, error) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	name := "tag"
+	if u.Name != nil {
+		name = *u.Name
+	}
+	color := link.DefaultTagColor
+	if u.Color != nil {
+		color = *u.Color
+	}
+	return &link.Tag{ID: tagID, TenantID: tenantID, Name: name, Color: color, CreatedAt: now, UpdatedAt: now}, nil
+}
+func (c *contractTagStore) DeleteTag(context.Context, int64, int64) error { return nil }
+
+type contractRedirectAuthMethod struct{ id string }
+
+func (m contractRedirectAuthMethod) Descriptor() console.AuthMethodDescriptor {
+	return console.AuthMethodDescriptor{
+		ID:       m.id,
+		Kind:     console.AuthFlowRedirect,
+		LoginURL: console.APIV1Prefix + "/auth/" + m.id + "/login",
+	}
+}
+func (contractRedirectAuthMethod) SecureCookies() bool                { return false }
+func (contractRedirectAuthMethod) RegisterRoutes(console.AuthToolkit) {}
 
 func newContractWebhookCipher(t *testing.T) *webhook.SecretCipher {
 	t.Helper()
@@ -346,6 +402,8 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 		sessions,
 		idStore,
 		[]console.AuthMethod{oidcMethod, githubMethod, emailMethod, phoneMethod},
+		linkapi.NewLinksModule(&contractLinkStore{mem: linkmem.New()}),
+		linkapi.NewTagsModule(&contractTagStore{}),
 		identityapi.NewOrgsModule(sessions, idStore),
 		identityapi.NewMembersModule(idStore),
 		identityapi.NewInvitationsModule(sessions, idStore),
@@ -387,7 +445,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	}
 
 	// 2. 反向守门：扫描 internal/console 与已垂直拆出的模块源码中的 Handle("METHOD ...") 声明，防止新增路由漏写 api/openapi.yaml。
-	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi", "../identity/identityapi")
+	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi", "../identity/identityapi", "../link/linkapi")
 	for _, pat := range staticRoutes {
 		if _, ok := oaRoutes[pat]; !ok {
 			t.Errorf("registered console route %q is missing from api/openapi.yaml", pat)
@@ -460,7 +518,7 @@ func TestOpenAPIAuditLiveResponsesConformToSchemas(t *testing.T) {
 		},
 	}
 
-	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), contractNoopLinkStore{}, 5*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   contractAuditSessionStore{},
 		Modules:    []console.Module{auditapi.NewModule(auditStore)},
@@ -596,7 +654,7 @@ func TestOpenAPIAnalyticsLiveResponsesConformToSchemas(t *testing.T) {
 	}
 
 	tok := "orik_" + strings.Repeat("55", 32)
-	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), contractNoopLinkStore{}, 5*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       contractAPIKeyAuth{token: tok},
 		Authorizer: identity.NewMapAuthorizer(),
 		Modules: []console.Module{
@@ -641,6 +699,178 @@ func TestOpenAPIAnalyticsLiveResponsesConformToSchemas(t *testing.T) {
 	if details, _ := errObj["details"].(map[string]any); details["field"] != "days" {
 		t.Errorf("bad overview days details = %#v, want field=days", errObj["details"])
 	}
+}
+
+func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
+	doc := console.LoadOpenAPISpecForTest(t)
+	components := console.AsMapForTest(t, doc["components"], "components")
+	schemas := console.AsMapForTest(t, components["schemas"], "components.schemas")
+
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	var createdCode string
+	store := &contractLinkStore{
+		mem: linkmem.New(),
+		listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) {
+			return []link.AdminLink{{
+				Link: link.Link{
+					ID:        1,
+					Code:      createdCode,
+					URL:       "https://example.com/contract",
+					Version:   1,
+					TenantID:  1,
+					CreatedAt: now,
+				},
+			}}, nil
+		},
+		updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+			return nil, fmt.Errorf("update link: %w", link.ErrVersionConflict)
+		},
+	}
+	idemStore := console.NewFakeIdempotencyStoreForTest()
+	tok := "orik_" + strings.Repeat("66", 32)
+
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:            contractAPIKeyAuth{token: tok},
+		Authorizer:      identity.NewMapAuthorizer(),
+		Sessions:        contractAuditSessionStore{},
+		AuthMethods:     []console.AuthMethod{contractRedirectAuthMethod{id: "oidc"}},
+		Idempotency:     idemStore,
+		RiskScanEnabled: true,
+		PublicBaseURL:   "https://s.example.com",
+		Modules: []console.Module{
+			linkapi.NewLinksModule(store),
+			linkapi.NewTagsModule(&contractTagStore{
+				items: []link.Tag{{ID: 1, TenantID: 1, Name: "promo", Color: link.TagColorMint, LinkCount: 1, CreatedAt: now, UpdatedAt: now}},
+			}),
+		},
+	})
+	h := srv.Routes()
+
+	doJSON := func(method, target, body string, hdrs ...[2]string) (*httptest.ResponseRecorder, any) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, bodyReader)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for _, kv := range hdrs {
+			req.Header.Set(kv[0], kv[1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var decoded any
+		if rec.Body.Len() > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("%s %s returned non-JSON (%d): %q: %v", method, target, rec.Code, rec.Body.String(), err)
+			}
+		}
+		return rec, decoded
+	}
+
+	assertErrorConformance := func(t *testing.T, rec *httptest.ResponseRecorder, decoded any, wantStatus int, wantCode string) map[string]any {
+		t.Helper()
+		if rec.Code != wantStatus {
+			t.Fatalf("status = %d, want %d, body = %s", rec.Code, wantStatus, rec.Body.String())
+		}
+		obj, ok := decoded.(map[string]any)
+		if !ok {
+			t.Fatalf("error body is %T, want object", decoded)
+		}
+		if _, hasLegacy := obj["error"]; hasLegacy {
+			t.Fatalf("error body must not contain legacy 'error' key: %v", obj)
+		}
+		console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, decoded, "ErrorResponse")
+		if obj["code"] != wantCode {
+			t.Fatalf("code = %v, want %q", obj["code"], wantCode)
+		}
+		return obj
+	}
+
+	// 1. Capabilities 200
+	recCap, bodyCap := doJSON(http.MethodGet, "/api/v1/capabilities", "")
+	if recCap.Code != http.StatusOK {
+		t.Fatalf("GET /capabilities = %d", recCap.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/CapabilitiesResponse"}, bodyCap, "CapabilitiesResponse")
+
+	// 2. Create link 201 + Idempotency replay 201 + Idempotency mismatch 422
+	linkPayload := `{"url":"https://example.com/contract"}`
+	recCreate, bodyCreate := doJSON(http.MethodPost, "/api/v1/links", linkPayload, [2]string{console.IdempotencyHeader, "oa-link-1"})
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("POST /links = %d, body = %s", recCreate.Code, recCreate.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/LinkResponse"}, bodyCreate, "LinkResponse")
+	createdCode = bodyCreate.(map[string]any)["code"].(string)
+
+	recReplay, bodyReplay := doJSON(http.MethodPost, "/api/v1/links", linkPayload, [2]string{console.IdempotencyHeader, "oa-link-1"})
+	if recReplay.Code != http.StatusCreated || recReplay.Header().Get(console.IdempotencyReplayedHeader) != "true" {
+		t.Fatalf("replay = (%d, replayed=%q)", recReplay.Code, recReplay.Header().Get(console.IdempotencyReplayedHeader))
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/LinkResponse"}, bodyReplay, "LinkResponse")
+
+	recReuse, bodyReuse := doJSON(http.MethodPost, "/api/v1/links", `{"url":"https://example.com/different"}`, [2]string{console.IdempotencyHeader, "oa-link-1"})
+	assertErrorConformance(t, recReuse, bodyReuse, http.StatusUnprocessableEntity, console.CodeIdempotencyKeyReused)
+
+	// 3. In-progress 409
+	inProgKey := "oa-link-inprog"
+	inProgHash := sha256.Sum256([]byte(inProgKey))
+	_, _ = idemStore.BeginIdempotency(context.Background(), console.IdempotencyBeginParams{
+		ScopeKind:   console.IdempotencyScopeTenant,
+		ScopeID:     1,
+		MethodRoute: "POST /api/v1/links",
+		KeyHash:     inProgHash[:],
+		RequestHash: console.ComputeIdempotencyRequestHashForTest(http.MethodPost, "POST /api/v1/links", []byte(linkPayload)),
+		LeaseTTL:    30 * time.Second,
+	})
+	recInProg, bodyInProg := doJSON(http.MethodPost, "/api/v1/links", linkPayload, [2]string{console.IdempotencyHeader, inProgKey})
+	assertErrorConformance(t, recInProg, bodyInProg, http.StatusConflict, console.CodeIdempotencyInProgress)
+	if recInProg.Header().Get("Retry-After") != "1" {
+		t.Errorf("in-progress Retry-After = %q, want 1", recInProg.Header().Get("Retry-After"))
+	}
+
+	// 4. Validation error 400 with details.field
+	recBadURL, bodyBadURL := doJSON(http.MethodPost, "/api/v1/links", `{"url":"ftp://bad"}`)
+	badURLObj := assertErrorConformance(t, recBadURL, bodyBadURL, http.StatusBadRequest, console.CodeInvalidURL)
+	if details, _ := badURLObj["details"].(map[string]any); details["field"] != "url" {
+		t.Errorf("bad url details = %#v, want field=url", badURLObj["details"])
+	}
+
+	// 5. Optimistic version conflict 409
+	recVer, bodyVer := doJSON(http.MethodPatch, "/api/v1/links/"+createdCode, `{"title":"v2","expected_version":1}`)
+	assertErrorConformance(t, recVer, bodyVer, http.StatusConflict, console.CodeLinkVersionConflict)
+
+	// 6. List links 200 & Not found 404
+	recList, bodyList := doJSON(http.MethodGet, "/api/v1/links", "")
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /links = %d", recList.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ListLinksResponse"}, bodyList, "ListLinksResponse")
+
+	recNotFound, bodyNotFound := doJSON(http.MethodGet, "/api/v1/links/NotFound1", "")
+	assertErrorConformance(t, recNotFound, bodyNotFound, http.StatusNotFound, console.CodeLinkNotFound)
+
+	// 7. Tags list 200 + create/replay 201
+	recTags, bodyTags := doJSON(http.MethodGet, "/api/v1/tags", "")
+	if recTags.Code != http.StatusOK {
+		t.Fatalf("GET /tags = %d", recTags.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ListTagsResponse"}, bodyTags, "ListTagsResponse")
+
+	recTag1, bodyTag1 := doJSON(http.MethodPost, "/api/v1/tags", `{"name":"promo","color":"mint"}`, [2]string{console.IdempotencyHeader, "oa-tag-1"})
+	if recTag1.Code != http.StatusCreated {
+		t.Fatalf("POST /tags = %d, body = %s", recTag1.Code, recTag1.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/TagResponse"}, bodyTag1, "TagResponse")
+
+	recTag2, bodyTag2 := doJSON(http.MethodPost, "/api/v1/tags", `{"name":"promo","color":"mint"}`, [2]string{console.IdempotencyHeader, "oa-tag-1"})
+	if recTag2.Code != http.StatusCreated || recTag2.Header().Get(console.IdempotencyReplayedHeader) != "true" {
+		t.Fatalf("POST /tags replay = (%d, replayed=%q)", recTag2.Code, recTag2.Header().Get(console.IdempotencyReplayedHeader))
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/TagResponse"}, bodyTag2, "TagResponse")
 }
 
 func collectStaticConsoleRoutes(t *testing.T, dirs ...string) []string {

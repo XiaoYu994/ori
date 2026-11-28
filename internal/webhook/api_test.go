@@ -17,30 +17,9 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/link"
 	"ori/internal/safehttp"
 	"ori/internal/tenant"
 )
-
-type apiTestLinkStore struct{}
-
-func (apiTestLinkStore) Create(context.Context, *link.Link) error { return nil }
-func (apiTestLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-	return nil, nil
-}
-func (apiTestLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (apiTestLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (apiTestLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (apiTestLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (apiTestLinkStore) PermanentDelete(context.Context, int64, string) error {
-	return link.ErrNotFound
-}
 
 type apiTestSessionStore struct {
 	userID int64
@@ -253,7 +232,7 @@ func TestWebhookRoutesDefenseInDepthAgainstAPIKeys(t *testing.T) {
 	cipher := newTestWebhookCipher(t)
 	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
 
-	h := console.New(logger, apiTestLinkStore{}, 2*time.Second, prometheus.NewRegistry(), console.Options{
+	h := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       apiTestAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   &apiTestSessionStore{userID: 1, role: identity.RoleOwner, orgID: 1},
@@ -301,7 +280,7 @@ func TestWebhookRoutesRBACValidationAndLifecycle(t *testing.T) {
 	sessToken := "oris_" + strings.Repeat("bb", 32)
 
 	t.Run("webhooks disabled when store or cipher unset", func(t *testing.T) {
-		srv := console.New(logger, apiTestLinkStore{}, 2*time.Second, prometheus.NewRegistry(), console.Options{
+		srv := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
 			Authorizer: identity.NewMapAuthorizer(),
 			Sessions:   &apiTestSessionStore{userID: 1, role: identity.RoleOwner, orgID: 1},
 		})
@@ -343,7 +322,7 @@ func TestWebhookRoutesRBACValidationAndLifecycle(t *testing.T) {
 	}
 
 	makeServer := func(role identity.Role) http.Handler {
-		srv := console.New(logger, apiTestLinkStore{}, 2*time.Second, prometheus.NewRegistry(), console.Options{
+		srv := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
 			Authorizer: identity.NewMapAuthorizer(),
 			Keys:       apiTestAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 			Sessions:   &apiTestSessionStore{userID: 7, role: role, orgID: 1},
@@ -441,7 +420,7 @@ func TestWebhookRoutesRBACValidationAndLifecycle(t *testing.T) {
 	}
 
 	// devtest 允许配置的回环测试端口能创建成功。
-	srvDev := console.New(logger, apiTestLinkStore{}, 2*time.Second, prometheus.NewRegistry(), console.Options{
+	srvDev := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   &apiTestSessionStore{userID: 7, role: identity.RoleAdmin, orgID: 1},
 		Modules: []console.Module{NewConsoleModule(

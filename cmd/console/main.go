@@ -25,10 +25,10 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/buildinfo"
-	"ori/internal/cache"
 	"ori/internal/config"
+	"ori/internal/link/linkcache"
 	"ori/internal/logx"
-	"ori/internal/postgres"
+	"ori/internal/pgdb"
 )
 
 func main() {
@@ -209,7 +209,7 @@ func openStore(ctx context.Context, configPath string) (adminStore, io.Closer, e
 	if err != nil {
 		return nil, nil, err
 	}
-	db, err := postgres.Open(ctx, dsn, postgres.DefaultPoolConfig())
+	db, err := pgdb.Open(ctx, dsn, pgdb.DefaultPoolConfig())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -219,7 +219,7 @@ func openStore(ctx context.Context, configPath string) (adminStore, io.Closer, e
 /*
 openLinkStore 给 link 命令打开 PostgreSQL 与可选 Redis。
 配置 REDIS_URL 时先建 Redis 客户端、再连数据库：格式错误要在写库之前报出来；
-客户端不 Ping，Redis 不可用时封禁照样先落库，连接失败留到第一次写缓存时由 cache.Store 报告 cache.ErrNotUpdated。
+客户端不 Ping，Redis 不可用时封禁照样先落库，连接失败留到第一次写缓存时由 linkcache.Store 报告 linkcache.ErrNotUpdated。
 REDIS_URL 留空时跳过缓存层，直接写库返回。
 */
 func openLinkStore(ctx context.Context, configPath string) (linkStore, io.Closer, error) {
@@ -236,22 +236,22 @@ func openLinkStore(ctx context.Context, configPath string) (linkStore, io.Closer
 	}
 	redisURL := strings.TrimSpace(os.Getenv("REDIS_URL"))
 	if redisURL == "" {
-		db, err := postgres.Open(ctx, dsn, postgres.DefaultPoolConfig())
+		db, err := pgdb.Open(ctx, dsn, pgdb.DefaultPoolConfig())
 		if err != nil {
 			return nil, nil, err
 		}
 		return newConfiguredPostgresStore(db, features), db, nil
 	}
-	rdb, err := cache.NewClient(redisURL)
+	rdb, err := linkcache.NewClient(redisURL)
 	if err != nil {
 		return nil, nil, err
 	}
-	db, err := postgres.Open(ctx, dsn, postgres.DefaultPoolConfig())
+	db, err := pgdb.Open(ctx, dsn, pgdb.DefaultPoolConfig())
 	if err != nil {
 		_ = rdb.Close()
 		return nil, nil, err
 	}
-	store := cache.New(newConfiguredPostgresStore(db, features), rdb, prometheus.NewRegistry(), cache.Options{
+	store := linkcache.New(newConfiguredPostgresStore(db, features), rdb, prometheus.NewRegistry(), linkcache.Options{
 		Logger: logx.NewFallback(os.Stderr, "console-cli"),
 	})
 	return store, multiCloser{db, rdb}, nil

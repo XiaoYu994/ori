@@ -23,6 +23,7 @@ import (
 	"ori/internal/identity/fakeoidc"
 	"ori/internal/identity/identityapi"
 	"ori/internal/identity/oauth"
+	"ori/internal/link/linkapi"
 	"ori/internal/mailer"
 	"ori/internal/sms"
 )
@@ -511,12 +512,13 @@ func newOIDCSeamHandler(t *testing.T, ctx context.Context, store *Store) (*fakeo
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := console.New(logger, newSeamLinkStore(), 5*time.Second, prometheus.NewRegistry(), console.Options{
+	srv := console.New(logger, 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:        store,
 		Authorizer:  identity.NewMapAuthorizer(),
 		AuthMethods: []console.AuthMethod{oidcMethod},
 		Sessions:    store,
 		Modules: []console.Module{
+			linkapi.NewLinksModule(newSeamLinkStore()),
 			identityapi.NewMembersModule(store),
 		},
 	})
@@ -636,12 +638,13 @@ func TestHTTPGitHubLoginIsolationAndInvitationRedemption(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := console.New(logger, newSeamLinkStore(), 5*time.Second, prometheus.NewRegistry(), console.Options{
+	handler := console.New(logger, 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:        store,
 		Authorizer:  identity.NewMapAuthorizer(),
 		AuthMethods: []console.AuthMethod{oidcMethod, ghMethod},
 		Sessions:    store,
 		Modules: []console.Module{
+			linkapi.NewLinksModule(newSeamLinkStore()),
 			identityapi.NewMembersModule(store),
 		},
 	}).Routes()
@@ -794,12 +797,13 @@ func TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := console.New(logger, newSeamLinkStore(), 5*time.Second, prometheus.NewRegistry(), console.Options{
+	handler := console.New(logger, 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:        store,
 		Authorizer:  identity.NewMapAuthorizer(),
 		AuthMethods: []console.AuthMethod{oidcMethod, phoneMethod},
 		Sessions:    store,
 		Modules: []console.Module{
+			linkapi.NewLinksModule(newSeamLinkStore()),
 			identityapi.NewInvitationsModule(store, store),
 			identityapi.NewMembersModule(store),
 		},
@@ -1017,12 +1021,13 @@ func TestHTTPEmailOTPLinkingAndInvitationFlow(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := console.New(logger, newSeamLinkStore(), 5*time.Second, prometheus.NewRegistry(), console.Options{
+	handler := console.New(logger, 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:        store,
 		Authorizer:  identity.NewMapAuthorizer(),
 		AuthMethods: []console.AuthMethod{oidcMethod, emailMethod},
 		Sessions:    store,
 		Modules: []console.Module{
+			linkapi.NewLinksModule(newSeamLinkStore()),
 			identityapi.NewOrgsModule(store, store),
 			identityapi.NewInvitationsModule(store, store),
 			identityapi.NewMembersModule(store),
@@ -1183,13 +1188,14 @@ func TestHTTPAccountSettingsMultiIdentityAndSessions(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := console.New(logger, newSeamLinkStore(), 5*time.Second, prometheus.NewRegistry(), console.Options{
+	handler := console.New(logger, 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:           store,
 		Authorizer:     identity.NewMapAuthorizer(),
 		AuthMethods:    []console.AuthMethod{oidcMethod, ghMethod, emailMethod},
 		Sessions:       store,
 		IdentityBinder: store,
 		Modules: []console.Module{
+			linkapi.NewLinksModule(newSeamLinkStore()),
 			identityapi.NewAccountModule(store, store),
 		},
 	}).Routes()

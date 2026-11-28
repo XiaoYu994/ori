@@ -74,5 +74,5 @@ make selfcheck    # 格式、vet、单测、lint、build、集成测试、冒烟
 
 ## 代码约定
 
-- AI 协作边界、验证命令与反模式红线：见 [AGENTS.md](AGENTS.md)（存储层见 [internal/postgres/AGENTS.md](internal/postgres/AGENTS.md)，前端见 [web/AGENTS.md](web/AGENTS.md)）。
+- AI 协作边界、验证命令与反模式红线：见 [AGENTS.md](AGENTS.md)（存储层见 [internal/pgtx/AGENTS.md](internal/pgtx/AGENTS.md)，前端见 [web/AGENTS.md](web/AGENTS.md)）。
 - 人类向 Go 工程规范与学习沉淀：见 [docs/conventions.md](docs/conventions.md)。

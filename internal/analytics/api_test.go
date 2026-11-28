@@ -37,26 +37,6 @@ func (allowAllStatsKey) Authenticate(_ context.Context, token string) (identity.
 	return identity.Principal{}, identity.ErrUnauthenticated
 }
 
-type apiTestLinkStore struct{}
-
-func (apiTestLinkStore) Create(context.Context, *link.Link) error { return nil }
-func (apiTestLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
-	return nil, nil
-}
-func (apiTestLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (apiTestLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (apiTestLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (apiTestLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
-	return nil, link.ErrNotFound
-}
-func (apiTestLinkStore) PermanentDelete(context.Context, int64, string) error {
-	return link.ErrNotFound
-}
-
 func newTestRegistry() *prometheus.Registry {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector())
@@ -81,7 +61,7 @@ func newStatsTestHandler(stats StatsReader) http.Handler {
 	if m := NewStatsModule(stats); m != nil {
 		modules = append(modules, m)
 	}
-	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), apiTestLinkStore{}, 5*time.Second, newTestRegistry(), console.Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       allowAllStatsKey{},
 		Authorizer: identity.NewMapAuthorizer(),
 		Modules:    modules,
@@ -303,7 +283,7 @@ func TestStatsNotFoundAndPermGuard(t *testing.T) {
 		},
 	}
 	denyReader := &stubStatsReader{}
-	denySrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), apiTestLinkStore{}, 5*time.Second, newTestRegistry(), console.Options{
+	denySrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, newTestRegistry(), console.Options{
 		Keys:       keys,
 		Authorizer: identity.NewMapAuthorizer(),
 		Modules:    []console.Module{NewStatsModule(denyReader)},

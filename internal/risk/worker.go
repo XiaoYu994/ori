@@ -14,10 +14,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"ori/internal/audit"
-	"ori/internal/cache"
 	"ori/internal/events"
 	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/link/linkcache"
 	"ori/internal/safehttp"
 )
 
@@ -64,7 +64,7 @@ func (m *Metrics) Record(stage, outcome string) {
 	m.scans.WithLabelValues(stage, outcome).Inc()
 }
 
-// LinkBanner 是风控处理器需要的最小封禁能力，由 cache.Store 实现。
+// LinkBanner 是风控处理器需要的最小封禁能力，由 linkcache.Store 实现。
 type LinkBanner interface {
 	BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 }
@@ -98,7 +98,7 @@ NewHandler 返回处理 link.risk_scan 任务的 job.Handler：
 
 4. 违规时调用 BanIfURL(code, expectedURL, reason, risk)：
   - link.ErrNotFound / link.ErrURLChanged 标为 job.Skip（链接已删或已改成新 URL）；
-  - cache.ErrNotUpdated 记 Warn 日志返回 nil：数据库封禁已提交，不重抓外网 URL。
+  - linkcache.ErrNotUpdated 记 Warn 日志返回 nil：数据库封禁已提交，不重抓外网 URL。
 */
 func NewHandler(opts HandlerOptions) job.Handler {
 	logger := opts.Logger
@@ -119,14 +119,14 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			}
 			opts.Metrics.Record(StageCache, outcome)
 			trace.SpanFromContext(ctx).SetAttributes(
-				attribute.Bool("risk.cache.hit", true),
+				attribute.Bool("risk.linkcache.hit", true),
 				attribute.String("risk.stage", StageCache),
 				attribute.String("risk.outcome", outcome),
 			)
 		} else {
 			scanCtx, span := otel.Tracer(riskTracerName).Start(ctx, "risk.scan",
 				trace.WithSpanKind(trace.SpanKindClient),
-				trace.WithAttributes(attribute.Bool("risk.cache.hit", false)),
+				trace.WithAttributes(attribute.Bool("risk.linkcache.hit", false)),
 			)
 			var err error
 			verdict, err = opts.Scanner.Scan(scanCtx, p.URL)
@@ -235,8 +235,8 @@ func NewHandler(opts HandlerOptions) job.Handler {
 
 		banCtx := audit.EnsureMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
 		banned, err := opts.Banner.BanIfURL(banCtx, p.Code, p.URL, verdict.Reason, link.BanSourceRisk)
-		if err == nil || errors.Is(err, cache.ErrNotUpdated) {
-			if errors.Is(err, cache.ErrNotUpdated) {
+		if err == nil || errors.Is(err, linkcache.ErrNotUpdated) {
+			if errors.Is(err, linkcache.ErrNotUpdated) {
 				logger.WarnContext(ctx, "risk ban committed; cache write failed and will expire within ttl",
 					"code", p.Code, "reason", verdict.Reason, "err", err)
 			} else {

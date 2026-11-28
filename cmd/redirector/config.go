@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
-	"ori/internal/cache"
 	"ori/internal/config"
+	"ori/internal/link/linkcache"
 	"ori/internal/logx"
 )
 
@@ -127,7 +127,7 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	base, err := config.LoadBaseConfig(file, config.BaseConfigDefaults{
 		Addr:              addr,
 		OpsAddr:           opsAddr,
-		CacheFetchTimeout: cache.DefaultFetchTimeout,
+		CacheFetchTimeout: linkcache.DefaultFetchTimeout,
 	})
 	if err != nil {
 		return RedirectorConfig{}, err
@@ -148,7 +148,7 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		VisitorSalt:            os.Getenv("VISITOR_SALT"),
 		Proxy:                  proxy,
 		PprofAddr:              strings.TrimSpace(sec.PprofAddr),
-		CacheMissConcurrency:   cache.DefaultMissConcurrency,
+		CacheMissConcurrency:   linkcache.DefaultMissConcurrency,
 		AccessLogSampleRate:    defaultAccessLogSampleRate,
 		AccessLogSlowThreshold: defaultAccessLogSlowThreshold,
 		GeoIP: GeoIPConfig{

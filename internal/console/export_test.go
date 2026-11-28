@@ -10,7 +10,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/identity"
-	"ori/internal/memorystore"
 )
 
 // LoadOpenAPISpecForTest 读取 api/openapi.yaml 供 console_test 包契约测试复用。
@@ -34,27 +33,31 @@ func ValidateSchemaForTest(t *testing.T, schemas map[string]any, rawSchema map[s
 	validateSchema(t, schemas, rawSchema, val, path)
 }
 
+// NewFakeIdempotencyStoreForTest 供 console_test 跨包契约测试复用内存幂等存储替身。
+func NewFakeIdempotencyStoreForTest() IdempotencyStore {
+	return newFakeIdempotencyStore()
+}
+
+// ComputeIdempotencyRequestHashForTest 供 console_test 跨包契约测试构造并发 in-progress 幂等记录。
+func ComputeIdempotencyRequestHashForTest(method, routePattern string, body []byte) []byte {
+	return computeIdempotencyRequestHash(method, routePattern, body)
+}
+
 // NewFullContractMuxForTest 构造挂载全部核心路由、额外登录方式与业务模块的测试路由表，供跨包契约测试校验。
 func NewFullContractMuxForTest(t *testing.T, sessions SessionStore, binder IdentityBinder, extraAuth []AuthMethod, extraModules ...Module) *http.ServeMux {
 	t.Helper()
 	if sessions == nil {
 		sessions = &selfServiceSessionStore{userID: 1, role: identity.RoleOwner, orgID: 1}
 	}
-	admin := &stubAdmin{}
 
-	modules := []Module{
-		NewTagsModule(&stubTagStore{}),
-	}
-	modules = append(modules, extraModules...)
-
-	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &contractLinkStore{mem: memorystore.New(), admin: admin}, 5*time.Second, prometheus.NewRegistry(), Options{
+	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, prometheus.NewRegistry(), Options{
 		Keys:           tenantKey{testAPIKey: {ID: 1}},
 		Authorizer:     identity.NewMapAuthorizer(),
 		Sessions:       sessions,
 		IdentityBinder: binder,
 		AuthMethods:    extraAuth,
 		Idempotency:    newFakeIdempotencyStore(),
-		Modules:        modules,
+		Modules:        extraModules,
 	})
 
 	mux := http.NewServeMux()
