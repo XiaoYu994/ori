@@ -127,15 +127,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 	}
 	m := newMetrics(opts.Registry)
 
-	return func(ctx context.Context, j job.Job) error {
-		if opts.Cipher == nil {
-			return job.Permanent(errors.New("webhook cipher is not configured"))
-		}
-
-		var p DeliverPayload
-		if err := json.Unmarshal(j.Payload, &p); err != nil {
-			return job.Permanent(fmt.Errorf("decode webhook payload: %w", err))
-		}
+	inner := job.JSONHandler(func(ctx context.Context, j job.Job, p DeliverPayload) error {
 		if p.WebhookID <= 0 || p.EventID == "" || !p.Event.Valid() {
 			return job.Permanent(errors.New("webhook payload missing required fields or invalid event"))
 		}
@@ -262,7 +254,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		httpSpan.End()
 
 		// 如果恰在 worker 关闭取消 context 时收到瞬断，不覆盖正常状态落库超时（用 WithoutCancel 保留 trace 但独立短超时）。
-		recordBaseCtx := audit.WithMeta(context.WithoutCancel(ctx), audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
+		recordBaseCtx := audit.EnsureMeta(context.WithoutCancel(ctx), audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
 		recordCtx, cancelRecord := context.WithTimeout(recordBaseCtx, 5*time.Second)
 		defer cancelRecord()
 
@@ -305,6 +297,13 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		}
 		m.deliveries.WithLabelValues(string(p.Event), "retry").Inc()
 		return job.RetryAfter(job.Backoff(attempt, retryBase, retryMax), outcome.err)
+	})
+
+	return func(ctx context.Context, j job.Job) error {
+		if opts.Cipher == nil {
+			return job.Permanent(errors.New("webhook cipher is not configured"))
+		}
+		return inner(ctx, j)
 	}
 }
 

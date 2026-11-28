@@ -35,6 +35,8 @@ type RouteRegistrar struct {
 	Mux         *http.ServeMux
 	IPRateLimit func(http.Handler) http.Handler
 	Console     func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	UserConsole func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	NoStoreCSRF func(h http.HandlerFunc) http.Handler
 	CSRF        *http.CrossOriginProtection
 	Logger      *slog.Logger
 }
@@ -81,8 +83,8 @@ func NewOrgsModule(sessions SessionManager, orgs OrgStore) Module {
 func (m *orgsModule) Name() string { return ModuleOrgs }
 
 func (m *orgsModule) RegisterRoutes(r RouteRegistrar) {
-	h := newOrgHandler(r.Logger, m.sessions, m.orgs, r.CSRF)
-	r.Mux.Handle("POST "+apiV1Prefix+"/orgs", r.IPRateLimit(http.HandlerFunc(h.handleCreate)))
+	h := newOrgHandler(r.Logger, m.orgs)
+	r.Mux.Handle("POST "+apiV1Prefix+"/orgs", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(h.handleCreate))))
 }
 
 type membersModule struct {
@@ -101,9 +103,9 @@ func (m *membersModule) Name() string { return ModuleMembers }
 
 func (m *membersModule) RegisterRoutes(r RouteRegistrar) {
 	h := newMemberHandler(r.Logger, m.members)
-	r.Mux.Handle("GET "+apiV1Prefix+"/members", r.Console(identity.PermMembersRead, h.handleList))
-	r.Mux.Handle("PATCH "+apiV1Prefix+"/members/{user_id}", r.Console(identity.PermMembersWrite, h.handleUpdateRole))
-	r.Mux.Handle("DELETE "+apiV1Prefix+"/members/{user_id}", r.Console(identity.PermMembersWrite, h.handleRemove))
+	r.Mux.Handle("GET "+apiV1Prefix+"/members", r.UserConsole(identity.PermMembersRead, h.handleList))
+	r.Mux.Handle("PATCH "+apiV1Prefix+"/members/{user_id}", r.UserConsole(identity.PermMembersWrite, h.handleUpdateRole))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/members/{user_id}", r.UserConsole(identity.PermMembersWrite, h.handleRemove))
 }
 
 type invitationsModule struct {
@@ -122,12 +124,12 @@ func NewInvitationsModule(sessions SessionManager, invitations InvitationStore) 
 func (m *invitationsModule) Name() string { return ModuleInvitations }
 
 func (m *invitationsModule) RegisterRoutes(r RouteRegistrar) {
-	h := newInvitationHandler(r.Logger, m.sessions, m.invitations, r.CSRF)
-	r.Mux.Handle("GET "+apiV1Prefix+"/invitations", r.Console(identity.PermMembersRead, h.handleList))
-	r.Mux.Handle("POST "+apiV1Prefix+"/invitations", r.Console(identity.PermMembersWrite, h.handleCreate))
-	r.Mux.Handle("DELETE "+apiV1Prefix+"/invitations/{id}", r.Console(identity.PermMembersWrite, h.handleRevoke))
-	r.Mux.Handle("POST "+apiV1Prefix+"/invitations/preview", r.IPRateLimit(http.HandlerFunc(h.handlePreview)))
-	r.Mux.Handle("POST "+apiV1Prefix+"/invitations/accept", r.IPRateLimit(http.HandlerFunc(h.handleAccept)))
+	h := newInvitationHandler(r.Logger, m.sessions, m.invitations)
+	r.Mux.Handle("GET "+apiV1Prefix+"/invitations", r.UserConsole(identity.PermMembersRead, h.handleList))
+	r.Mux.Handle("POST "+apiV1Prefix+"/invitations", r.UserConsole(identity.PermMembersWrite, h.handleCreate))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/invitations/{id}", r.UserConsole(identity.PermMembersWrite, h.handleRevoke))
+	r.Mux.Handle("POST "+apiV1Prefix+"/invitations/preview", r.NoStoreCSRF(h.handlePreview))
+	r.Mux.Handle("POST "+apiV1Prefix+"/invitations/accept", r.IPRateLimit(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(h.handleAccept))))
 }
 
 type apiKeysModule struct {
@@ -146,9 +148,9 @@ func (m *apiKeysModule) Name() string { return ModuleAPIKeys }
 
 func (m *apiKeysModule) RegisterRoutes(r RouteRegistrar) {
 	h := newAPIKeyHandler(r.Logger, m.apiKeys)
-	r.Mux.Handle("GET "+apiV1Prefix+"/api-keys", r.Console(identity.PermAPIKeysRead, h.handleList))
-	r.Mux.Handle("POST "+apiV1Prefix+"/api-keys", r.Console(identity.PermAPIKeysWrite, h.handleIssue))
-	r.Mux.Handle("DELETE "+apiV1Prefix+"/api-keys/{id}", r.Console(identity.PermAPIKeysWrite, h.handleRevoke))
+	r.Mux.Handle("GET "+apiV1Prefix+"/api-keys", r.UserConsole(identity.PermAPIKeysRead, h.handleList))
+	r.Mux.Handle("POST "+apiV1Prefix+"/api-keys", r.UserConsole(identity.PermAPIKeysWrite, h.handleIssue))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/api-keys/{id}", r.UserConsole(identity.PermAPIKeysWrite, h.handleRevoke))
 }
 
 type auditModule struct {
@@ -167,7 +169,7 @@ func (m *auditModule) Name() string { return ModuleAudit }
 
 func (m *auditModule) RegisterRoutes(r RouteRegistrar) {
 	h := newAuditHandler(r.Logger, m.logs)
-	r.Mux.Handle("GET "+apiV1Prefix+"/audit-logs", r.Console(identity.PermAuditRead, h.handleList))
+	r.Mux.Handle("GET "+apiV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, h.handleList))
 }
 
 type webhooksModule struct {
@@ -188,13 +190,13 @@ func (m *webhooksModule) Name() string { return ModuleWebhooks }
 
 func (m *webhooksModule) RegisterRoutes(r RouteRegistrar) {
 	h := newWebhookHandler(r.Logger, m.store, m.cipher, m.urlOpts)
-	r.Mux.Handle("GET "+apiV1Prefix+"/webhooks", r.Console(identity.PermWebhooksRead, h.handleList))
-	r.Mux.Handle("POST "+apiV1Prefix+"/webhooks", r.Console(identity.PermWebhooksWrite, h.handleCreate))
-	r.Mux.Handle("PATCH "+apiV1Prefix+"/webhooks/{id}", r.Console(identity.PermWebhooksWrite, h.handleUpdate))
-	r.Mux.Handle("DELETE "+apiV1Prefix+"/webhooks/{id}", r.Console(identity.PermWebhooksWrite, h.handleDelete))
-	r.Mux.Handle("POST "+apiV1Prefix+"/webhooks/{id}/rotate-secret", r.Console(identity.PermWebhooksWrite, h.handleRotateSecret))
-	r.Mux.Handle("POST "+apiV1Prefix+"/webhooks/{id}/test", r.Console(identity.PermWebhooksWrite, h.handleTest))
-	r.Mux.Handle("GET "+apiV1Prefix+"/webhooks/{id}/deliveries", r.Console(identity.PermWebhooksRead, h.handleListDeliveries))
+	r.Mux.Handle("GET "+apiV1Prefix+"/webhooks", r.UserConsole(identity.PermWebhooksRead, h.handleList))
+	r.Mux.Handle("POST "+apiV1Prefix+"/webhooks", r.UserConsole(identity.PermWebhooksWrite, h.handleCreate))
+	r.Mux.Handle("PATCH "+apiV1Prefix+"/webhooks/{id}", r.UserConsole(identity.PermWebhooksWrite, h.handleUpdate))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/webhooks/{id}", r.UserConsole(identity.PermWebhooksWrite, h.handleDelete))
+	r.Mux.Handle("POST "+apiV1Prefix+"/webhooks/{id}/rotate-secret", r.UserConsole(identity.PermWebhooksWrite, h.handleRotateSecret))
+	r.Mux.Handle("POST "+apiV1Prefix+"/webhooks/{id}/test", r.UserConsole(identity.PermWebhooksWrite, h.handleTest))
+	r.Mux.Handle("GET "+apiV1Prefix+"/webhooks/{id}/deliveries", r.UserConsole(identity.PermWebhooksRead, h.handleListDeliveries))
 }
 
 type statsModule struct {

@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
+	"shortlink/internal/audit"
 	"shortlink/internal/console"
 	"shortlink/internal/identity"
 	"shortlink/internal/job"
@@ -418,6 +419,50 @@ func TestInitOTPAuthMethods(t *testing.T) {
 	}, store, nil)
 	if err != nil || em == nil || em.Descriptor().SendCodeURL != "/api/v1/auth/email/send-code" {
 		t.Fatalf("smtp initEmailOTPAuthMethod = (%v, %v)", em, err)
+	}
+}
+
+type auditCaptureWorkerModule struct {
+	gotMeta audit.Meta
+	hasMeta bool
+}
+
+func (m *auditCaptureWorkerModule) Name() string { return "audit_capture" }
+
+func (m *auditCaptureWorkerModule) RegisterWorker(r WorkerRegistrar) error {
+	r.Handle("test.audit", func(ctx context.Context, _ job.Job) error {
+		m.gotMeta, m.hasMeta = audit.MetaFrom(ctx)
+		return nil
+	})
+	return nil
+}
+
+func TestWorkerRegistryInjectsSystemAuditMeta(t *testing.T) {
+	mod := &auditCaptureWorkerModule{}
+	assembled, err := assembleWorkerModules(nil, mod)
+	if err != nil {
+		t.Fatalf("assembleWorkerModules: %v", err)
+	}
+	h := assembled.handlers["test.audit"]
+	if h == nil {
+		t.Fatal("missing test.audit handler")
+	}
+
+	if err := h(context.Background(), job.Job{ID: 42, Kind: "test.audit"}); err != nil {
+		t.Fatalf("handler err = %v", err)
+	}
+	if !mod.hasMeta || mod.gotMeta.ActorKind != audit.ActorSystem || mod.gotMeta.ActorID != nil || mod.gotMeta.RequestID != "job:42" {
+		t.Fatalf("injected audit meta = (%+v, %v), want system job:42", mod.gotMeta, mod.hasMeta)
+	}
+
+	// 不覆盖调用方已注入的合法元数据。
+	mod.hasMeta = false
+	preset := audit.WithMeta(context.Background(), audit.OperatorMeta("cli:ops"))
+	if err := h(preset, job.Job{ID: 42, Kind: "test.audit"}); err != nil {
+		t.Fatalf("handler err with preset meta = %v", err)
+	}
+	if !mod.hasMeta || mod.gotMeta.ActorKind != audit.ActorOperator || mod.gotMeta.RequestID != "cli:ops" {
+		t.Fatalf("preset audit meta = (%+v, %v), want operator cli:ops", mod.gotMeta, mod.hasMeta)
 	}
 }
 

@@ -121,3 +121,36 @@ func TestValidateMeta(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureMeta(t *testing.T) {
+	fallback := SystemMeta("job:99")
+
+	// 缺失元数据时补全 fallback。
+	ctx := EnsureMeta(context.Background(), fallback)
+	got, ok := MetaFrom(ctx)
+	if !ok || got.ActorKind != ActorSystem || got.RequestID != "job:99" {
+		t.Fatalf("EnsureMeta on empty ctx = (%+v, %v), want system job:99", got, ok)
+	}
+
+	// nil ctx 安全兜底。
+	var nilCtx context.Context
+	gotNil, ok := MetaFrom(EnsureMeta(nilCtx, fallback))
+	if !ok || gotNil.ActorKind != ActorSystem || gotNil.RequestID != "job:99" {
+		t.Fatalf("EnsureMeta on nil ctx = (%+v, %v), want system job:99", gotNil, ok)
+	}
+
+	// 非法元数据时替换为 fallback。
+	invalidCtx := WithMeta(context.Background(), Meta{ActorKind: ActorUser})
+	gotInvalid, ok := MetaFrom(EnsureMeta(invalidCtx, fallback))
+	if !ok || gotInvalid.ActorKind != ActorSystem || gotInvalid.RequestID != "job:99" {
+		t.Fatalf("EnsureMeta on invalid ctx = (%+v, %v), want fallback", gotInvalid, ok)
+	}
+
+	// 已有合法元数据时原样保留。
+	existing := UserMeta(7, "req-7")
+	preservedCtx := EnsureMeta(WithMeta(context.Background(), existing), fallback)
+	gotPreserved, ok := MetaFrom(preservedCtx)
+	if !ok || gotPreserved.ActorKind != ActorUser || gotPreserved.ActorID == nil || *gotPreserved.ActorID != 7 || gotPreserved.RequestID != "req-7" {
+		t.Fatalf("EnsureMeta overwrote valid meta: (%+v, %v)", gotPreserved, ok)
+	}
+}

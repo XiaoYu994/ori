@@ -116,33 +116,32 @@ func (s *Store) ensureSingleMonthPartition(ctx context.Context, spec partitioned
 		return false, fmt.Errorf("ensure partition %s: unknown key kind %d", childName, spec.keyKind)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	created := false
+	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		var existing sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1)`, childName).Scan(&existing); err != nil {
+			return fmt.Errorf("ensure partition %s: check exists: %w", childName, err)
+		}
+		if existing.Valid {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
+			return fmt.Errorf("ensure partition %s: lock_timeout: %w", childName, err)
+		}
+		ddl := fmt.Sprintf(
+			`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
+			childName, spec.name, fromLiteral, toLiteral,
+		)
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("ensure partition %s: create: %w", childName, err)
+		}
+		created = true
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("ensure partition %s: begin: %w", childName, err)
+		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var existing sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1)`, childName).Scan(&existing); err != nil {
-		return false, fmt.Errorf("ensure partition %s: check exists: %w", childName, err)
-	}
-	if existing.Valid {
-		return false, nil
-	}
-	if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
-		return false, fmt.Errorf("ensure partition %s: lock_timeout: %w", childName, err)
-	}
-	ddl := fmt.Sprintf(
-		`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
-		childName, spec.name, fromLiteral, toLiteral,
-	)
-	if _, err := tx.ExecContext(ctx, ddl); err != nil {
-		return false, fmt.Errorf("ensure partition %s: create: %w", childName, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("ensure partition %s: commit: %w", childName, err)
-	}
-	return true, nil
+	return created, nil
 }
 
 /*
@@ -239,20 +238,13 @@ func parseMonthlyPartitionEnd(pattern *regexp.Regexp, childName string) (time.Ti
 }
 
 func (s *Store) dropSinglePartition(ctx context.Context, childName string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("drop partition %s: begin: %w", childName, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
-		return fmt.Errorf("drop partition %s: lock_timeout: %w", childName, err)
-	}
-	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+childName); err != nil {
-		return fmt.Errorf("drop partition %s: %w", childName, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("drop partition %s: commit: %w", childName, err)
-	}
-	return nil
+	return s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
+			return fmt.Errorf("drop partition %s: lock_timeout: %w", childName, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+childName); err != nil {
+			return fmt.Errorf("drop partition %s: %w", childName, err)
+		}
+		return nil
+	})
 }

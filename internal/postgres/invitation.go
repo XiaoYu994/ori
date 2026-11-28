@@ -12,6 +12,7 @@ import (
 	"shortlink/internal/audit"
 	"shortlink/internal/identity"
 	"shortlink/internal/mailer"
+	"shortlink/internal/pgdb"
 )
 
 const (
@@ -320,52 +321,49 @@ func (s *Store) ListInvitations(ctx context.Context, tenantID int64) ([]identity
 
 	var out []identity.Invitation
 	err := s.withTenantReadTx(ctx, tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, listInvitationsSQL, tenantID)
+		got, err := pgdb.QueryAll(ctx, tx, scanInvitation, listInvitationsSQL, tenantID)
 		if err != nil {
 			return fmt.Errorf("list invitations: %w", err)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			var (
-				inv        identity.Invitation
-				roleStr    string
-				invitedBy  sql.NullInt64
-				expiresAt  sql.NullTime
-				acceptedAt sql.NullTime
-				acceptedBy sql.NullInt64
-				revokedAt  sql.NullTime
-			)
-			if err := rows.Scan(
-				&inv.ID, &inv.TenantID, &inv.Email, &roleStr, &invitedBy,
-				&inv.CreatedAt, &expiresAt, &acceptedAt, &acceptedBy, &revokedAt,
-			); err != nil {
-				return fmt.Errorf("list invitations: %w", err)
-			}
-			inv.Role = identity.Role(roleStr)
-			inv.CreatedAt = inv.CreatedAt.UTC()
-			if invitedBy.Valid {
-				v := invitedBy.Int64
-				inv.InvitedBy = &v
-			}
-			inv.ExpiresAt = nullTimeUTC(expiresAt)
-			inv.AcceptedAt = nullTimeUTC(acceptedAt)
-			if acceptedBy.Valid {
-				v := acceptedBy.Int64
-				inv.AcceptedBy = &v
-			}
-			inv.RevokedAt = nullTimeUTC(revokedAt)
-			out = append(out, inv)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("list invitations: %w", err)
-		}
+		out = got
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func scanInvitation(scanner rowScanner) (identity.Invitation, error) {
+	var (
+		inv        identity.Invitation
+		roleStr    string
+		invitedBy  sql.NullInt64
+		expiresAt  sql.NullTime
+		acceptedAt sql.NullTime
+		acceptedBy sql.NullInt64
+		revokedAt  sql.NullTime
+	)
+	if err := scanner.Scan(
+		&inv.ID, &inv.TenantID, &inv.Email, &roleStr, &invitedBy,
+		&inv.CreatedAt, &expiresAt, &acceptedAt, &acceptedBy, &revokedAt,
+	); err != nil {
+		return identity.Invitation{}, err
+	}
+	inv.Role = identity.Role(roleStr)
+	inv.CreatedAt = inv.CreatedAt.UTC()
+	if invitedBy.Valid {
+		v := invitedBy.Int64
+		inv.InvitedBy = &v
+	}
+	inv.ExpiresAt = nullTimeUTC(expiresAt)
+	inv.AcceptedAt = nullTimeUTC(acceptedAt)
+	if acceptedBy.Valid {
+		v := acceptedBy.Int64
+		inv.AcceptedBy = &v
+	}
+	inv.RevokedAt = nullTimeUTC(revokedAt)
+	return inv, nil
 }
 
 /*
@@ -527,149 +525,147 @@ func (s *Store) AcceptInvitation(ctx context.Context, p identity.AcceptInvitatio
 		maxOwned = identity.DefaultMaxOwnedOrgs
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var lockedUserID int64
-	err = tx.QueryRowContext(ctx, lockUserForOrgCreateSQL, p.UserID).Scan(&lockedUserID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return identity.AcceptedInvitation{}, identity.ErrUnauthenticated
-	}
-	if err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: lock user: %w", err)
-	}
-
-	var (
-		invID        int64
-		tenantID     int64
-		orgName      string
-		email        sql.NullString
-		roleStr      string
-		acceptedAt   sql.NullTime
-		acceptedBy   sql.NullInt64
-		revokedAt    sql.NullTime
-		supersededAt sql.NullTime
-		expired      bool
-	)
-	err = tx.QueryRowContext(ctx, lockInvitationByTokenHashSQL, identity.HashToken(p.Token)).Scan(
-		&invID, &tenantID, &orgName, &email, &roleStr,
-		&acceptedAt, &acceptedBy, &revokedAt, &supersededAt, &expired,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
-	}
-	if err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: lock invitation: %w", err)
-	}
-	if revokedAt.Valid || supersededAt.Valid {
-		return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
-	}
-	invRole := identity.Role(roleStr)
-	if !invRole.Valid() {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: invalid role %q", roleStr)
-	}
-
-	if acceptedAt.Valid {
-		if !acceptedBy.Valid || acceptedBy.Int64 != p.UserID {
-			return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
+	var out identity.AcceptedInvitation
+	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		var lockedUserID int64
+		err := tx.QueryRowContext(ctx, lockUserForOrgCreateSQL, p.UserID).Scan(&lockedUserID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return identity.ErrUnauthenticated
 		}
+		if err != nil {
+			return fmt.Errorf("accept invitation: lock user: %w", err)
+		}
+
+		var (
+			invID        int64
+			tenantID     int64
+			orgName      string
+			email        sql.NullString
+			roleStr      string
+			acceptedAt   sql.NullTime
+			acceptedBy   sql.NullInt64
+			revokedAt    sql.NullTime
+			supersededAt sql.NullTime
+			expired      bool
+		)
+		err = tx.QueryRowContext(ctx, lockInvitationByTokenHashSQL, identity.HashToken(p.Token)).Scan(
+			&invID, &tenantID, &orgName, &email, &roleStr,
+			&acceptedAt, &acceptedBy, &revokedAt, &supersededAt, &expired,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return identity.ErrInvitationInvalid
+		}
+		if err != nil {
+			return fmt.Errorf("accept invitation: lock invitation: %w", err)
+		}
+		if revokedAt.Valid || supersededAt.Valid {
+			return identity.ErrInvitationInvalid
+		}
+		invRole := identity.Role(roleStr)
+		if !invRole.Valid() {
+			return fmt.Errorf("accept invitation: invalid role %q", roleStr)
+		}
+
+		if acceptedAt.Valid {
+			if !acceptedBy.Valid || acceptedBy.Int64 != p.UserID {
+				return identity.ErrInvitationInvalid
+			}
+			existingRole, isMember, err := membershipRoleTx(ctx, tx, p.UserID, tenantID)
+			if err != nil {
+				return fmt.Errorf("accept invitation: %w", err)
+			}
+			if !isMember {
+				return identity.ErrInvitationInvalid
+			}
+			out = identity.AcceptedInvitation{
+				OrgID:         tenantID,
+				OrgName:       orgName,
+				Role:          existingRole,
+				AlreadyMember: true,
+			}
+			return nil
+		}
+
+		if expired {
+			return identity.ErrInvitationExpired
+		}
+
+		if email.Valid {
+			var matched bool
+			if err := tx.QueryRowContext(ctx, userVerifiedEmailMatchesSQL, p.UserID, email.String).Scan(&matched); err != nil {
+				return fmt.Errorf("accept invitation: verify email: %w", err)
+			}
+			if !matched {
+				return identity.ErrInvitationEmailMismatch
+			}
+		}
+
 		existingRole, isMember, err := membershipRoleTx(ctx, tx, p.UserID, tenantID)
 		if err != nil {
-			return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: %w", err)
+			return fmt.Errorf("accept invitation: %w", err)
 		}
-		if !isMember {
-			return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
+		if isMember {
+			if email.Valid {
+				if _, err := tx.ExecContext(ctx, markInvitationAcceptedSQL, p.UserID, invID); err != nil {
+					return fmt.Errorf("accept invitation: mark accepted: %w", err)
+				}
+				if err := insertAuditLogTx(ctx, tx, tenantID, p.UserID, audit.ActionInvitationRedeem, audit.TargetInvitation, strconv.FormatInt(invID, 10), map[string]any{
+					"method":         "link",
+					"role":           string(invRole),
+					"email":          email.String,
+					"already_member": true,
+				}); err != nil {
+					return fmt.Errorf("accept invitation: %w", err)
+				}
+			}
+			out = identity.AcceptedInvitation{
+				OrgID:         tenantID,
+				OrgName:       orgName,
+				Role:          existingRole,
+				AlreadyMember: true,
+			}
+			return nil
 		}
-		return identity.AcceptedInvitation{
-			OrgID:         tenantID,
-			OrgName:       orgName,
-			Role:          existingRole,
-			AlreadyMember: true,
-		}, nil
-	}
 
-	if expired {
-		return identity.AcceptedInvitation{}, identity.ErrInvitationExpired
-	}
-
-	if email.Valid {
-		var matched bool
-		if err := tx.QueryRowContext(ctx, userVerifiedEmailMatchesSQL, p.UserID, email.String).Scan(&matched); err != nil {
-			return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: verify email: %w", err)
+		if invRole == identity.RoleOwner {
+			var owned int
+			if err := tx.QueryRowContext(ctx, countOwnedOrgsSQL, p.UserID).Scan(&owned); err != nil {
+				return fmt.Errorf("accept invitation: count owned orgs: %w", err)
+			}
+			if owned >= maxOwned {
+				return identity.ErrOrgLimitExceeded
+			}
 		}
-		if !matched {
-			return identity.AcceptedInvitation{}, identity.ErrInvitationEmailMismatch
-		}
-	}
 
-	existingRole, isMember, err := membershipRoleTx(ctx, tx, p.UserID, tenantID)
-	if err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: %w", err)
-	}
-	if isMember {
+		if _, err := tx.ExecContext(ctx, markInvitationAcceptedSQL, p.UserID, invID); err != nil {
+			return fmt.Errorf("accept invitation: mark accepted: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, insertRedeemedMembershipSQL, p.UserID, tenantID, string(invRole)); err != nil {
+			return fmt.Errorf("accept invitation: insert membership: %w", err)
+		}
+		auditMeta := map[string]any{
+			"method": "link",
+			"role":   string(invRole),
+		}
 		if email.Valid {
-			if _, err := tx.ExecContext(ctx, markInvitationAcceptedSQL, p.UserID, invID); err != nil {
-				return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: mark accepted: %w", err)
-			}
-			if err := insertAuditLogTx(ctx, tx, tenantID, p.UserID, audit.ActionInvitationRedeem, audit.TargetInvitation, strconv.FormatInt(invID, 10), map[string]any{
-				"method":         "link",
-				"role":           string(invRole),
-				"email":          email.String,
-				"already_member": true,
-			}); err != nil {
-				return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: %w", err)
-			}
-			if err := tx.Commit(); err != nil {
-				return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: commit: %w", err)
-			}
+			auditMeta["email"] = email.String
 		}
-		return identity.AcceptedInvitation{
+		if err := insertAuditLogTx(ctx, tx, tenantID, p.UserID, audit.ActionInvitationRedeem, audit.TargetInvitation, strconv.FormatInt(invID, 10), auditMeta); err != nil {
+			return fmt.Errorf("accept invitation: %w", err)
+		}
+
+		out = identity.AcceptedInvitation{
 			OrgID:         tenantID,
 			OrgName:       orgName,
-			Role:          existingRole,
-			AlreadyMember: true,
-		}, nil
-	}
-
-	if invRole == identity.RoleOwner {
-		var owned int
-		if err := tx.QueryRowContext(ctx, countOwnedOrgsSQL, p.UserID).Scan(&owned); err != nil {
-			return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: count owned orgs: %w", err)
+			Role:          invRole,
+			AlreadyMember: false,
 		}
-		if owned >= maxOwned {
-			return identity.AcceptedInvitation{}, identity.ErrOrgLimitExceeded
-		}
+		return nil
+	})
+	if err != nil {
+		return identity.AcceptedInvitation{}, err
 	}
-
-	if _, err := tx.ExecContext(ctx, markInvitationAcceptedSQL, p.UserID, invID); err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: mark accepted: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, insertRedeemedMembershipSQL, p.UserID, tenantID, string(invRole)); err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: insert membership: %w", err)
-	}
-	auditMeta := map[string]any{
-		"method": "link",
-		"role":   string(invRole),
-	}
-	if email.Valid {
-		auditMeta["email"] = email.String
-	}
-	if err := insertAuditLogTx(ctx, tx, tenantID, p.UserID, audit.ActionInvitationRedeem, audit.TargetInvitation, strconv.FormatInt(invID, 10), auditMeta); err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return identity.AcceptedInvitation{}, fmt.Errorf("accept invitation: commit: %w", err)
-	}
-
-	return identity.AcceptedInvitation{
-		OrgID:         tenantID,
-		OrgName:       orgName,
-		Role:          invRole,
-		AlreadyMember: false,
-	}, nil
+	return out, nil
 }
 
 func membershipRoleTx(ctx context.Context, tx *sql.Tx, userID, tenantID int64) (identity.Role, bool, error) {

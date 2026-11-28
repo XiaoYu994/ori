@@ -314,8 +314,8 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	if err != nil {
 		return ConsoleConfig{}, err
 	}
-	if smtpCfg.Enabled() && smtpCfg.From == "" {
-		return ConsoleConfig{}, errors.New("smtp.from is required when smtp.host is set")
+	if err := smtpCfg.Validate(); err != nil {
+		return ConsoleConfig{}, err
 	}
 
 	publicURL := strings.TrimRight(strings.TrimSpace(sec.PublicURL), "/")
@@ -560,7 +560,7 @@ func validateEmailOTP(c EmailOTPConfig, smtpCfg mailer.SMTPConfig) error {
 		if !smtpCfg.Enabled() {
 			return errors.New("smtp.host is required when console.auth.email_otp.provider=smtp")
 		}
-		if _, err := mailer.NewSMTPSender(smtpCfg); err != nil {
+		if err := smtpCfg.Validate(); err != nil {
 			return err
 		}
 	}

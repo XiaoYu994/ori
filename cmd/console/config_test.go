@@ -345,6 +345,17 @@ console:
 			wantErr: "smtp.from is required",
 		},
 		{
+			name:    "smtp invalid tls_mode rejected without email_otp",
+			yaml:    "smtp:\n  host: smtp.example.com\n  from: noreply@example.com\n  tls_mode: plain\n",
+			wantErr: "smtp.tls_mode",
+		},
+		{
+			name:    "smtp password without username rejected without email_otp",
+			yaml:    "smtp:\n  host: smtp.example.com\n  from: noreply@example.com\n",
+			env:     map[string]string{"SMTP_PASSWORD": "only-password"},
+			wantErr: "smtp.username and SMTP_PASSWORD",
+		},
+		{
 			name: "phone otp webhook configured with https public_url and outbound ports",
 			yaml: `
 outbound:

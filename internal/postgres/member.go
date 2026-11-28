@@ -9,6 +9,7 @@ import (
 
 	"shortlink/internal/audit"
 	"shortlink/internal/identity"
+	"shortlink/internal/pgdb"
 )
 
 const (
@@ -56,22 +57,11 @@ func (s *Store) ListMembers(ctx context.Context, tenantID int64) ([]identity.Mem
 
 	var members []identity.Member
 	err := s.withTenantReadTx(ctx, tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, listMembersSQL, tenantID)
+		got, err := pgdb.QueryAll(ctx, tx, scanMember, listMembersSQL, tenantID)
 		if err != nil {
 			return fmt.Errorf("list members: %w", err)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			member, err := scanMember(rows)
-			if err != nil {
-				return fmt.Errorf("list members: %w", err)
-			}
-			members = append(members, member)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("list members: %w", err)
-		}
+		members = got
 		return nil
 	})
 	if err != nil {

@@ -41,52 +41,51 @@ func (s *Store) CreateOrgForUser(ctx context.Context, userID int64, name string,
 		return identity.CreatedOrg{}, err
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	var out identity.CreatedOrg
+	err = s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		var lockedUserID int64
+		err := tx.QueryRowContext(ctx, lockUserForOrgCreateSQL, userID).Scan(&lockedUserID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return identity.ErrUnauthenticated
+		}
+		if err != nil {
+			return fmt.Errorf("create org: lock user: %w", err)
+		}
+
+		var owned int
+		if err := tx.QueryRowContext(ctx, countOwnedOrgsSQL, userID).Scan(&owned); err != nil {
+			return fmt.Errorf("create org: count owned orgs: %w", err)
+		}
+		if owned >= maxOwned {
+			return identity.ErrOrgLimitExceeded
+		}
+
+		var (
+			orgID     int64
+			createdAt time.Time
+		)
+		if err := tx.QueryRowContext(ctx, insertOrgTenantSQL, normName).Scan(&orgID, &createdAt); err != nil {
+			return fmt.Errorf("create org: insert tenant: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, insertOrgOwnerMembershipSQL, userID, orgID); err != nil {
+			return fmt.Errorf("create org: insert owner membership: %w", err)
+		}
+		if err := insertAuditLogTx(ctx, tx, orgID, userID, audit.ActionOrgCreate, audit.TargetOrg, strconv.FormatInt(orgID, 10), map[string]any{
+			"name": normName,
+		}); err != nil {
+			return fmt.Errorf("create org: %w", err)
+		}
+
+		out = identity.CreatedOrg{
+			ID:        orgID,
+			Name:      normName,
+			Role:      identity.RoleOwner,
+			CreatedAt: createdAt.UTC(),
+		}
+		return nil
+	})
 	if err != nil {
-		return identity.CreatedOrg{}, fmt.Errorf("create org: %w", err)
+		return identity.CreatedOrg{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var lockedUserID int64
-	err = tx.QueryRowContext(ctx, lockUserForOrgCreateSQL, userID).Scan(&lockedUserID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return identity.CreatedOrg{}, identity.ErrUnauthenticated
-	}
-	if err != nil {
-		return identity.CreatedOrg{}, fmt.Errorf("create org: lock user: %w", err)
-	}
-
-	var owned int
-	if err := tx.QueryRowContext(ctx, countOwnedOrgsSQL, userID).Scan(&owned); err != nil {
-		return identity.CreatedOrg{}, fmt.Errorf("create org: count owned orgs: %w", err)
-	}
-	if owned >= maxOwned {
-		return identity.CreatedOrg{}, identity.ErrOrgLimitExceeded
-	}
-
-	var (
-		orgID     int64
-		createdAt time.Time
-	)
-	if err := tx.QueryRowContext(ctx, insertOrgTenantSQL, normName).Scan(&orgID, &createdAt); err != nil {
-		return identity.CreatedOrg{}, fmt.Errorf("create org: insert tenant: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, insertOrgOwnerMembershipSQL, userID, orgID); err != nil {
-		return identity.CreatedOrg{}, fmt.Errorf("create org: insert owner membership: %w", err)
-	}
-	if err := insertAuditLogTx(ctx, tx, orgID, userID, audit.ActionOrgCreate, audit.TargetOrg, strconv.FormatInt(orgID, 10), map[string]any{
-		"name": normName,
-	}); err != nil {
-		return identity.CreatedOrg{}, fmt.Errorf("create org: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return identity.CreatedOrg{}, fmt.Errorf("create org: commit: %w", err)
-	}
-
-	return identity.CreatedOrg{
-		ID:        orgID,
-		Name:      normName,
-		Role:      identity.RoleOwner,
-		CreatedAt: createdAt.UTC(),
-	}, nil
+	return out, nil
 }

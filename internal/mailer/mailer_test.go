@@ -385,3 +385,73 @@ func TestBuildOTPMessageAndLogSender(t *testing.T) {
 		}
 	}
 }
+
+func TestSMTPConfigValidate(t *testing.T) {
+	validDisabled := SMTPConfig{
+		Port:    DefaultSMTPPort,
+		TLSMode: TLSModeStartTLS,
+		Timeout: DefaultSMTPTimeout,
+	}
+	if err := validDisabled.Validate(); err != nil {
+		t.Fatalf("valid disabled config error = %v", err)
+	}
+
+	validEnabled := SMTPConfig{
+		Host:     "smtp.example.com",
+		Port:     587,
+		Username: "mailer",
+		Password: "secret",
+		From:     "Shortlink <noreply@example.com>",
+		TLSMode:  TLSModeStartTLS,
+		Timeout:  5 * time.Second,
+	}
+	if err := validEnabled.Validate(); err != nil {
+		t.Fatalf("valid enabled config error = %v", err)
+	}
+
+	cases := []struct {
+		name string
+		cfg  SMTPConfig
+	}{
+		{
+			name: "invalid port zero",
+			cfg:  SMTPConfig{Port: 0, TLSMode: TLSModeStartTLS, Timeout: DefaultSMTPTimeout},
+		},
+		{
+			name: "invalid port too large",
+			cfg:  SMTPConfig{Port: 70000, TLSMode: TLSModeStartTLS, Timeout: DefaultSMTPTimeout},
+		},
+		{
+			name: "invalid tls mode",
+			cfg:  SMTPConfig{Port: DefaultSMTPPort, TLSMode: "plain", Timeout: DefaultSMTPTimeout},
+		},
+		{
+			name: "non-positive timeout",
+			cfg:  SMTPConfig{Port: DefaultSMTPPort, TLSMode: TLSModeStartTLS, Timeout: 0},
+		},
+		{
+			name: "username without password",
+			cfg:  SMTPConfig{Port: DefaultSMTPPort, TLSMode: TLSModeStartTLS, Timeout: DefaultSMTPTimeout, Username: "mailer"},
+		},
+		{
+			name: "password without username",
+			cfg:  SMTPConfig{Port: DefaultSMTPPort, TLSMode: TLSModeStartTLS, Timeout: DefaultSMTPTimeout, Password: "secret"},
+		},
+		{
+			name: "enabled without from",
+			cfg:  SMTPConfig{Host: "smtp.example.com", Port: DefaultSMTPPort, TLSMode: TLSModeStartTLS, Timeout: DefaultSMTPTimeout},
+		},
+		{
+			name: "enabled with invalid from",
+			cfg:  SMTPConfig{Host: "smtp.example.com", Port: DefaultSMTPPort, TLSMode: TLSModeStartTLS, Timeout: DefaultSMTPTimeout, From: "not-an-email"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("Validate() = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+}

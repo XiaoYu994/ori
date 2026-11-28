@@ -84,13 +84,8 @@ func (h *apiKeyHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
-		return
-	}
-	if p.ActorKind != identity.ActorUser {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -111,13 +106,8 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
-		return
-	}
-	if p.ActorKind != identity.ActorUser {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -168,13 +158,8 @@ func (h *apiKeyHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
-		return
-	}
-	if p.ActorKind != identity.ActorUser {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
 		return
 	}
 

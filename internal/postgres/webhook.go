@@ -12,6 +12,7 @@ import (
 
 	"shortlink/internal/audit"
 	"shortlink/internal/job"
+	"shortlink/internal/pgdb"
 	"shortlink/internal/webhook"
 )
 
@@ -142,22 +143,11 @@ func (s *Store) ListWebhooks(ctx context.Context, tenantID int64) ([]webhook.Sub
 	}
 	var out []webhook.Subscription
 	err := s.withTenantReadTx(ctx, tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, listWebhooksSQL, tenantID)
+		got, err := pgdb.QueryAll(ctx, tx, scanWebhookSubscription, listWebhooksSQL, tenantID)
 		if err != nil {
 			return fmt.Errorf("list webhooks: %w", err)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			sub, err := scanWebhookSubscription(rows)
-			if err != nil {
-				return fmt.Errorf("list webhooks: %w", err)
-			}
-			out = append(out, sub)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("list webhooks: %w", err)
-		}
+		out = got
 		return nil
 	})
 	if err != nil {
@@ -532,29 +522,18 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, opts webhook.Delivery
 		}
 
 		var (
-			rows *sql.Rows
-			err  error
+			got []webhook.Delivery
+			err error
 		)
 		if opts.Cursor == nil {
-			rows, err = tx.QueryContext(ctx, listWebhookDeliveriesFirstSQL, opts.TenantID, opts.WebhookID, opts.Limit)
+			got, err = pgdb.QueryAll(ctx, tx, scanWebhookDelivery, listWebhookDeliveriesFirstSQL, opts.TenantID, opts.WebhookID, opts.Limit)
 		} else {
-			rows, err = tx.QueryContext(ctx, listWebhookDeliveriesAfterSQL, opts.TenantID, opts.WebhookID, opts.Cursor.ID, opts.Limit)
+			got, err = pgdb.QueryAll(ctx, tx, scanWebhookDelivery, listWebhookDeliveriesAfterSQL, opts.TenantID, opts.WebhookID, opts.Cursor.ID, opts.Limit)
 		}
 		if err != nil {
 			return fmt.Errorf("list webhook deliveries: %w", err)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			d, err := scanWebhookDelivery(rows)
-			if err != nil {
-				return fmt.Errorf("list webhook deliveries: %w", err)
-			}
-			out = append(out, d)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("list webhook deliveries: %w", err)
-		}
+		out = got
 		return nil
 	})
 	if err != nil {

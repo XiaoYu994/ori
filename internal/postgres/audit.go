@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"shortlink/internal/audit"
+	"shortlink/internal/pgdb"
 )
 
 const (
@@ -174,7 +175,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]au
 	}
 	var events []audit.Event
 	if err := s.withTenantReadTx(ctx, opts.TenantID, func(tx *sql.Tx) error {
-		got, err := queryAuditLogs(ctx, tx, opts.Limit, query, args...)
+		got, err := queryAuditLogs(ctx, tx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -186,23 +187,13 @@ func (s *Store) ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]au
 	return events, nil
 }
 
-func queryAuditLogs(ctx context.Context, q queryContexter, capHint int, query string, args ...any) ([]audit.Event, error) {
-	rows, err := q.QueryContext(ctx, query, args...)
+func queryAuditLogs(ctx context.Context, q queryContexter, query string, args ...any) ([]audit.Event, error) {
+	events, err := pgdb.QueryAll(ctx, q, scanAuditEvent, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list audit logs: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-
-	events := make([]audit.Event, 0, capHint)
-	for rows.Next() {
-		ev, err := scanAuditEvent(rows)
-		if err != nil {
-			return nil, fmt.Errorf("list audit logs: %w", err)
-		}
-		events = append(events, ev)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list audit logs: %w", err)
+	if events == nil {
+		events = []audit.Event{}
 	}
 	return events, nil
 }

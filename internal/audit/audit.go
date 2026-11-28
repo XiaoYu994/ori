@@ -194,6 +194,17 @@ func WithMeta(ctx context.Context, m Meta) context.Context {
 	return context.WithValue(ctx, metaContextKey{}, cloneMeta(m))
 }
 
+// EnsureMeta 若 ctx 中已携带合法审计元数据则原样保留，否则注入 fallback。
+func EnsureMeta(ctx context.Context, fallback Meta) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m, ok := MetaFrom(ctx); ok && ValidateMeta(m) == nil {
+		return ctx
+	}
+	return WithMeta(ctx, fallback)
+}
+
 // MetaFrom 从 context 读取审计元数据，并返回克隆副本防止外部篡改。
 func MetaFrom(ctx context.Context) (Meta, bool) {
 	if ctx == nil {

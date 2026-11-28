@@ -99,14 +99,6 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	/*
-		纵深防御：即使外层更换了自定义 Authorizer（例如后续练习接入策略引擎）误放行 API Key，
-		也不能把 api_keys.id 当作 users.id 传进成员存储层，防止与同编号用户冲突或越权。
-	*/
-	if p.ActorKind != identity.ActorUser {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
-		return
-	}
 
 	targetUserID, ok := parsePositiveInt64(r.PathValue("user_id"))
 	if !ok {
@@ -159,8 +151,7 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// 同 handleUpdateRole：防止误配 Authorizer 把 API Key 的 ActorID 当成用户 ID 传给存储层。
-	if p.ActorKind != identity.ActorUser || !identity.CanManageMembers(p.Role) {
+	if !identity.CanManageMembers(p.Role) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
 		return
 	}

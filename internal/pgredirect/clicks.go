@@ -12,6 +12,7 @@ import (
 
 	"shortlink/internal/click"
 	"shortlink/internal/link"
+	"shortlink/internal/pgdb"
 )
 
 /*
@@ -96,29 +97,21 @@ func (s *Store) RecordClicks(ctx context.Context, clicks []click.Click) error {
 		return nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("record clicks: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := lockLinks(ctx, tx, totals); err != nil {
-		return err
-	}
-	if err := insertDailyClicks(ctx, tx, daily); err != nil {
-		return err
-	}
-	if err := insertDimensionClicks(ctx, tx, dimensions); err != nil {
-		return err
-	}
-	if err := insertVisitorClicks(ctx, tx, visitors); err != nil {
-		return err
-	}
-	if err := addLinkClicks(ctx, tx, totals); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(); err != nil {
+	if err := pgdb.WithTx(ctx, s.db, nil, func(tx *sql.Tx) error {
+		if err := lockLinks(ctx, tx, totals); err != nil {
+			return err
+		}
+		if err := insertDailyClicks(ctx, tx, daily); err != nil {
+			return err
+		}
+		if err := insertDimensionClicks(ctx, tx, dimensions); err != nil {
+			return err
+		}
+		if err := insertVisitorClicks(ctx, tx, visitors); err != nil {
+			return err
+		}
+		return addLinkClicks(ctx, tx, totals)
+	}); err != nil {
 		return fmt.Errorf("record clicks: %w", err)
 	}
 	return nil

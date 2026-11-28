@@ -491,25 +491,11 @@ func validateWorker(cfg WorkerConfig) error {
 			return err
 		}
 	}
-	if cfg.SMTP.Port < 1 || cfg.SMTP.Port > 65535 {
-		return errors.New("smtp.port must be in 1..65535")
-	}
-	if !mailer.ValidTLSMode(cfg.SMTP.TLSMode) {
-		return fmt.Errorf("smtp.tls_mode must be starttls, smtps, or none, got %q", cfg.SMTP.TLSMode)
-	}
-	if cfg.SMTP.Timeout <= 0 {
-		return errors.New("smtp.timeout must be positive")
+	if err := cfg.SMTP.Validate(); err != nil {
+		return err
 	}
 	if cfg.SMTP.Timeout >= cfg.JobTimeout {
 		return errors.New("smtp.timeout must be less than worker.job_timeout")
-	}
-	if (cfg.SMTP.Username == "") != (cfg.SMTP.Password == "") {
-		return errors.New("smtp.username and SMTP_PASSWORD must both be set or both be empty")
-	}
-	if cfg.SMTP.Enabled() {
-		if _, err := mailer.NewSMTPSender(cfg.SMTP); err != nil {
-			return err
-		}
 	}
 	return nil
 }

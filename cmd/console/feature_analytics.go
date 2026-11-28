@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"shortlink/internal/console"
@@ -51,13 +49,9 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		_, err := m.store.EnsureStatsPartitions(ctx, time.Now().UTC(), partitionMonthsAhead)
 		return err
 	})
-	r.Handle(job.KindLinkPurgeStats, func(ctx context.Context, j job.Job) error {
-		var p struct {
-			LinkID int64 `json:"link_id"`
-		}
-		if err := json.Unmarshal(j.Payload, &p); err != nil {
-			return job.Permanent(fmt.Errorf("decode link.purge_stats payload: %w", err))
-		}
+	r.Handle(job.KindLinkPurgeStats, job.JSONHandler(func(ctx context.Context, _ job.Job, p struct {
+		LinkID int64 `json:"link_id"`
+	}) error {
 		if p.LinkID <= 0 {
 			return job.Permanent(errors.New("link.purge_stats payload missing link_id"))
 		}
@@ -71,7 +65,7 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 			}
 		}
 		return job.Defer(purgeStatsDeferDelay, "more link stats remain to purge")
-	})
+	}))
 	r.Periodic(job.PeriodicTask{
 		Name:     "stats_partitions.maintain",
 		Interval: m.cleanupInterval,

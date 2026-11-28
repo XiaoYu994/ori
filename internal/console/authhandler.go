@@ -109,8 +109,8 @@ func (h *authHandler) registerRoutes(mux *http.ServeMux, wrap func(http.Handler)
 		m.RegisterRoutes(tk)
 	}
 	if h.sessions != nil {
-		mux.Handle("POST "+authLogoutPath, wrap(http.HandlerFunc(h.handleLogout)))
-		mux.Handle("GET "+mePath, wrap(http.HandlerFunc(h.handleMe)))
+		mux.Handle("POST "+authLogoutPath, wrap(noStore(requireCSRF(h.logger, h.csrf)(http.HandlerFunc(h.handleLogout)))))
+		mux.Handle("GET "+mePath, wrap(requireSession(h.logger, h.sessions, nil, sessionGuardOptions{writeAction: false})(http.HandlerFunc(h.handleMe))))
 	}
 }
 
@@ -231,11 +231,6 @@ func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "no-store")
-	if !checkCrossOrigin(h.logger, h.csrf, w, r) {
-		return
-	}
-
 	cookies := sessionCookies(r)
 	if len(cookies) > 1 {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
@@ -270,26 +265,8 @@ func (h *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	if h.sessions == nil {
-		h.logger.ErrorContext(r.Context(), "me", "err", errors.New("session manager is nil"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	w.Header().Set("Cache-Control", "no-store")
-	cookies := sessionCookies(r)
-	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-
-	info, err := h.sessions.GetSessionInfo(r.Context(), cookies[0].Value)
-	if errors.Is(err, identity.ErrUnauthenticated) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if err != nil {
-		httpx.HandleStoreError(h.logger, w, r, "get session info", err)
+	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	if !ok {
 		return
 	}
 

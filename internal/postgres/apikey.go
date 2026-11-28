@@ -11,6 +11,7 @@ import (
 
 	"shortlink/internal/audit"
 	"shortlink/internal/identity"
+	"shortlink/internal/pgdb"
 	"shortlink/internal/tenant"
 )
 
@@ -212,34 +213,24 @@ func (s *Store) IssueAPIKey(ctx context.Context, p IssueAPIKeyParams) (IssuedAPI
 		return IssuedAPIKey{Tenant: tn, Key: key, Plaintext: plaintext}, nil
 	}
 
-	var issued IssuedAPIKey
-	if p.TenantID > 0 {
-		err = s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
-			res, txErr := issueInTx(tx)
-			if txErr != nil {
-				return txErr
-			}
-			issued = res
-			return nil
-		})
-		if err != nil {
-			return IssuedAPIKey{}, err
+	runTx := func(fn func(*sql.Tx) error) error {
+		if p.TenantID > 0 {
+			return s.withTenantTx(ctx, p.TenantID, nil, fn)
 		}
-		return issued, nil
+		return s.withTx(ctx, nil, fn)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return IssuedAPIKey{}, fmt.Errorf("issue api key: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	issued, err = issueInTx(tx)
+	var issued IssuedAPIKey
+	err = runTx(func(tx *sql.Tx) error {
+		res, txErr := issueInTx(tx)
+		if txErr != nil {
+			return txErr
+		}
+		issued = res
+		return nil
+	})
 	if err != nil {
 		return IssuedAPIKey{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return IssuedAPIKey{}, fmt.Errorf("issue api key: %w", err)
 	}
 	return issued, nil
 }
@@ -346,22 +337,11 @@ func (s *Store) ListAPIKeys(ctx context.Context, tenantID int64) ([]APIKey, erro
 			return ErrTenantNotFound
 		}
 
-		rows, err := tx.QueryContext(ctx, listAPIKeysSQL, tenantID)
+		got, err := pgdb.QueryAll(ctx, tx, scanAPIKey, listAPIKeysSQL, tenantID)
 		if err != nil {
 			return fmt.Errorf("list api keys: %w", err)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			key, err := scanAPIKey(rows)
-			if err != nil {
-				return fmt.Errorf("list api keys: %w", err)
-			}
-			keys = append(keys, key)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("list api keys: %w", err)
-		}
+		keys = got
 		return nil
 	})
 	if err != nil {
@@ -414,19 +394,9 @@ func (s *Store) RevokeAPIKey(ctx context.Context, keyID int64) error {
 		return fmt.Errorf("revoke api key: %w", err)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("revoke api key: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if err := revokeAPIKeyTx(ctx, tx, keyID, 0); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("revoke api key: %w", err)
-	}
-	return nil
+	return s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		return revokeAPIKeyTx(ctx, tx, keyID, 0)
+	})
 }
 
 /*

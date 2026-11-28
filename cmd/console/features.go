@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"errors"
 	"os"
 	"strings"
 
@@ -62,20 +61,17 @@ func (f StoreFeatures) consoleEnabledDisabled(cacheEnabled, webEnabled bool) (en
 
 /*
 loadEmailEnabled 与 worker 保持一致的 SMTP 启用口径：
-smtp.host 为空表示关闭异步发信；非空时要求 smtp.from 同时非空，避免 serve 入队而 worker 启动失败。
+smtp.host 为空表示关闭异步发信；非空时通过 SMTPConfig.Validate() 校验全部发信参数，避免 serve 入队而 worker 启动失败。
 */
 func loadEmailEnabled(file *config.File) (bool, error) {
 	smtpCfg, err := loadSMTPFromFile(file)
 	if err != nil {
 		return false, err
 	}
-	if smtpCfg.Host == "" {
-		return false, nil
+	if err := smtpCfg.Validate(); err != nil {
+		return false, err
 	}
-	if smtpCfg.From == "" {
-		return false, errors.New("smtp.from is required when smtp.host is set")
-	}
-	return true, nil
+	return smtpCfg.Enabled(), nil
 }
 
 // loadAdminCLIStoreFeatures 只加载 key/tenant/member 运维命令实际可能触发的钩子（仅 member invite 涉及 Email），

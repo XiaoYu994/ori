@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+
+	"shortlink/internal/pgdb"
 )
 
 const (
@@ -31,26 +33,17 @@ func applyTenantRLSContext(ctx context.Context, tx *sql.Tx, tenantID int64) erro
 	return nil
 }
 
-func (s *Store) withTenantTx(ctx context.Context, tenantID int64, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, opts)
-	if err != nil {
-		return fmt.Errorf("begin tenant tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
+func (s *Store) withTx(ctx context.Context, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+	return pgdb.WithTx(ctx, s.db, opts, fn)
+}
 
-	if err := applyTenantRLSContext(ctx, tx, tenantID); err != nil {
-		return err
-	}
-	if err := fn(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit tenant tx: %w", err)
-	}
-	return nil
+func (s *Store) withTenantTx(ctx context.Context, tenantID int64, opts *sql.TxOptions, fn func(*sql.Tx) error) error {
+	return s.withTx(ctx, opts, func(tx *sql.Tx) error {
+		if err := applyTenantRLSContext(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 func (s *Store) withTenantReadTx(ctx context.Context, tenantID int64, fn func(*sql.Tx) error) error {

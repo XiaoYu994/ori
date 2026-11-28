@@ -74,14 +74,21 @@ func (m *PhoneOTPAuthMethod) SecureCookies() bool {
 	return m.settings.secureCookies
 }
 
-// RegisterRoutes 挂载发码与核验两个 POST 路由，并统一接入底座 IP 限流中间件。
+// RegisterRoutes 挂载发码与核验两个 POST 路由，并统一接入底座 IP 限流、no-store 与 CSRF 中间件。
 func (m *PhoneOTPAuthMethod) RegisterRoutes(tk AuthToolkit) {
-	tk.Mux.Handle("POST "+m.sendCodePath, tk.IPRateLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m.handleSendCode(w, r, tk.Logger, tk.CSRF)
-	})))
-	tk.Mux.Handle("POST "+m.verifyCodePath, tk.IPRateLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m.handleVerify(w, r, tk.Logger, tk.CSRF, tk.Issuer)
-	})))
+	guard := func(h http.HandlerFunc) http.Handler {
+		wrapped := noStore(requireCSRF(tk.Logger, tk.CSRF)(h))
+		if tk.IPRateLimit != nil {
+			wrapped = tk.IPRateLimit(wrapped)
+		}
+		return wrapped
+	}
+	tk.Mux.Handle("POST "+m.sendCodePath, guard(func(w http.ResponseWriter, r *http.Request) {
+		m.handleSendCode(w, r, tk.Logger)
+	}))
+	tk.Mux.Handle("POST "+m.verifyCodePath, guard(func(w http.ResponseWriter, r *http.Request) {
+		m.handleVerify(w, r, tk.Logger, tk.Issuer)
+	}))
 }
 
 type sendPhoneOTPRequest struct {
@@ -93,12 +100,8 @@ type verifyPhoneOTPRequest struct {
 	Code  string `json:"code"`
 }
 
-func (m *PhoneOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Request, logger *slog.Logger, csrf *http.CrossOriginProtection) {
+func (m *PhoneOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Request, logger *slog.Logger) {
 	if httpx.IsClientGone(logger, r) {
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	if !checkCrossOrigin(logger, csrf, w, r) {
 		return
 	}
 
@@ -131,12 +134,8 @@ func (m *PhoneOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	)
 }
 
-func (m *PhoneOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request, logger *slog.Logger, csrf *http.CrossOriginProtection, issuer SessionIssuer) {
+func (m *PhoneOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer SessionIssuer) {
 	if httpx.IsClientGone(logger, r) {
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	if !checkCrossOrigin(logger, csrf, w, r) {
 		return
 	}
 

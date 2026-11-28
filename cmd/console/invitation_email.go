@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -35,14 +33,7 @@ func newInvitationEmailHandler(store invitationEmailStore, sender mailer.Sender,
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return func(ctx context.Context, j job.Job) error {
-		if sender == nil {
-			return job.Skip("smtp not configured")
-		}
-		var p invitationEmailPayload
-		if err := json.Unmarshal(j.Payload, &p); err != nil {
-			return job.Permanent(fmt.Errorf("decode invitation.email payload: %w", err))
-		}
+	inner := job.JSONHandler(func(ctx context.Context, _ job.Job, p invitationEmailPayload) error {
 		if p.InvitationID <= 0 {
 			return job.Permanent(errors.New("invitation.email payload missing invitation_id"))
 		}
@@ -71,6 +62,12 @@ func newInvitationEmailHandler(store invitationEmailStore, sender mailer.Sender,
 			"email_domain", emailDomainForLog(target.Email),
 		)
 		return nil
+	})
+	return func(ctx context.Context, j job.Job) error {
+		if sender == nil {
+			return job.Skip("smtp not configured")
+		}
+		return inner(ctx, j)
 	}
 }
 

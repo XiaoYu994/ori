@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"shortlink/internal/audit"
 	"shortlink/internal/job"
 	"shortlink/internal/logx"
 )
@@ -63,7 +64,20 @@ type workerRegistry struct {
 }
 
 func (r *workerRegistry) Handle(kind string, h job.Handler) {
-	r.handlers[kind] = h
+	if h == nil {
+		return
+	}
+	r.handlers[kind] = job.Chain(h, withSystemAuditMeta())
+}
+
+// withSystemAuditMeta 为后台任务统一注入兜底系统审计上下文（不覆盖上游已有合法元数据）。
+func withSystemAuditMeta() job.Middleware {
+	return func(next job.Handler) job.Handler {
+		return func(ctx context.Context, j job.Job) error {
+			ctx = audit.EnsureMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
+			return next(ctx, j)
+		}
+	}
 }
 
 func (r *workerRegistry) HandleDisabled(kind, featureName string) {

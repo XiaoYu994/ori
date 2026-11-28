@@ -10,6 +10,7 @@ import (
 
 	"shortlink/internal/audit"
 	"shortlink/internal/link"
+	"shortlink/internal/pgdb"
 )
 
 /*
@@ -158,9 +159,7 @@ WHERE (link_id, day, visitor_hash) IN (
 )
 
 // rowScanner 让 QueryRow 和 Rows 共用一段扫描逻辑。
-type rowScanner interface {
-	Scan(dest ...any) error
-}
+type rowScanner = pgdb.RowScanner
 
 /*
 GetForTenant 按短码和租户查一条链接，包含已过期链接。
@@ -388,9 +387,7 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions) ([
 	return result, nil
 }
 
-type queryContexter interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
+type queryContexter = pgdb.Querier
 
 func queryAdminLinks(ctx context.Context, q queryContexter, capHint int, query string, args ...any) ([]link.AdminLink, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
@@ -635,51 +632,46 @@ func (s *Store) ban(ctx context.Context, code, expectedURL string, reason link.B
 		return nil, fmt.Errorf("ban link: %w", err)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ban link: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	existing, err := scanLink(tx.QueryRowContext(ctx, lockLinkByCodeForUpdateSQL, code))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, link.ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("ban link: %w", err)
-	}
-	if expectedURL != "" && existing.URL != expectedURL {
-		return nil, link.ErrURLChanged
-	}
-
-	got := existing
-	newlyBanned := existing.Ban == nil
-	if newlyBanned {
-		got, err = scanLink(tx.QueryRowContext(ctx, banLinkRowSQL, string(reason), string(source), existing.ID))
+	var got *link.Link
+	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		existing, err := scanLink(tx.QueryRowContext(ctx, lockLinkByCodeForUpdateSQL, code))
+		if errors.Is(err, sql.ErrNoRows) {
+			return link.ErrNotFound
+		}
 		if err != nil {
-			return nil, fmt.Errorf("ban link: %w", err)
+			return fmt.Errorf("ban link: %w", err)
 		}
-	}
+		if expectedURL != "" && existing.URL != expectedURL {
+			return link.ErrURLChanged
+		}
 
-	if newlyBanned {
-		if err := insertAuditLogTx(ctx, tx, got.TenantID, 0, audit.ActionLinkBan, audit.TargetLink, got.Code, map[string]any{
-			"link_id": got.ID,
-			"url":     got.URL,
-			"reason":  string(got.Ban.Reason),
-			"source":  string(got.Ban.Source),
+		cur := existing
+		newlyBanned := existing.Ban == nil
+		if newlyBanned {
+			cur, err = scanLink(tx.QueryRowContext(ctx, banLinkRowSQL, string(reason), string(source), existing.ID))
+			if err != nil {
+				return fmt.Errorf("ban link: %w", err)
+			}
+			if err := insertAuditLogTx(ctx, tx, cur.TenantID, 0, audit.ActionLinkBan, audit.TargetLink, cur.Code, map[string]any{
+				"link_id": cur.ID,
+				"url":     cur.URL,
+				"reason":  string(cur.Ban.Reason),
+				"source":  string(cur.Ban.Source),
+			}); err != nil {
+				return fmt.Errorf("ban link: %w", err)
+			}
+		}
+		if err := s.dispatchTxHooks(ctx, tx, LinkBannedEvent{
+			Link:        *cur,
+			NewlyBanned: newlyBanned,
 		}); err != nil {
-			return nil, fmt.Errorf("ban link: %w", err)
+			return fmt.Errorf("ban link: %w", err)
 		}
-	}
-	if err := s.dispatchTxHooks(ctx, tx, LinkBannedEvent{
-		Link:        *got,
-		NewlyBanned: newlyBanned,
-	}); err != nil {
-		return nil, fmt.Errorf("ban link: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("ban link: %w", err)
+		got = cur
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return got, nil
 }
@@ -694,65 +686,63 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 		return nil, fmt.Errorf("unban link: %w", err)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("unban link: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	existing, err := scanLink(tx.QueryRowContext(ctx, lockLinkByCodeForUpdateSQL, code))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, link.ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("unban link: %w", err)
-	}
-
-	got := existing
-	var (
-		wasBanned  bool
-		prevReason link.BanReason
-		prevSource link.BanSource
-		unbannedAt time.Time
-	)
-	if existing.Ban != nil {
-		wasBanned = true
-		prevReason = existing.Ban.Reason
-		prevSource = existing.Ban.Source
-		got, err = scanLink(tx.QueryRowContext(ctx, unbanLinkRowSQL, existing.ID), &unbannedAt)
+	var got *link.Link
+	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		existing, err := scanLink(tx.QueryRowContext(ctx, lockLinkByCodeForUpdateSQL, code))
+		if errors.Is(err, sql.ErrNoRows) {
+			return link.ErrNotFound
+		}
 		if err != nil {
-			return nil, fmt.Errorf("unban link: %w", err)
+			return fmt.Errorf("unban link: %w", err)
 		}
-		unbannedAt = unbannedAt.UTC()
-	}
 
-	if wasBanned {
-		auditMeta := map[string]any{
-			"link_id": got.ID,
-			"url":     got.URL,
+		cur := existing
+		var (
+			wasBanned  bool
+			prevReason link.BanReason
+			prevSource link.BanSource
+			unbannedAt time.Time
+		)
+		if existing.Ban != nil {
+			wasBanned = true
+			prevReason = existing.Ban.Reason
+			prevSource = existing.Ban.Source
+			cur, err = scanLink(tx.QueryRowContext(ctx, unbanLinkRowSQL, existing.ID), &unbannedAt)
+			if err != nil {
+				return fmt.Errorf("unban link: %w", err)
+			}
+			unbannedAt = unbannedAt.UTC()
 		}
-		if prevReason != "" {
-			auditMeta["previous_reason"] = string(prevReason)
-		}
-		if prevSource != "" {
-			auditMeta["previous_source"] = string(prevSource)
-		}
-		if err := insertAuditLogTx(ctx, tx, got.TenantID, 0, audit.ActionLinkUnban, audit.TargetLink, got.Code, auditMeta); err != nil {
-			return nil, fmt.Errorf("unban link: %w", err)
-		}
-	}
-	if err := s.dispatchTxHooks(ctx, tx, LinkUnbannedEvent{
-		Link:           *got,
-		WasBanned:      wasBanned,
-		PreviousReason: prevReason,
-		PreviousSource: prevSource,
-		UnbannedAt:     unbannedAt,
-	}); err != nil {
-		return nil, fmt.Errorf("unban link: %w", err)
-	}
 
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("unban link: %w", err)
+		if wasBanned {
+			auditMeta := map[string]any{
+				"link_id": cur.ID,
+				"url":     cur.URL,
+			}
+			if prevReason != "" {
+				auditMeta["previous_reason"] = string(prevReason)
+			}
+			if prevSource != "" {
+				auditMeta["previous_source"] = string(prevSource)
+			}
+			if err := insertAuditLogTx(ctx, tx, cur.TenantID, 0, audit.ActionLinkUnban, audit.TargetLink, cur.Code, auditMeta); err != nil {
+				return fmt.Errorf("unban link: %w", err)
+			}
+		}
+		if err := s.dispatchTxHooks(ctx, tx, LinkUnbannedEvent{
+			Link:           *cur,
+			WasBanned:      wasBanned,
+			PreviousReason: prevReason,
+			PreviousSource: prevSource,
+			UnbannedAt:     unbannedAt,
+		}); err != nil {
+			return fmt.Errorf("unban link: %w", err)
+		}
+		got = cur
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return got, nil
 }

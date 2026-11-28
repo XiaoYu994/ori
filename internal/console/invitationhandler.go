@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"shortlink/internal/audit"
 	"shortlink/internal/httpx"
 	"shortlink/internal/identity"
 )
@@ -27,16 +26,14 @@ type invitationHandler struct {
 	logger      *slog.Logger
 	sessions    SessionManager
 	invitations InvitationStore
-	csrf        *http.CrossOriginProtection
 	maxOwned    int
 }
 
-func newInvitationHandler(logger *slog.Logger, sessions SessionManager, invitations InvitationStore, csrf *http.CrossOriginProtection) *invitationHandler {
+func newInvitationHandler(logger *slog.Logger, sessions SessionManager, invitations InvitationStore) *invitationHandler {
 	return &invitationHandler{
 		logger:      logger,
 		sessions:    sessions,
 		invitations: invitations,
-		csrf:        csrf,
 		maxOwned:    identity.DefaultMaxOwnedOrgs,
 	}
 }
@@ -130,13 +127,8 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
-		return
-	}
-	if p.ActorKind != identity.ActorUser {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
 		return
 	}
 
@@ -194,7 +186,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if p.ActorKind != identity.ActorUser || !identity.CanManageMembers(p.Role) {
+	if !identity.CanManageMembers(p.Role) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -227,13 +219,9 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	if h.invitations == nil {
 		h.logger.ErrorContext(r.Context(), "preview invitation", "err", errors.New("invitation store is not configured"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	if !checkCrossOrigin(h.logger, h.csrf, w, r) {
 		return
 	}
 
@@ -294,36 +282,13 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	if h.sessions == nil || h.invitations == nil {
+	if h.invitations == nil {
 		h.logger.ErrorContext(r.Context(), "accept invitation", "err", errors.New("invitation store is not configured"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	if r.Header.Get("Authorization") != "" {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	cookies := sessionCookies(r)
-	if len(cookies) == 0 {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if !checkCrossOrigin(h.logger, h.csrf, w, r) {
-		return
-	}
-	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-
-	info, err := h.sessions.GetSessionInfo(r.Context(), cookies[0].Value)
-	if errors.Is(err, identity.ErrUnauthenticated) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if err != nil {
-		httpx.HandleStoreError(h.logger, w, r, "authenticate accept invitation", err)
+	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	if !ok {
 		return
 	}
 
@@ -341,8 +306,7 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	auditCtx := audit.WithMeta(r.Context(), audit.UserMeta(info.User.ID, httpx.RequestIDFrom(r.Context())))
-	accepted, err := h.invitations.AcceptInvitation(auditCtx, identity.AcceptInvitationParams{
+	accepted, err := h.invitations.AcceptInvitation(r.Context(), identity.AcceptInvitationParams{
 		UserID:       info.User.ID,
 		Token:        req.Token,
 		MaxOwnedOrgs: h.maxOwned,

@@ -182,47 +182,46 @@ func (s *Store) CreateSessionForIdentity(ctx context.Context, id identity.Extern
 }
 
 func (s *Store) createSessionForIdentityTx(ctx context.Context, id identity.ExternalIdentity, token string, hash []byte, ttl time.Duration) (identity.IssuedSession, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return identity.IssuedSession{}, fmt.Errorf("create session for identity: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
+	var out identity.IssuedSession
+	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		user, err := upsertExternalUserTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if id.EmailVerified && id.Email != "" {
+			if err := redeemInvitationsTx(ctx, tx, user.ID, id.Email); err != nil {
+				return err
+			}
+		}
 
-	user, err := upsertExternalUserTx(ctx, tx, id)
+		/*
+			会话到期时刻基于数据库时钟 now() 计算，避免 console 多副本系统时钟漂移导致
+			触发 ck_sessions_expires_after_created 或提前过期。
+		*/
+		sess := identity.Session{UserID: user.ID}
+		var dbNow time.Time
+		err = tx.QueryRowContext(ctx, insertSessionSQL, user.ID, hash, ttl.Microseconds()).Scan(
+			&sess.ID, &sess.CreatedAt, &sess.ExpiresAt, &dbNow,
+		)
+		if err != nil {
+			return fmt.Errorf("create session for identity: insert session: %w", err)
+		}
+		sess.CreatedAt = sess.CreatedAt.UTC()
+		sess.ExpiresAt = sess.ExpiresAt.UTC()
+		dbNow = dbNow.UTC()
+
+		out = identity.IssuedSession{
+			User:         user,
+			Session:      sess,
+			Token:        token,
+			CookieMaxAge: sess.ExpiresAt.Sub(dbNow),
+		}
+		return nil
+	})
 	if err != nil {
 		return identity.IssuedSession{}, err
 	}
-	if id.EmailVerified && id.Email != "" {
-		if err := redeemInvitationsTx(ctx, tx, user.ID, id.Email); err != nil {
-			return identity.IssuedSession{}, err
-		}
-	}
-
-	/*
-		会话到期时刻基于数据库时钟 now() 计算，避免 console 多副本系统时钟漂移导致
-		触发 ck_sessions_expires_after_created 或提前过期。
-	*/
-	sess := identity.Session{UserID: user.ID}
-	var dbNow time.Time
-	err = tx.QueryRowContext(ctx, insertSessionSQL, user.ID, hash, ttl.Microseconds()).Scan(
-		&sess.ID, &sess.CreatedAt, &sess.ExpiresAt, &dbNow,
-	)
-	if err != nil {
-		return identity.IssuedSession{}, fmt.Errorf("create session for identity: insert session: %w", err)
-	}
-	sess.CreatedAt = sess.CreatedAt.UTC()
-	sess.ExpiresAt = sess.ExpiresAt.UTC()
-	dbNow = dbNow.UTC()
-
-	if err := tx.Commit(); err != nil {
-		return identity.IssuedSession{}, fmt.Errorf("create session for identity: commit: %w", err)
-	}
-	return identity.IssuedSession{
-		User:         user,
-		Session:      sess,
-		Token:        token,
-		CookieMaxAge: sess.ExpiresAt.Sub(dbNow),
-	}, nil
+	return out, nil
 }
 
 func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity) (identity.User, error) {

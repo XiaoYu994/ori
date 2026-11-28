@@ -2,7 +2,6 @@ package risk
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,11 +104,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 
-	return func(ctx context.Context, j job.Job) error {
-		var p ScanPayload
-		if err := json.Unmarshal(j.Payload, &p); err != nil {
-			return job.Permanent(fmt.Errorf("decode risk payload: %w", err))
-		}
+	return job.JSONHandler(func(ctx context.Context, j job.Job, p ScanPayload) error {
 		if p.Code == "" || p.URL == "" {
 			return job.Permanent(errors.New("risk payload missing code or url"))
 		}
@@ -222,7 +217,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			return nil
 		}
 
-		banCtx := audit.WithMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
+		banCtx := audit.EnsureMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
 		_, err := opts.Banner.BanIfURL(banCtx, p.Code, p.URL, verdict.Reason, link.BanSourceRisk)
 		if err == nil {
 			logger.InfoContext(ctx, "risk scan banned link",
@@ -241,7 +236,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			return nil
 		}
 		return err
-	}
+	})
 }
 
 func classifyUnscannableError(err error) (outcome, reason string, ok bool) {

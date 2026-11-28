@@ -103,64 +103,60 @@ func (s *Store) CreateOTPChallenge(ctx context.Context, p identity.OTPChallengeP
 		maxAttempts = identity.DefaultOTPMaxAttempts
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("create otp challenge: begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
+	var id int64
+	if err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		// 按 (channel, target) 事务级加锁，杜绝并发双发同时穿过冷却检查或撞上唯一活跃索引。
+		if _, err := tx.ExecContext(ctx, lockOTPSQL, string(p.Channel), target); err != nil {
+			return fmt.Errorf("create otp challenge: lock target: %w", err)
+		}
 
-	// 按 (channel, target) 事务级加锁，杜绝并发双发同时穿过冷却检查或撞上唯一活跃索引。
-	if _, err := tx.ExecContext(ctx, lockOTPSQL, string(p.Channel), target); err != nil {
-		return 0, fmt.Errorf("create otp challenge: lock target: %w", err)
-	}
+		scanWindow := max(otpRateWindow, p.Cooldown)
+		var (
+			windowCount int
+			latestAt    sql.NullTime
+			oldestAt    sql.NullTime
+			dbNow       time.Time
+		)
+		if err := tx.QueryRowContext(ctx, otpWindowStatsSQL, string(p.Channel), target, otpRateWindow.Microseconds(), scanWindow.Microseconds()).Scan(
+			&windowCount, &latestAt, &oldestAt, &dbNow,
+		); err != nil {
+			return fmt.Errorf("create otp challenge: check rate window: %w", err)
+		}
 
-	scanWindow := max(otpRateWindow, p.Cooldown)
-	var (
-		windowCount int
-		latestAt    sql.NullTime
-		oldestAt    sql.NullTime
-		dbNow       time.Time
-	)
-	if err := tx.QueryRowContext(ctx, otpWindowStatsSQL, string(p.Channel), target, otpRateWindow.Microseconds(), scanWindow.Microseconds()).Scan(
-		&windowCount, &latestAt, &oldestAt, &dbNow,
-	); err != nil {
-		return 0, fmt.Errorf("create otp challenge: check rate window: %w", err)
-	}
-
-	if p.Cooldown > 0 && latestAt.Valid {
-		if remaining := latestAt.Time.Add(p.Cooldown).Sub(dbNow); remaining > 0 {
-			return 0, identity.OTPRetryAfterError{
-				Err:        identity.ErrOTPCooldown,
+		if p.Cooldown > 0 && latestAt.Valid {
+			if remaining := latestAt.Time.Add(p.Cooldown).Sub(dbNow); remaining > 0 {
+				return identity.OTPRetryAfterError{
+					Err:        identity.ErrOTPCooldown,
+					RetryAfter: remaining,
+				}
+			}
+		}
+		if p.MaxPerHour > 0 && windowCount >= p.MaxPerHour {
+			remaining := otpRateWindow
+			if oldestAt.Valid {
+				remaining = oldestAt.Time.Add(otpRateWindow).Sub(dbNow)
+			}
+			if remaining < time.Second {
+				remaining = time.Second
+			}
+			return identity.OTPRetryAfterError{
+				Err:        identity.ErrOTPRateLimited,
 				RetryAfter: remaining,
 			}
 		}
-	}
-	if p.MaxPerHour > 0 && windowCount >= p.MaxPerHour {
-		remaining := otpRateWindow
-		if oldestAt.Valid {
-			remaining = oldestAt.Time.Add(otpRateWindow).Sub(dbNow)
-		}
-		if remaining < time.Second {
-			remaining = time.Second
-		}
-		return 0, identity.OTPRetryAfterError{
-			Err:        identity.ErrOTPRateLimited,
-			RetryAfter: remaining,
-		}
-	}
 
-	if _, err := tx.ExecContext(ctx, invalidateActiveOTPSQL, string(p.Channel), target); err != nil {
-		return 0, fmt.Errorf("create otp challenge: invalidate previous: %w", err)
-	}
+		if _, err := tx.ExecContext(ctx, invalidateActiveOTPSQL, string(p.Channel), target); err != nil {
+			return fmt.Errorf("create otp challenge: invalidate previous: %w", err)
+		}
 
-	var id int64
-	if err := tx.QueryRowContext(ctx, insertOTPChallengeSQL,
-		string(p.Channel), target, p.CodeSalt, p.CodeHash, maxAttempts, p.TTL.Microseconds(),
-	).Scan(&id); err != nil {
-		return 0, fmt.Errorf("create otp challenge: insert: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("create otp challenge: commit: %w", err)
+		if err := tx.QueryRowContext(ctx, insertOTPChallengeSQL,
+			string(p.Channel), target, p.CodeSalt, p.CodeHash, maxAttempts, p.TTL.Microseconds(),
+		).Scan(&id); err != nil {
+			return fmt.Errorf("create otp challenge: insert: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 	return id, nil
 }
@@ -197,57 +193,53 @@ func (s *Store) VerifyOTPChallenge(ctx context.Context, channel identity.OTPChan
 		return identity.ErrOTPInvalid
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	var verifyErr error
+	err = s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		var (
+			id          int64
+			salt        []byte
+			hash        []byte
+			attempts    int
+			maxAttempts int
+			expired     bool
+		)
+		err := tx.QueryRowContext(ctx, lockActiveOTPChallengeSQL, string(channel), normalized).Scan(
+			&id, &salt, &hash, &attempts, &maxAttempts, &expired,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return identity.ErrOTPInvalid
+		}
+		if err != nil {
+			return fmt.Errorf("verify otp challenge: lock active: %w", err)
+		}
+
+		if expired || attempts >= maxAttempts {
+			if _, err := tx.ExecContext(ctx, invalidateOTPChallengeByIDSQL, id); err != nil {
+				return fmt.Errorf("verify otp challenge: invalidate expired: %w", err)
+			}
+			// 提交作废状态后再向调用方返回 ErrOTPInvalid，防止事务回滚丢失状态。
+			verifyErr = identity.ErrOTPInvalid
+			return nil
+		}
+
+		if !identity.VerifyOTPCodeHash(salt, hash, channel, normalized, code) {
+			if _, err := tx.ExecContext(ctx, recordFailedOTPAttemptSQL, id); err != nil {
+				return fmt.Errorf("verify otp challenge: record attempt: %w", err)
+			}
+			// 提交累加后的 attempts 再返回 ErrOTPInvalid，守住暴力破解次数限制。
+			verifyErr = identity.ErrOTPInvalid
+			return nil
+		}
+
+		if _, err := tx.ExecContext(ctx, consumeOTPChallengeSQL, id); err != nil {
+			return fmt.Errorf("verify otp challenge: consume: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("verify otp challenge: begin tx: %w", err)
+		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var (
-		id          int64
-		salt        []byte
-		hash        []byte
-		attempts    int
-		maxAttempts int
-		expired     bool
-	)
-	err = tx.QueryRowContext(ctx, lockActiveOTPChallengeSQL, string(channel), normalized).Scan(
-		&id, &salt, &hash, &attempts, &maxAttempts, &expired,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return identity.ErrOTPInvalid
-	}
-	if err != nil {
-		return fmt.Errorf("verify otp challenge: lock active: %w", err)
-	}
-
-	if expired || attempts >= maxAttempts {
-		if _, err := tx.ExecContext(ctx, invalidateOTPChallengeByIDSQL, id); err != nil {
-			return fmt.Errorf("verify otp challenge: invalidate expired: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("verify otp challenge: commit invalidation: %w", err)
-		}
-		return identity.ErrOTPInvalid
-	}
-
-	if !identity.VerifyOTPCodeHash(salt, hash, channel, normalized, code) {
-		if _, err := tx.ExecContext(ctx, recordFailedOTPAttemptSQL, id); err != nil {
-			return fmt.Errorf("verify otp challenge: record attempt: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("verify otp challenge: commit failed attempt: %w", err)
-		}
-		return identity.ErrOTPInvalid
-	}
-
-	if _, err := tx.ExecContext(ctx, consumeOTPChallengeSQL, id); err != nil {
-		return fmt.Errorf("verify otp challenge: consume: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("verify otp challenge: commit consume: %w", err)
-	}
-	return nil
+	return verifyErr
 }
 
 // CleanupExpiredOTPChallenges 沿 idx_otp_expires_at 分批删除过期早于 retention 的历史验证码记录（覆盖双通道）。

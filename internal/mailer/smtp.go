@@ -79,6 +79,31 @@ type SMTPSender struct {
 	tlsConfig  *tls.Config
 }
 
+// Validate 校验 SMTP 配置的端口、TLS 模式、超时、认证配对及启用后的发件人地址。
+func (c SMTPConfig) Validate() error {
+	if c.Port < 1 || c.Port > 65535 {
+		return fmt.Errorf("%w: smtp.port must be in 1..65535", ErrInvalidConfig)
+	}
+	if !ValidTLSMode(c.TLSMode) {
+		return fmt.Errorf("%w: smtp.tls_mode: invalid tls mode %q (must be starttls, smtps, or none)", ErrInvalidConfig, c.TLSMode)
+	}
+	if c.Timeout <= 0 {
+		return fmt.Errorf("%w: smtp.timeout must be positive", ErrInvalidConfig)
+	}
+	if (c.Username == "") != (c.Password == "") {
+		return fmt.Errorf("%w: smtp.username and SMTP_PASSWORD must both be set or both be empty", ErrInvalidConfig)
+	}
+	if c.Enabled() {
+		if strings.TrimSpace(c.From) == "" {
+			return fmt.Errorf("%w: smtp.from is required when smtp.host is set", ErrInvalidConfig)
+		}
+		if _, _, err := parseEnvelopeAddr(c.From, "from"); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
+	}
+	return nil
+}
+
 // NewSMTPSender 校验 SMTPConfig 并构造 SMTPSender；可选传入自定义 *tls.Config 方便测试或内网 CA。
 func NewSMTPSender(cfg SMTPConfig, tlsConfig ...*tls.Config) (*SMTPSender, error) {
 	cfg.Host = strings.TrimSpace(cfg.Host)
@@ -88,20 +113,14 @@ func NewSMTPSender(cfg SMTPConfig, tlsConfig ...*tls.Config) (*SMTPSender, error
 	if cfg.Port <= 0 {
 		cfg.Port = DefaultSMTPPort
 	}
-	if cfg.Port < 1 || cfg.Port > 65535 {
-		return nil, fmt.Errorf("%w: invalid port %d", ErrInvalidConfig, cfg.Port)
-	}
 	if cfg.TLSMode == "" {
 		cfg.TLSMode = TLSModeStartTLS
-	}
-	if !ValidTLSMode(cfg.TLSMode) {
-		return nil, fmt.Errorf("%w: invalid tls mode %q", ErrInvalidConfig, cfg.TLSMode)
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultSMTPTimeout
 	}
-	if (cfg.Username == "") != (cfg.Password == "") {
-		return nil, fmt.Errorf("%w: username and password must both be set or both be empty", ErrInvalidConfig)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 
 	fromHeader, fromAddr, err := parseEnvelopeAddr(cfg.From, "from")

@@ -29,7 +29,6 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	methods := make([]AuthMethodDescriptor, 0)
 	if s.auth != nil {
 		methods = s.auth.descriptors()

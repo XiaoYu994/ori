@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"shortlink/internal/audit"
 	"shortlink/internal/httpx"
 	"shortlink/internal/identity"
 )
@@ -24,18 +23,14 @@ orgHandler 独立承接 POST /api/v1/orgs（ADR 0019、ADR 0021）。
 */
 type orgHandler struct {
 	logger   *slog.Logger
-	sessions SessionManager
 	orgs     OrgStore
-	csrf     *http.CrossOriginProtection
 	maxOwned int
 }
 
-func newOrgHandler(logger *slog.Logger, sessions SessionManager, orgs OrgStore, csrf *http.CrossOriginProtection) *orgHandler {
+func newOrgHandler(logger *slog.Logger, orgs OrgStore) *orgHandler {
 	return &orgHandler{
 		logger:   logger,
-		sessions: sessions,
 		orgs:     orgs,
-		csrf:     csrf,
 		maxOwned: identity.DefaultMaxOwnedOrgs,
 	}
 }
@@ -55,37 +50,13 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	if h.sessions == nil || h.orgs == nil {
+	if h.orgs == nil {
 		h.logger.ErrorContext(r.Context(), "create org", "err", errors.New("org store is not configured"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	// API Key 属于已有组织，不允许用机器密钥自助新建组织。
-	if r.Header.Get("Authorization") != "" {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	cookies := sessionCookies(r)
-	if len(cookies) == 0 {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if !checkCrossOrigin(h.logger, h.csrf, w, r) {
-		return
-	}
-	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-
-	info, err := h.sessions.GetSessionInfo(r.Context(), cookies[0].Value)
-	if errors.Is(err, identity.ErrUnauthenticated) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	if err != nil {
-		httpx.HandleStoreError(h.logger, w, r, "authenticate create org", err)
+	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	if !ok {
 		return
 	}
 
@@ -99,8 +70,7 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auditCtx := audit.WithMeta(r.Context(), audit.UserMeta(info.User.ID, httpx.RequestIDFrom(r.Context())))
-	created, err := h.orgs.CreateOrgForUser(auditCtx, info.User.ID, req.Name, h.maxOwned)
+	created, err := h.orgs.CreateOrgForUser(r.Context(), info.User.ID, req.Name, h.maxOwned)
 	if err != nil {
 		switch {
 		case errors.Is(err, identity.ErrInvalidOrgName):

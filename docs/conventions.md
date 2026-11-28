@@ -22,7 +22,8 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 ## 接口、泛型与模块化扩展点
 
 - **小接口与调用方定义**：接口由使用方（consumer）定义，尽量小（1–3 个方法），与 Java 习惯在实现侧先建大 `Service` 接口相反；透明装饰器（`cache`、`storemetrics`）按能力拆子接口再组合，不为凑方法数套转发适配器。
-- **先具体类型后抽象**：先用具体类型写，出现第二个实现或测试替换外部依赖时再抽接口；泛型同理，重复明显后再抽象。
+- **先具体类型后抽象**：先用具体类型写，出现第二个实现或测试替换外部依赖时再抽接口；泛型同理，在至少 3 处存在稳定正交重复时再抽薄辅助（如 `pgdb.QueryAll[T]`、`job.JSONHandler[P]`）。
+- **横切关注点显式组合（对照 Java AOP / Spring）**：不使用运行时反射、注解代理或 `@Transactional` / `@PreAuthorize` 式隐式切面；HTTP 鉴权、CSRF 与 `Cache-Control: no-store` 在路由装配层通过高阶函数组合（`RouteRegistrar.UserConsole`、`NoStoreCSRF`、`requireSession`、`noStore`），后台任务 JSON 解码与系统审计默认值在 `job.Chain` / `job.JSONHandler` 与 `workerRegistry.Handle`（`audit.EnsureMeta`）统一注入；跨进程共用的配置校验（如 `mailer.SMTPConfig.Validate()`）内聚在领域包内作唯一事实来源。业务权限判定（如 `CanManageMembers`）与领域逻辑保持显式直写，避免为了“像注解一样省事”丢失调用链可见性。
 - **模块化扩展点**：新增外围特性或登录方式时，优先复用既有扩展点并通过 `GET /api/v1/capabilities` 自动对外宣告，不把新特性硬耦合进核心短链写事务或核心 `Server` 主体：
   - 存储层事务内事件：`postgres.TxHook`（见 `internal/postgres/txhook.go`）
   - 控制面登录方式：`console.AuthMethod`、`console.SessionIssuer`、`console.OAuthClient`
@@ -37,7 +38,7 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 ## 数据库、SQL 与 PostgreSQL 实践
 
 - **SQL 组织与参数**：多行 SQL 抽到文件顶部包级 `const`，单行短 SQL 可就近内联；单条 SQL 控制在 6–8 个位置参数以内且编号严格按出现顺序递增；JSON 载荷优先在 Go 侧用结构体序列化，避免在 SQL 里多层手拼 `jsonb_build_object`。
-- **事务编排**：控制面多步写一律在事务闭包（如 `withTenantTx`）内编排单职责 `xxxTx` 小函数，必选审计复用 `insertAuditLogTx`，外围副作用通过 `TxHook` 挂载；禁止用多业务域巨型写 CTE 堆叠副作用或通过“跳号插参”往旧 SQL 叠加需求。
+- **事务编排**：控制面多步写一律在事务闭包（`withTenantTx` / `s.withTx` / `pgdb.WithTx`）内编排单职责 `xxxTx` 小函数，必选审计复用 `insertAuditLogTx`，外围副作用通过 `TxHook` 挂载；需在提交状态更新后再向调用方返回哨兵错误（如 `VerifyOTPChallenge`）时，在闭包外捕获该错误并返回 `nil` 显式提交（与 Java `@Transactional` 依赖异常类型自动判定回滚不同，Go 保持控制流一目了然）。简单只读列表统一经 `pgdb.QueryAll` 收口 `rows.Close()` 与 `rows.Err()`（0 行按 Go 惯例返回 `nil` 切片，需非 `nil` 时由调用方显式兜底）；禁止用多业务域巨型写 CTE 堆叠副作用或通过“跳号插参”往旧 SQL 叠加需求。
 - **租户隔离与 RLS**：所有租户读写经 `withTenantTx` / `withTenantReadTx`（`internal/postgres/tenanttx.go`）在事务内降权为受限角色 `shortlink_tenant` 并通过 `SET LOCAL` 绑定 `app.tenant_id`；新增含 `tenant_id` 的表时，迁移需同步授权 `shortlink_tenant`、`ENABLE ROW LEVEL SECURITY`（不加 `FORCE`，以免阻塞托管库非超管属主在跨租户白名单路径的查询）并建立零 `OR` 分支的 fail-closed policy。
 - **索引与 HOT Update**：新增索引或改动查询/清理 SQL 时，在合成数据量上用 `EXPLAIN (ANALYZE, BUFFERS)` 确认命中预期索引；禁止用 `OR` 混合有索引列与无索引列导致全表扫描；避免给高频更新计数列建索引以保留 PostgreSQL HOT Update（仅在不更新索引列时调整 `fillfactor` 配合 HOT）。
 - **分批清理、租约与分区 DDL**：后台清理与租约回收 SQL 一律带 `LIMIT` 分批执行；范围分区表分批删改必须依据完整主键元组，禁止跨分区不唯一的 `ctid`；租约回写校验单调递增 Fencing Token（`jobs.lock_version`）；分区 DDL 在事务内设 `SET LOCAL lock_timeout = '3s'` 且不碰 `*_default` 分区。

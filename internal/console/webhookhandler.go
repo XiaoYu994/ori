@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"shortlink/internal/httpx"
-	"shortlink/internal/identity"
 	"shortlink/internal/safehttp"
 	"shortlink/internal/webhook"
 )
@@ -165,8 +164,7 @@ func (h *webhookHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	p, ok := h.requireUserPrincipal(w, r)
+	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -187,8 +185,7 @@ func (h *webhookHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	p, ok := h.requireUserPrincipal(w, r)
+	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -253,8 +250,7 @@ func (h *webhookHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	p, ok := h.requireUserPrincipal(w, r)
+	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -319,8 +315,7 @@ func (h *webhookHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	p, ok := h.requireUserPrincipal(w, r)
+	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -341,8 +336,7 @@ func (h *webhookHandler) handleRotateSecret(w http.ResponseWriter, r *http.Reque
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	p, ok := h.requireUserPrincipal(w, r)
+	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -377,8 +371,7 @@ func (h *webhookHandler) handleTest(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	p, ok := h.requireUserPrincipal(w, r)
+	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -403,8 +396,7 @@ func (h *webhookHandler) handleListDeliveries(w http.ResponseWriter, r *http.Req
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	p, ok := h.requireUserPrincipal(w, r)
+	p, ok := principalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -439,18 +431,6 @@ func (h *webhookHandler) handleListDeliveries(w http.ResponseWriter, r *http.Req
 		resp.NextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
-}
-
-func (h *webhookHandler) requireUserPrincipal(w http.ResponseWriter, r *http.Request) (identity.Principal, bool) {
-	p, ok := principalOrInternalError(h.logger, w, r)
-	if !ok {
-		return identity.Principal{}, false
-	}
-	if p.ActorKind != identity.ActorUser {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, "forbidden")
-		return identity.Principal{}, false
-	}
-	return p, true
 }
 
 func (h *webhookHandler) validateWebhookURL(w http.ResponseWriter, r *http.Request, raw string) (string, bool) {
