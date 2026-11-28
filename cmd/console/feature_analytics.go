@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"ori/internal/analytics"
 	"ori/internal/console"
 	"ori/internal/job"
 )
@@ -17,19 +18,19 @@ type statsMaintenanceStore interface {
 }
 
 // analyticsConsoleModule 按 FEATURE_ANALYTICS 返回点击统计 HTTP 模块（关闭时返回 nil）。
-func analyticsConsoleModule(enabled bool, store console.LinkStatsStore) console.Module {
+func analyticsConsoleModule(enabled bool, store analytics.StatsReader) console.Module {
 	if !enabled {
 		return nil
 	}
-	return console.NewStatsModule(store)
+	return analytics.NewStatsModule(store)
 }
 
 // overviewConsoleModule 按 FEATURE_ANALYTICS 返回组织级宏观数据看板模块（关闭时返回 nil）。
-func overviewConsoleModule(enabled bool, store console.OverviewStore) console.Module {
+func overviewConsoleModule(enabled bool, store analytics.OverviewReader) console.Module {
 	if !enabled {
 		return nil
 	}
-	return console.NewOverviewModule(store)
+	return analytics.NewOverviewModule(store)
 }
 
 /*
@@ -59,9 +60,7 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		_, err := m.store.EnsureStatsPartitions(ctx, time.Now().UTC(), partitionMonthsAhead)
 		return err
 	})
-	r.Handle(job.KindLinkPurgeStats, job.JSONHandler(func(ctx context.Context, _ job.Job, p struct {
-		LinkID int64 `json:"link_id"`
-	}) error {
+	r.Handle(job.KindLinkPurgeStats, job.JSONHandler(func(ctx context.Context, _ job.Job, p analytics.PurgeStatsPayload) error {
 		if p.LinkID <= 0 {
 			return job.Permanent(errors.New("link.purge_stats payload missing link_id"))
 		}

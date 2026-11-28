@@ -188,42 +188,6 @@ SET banned_at = NULL,
     updated_at = now()
 WHERE id = $1
 RETURNING ` + linkColumns + `, updated_at`
-
-	/*
-		按完整主键元组分批删除统计行，严禁使用 ctid：
-		四张统计表均为范围分区表，ctid 跨分区不唯一。
-	*/
-	purgeClicksDailyBatchSQL = `DELETE FROM link_clicks_daily
-WHERE (link_id, day) IN (
-    SELECT link_id, day
-    FROM link_clicks_daily
-    WHERE link_id = $1
-    LIMIT $2
-)`
-
-	purgeClicksHourlyBatchSQL = `DELETE FROM link_clicks_hourly
-WHERE (link_id, hour) IN (
-    SELECT link_id, hour
-    FROM link_clicks_hourly
-    WHERE link_id = $1
-    LIMIT $2
-)`
-
-	purgeDimensionDailyBatchSQL = `DELETE FROM link_dimension_daily
-WHERE (link_id, day, dimension, value) IN (
-    SELECT link_id, day, dimension, value
-    FROM link_dimension_daily
-    WHERE link_id = $1
-    LIMIT $2
-)`
-
-	purgeVisitorsDailyBatchSQL = `DELETE FROM link_visitors_daily
-WHERE (link_id, day, visitor_hash) IN (
-    SELECT link_id, day, visitor_hash
-    FROM link_visitors_daily
-    WHERE link_id = $1
-    LIMIT $2
-)`
 )
 
 // rowScanner 让 QueryRow 和 Rows 共用一段扫描逻辑。
@@ -1143,30 +1107,6 @@ func scanCleanupPurgedEvents(ctx context.Context, tx *sql.Tx, retention time.Dur
 		return nil, fmt.Errorf("cleanup trashed links: %w", err)
 	}
 	return events, nil
-}
-
-// PurgeLinkStatsBatch 按完整主键元组分批清理已删除链接的四张统计表（日表与小时表）残留行。
-func (s *Store) PurgeLinkStatsBatch(ctx context.Context, linkID int64, limit int) (int64, error) {
-	if linkID <= 0 || limit <= 0 {
-		return 0, nil
-	}
-	var deleted int64
-	for _, query := range []string{purgeClicksDailyBatchSQL, purgeClicksHourlyBatchSQL, purgeDimensionDailyBatchSQL, purgeVisitorsDailyBatchSQL} {
-		remaining := limit - int(deleted)
-		if remaining <= 0 {
-			break
-		}
-		res, err := s.db.ExecContext(ctx, query, linkID, remaining)
-		if err != nil {
-			return deleted, fmt.Errorf("purge link stats: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return deleted, fmt.Errorf("purge link stats rows: %w", err)
-		}
-		deleted += n
-	}
-	return deleted, nil
 }
 
 /*

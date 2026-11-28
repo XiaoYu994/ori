@@ -29,7 +29,6 @@ type stubAdmin struct {
 	delFn     func(ctx context.Context, tenantID int64, code string) error
 	restoreFn func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	purgeFn   func(ctx context.Context, tenantID int64, code string) error
-	statsFn   func(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 func (s *stubAdmin) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
@@ -74,11 +73,19 @@ func (s *stubAdmin) PermanentDelete(ctx context.Context, tenantID int64, code st
 	return link.ErrNotFound
 }
 
-func (s *stubAdmin) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
-	if s.statsFn != nil {
-		return s.statsFn(ctx, tenantID, code, opts)
-	}
-	return nil, link.ErrNotFound
+type stubStatsPermModule struct {
+	onCall func()
+}
+
+func (stubStatsPermModule) Name() string { return ModuleAnalytics }
+
+func (m stubStatsPermModule) RegisterRoutes(r RouteRegistrar) {
+	r.Mux.Handle("GET "+APIV1Prefix+"/links/{code}/stats", r.Console(identity.PermStatsRead, func(w http.ResponseWriter, _ *http.Request) {
+		if m.onCall != nil {
+			m.onCall()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
 }
 
 // newAdminTestServer 组装带管理路由的 Server；基础 LinkStore 用内存存储。
@@ -87,7 +94,7 @@ func newAdminTestServer(admin *stubAdmin) *Server {
 		logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		store:          memorystore.New(),
 		admin:          admin,
-		modules:        []Module{NewStatsModule(admin)},
+		modules:        []Module{stubNamedModule{name: ModuleAnalytics}},
 		requestTimeout: 5 * time.Second,
 		registry:       newTestRegistry(),
 		keys:           allowKey{},
@@ -579,7 +586,6 @@ func TestAdminRoutesRequireAPIKey(t *testing.T) {
 		{http.MethodDelete, "/api/v1/links/AbC123xy"},
 		{http.MethodPost, "/api/v1/links/AbC123xy/restore"},
 		{http.MethodDelete, "/api/v1/links/AbC123xy/permanent"},
-		{http.MethodGet, "/api/v1/links/AbC123xy/stats"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {

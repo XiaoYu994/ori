@@ -24,9 +24,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"ori/internal/analytics/click"
 	"ori/internal/buildinfo"
 	"ori/internal/cache"
-	"ori/internal/click"
 	"ori/internal/httpx"
 	"ori/internal/logx"
 	"ori/internal/pgdb"

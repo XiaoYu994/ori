@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"ori/internal/analytics"
 	"ori/internal/buildinfo"
 	"ori/internal/console"
 	"ori/internal/events"
@@ -25,6 +26,7 @@ import (
 	"ori/internal/logx"
 	"ori/internal/postgres"
 	"ori/internal/ratelimit/redisrl"
+	"ori/internal/sse"
 	"ori/internal/storemetrics"
 	"ori/internal/tracex"
 	"ori/internal/webhook"
@@ -94,8 +96,9 @@ func runServe(cliOpts serveCLIOptions) error {
 		console 不跳转，不启动 ClickRecorder。
 	*/
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	metricsStore := storemetrics.New(pgStore, registry)
-	var store console.Store = metricsStore
+	var store console.LinkStore = metricsStore
 	cachedStore, rdb, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
 	if err != nil {
 		return err
@@ -131,10 +134,10 @@ func runServe(cliOpts serveCLIOptions) error {
 		identityBinder console.IdentityBinder
 		modules        []console.Module
 	)
-	if m := analyticsConsoleModule(cfg.Features.Analytics, store); m != nil {
+	if m := analyticsConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
 		modules = append(modules, m)
 	}
-	if m := overviewConsoleModule(cfg.Features.Analytics, pgStore); m != nil {
+	if m := overviewConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
 		modules = append(modules, m)
 	}
 	if m := console.NewTagsModule(pgStore); m != nil {
@@ -165,7 +168,7 @@ func runServe(cliOpts serveCLIOptions) error {
 	if whModule != nil {
 		modules = append(modules, whModule)
 	}
-	if m := console.NewEventsModule(eventSub, console.EventsOptions{Registry: registry}); m != nil {
+	if m := sse.NewConsoleModule(eventSub, sse.Options{Registry: registry}); m != nil {
 		modules = append(modules, m)
 	}
 	if cfg.WebDistDir != "" {

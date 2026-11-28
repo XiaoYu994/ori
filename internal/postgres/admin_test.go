@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"ori/internal/analytics"
+	"ori/internal/analytics/click"
 	"ori/internal/audit"
-	"ori/internal/click"
 	"ori/internal/job"
 	"ori/internal/link"
 )
@@ -385,7 +386,7 @@ func TestAdminDeleteRemovesStats(t *testing.T) {
 		t.Fatalf("delete jobs = %v, want link.risk_scan and link.purge_stats only", jobKinds)
 	}
 	for {
-		n, err := store.PurgeLinkStatsBatch(ctx, l.ID, 100)
+		n, err := analytics.NewStore(store.db).PurgeLinkStatsBatch(ctx, l.ID, 100)
 		if err != nil {
 			t.Fatalf("PurgeLinkStatsBatch: %v", err)
 		}

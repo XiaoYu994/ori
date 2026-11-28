@@ -517,7 +517,6 @@ func newOIDCSeamHandler(t *testing.T, ctx context.Context, store *Store) (*fakeo
 		Sessions:    store,
 		Modules: []console.Module{
 			console.NewMembersModule(store),
-			console.NewStatsModule(store),
 		},
 	})
 	return fake, srv.Routes()
@@ -643,7 +642,6 @@ func TestHTTPGitHubLoginIsolationAndInvitationRedemption(t *testing.T) {
 		Sessions:    store,
 		Modules: []console.Module{
 			console.NewMembersModule(store),
-			console.NewStatsModule(store),
 		},
 	}).Routes()
 

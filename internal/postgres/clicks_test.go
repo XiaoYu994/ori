@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/click"
+	"ori/internal/analytics"
+	"ori/internal/analytics/click"
 	"ori/internal/link"
-	"ori/internal/pgredirect"
 )
 
 func TestRecordClicksWritesAggregates(t *testing.T) {
@@ -78,19 +78,19 @@ func TestRecordClicksWritesAggregates(t *testing.T) {
 	assertHourlyClicks(t, store, first.ID, day1.Add(time.Hour), 1, 0)
 	assertHourlyClicks(t, store, first.ID, day2, 1, 1)
 
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionReferrer, "news.ycombinator.com", 2)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionReferrer, "example.com", 1)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionDevice, click.DeviceDesktop, 2)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionDevice, click.DeviceMobile, 1)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionOS, click.OSWindows, 2)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionOS, click.OSIOS, 1)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionBrowser, click.BrowserChrome, 2)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionBrowser, click.BrowserWeChat, 1)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionCountry, "US", 2)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionCountry, "CN", 1)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionTrigger, click.TriggerClick, 2)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionTrigger, click.TriggerQR, 1)
-	assertDimensionClicks(t, store, first.ID, "2026-11-11", pgredirect.DimensionDevice, click.DeviceBot, 1)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionReferrer, "news.ycombinator.com", 2)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionReferrer, "example.com", 1)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionDevice, click.DeviceDesktop, 2)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionDevice, click.DeviceMobile, 1)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionOS, click.OSWindows, 2)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionOS, click.OSIOS, 1)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionBrowser, click.BrowserChrome, 2)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionBrowser, click.BrowserWeChat, 1)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionCountry, "US", 2)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionCountry, "CN", 1)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionTrigger, click.TriggerClick, 2)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionTrigger, click.TriggerQR, 1)
+	assertDimensionClicks(t, store, first.ID, "2026-11-11", click.DimensionDevice, click.DeviceBot, 1)
 
 	// day2 只有 Bot 点击：不能写入 referrer 等人类维度，也不能写访客表。
 	var botHumanDimRows int
@@ -118,7 +118,7 @@ WHERE link_id = $1 AND day = '2026-11-11' AND dimension <> 'device'`, first.ID).
 	assertLinkClicks(t, store, first.ID, 5)
 	assertDailyClicks(t, store, first.ID, "2026-11-10", 4, 0)
 	assertHourlyClicks(t, store, first.ID, day1, 3, 0)
-	assertDimensionClicks(t, store, first.ID, "2026-11-10", pgredirect.DimensionReferrer, "news.ycombinator.com", 3)
+	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionReferrer, "news.ycombinator.com", 3)
 	// 较早时间的新批次不得把 last_clicked_at 往回拨。
 	assertLinkLastClickedAt(t, store, first.ID, day2)
 
@@ -139,7 +139,7 @@ WHERE link_id = $1 AND day = '2026-11-11' AND dimension <> 'device'`, first.ID).
 	if lateRows != 0 {
 		t.Errorf("deleted link late dimension rows = %d, want 0", lateRows)
 	}
-	if _, err := store.PurgeLinkStatsBatch(ctx, second.ID, 100); err != nil {
+	if _, err := analytics.NewStore(store.db).PurgeLinkStatsBatch(ctx, second.ID, 100); err != nil {
 		t.Fatalf("PurgeLinkStatsBatch: %v", err)
 	}
 	for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily"} {
@@ -291,7 +291,7 @@ func TestConcurrentRecordClicksAccumulate(t *testing.T) {
 		assertLinkClicks(t, store, c.LinkID, want)
 		assertDailyClicks(t, store, c.LinkID, "2026-11-16", want, 0)
 		assertHourlyClicks(t, store, c.LinkID, at, want, 0)
-		assertDimensionClicks(t, store, c.LinkID, "2026-11-16", pgredirect.DimensionDevice, click.DeviceDesktop, want)
+		assertDimensionClicks(t, store, c.LinkID, "2026-11-16", click.DimensionDevice, click.DeviceDesktop, want)
 	}
 }
 

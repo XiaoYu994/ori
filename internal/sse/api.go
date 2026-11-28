@@ -1,4 +1,5 @@
-package console
+// Package sse 提供跨副本 SSE 实时事件流推送 HTTP 模块与每连接并发治理。
+package sse
 
 import (
 	"context"
@@ -15,13 +16,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"ori/internal/console"
 	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
 )
 
 const (
-	eventsPath = APIV1Prefix + "/events"
+	eventsPath = console.APIV1Prefix + "/events"
 
 	defaultSSEHeartbeatInterval  = 25 * time.Second
 	defaultSSEMaxLifetime        = 15 * time.Minute
@@ -36,8 +38,8 @@ const (
 	sseHeartbeatFrame     = ": ping\n\n"
 )
 
-// EventsOptions 配置 SSE 实时事件流端点的心跳、连接寿命、写超时与并发上限。
-type EventsOptions struct {
+// Options 配置 SSE 实时事件流端点的心跳、连接寿命、写超时与并发上限。
+type Options struct {
 	HeartbeatInterval  time.Duration
 	MaxLifetime        time.Duration
 	WriteTimeout       time.Duration
@@ -46,7 +48,7 @@ type EventsOptions struct {
 	Registry           *prometheus.Registry
 }
 
-func normalizeEventsOptions(opts EventsOptions) EventsOptions {
+func normalizeOptions(opts Options) Options {
 	if opts.HeartbeatInterval <= 0 {
 		opts.HeartbeatInterval = defaultSSEHeartbeatInterval
 	}
@@ -130,18 +132,18 @@ func (t *sseConnTracker) acquire(subject string) (release func(), ok bool) {
 
 type eventsModule struct {
 	sub     events.Subscriber
-	opts    EventsOptions
+	opts    Options
 	metrics *sseMetrics
 	tracker *sseConnTracker
 }
 
-// NewEventsModule 构造跨副本 SSE 实时事件流模块（GET /api/v1/events）。
+// NewConsoleModule 构造跨副本 SSE 实时事件流模块（GET /api/v1/events）。
 // 当事件总线为 nil（如极简单 PG 模式）时返回 nil，使 /api/v1/capabilities.events=false 且路由返回 404。
-func NewEventsModule(sub events.Subscriber, opts EventsOptions) Module {
+func NewConsoleModule(sub events.Subscriber, opts Options) console.Module {
 	if sub == nil {
 		return nil
 	}
-	normalized := normalizeEventsOptions(opts)
+	normalized := normalizeOptions(opts)
 	return &eventsModule{
 		sub:     sub,
 		opts:    normalized,
@@ -150,13 +152,13 @@ func NewEventsModule(sub events.Subscriber, opts EventsOptions) Module {
 	}
 }
 
-func (m *eventsModule) Name() string { return ModuleEvents }
+func (m *eventsModule) Name() string { return console.ModuleEvents }
 
 func (m *eventsModule) StreamRoutes() []string {
 	return []string{http.MethodGet + " " + eventsPath}
 }
 
-func (m *eventsModule) RegisterRoutes(r RouteRegistrar) {
+func (m *eventsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := &eventsHandler{
 		logger:     r.Logger,
 		sub:        m.sub,
@@ -166,15 +168,15 @@ func (m *eventsModule) RegisterRoutes(r RouteRegistrar) {
 		metrics:    m.metrics,
 		tracker:    m.tracker,
 	}
-	r.Mux.Handle("GET "+eventsPath, r.StreamConsole(identity.PermLinksRead, h.handleEvents))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/events", r.StreamConsole(identity.PermLinksRead, h.handleEvents))
 }
 
 type eventsHandler struct {
 	logger     *slog.Logger
 	sub        events.Subscriber
-	authz      Authorizer
+	authz      console.Authorizer
 	shutdownCh <-chan struct{}
-	opts       EventsOptions
+	opts       Options
 	metrics    *sseMetrics
 	tracker    *sseConnTracker
 }
@@ -197,7 +199,7 @@ func (h *eventsHandler) rejectIfDraining(w http.ResponseWriter, r *http.Request)
 	}
 	h.metrics.connectionsTotal.WithLabelValues("rejected_draining").Inc()
 	w.Header().Set("Retry-After", sseRetryAfterHeader)
-	httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, CodeServiceOverloaded, "server shutting down")
+	httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, console.CodeServiceOverloaded, "server shutting down")
 	return true
 }
 
@@ -209,7 +211,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, ok := PrincipalOrInternalError(h.logger, w, r)
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -219,7 +221,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		h.metrics.connectionsTotal.WithLabelValues("rejected_limit").Inc()
 		w.Header().Set("Retry-After", sseRetryAfterHeader)
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusTooManyRequests, CodeRateLimitExceeded, "too many concurrent event streams")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusTooManyRequests, console.CodeRateLimitExceeded, "too many concurrent event streams")
 		return
 	}
 	defer release()
@@ -235,7 +237,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		h.logger.WarnContext(r.Context(), "subscribe tenant events failed",
 			"tenant_id", p.Tenant.ID, "err", err)
 		w.Header().Set("Retry-After", sseRetryAfterHeader)
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, CodeServiceOverloaded, "event stream temporarily unavailable")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, console.CodeServiceOverloaded, "event stream temporarily unavailable")
 		return
 	}
 	defer sub.Close()
@@ -338,7 +340,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func canReceiveEvent(authz Authorizer, p identity.Principal, eventType events.EventType) bool {
+func canReceiveEvent(authz console.Authorizer, p identity.Principal, eventType events.EventType) bool {
 	switch eventType {
 	case events.EventLinkRiskBanned, events.EventLinkRiskPassed:
 		return true

@@ -37,21 +37,10 @@ type LinkAdminStore interface {
 	PermanentDelete(ctx context.Context, tenantID int64, code string) error
 }
 
-// LinkStatsStore 提供统计查询，不经过 Redis 缓存。
-type LinkStatsStore interface {
-	Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
-}
-
-// LinkStore 是管理进程核心短链接口需要的存储能力（不含可选统计查询）。
+// LinkStore 是管理进程核心短链接口需要的存储能力。
 type LinkStore interface {
 	LinkCreator
 	LinkAdminStore
-}
-
-// Store 是包含统计查询的完整管理存储能力；cache 和 storemetrics 都实现它。
-type Store interface {
-	LinkStore
-	LinkStatsStore
 }
 
 // Options 是管理进程的鉴权、授权、可插拔认证方式与业务模块装配选项。

@@ -1,9 +1,11 @@
-package link
+package analytics
 
 import (
 	"errors"
 	"math"
 	"testing"
+
+	"ori/internal/link"
 )
 
 func TestValidateOverviewDays(t *testing.T) {
@@ -19,9 +21,9 @@ func TestValidateOverviewDays(t *testing.T) {
 			t.Errorf("ValidateOverviewDays(%d) = nil, want ValidationError", invalid)
 			continue
 		}
-		var verr *ValidationError
+		var verr *link.ValidationError
 		if !errors.As(err, &verr) || verr.Field != "days" {
-			t.Errorf("ValidateOverviewDays(%d) = %v, want *ValidationError{Field: days}", invalid, err)
+			t.Errorf("ValidateOverviewDays(%d) = %v, want *link.ValidationError{Field: days}", invalid, err)
 		}
 	}
 }

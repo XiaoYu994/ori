@@ -1,4 +1,4 @@
-package postgres
+package analytics
 
 import (
 	"context"
@@ -7,15 +7,16 @@ import (
 	"fmt"
 	"time"
 
+	"ori/internal/analytics/click"
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/pgdb"
-	"ori/internal/pgredirect"
+	"ori/internal/pgtx"
 )
 
 const (
 	overviewSummaryAndQuotaSQL = `WITH target_tenant AS (
-    SELECT id, (` + effectiveUsageSQL + `) AS link_usage, link_quota
+    SELECT id, (` + pgtx.EffectiveLinkUsageSQL + `) AS link_usage, link_quota
     FROM tenants
     WHERE id = $1
 )
@@ -211,6 +212,12 @@ FROM ranked
 WHERE rank <= $5::int
 ORDER BY rank ASC`
 
+	loadOverviewTopLinkTagsSQL = `SELECT lt.link_id, t.id, t.name, t.color
+FROM link_tags lt
+JOIN tags t ON t.id = lt.tag_id AND t.tenant_id = lt.tenant_id
+WHERE lt.tenant_id = $1 AND lt.link_id = ANY($2::bigint[])
+ORDER BY lt.link_id ASC, lower(t.name) ASC, t.id ASC`
+
 	overviewTagBreakdownSQL = `WITH link_clicks AS (
     SELECT c.link_id,
            COALESCE(SUM(c.clicks) FILTER (WHERE c.day >= $1::date), 0)::bigint AS clicks,
@@ -320,8 +327,8 @@ ORDER BY rank ASC`
 OrgOverview 在单个 REPEATABLE READ 只读租户事务内聚合组织宏观数据看板：
 覆盖配额与链接状态汇总、连续日历与对比上期/7 日均线、多维分布真实总计、Top 热门短链及按标签维度聚合。
 */
-func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOverviewOptions) (*link.OrgOverview, error) {
-	if !s.analyticsEnabled {
+func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts OrgOverviewOptions) (*OrgOverview, error) {
+	if !s.enabled {
 		return nil, fmt.Errorf("org overview: %w", link.ErrAnalyticsDisabled)
 	}
 	if tenantID <= 0 {
@@ -329,9 +336,9 @@ func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOv
 	}
 	days := opts.Days
 	if days == 0 {
-		days = link.DefaultOverviewDays
+		days = DefaultOverviewDays
 	}
-	if err := link.ValidateOverviewDays(days); err != nil {
+	if err := ValidateOverviewDays(days); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -351,7 +358,7 @@ func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOv
 	toKey := link.DayKey(to)
 	prevFromKey := link.DayKey(prevFrom)
 
-	out := &link.OrgOverview{
+	out := &OrgOverview{
 		Days:         days,
 		From:         from,
 		To:           to,
@@ -359,7 +366,7 @@ func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOv
 		PreviousTo:   prevTo,
 	}
 
-	err := s.withTenantTx(ctx, tenantID, &sql.TxOptions{
+	err := pgtx.WithTenantTx(ctx, s.db, tenantID, &sql.TxOptions{
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
@@ -383,7 +390,7 @@ func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOv
 	return out, nil
 }
 
-func readOverviewSummaryAndQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64, now time.Time, summary *link.OrgOverviewSummary) error {
+func readOverviewSummaryAndQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64, now time.Time, summary *OrgOverviewSummary) error {
 	err := tx.QueryRowContext(ctx, overviewSummaryAndQuotaSQL, tenantID, now).Scan(
 		&summary.LinkUsage,
 		&summary.LinkQuota,
@@ -408,13 +415,13 @@ func readOverviewDailyTrendTx(
 	tenantID int64,
 	days int,
 	prevFromKey, fromKey, toKey string,
-	out *link.OrgOverview,
+	out *OrgOverview,
 ) error {
-	items, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (link.OrgOverviewDay, error) {
+	items, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (OrgOverviewDay, error) {
 		var (
 			day     time.Time
 			prevDay sql.NullTime
-			item    link.OrgOverviewDay
+			item    OrgOverviewDay
 		)
 		if err := scanner.Scan(
 			&day,
@@ -428,7 +435,7 @@ func readOverviewDailyTrendTx(
 			&item.MA7Clicks,
 			&item.MA7HumanClicks,
 		); err != nil {
-			return link.OrgOverviewDay{}, err
+			return OrgOverviewDay{}, err
 		}
 		item.Day = link.DayStart(day)
 		if prevDay.Valid {
@@ -450,12 +457,12 @@ func readOverviewDailyTrendTx(
 		out.Summary.UniqueVisitors += d.Visitors
 		out.Summary.PreviousUniqueVisitors += d.PreviousVisitors
 	}
-	out.Summary.ClicksChangePct = link.ComputeChangePct(out.Summary.Clicks, out.Summary.PreviousClicks)
-	out.Summary.HumanClicksChangePct = link.ComputeChangePct(
+	out.Summary.ClicksChangePct = ComputeChangePct(out.Summary.Clicks, out.Summary.PreviousClicks)
+	out.Summary.HumanClicksChangePct = ComputeChangePct(
 		max(0, out.Summary.Clicks-out.Summary.BotClicks),
 		max(0, out.Summary.PreviousClicks-out.Summary.PreviousBotClicks),
 	)
-	out.Summary.UniqueVisitorsChangePct = link.ComputeChangePct(out.Summary.UniqueVisitors, out.Summary.PreviousUniqueVisitors)
+	out.Summary.UniqueVisitorsChangePct = ComputeChangePct(out.Summary.UniqueVisitors, out.Summary.PreviousUniqueVisitors)
 	return nil
 }
 
@@ -472,7 +479,7 @@ func readOverviewDimensionsTx(
 	tx *sql.Tx,
 	tenantID int64,
 	prevFromKey, fromKey, toKey string,
-	dims *link.OrgOverviewDimensions,
+	dims *OrgOverviewDimensions,
 ) error {
 	rows, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (overviewDimensionRow, error) {
 		var r overviewDimensionRow
@@ -480,7 +487,7 @@ func readOverviewDimensionsTx(
 			return overviewDimensionRow{}, err
 		}
 		return r, nil
-	}, overviewDimensionsSQL, tenantID, prevFromKey, toKey, fromKey, int32(link.OverviewTopDimensionsLimit))
+	}, overviewDimensionsSQL, tenantID, prevFromKey, toKey, fromKey, int32(OverviewTopDimensionsLimit))
 	if err != nil {
 		return fmt.Errorf("org overview dimensions: %w", err)
 	}
@@ -488,38 +495,38 @@ func readOverviewDimensionsTx(
 	for _, r := range rows {
 		if r.groupMask == 1 {
 			switch r.dimension {
-			case pgredirect.DimensionReferrer:
+			case click.DimensionReferrer:
 				dims.ReferrersTotal = r.clicks
-			case pgredirect.DimensionCountry:
+			case click.DimensionCountry:
 				dims.CountriesTotal = r.clicks
-			case pgredirect.DimensionBrowser:
+			case click.DimensionBrowser:
 				dims.BrowsersTotal = r.clicks
-			case pgredirect.DimensionDevice:
+			case click.DimensionDevice:
 				dims.DevicesTotal = r.clicks
-			case pgredirect.DimensionOS:
+			case click.DimensionOS:
 				dims.OSTotal = r.clicks
-			case pgredirect.DimensionTrigger:
+			case click.DimensionTrigger:
 				dims.TriggersTotal = r.clicks
 			}
 			continue
 		}
-		item := link.OrgOverviewDimensionItem{
+		item := OrgOverviewDimensionItem{
 			Value:          r.value,
 			Clicks:         r.clicks,
 			PreviousClicks: r.previousClicks,
 		}
 		switch r.dimension {
-		case pgredirect.DimensionReferrer:
+		case click.DimensionReferrer:
 			dims.Referrers = append(dims.Referrers, item)
-		case pgredirect.DimensionCountry:
+		case click.DimensionCountry:
 			dims.Countries = append(dims.Countries, item)
-		case pgredirect.DimensionBrowser:
+		case click.DimensionBrowser:
 			dims.Browsers = append(dims.Browsers, item)
-		case pgredirect.DimensionDevice:
+		case click.DimensionDevice:
 			dims.Devices = append(dims.Devices, item)
-		case pgredirect.DimensionOS:
+		case click.DimensionOS:
 			dims.OS = append(dims.OS, item)
-		case pgredirect.DimensionTrigger:
+		case click.DimensionTrigger:
 			dims.Triggers = append(dims.Triggers, item)
 		}
 	}
@@ -532,11 +539,11 @@ func readOverviewTopLinksTx(
 	tenantID int64,
 	now time.Time,
 	prevFromKey, fromKey, toKey string,
-	out *link.OrgOverview,
+	out *OrgOverview,
 ) error {
-	items, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (link.OrgOverviewTopLink, error) {
+	items, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (OrgOverviewTopLink, error) {
 		var (
-			item          link.OrgOverviewTopLink
+			item          OrgOverviewTopLink
 			expiresAt     sql.NullTime
 			disabledAt    sql.NullTime
 			bannedAt      sql.NullTime
@@ -560,11 +567,11 @@ func readOverviewTopLinksTx(
 			&item.TotalClicks,
 			&lastClickedAt,
 		); err != nil {
-			return link.OrgOverviewTopLink{}, err
+			return OrgOverviewTopLink{}, err
 		}
 		var stateProbe link.Link
-		stateProbe.ExpiresAt = nullTimeUTC(expiresAt)
-		stateProbe.DisabledAt = nullTimeUTC(disabledAt)
+		stateProbe.ExpiresAt = pgdb.NullTimeUTC(expiresAt)
+		stateProbe.DisabledAt = pgdb.NullTimeUTC(disabledAt)
 		if bannedAt.Valid {
 			stateProbe.Ban = &link.Ban{
 				At:     bannedAt.Time.UTC(),
@@ -573,10 +580,10 @@ func readOverviewTopLinksTx(
 			item.BanReason = link.BanReason(banReason)
 		}
 		item.Status = stateProbe.Status(now)
-		item.LastClickedAt = nullTimeUTC(lastClickedAt)
-		item.ClicksChangePct = link.ComputeChangePct(item.Clicks, item.PreviousClicks)
+		item.LastClickedAt = pgdb.NullTimeUTC(lastClickedAt)
+		item.ClicksChangePct = ComputeChangePct(item.Clicks, item.PreviousClicks)
 		return item, nil
-	}, overviewTopLinksSQL, fromKey, tenantID, prevFromKey, toKey, int32(link.OverviewTopLinksLimit))
+	}, overviewTopLinksSQL, fromKey, tenantID, prevFromKey, toKey, int32(OverviewTopLinksLimit))
 	if err != nil {
 		return fmt.Errorf("org overview top links: %w", err)
 	}
@@ -588,7 +595,7 @@ func readOverviewTopLinksTx(
 	for i := range items {
 		linkIDs[i] = items[i].ID
 	}
-	tagsByLink, err := loadLinkTagsBatchTx(ctx, tx, tenantID, linkIDs)
+	tagsByLink, err := loadOverviewTopLinkTagsTx(ctx, tx, tenantID, linkIDs)
 	if err != nil {
 		return fmt.Errorf("org overview top link tags: %w", err)
 	}
@@ -599,6 +606,35 @@ func readOverviewTopLinksTx(
 	}
 	out.TopLinks = items
 	return nil
+}
+
+func loadOverviewTopLinkTagsTx(ctx context.Context, tx *sql.Tx, tenantID int64, linkIDs []int64) (map[int64][]link.TagSummary, error) {
+	if len(linkIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, loadOverviewTopLinkTagsSQL, tenantID, linkIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load link tags: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64][]link.TagSummary, len(linkIDs))
+	for rows.Next() {
+		var (
+			linkID int64
+			tag    link.TagSummary
+			color  string
+		)
+		if err := rows.Scan(&linkID, &tag.ID, &tag.Name, &color); err != nil {
+			return nil, fmt.Errorf("load link tags: %w", err)
+		}
+		tag.Color = link.TagColor(color)
+		out[linkID] = append(out[linkID], tag)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load link tags: %w", err)
+	}
+	return out, nil
 }
 
 type overviewTagRow struct {
@@ -620,7 +656,7 @@ func readOverviewTagsTx(
 	tenantID int64,
 	now time.Time,
 	prevFromKey, fromKey, toKey string,
-	out *link.OrgOverview,
+	out *OrgOverview,
 ) error {
 	rows, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (overviewTagRow, error) {
 		var r overviewTagRow
@@ -639,15 +675,15 @@ func readOverviewTagsTx(
 			return overviewTagRow{}, err
 		}
 		return r, nil
-	}, overviewTagBreakdownSQL, fromKey, tenantID, prevFromKey, toKey, now, int32(link.OverviewTopTagsLimit))
+	}, overviewTagBreakdownSQL, fromKey, tenantID, prevFromKey, toKey, now, int32(OverviewTopTagsLimit))
 	if err != nil {
 		return fmt.Errorf("org overview tags: %w", err)
 	}
 
 	for _, r := range rows {
-		pct := link.ComputeChangePct(r.clicks, r.previousClicks)
+		pct := ComputeChangePct(r.clicks, r.previousClicks)
 		if r.id == 0 {
-			out.Untagged = link.OrgOverviewUntaggedStats{
+			out.Untagged = OrgOverviewUntaggedStats{
 				LinkCount:         r.linkCount,
 				ActiveLinkCount:   r.activeLinkCount,
 				Clicks:            r.clicks,
@@ -658,7 +694,7 @@ func readOverviewTagsTx(
 			}
 			continue
 		}
-		out.Tags = append(out.Tags, link.OrgOverviewTagStats{
+		out.Tags = append(out.Tags, OrgOverviewTagStats{
 			Rank:              r.rank,
 			ID:                r.id,
 			Name:              r.name,

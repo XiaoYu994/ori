@@ -33,6 +33,16 @@ const (
 	VisitorHashBytes = 16
 )
 
+// 维度名同时用于点击写入与统计读取，取值与数据库 CHECK 约束保持一致。
+const (
+	DimensionReferrer = "referrer"
+	DimensionDevice   = "device"
+	DimensionCountry  = "country"
+	DimensionOS       = "os"
+	DimensionBrowser  = "browser"
+	DimensionTrigger  = "trigger"
+)
+
 // 来源、设备、系统、浏览器、国家与触发方式的固定取值。固定维度的切片顺序也是统计接口补零的顺序。
 const (
 	ReferrerDirect = "direct"

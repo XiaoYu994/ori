@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"ori/internal/analytics"
 	"ori/internal/audit"
 	"ori/internal/identity"
 	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/pgtx"
+	"ori/internal/risk"
 	"ori/internal/webhook"
 )
 
@@ -96,7 +98,7 @@ func TestStoreNoHooksEnqueuesZeroJobs(t *testing.T) {
 
 func TestStoreIndividualTxHooks(t *testing.T) {
 	t.Run("only risk scan hook", func(t *testing.T) {
-		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(RiskScanHook()))
+		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(risk.ScanHook()))
 		ctx := testAuditCtx(context.Background())
 
 		l := mustLink(t, "https://example.com/risk-only", tenantID)
@@ -130,7 +132,7 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 	})
 
 	t.Run("only stats purge and email hooks", func(t *testing.T) {
-		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(StatsPurgeHook(), InvitationEmailHook()))
+		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(analytics.PurgeHook(), InvitationEmailHook()))
 		ctx := testAuditCtx(context.Background())
 
 		l := mustLink(t, "https://example.com/purge-only", tenantID)
@@ -186,7 +188,7 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 
 	t.Run("create rollback", func(t *testing.T) {
 		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(
-			RiskScanHook(),
+			risk.ScanHook(),
 			failOnEvent(func(ev pgtx.TxEvent) bool { _, ok := ev.(link.CreatedEvent); return ok }),
 		))
 		ctx := testAuditCtx(context.Background())

@@ -166,9 +166,8 @@ func TestAuthMethodAndModuleDuplicatePanics(t *testing.T) {
 				t.Fatal("expected panic on duplicate module")
 			}
 		}()
-		admin := &stubAdmin{}
 		New(selfServiceLogger(), &stubStore{}, time.Second, prometheus.NewRegistry(), Options{
-			Modules: []Module{NewStatsModule(admin), NewStatsModule(admin)},
+			Modules: []Module{stubNamedModule{name: ModuleAnalytics}, stubNamedModule{name: ModuleAnalytics}},
 		})
 	})
 }
@@ -188,7 +187,7 @@ func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
 			&stubPhoneOTPMethod{},
 		},
 		Modules: []Module{
-			NewStatsModule(&stubAdmin{}),
+			stubNamedModule{name: ModuleAnalytics},
 			stubNamedModule{name: ModuleWebhooks},
 		},
 		RiskScanEnabled: true,
@@ -422,7 +421,7 @@ func TestHandleListMapsErrAnalyticsDisabledToBadRequest(t *testing.T) {
 		registry:       newTestRegistry(),
 		keys:           allowKey{},
 		authorizer:     identity.NewMapAuthorizer(),
-		modules:        []Module{NewStatsModule(admin)},
+		modules:        []Module{stubNamedModule{name: ModuleAnalytics}},
 	})
 
 	rec := doAdminRequest(t, srv.Routes(), http.MethodGet, "/api/v1/links?sort=clicks", "")

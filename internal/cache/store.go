@@ -124,14 +124,13 @@ type LinkReader interface {
 }
 
 /*
-LinkStore 是装饰器需要的完整能力，按基础、管理、统计和平台下架分组。
+LinkStore 是装饰器需要的完整能力，按基础、管理和平台下架分组。
 接口放在使用方，cache 就不依赖 redirector、console 和 postgres。
 Create、Update、Delete、Ban、Unban 除了写库还要维护缓存，其余方法直接透传。
 */
 type LinkStore interface {
 	LinkBasics
 	LinkAdmin
-	LinkStats
 	LinkTakedown
 }
 
@@ -149,11 +148,6 @@ type LinkAdmin interface {
 	Delete(ctx context.Context, tenantID int64, code string) error
 	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	PermanentDelete(ctx context.Context, tenantID int64, code string) error
-}
-
-// LinkStats 是点击统计查询。
-type LinkStats interface {
-	Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 // LinkTakedown 是平台封禁和解封，按短码操作，不需要租户 ID。
@@ -513,11 +507,6 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 		return unbanned, notUpdated("unban link", err)
 	}
 	return unbanned, nil
-}
-
-// Stats 直接查 PostgreSQL，不经过缓存；管理接口流量低，先不做结果缓存。
-func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
-	return s.next.Stats(ctx, tenantID, code, opts)
 }
 
 /*

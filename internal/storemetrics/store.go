@@ -29,7 +29,6 @@ const (
 	operationDelete          = "delete"
 	operationRestore         = "restore"
 	operationPermanentDelete = "permanent_delete"
-	operationStats           = "stats"
 	operationBan             = "ban"
 	operationBanIfURL        = "ban_if_url"
 	operationUnban           = "unban"
@@ -60,13 +59,12 @@ type LinkReader interface {
 }
 
 /*
-LinkStore 是装饰器需要透传的完整存储能力，按基础、管理、统计和平台下架分组。
+LinkStore 是装饰器需要透传的完整存储能力，按基础、管理和平台下架分组。
 接口由使用方定义，这样 storemetrics 不依赖 redirector 和 console，也不依赖具体的 postgres 实现。
 */
 type LinkStore interface {
 	LinkBasics
 	LinkAdmin
-	LinkStats
 	LinkTakedown
 }
 
@@ -84,11 +82,6 @@ type LinkAdmin interface {
 	Delete(ctx context.Context, tenantID int64, code string) error
 	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	PermanentDelete(ctx context.Context, tenantID int64, code string) error
-}
-
-// LinkStats 是点击统计查询。
-type LinkStats interface {
-	Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 // LinkTakedown 是平台封禁和解封。
@@ -179,7 +172,7 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 	return err
 }
 
-// List、GetForTenant、Update、Delete、Stats 同理，只观察，不改写结果。
+// List、GetForTenant、Update、Delete 同理，只观察，不改写结果。
 func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
 	ctx, span := startSpan(ctx, operationList)
 	start := time.Now()
@@ -228,14 +221,6 @@ func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string
 	err := s.next.PermanentDelete(ctx, tenantID, code)
 	s.finish(span, operationPermanentDelete, err, time.Since(start))
 	return err
-}
-
-func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
-	ctx, span := startSpan(ctx, operationStats)
-	start := time.Now()
-	got, err := s.next.Stats(ctx, tenantID, code, opts)
-	s.finish(span, operationStats, err, time.Since(start))
-	return got, err
 }
 
 // Ban、BanIfURL、Unban 记录平台下架操作的结果；ErrNotFound、ErrBanned 和 ErrURLChanged 沿用 classifyResult。

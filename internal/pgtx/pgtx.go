@@ -24,6 +24,23 @@ const (
 	TenantRLSRole    = "ori_tenant"
 	setTenantRoleSQL = `SET LOCAL ROLE ` + TenantRLSRole
 	setTenantIDSQL   = `SELECT set_config('app.tenant_id', $1, true)`
+
+	/*
+		CurrentMonthSQL 取数据库时钟的 UTC 月界。console 多副本时各自的系统时钟可能不同，
+		而跳转判断过期用的也是数据库时钟，所以月份也交给数据库算。
+		AT TIME ZONE 'UTC' 先把时刻换成 UTC 的墙上时间再截断，结果不依赖会话时区。
+	*/
+	CurrentMonthSQL = `date_trunc('month', now() AT TIME ZONE 'UTC')::date`
+
+	/*
+		EffectiveLinkUsageSQL 是「有效已用量」：记录的月份早于当前月时按 0 算。
+		跨月重置不依赖定时任务，读和写都必须用这个表达式；直接读 link_usage
+		会在跨月后、当月第一次创建前看到上个月的数。
+		月份在创建语句里用 GREATEST 只前进不后退，时钟回拨时不会把已经
+		记到新月份的用量再当成旧月份清一次。
+	*/
+	EffectiveLinkUsageSQL = `CASE WHEN link_usage_month < ` + CurrentMonthSQL + `
+    THEN 0 ELSE link_usage END`
 )
 
 // WithTx 管理非租户或跨租户数据库事务的生命周期，委托给底层 pgdb.WithTx。

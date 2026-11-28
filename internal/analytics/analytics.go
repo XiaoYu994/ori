@@ -1,10 +1,79 @@
-package link
+// Package analytics 提供单链统计、组织宏观数据看板、统计分区治理与删链统计回收垂直模块。
+package analytics
 
 import (
 	"fmt"
 	"math"
 	"time"
+
+	"ori/internal/link"
 )
+
+// StatsGranularity 表示统计查询的时间序列粒度。
+type StatsGranularity string
+
+const (
+	StatsGranularityDay  StatsGranularity = "day"
+	StatsGranularityHour StatsGranularity = "hour"
+)
+
+// StatsOptions 描述统计接口的查询窗口与时间粒度。
+type StatsOptions struct {
+	From        time.Time
+	To          time.Time
+	Granularity StatsGranularity
+}
+
+// DayClicks 是某一天（UTC）的点击总数与其中的机器人点击数。
+type DayClicks struct {
+	Day       time.Time
+	Clicks    int64
+	BotClicks int64
+}
+
+// HourClicks 是某一个 UTC 整点小时的点击总数与其中的机器人点击数。
+type HourClicks struct {
+	Hour      time.Time
+	Clicks    int64
+	BotClicks int64
+}
+
+// DimensionCount 是某个维度取值的点击数，维度由查询决定。
+type DimensionCount struct {
+	Value  string
+	Clicks int64
+}
+
+// DayVisitors 是某一天（UTC）去重后的访客数。
+type DayVisitors struct {
+	Day      time.Time
+	Visitors int64
+}
+
+/*
+Stats 是统计接口的领域结果，聚合表里没有数据的桶不出现在切片里。
+补零和固定类别顺序属于 API 表示，由 HTTP 层完成。
+*/
+type Stats struct {
+	Code           string
+	Granularity    StatsGranularity
+	TotalClicks    int64      // links.clicks，终身累计
+	LastClickedAt  *time.Time // 最近一次点击时间（UTC），nil 表示尚未有记录
+	RangeClicks    int64      // 时间范围内趋势表之和
+	RangeBotClicks int64      // 时间范围内机器人点击之和
+	From           time.Time
+	To             time.Time
+	Clicks         []DayClicks
+	HourlyClicks   []HourClicks
+	Referrers      []DimensionCount // 最多 10 个，按点击数降序、取值升序
+	Countries      []DimensionCount // 最多 10 个，按点击数降序、取值升序
+	Devices        []DimensionCount
+	OS             []DimensionCount
+	Browsers       []DimensionCount // 最多 12 个，按点击数降序、取值升序
+	Triggers       []DimensionCount
+	DailyVisitors  []DayVisitors
+	UniqueVisitors int64 // 每日 UV 相加，不是跨天去重
+}
 
 const (
 	// OverviewDays7、OverviewDays30 与 OverviewDays90 是组织宏观数据看板支持的固定天数窗口。
@@ -27,7 +96,7 @@ func ValidateOverviewDays(days int) error {
 	case OverviewDays7, OverviewDays30, OverviewDays90:
 		return nil
 	default:
-		return &ValidationError{
+		return &link.ValidationError{
 			Field:  "days",
 			Reason: fmt.Sprintf("must be one of %d, %d, %d", OverviewDays7, OverviewDays30, OverviewDays90),
 		}
@@ -117,8 +186,8 @@ type OrgOverviewTopLink struct {
 	Code              string
 	URL               string
 	Title             string
-	Status            Status
-	BanReason         BanReason
+	Status            link.Status
+	BanReason         link.BanReason
 	Clicks            int64
 	BotClicks         int64
 	PreviousClicks    int64
@@ -126,7 +195,7 @@ type OrgOverviewTopLink struct {
 	ClicksChangePct   *float64
 	TotalClicks       int64
 	LastClickedAt     *time.Time
-	Tags              []TagSummary
+	Tags              []link.TagSummary
 }
 
 // OrgOverviewTagStats 表示单个组织标签关联短链在窗口期内的点击聚合表现。
@@ -134,7 +203,7 @@ type OrgOverviewTagStats struct {
 	Rank              int
 	ID                int64
 	Name              string
-	Color             TagColor
+	Color             link.TagColor
 	LinkCount         int64
 	ActiveLinkCount   int64
 	Clicks            int64

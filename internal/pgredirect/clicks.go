@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ori/internal/click"
+	"ori/internal/analytics/click"
 	"ori/internal/link"
 )
 
@@ -67,19 +67,8 @@ FROM unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) AS data(id, n, last_a
 WHERE l.id = data.id AND l.deleted_at IS NULL`
 )
 
-/*
-维度名同时用于写入和统计读取；postgres/stats.go 共用这里导出的常量，改名时不会一边改一边漏。
-取值和迁移里的 CHECK 约束保持一致。
-*/
-const (
-	DimensionReferrer      = "referrer"
-	DimensionDevice        = "device"
-	DimensionCountry       = "country"
-	DimensionOS            = "os"
-	DimensionBrowser       = "browser"
-	DimensionTrigger       = "trigger"
-	maxDimensionValueBytes = 255
-)
+// maxDimensionValueBytes 与迁移里的 link_dimension_daily CHECK 约束保持一致。
+const maxDimensionValueBytes = 255
 
 type clickDayKey struct {
 	linkID int64
@@ -208,18 +197,18 @@ func aggregateClicks(clicks []click.Click) (
 
 		if c.IsBot {
 			dimensions[clickDimensionKey{
-				linkID: c.LinkID, day: day, dimension: DimensionDevice, value: click.DeviceBot,
+				linkID: c.LinkID, day: day, dimension: click.DimensionDevice, value: click.DeviceBot,
 			}]++
 			continue
 		}
 
 		for _, dim := range [...]struct{ name, value string }{
-			{DimensionReferrer, c.Referrer},
-			{DimensionDevice, c.Device},
-			{DimensionCountry, c.Country},
-			{DimensionOS, c.OS},
-			{DimensionBrowser, c.Browser},
-			{DimensionTrigger, c.Trigger},
+			{click.DimensionReferrer, c.Referrer},
+			{click.DimensionDevice, c.Device},
+			{click.DimensionCountry, c.Country},
+			{click.DimensionOS, c.OS},
+			{click.DimensionBrowser, c.Browser},
+			{click.DimensionTrigger, c.Trigger},
 		} {
 			if !validDimensionValue(dim.value) {
 				continue

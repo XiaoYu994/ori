@@ -69,7 +69,7 @@ type LinkBanner interface {
 	BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 }
 
-// ScanPayload 是 link.risk_scan 任务的 JSON 载荷，和 postgres 入队 CTE 的字段一致。
+// ScanPayload 是 link.risk_scan 任务的 JSON 载荷，和 ScanHook 入队载荷字段一致。
 type ScanPayload struct {
 	LinkID int64  `json:"link_id"`
 	Code   string `json:"code"`

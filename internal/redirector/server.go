@@ -11,7 +11,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"ori/internal/click"
+	"ori/internal/analytics/click"
 	"ori/internal/httpx"
 	"ori/internal/link"
 )

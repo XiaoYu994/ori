@@ -8,7 +8,7 @@
 
 ## 1. PostgreSQL Outbox 与 `job` 调度底座
 
-- **事务内入队（`TxHook`）**：存储核心写操作提交主表与必选审计后，通过 `internal/pgtx/hook.go` 定义的 `TxHook` 接口分发事件（核心内建钩子位于 `internal/postgres/txhook.go`，Webhook 扇出位于 `internal/webhook/hook.go`），在**同一数据库事务**内原子插入 `jobs`（附带当前 `traceparent` 供 OTel Span Link 关联源请求）：
+- **事务内入队（`TxHook`）**：存储核心写操作提交主表与必选审计后，通过 `internal/pgtx/hook.go` 定义的 `TxHook` 接口分发事件（核心内建邮件钩子位于 `internal/postgres/txhook.go`，风控与统计钩子分别位于 `internal/risk/hook.go` 与 `internal/analytics/hook.go`，Webhook 扇出位于 `internal/webhook/hook.go`），在**同一数据库事务**内原子插入 `jobs`（附带当前 `traceparent` 供 OTel Span Link 关联源请求）：
   - `link.risk_scan`：创建短链、修改 `url`、回收站 `Restore` 时入队（受 `FEATURE_RISK_SCAN` 控制）；
   - `webhook.deliver`：短链 5 类状态跃迁（`created`/`updated`/`deleted`/`banned`/`unbanned`）或测试 `webhook.ping` 时入队（受 `WEBHOOK_SECRET_KEY` 控制）；
   - `invitation.email`：指定邮箱邀请创建时入队（按 `invitation:<id>` 去重，受 `smtp.host` 控制）；
@@ -49,5 +49,5 @@
 
 ## 5. 关键源码
 
-- 任务与风控：[internal/job/](../../internal/job)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)、[internal/events/](../../internal/events)
-- Webhook、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/mailer/](../../internal/mailer)、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)、[internal/postgres/audit.go](../../internal/postgres/audit.go)、[internal/postgres/job.go](../../internal/postgres/job.go)
+- 任务与风控：[internal/job/](../../internal/job)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/events/](../../internal/events)
+- Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/mailer/](../../internal/mailer)、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)、[internal/postgres/audit.go](../../internal/postgres/audit.go)、[internal/postgres/job.go](../../internal/postgres/job.go)

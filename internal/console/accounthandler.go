@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"ori/internal/click"
+	"ori/internal/analytics/click"
 	"ori/internal/httpx"
 	"ori/internal/identity"
 )

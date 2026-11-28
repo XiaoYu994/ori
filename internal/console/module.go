@@ -23,6 +23,8 @@ const (
 	ModuleWebhooks = "webhooks"
 	// ModuleAnalytics 是点击统计查询模块名。
 	ModuleAnalytics = "analytics"
+	// ModuleOverview 是组织级宏观数据看板模块名。
+	ModuleOverview = "overview"
 	// ModuleAccount 是个人账号资料、多身份与多设备会话治理模块名。
 	ModuleAccount = "account"
 	// ModuleTags 是短链多对多标签管理模块名。
@@ -195,25 +197,6 @@ func (m *auditModule) Name() string { return ModuleAudit }
 func (m *auditModule) RegisterRoutes(r RouteRegistrar) {
 	h := newAuditHandler(r.Logger, m.logs)
 	r.Mux.Handle("GET "+APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, h.handleList))
-}
-
-type statsModule struct {
-	stats LinkStatsStore
-}
-
-// NewStatsModule 构造短链点击统计查询模块（GET /api/v1/links/{code}/stats）。
-func NewStatsModule(stats LinkStatsStore) Module {
-	if stats == nil {
-		return nil
-	}
-	return &statsModule{stats: stats}
-}
-
-func (m *statsModule) Name() string { return ModuleAnalytics }
-
-func (m *statsModule) RegisterRoutes(r RouteRegistrar) {
-	h := newStatsHandler(r.Logger, m.stats)
-	r.Mux.Handle("GET "+APIV1Prefix+"/links/{code}/stats", r.Console(identity.PermStatsRead, h.handleStats))
 }
 
 type accountModule struct {

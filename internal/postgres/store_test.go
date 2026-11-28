@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"ori/internal/analytics"
 	"ori/internal/audit"
 	"ori/internal/identity"
 	"ori/internal/idgen"
 	"ori/internal/link"
+	"ori/internal/risk"
 	"ori/internal/webhook"
 )
 
@@ -25,10 +27,10 @@ func testAuditCtx(ctx context.Context) context.Context {
 func allBuiltinTestTxHooks() []StoreOption {
 	return []StoreOption{
 		WithTxHooks(
-			RiskScanHook(),
+			risk.ScanHook(),
 			webhook.FanoutHook(),
 			InvitationEmailHook(),
-			StatsPurgeHook(),
+			analytics.PurgeHook(),
 		),
 	}
 }

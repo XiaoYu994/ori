@@ -10,7 +10,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"ori/internal/events"
 	"ori/internal/identity"
 	"ori/internal/memorystore"
 )
@@ -42,6 +41,12 @@ func AsSliceForTest(t *testing.T, v any, path string) []any {
 	return asSlice(t, v, path)
 }
 
+// ValidateSchemaForTest 供 console_test 包校验响应 JSON 是否符合 OpenAPI Schema。
+func ValidateSchemaForTest(t *testing.T, schemas map[string]any, rawSchema map[string]any, val any, path string) {
+	t.Helper()
+	validateSchema(t, schemas, rawSchema, val, path)
+}
+
 // NewFullContractMuxForTest 构造挂载全部内建路由、登录方式与额外业务模块的测试路由表，供跨包契约测试校验。
 func NewFullContractMuxForTest(t *testing.T, extraModules ...Module) *http.ServeMux {
 	t.Helper()
@@ -59,8 +64,6 @@ func NewFullContractMuxForTest(t *testing.T, extraModules ...Module) *http.Serve
 	}
 
 	admin := &stubAdmin{}
-	memEvents := events.NewMemoryBroker()
-	t.Cleanup(func() { _ = memEvents.Close() })
 
 	modules := []Module{
 		NewOrgsModule(sessions, &fakeOrgStore{}),
@@ -68,11 +71,8 @@ func NewFullContractMuxForTest(t *testing.T, extraModules ...Module) *http.Serve
 		NewInvitationsModule(sessions, &fakeInvitationStore{}),
 		NewAPIKeysModule(&fakeAPIKeyStore{}),
 		NewAuditModule(contractAuditStore{}),
-		NewStatsModule(admin),
-		NewOverviewModule(&stubOverviewStore{}),
 		NewAccountModule(sessions, &stubAccountStore{}),
 		NewTagsModule(&stubTagStore{}),
-		NewEventsModule(memEvents, EventsOptions{}),
 	}
 	modules = append(modules, extraModules...)
 

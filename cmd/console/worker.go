@@ -18,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"ori/internal/analytics"
 	"ori/internal/buildinfo"
 	"ori/internal/events"
 	"ori/internal/httpx"
@@ -120,6 +121,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	logger.Info("worker features configured", "enabled_features", enabledFeatures, "disabled_features", disabledFeatures)
 
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	whStore := webhook.NewStore(db)
 	metricsStore := storemetrics.New(pgStore, registry)
 	var banner risk.LinkBanner = metricsStore
@@ -194,7 +196,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		},
 		analyticsWorkerModule{
 			enabled:             cfg.Features.Analytics,
-			store:               pgStore,
+			store:               analyticsStore,
 			cleanupInterval:     cfg.CleanupInterval,
 			retentionDays:       cfg.StatsRetentionDays,
 			hourlyRetentionDays: cfg.HourlyStatsRetentionDays,

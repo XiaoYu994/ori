@@ -203,12 +203,22 @@ TestHTTPOIDCLoginPersistsSession 端到端串联 fakeoidc、oauth.OIDCProvider�
 console 登录/回调路由和真实 PostgreSQL 存储，验证首次与重复登录落库和会话 Cookie 哈希一致。
 */
 
+type statsScopeStubModule struct{}
+
+func (statsScopeStubModule) Name() string { return console.ModuleAnalytics }
+
+func (statsScopeStubModule) RegisterRoutes(r console.RouteRegistrar) {
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/links/{code}/stats", r.Console(identity.PermStatsRead, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+}
+
 func newConsoleHandler(store *Store) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := console.New(logger, store, 5*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       store,
 		Authorizer: identity.NewMapAuthorizer(),
-		Modules:    []console.Module{console.NewStatsModule(store)},
+		Modules:    []console.Module{statsScopeStubModule{}},
 	})
 	return srv.Routes()
 }

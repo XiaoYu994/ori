@@ -21,7 +21,6 @@ import (
 type stubStore struct {
 	link  *link.Link
 	admin *link.AdminLink
-	stats *link.Stats
 	err   error
 }
 
@@ -62,13 +61,6 @@ func (s stubStore) Restore(context.Context, int64, string) (*link.AdminLink, err
 }
 
 func (s stubStore) PermanentDelete(context.Context, int64, string) error { return s.err }
-
-func (s stubStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	return s.stats, nil
-}
 
 func (s stubStore) Ban(context.Context, string, link.BanReason, link.BanSource) (*link.Link, error) {
 	if s.err != nil {
@@ -170,13 +162,12 @@ func TestGetRecordsResult(t *testing.T) {
 }
 
 /*
-TestAdminOperationsRecordResult 锁住列表、详情、修改、删除、统计和平台下架的 operation 标签。
+TestAdminOperationsRecordResult 锁住列表、详情、修改、删除和平台下架的 operation 标签。
 这些方法共用 classifyResult；以前只有 Create 和 GetByCode 被断言过。
 */
 func TestAdminOperationsRecordResult(t *testing.T) {
 	tracedLink := &link.Link{ID: 7, Code: "abc", URL: "https://example.com"}
 	admin := &link.AdminLink{Link: *tracedLink}
-	stats := &link.Stats{Code: "abc", TotalClicks: 4}
 	results := []struct {
 		name string
 		err  error
@@ -233,13 +224,6 @@ func TestAdminOperationsRecordResult(t *testing.T) {
 		{operationPermanentDelete, func(_ *testing.T, s *Store) error {
 			return s.PermanentDelete(context.Background(), 1, "abc")
 		}},
-		{operationStats, func(t *testing.T, s *Store) error {
-			got, err := s.Stats(context.Background(), 1, "abc", link.StatsOptions{})
-			if err == nil && (got == nil || got.TotalClicks != stats.TotalClicks) {
-				t.Errorf("Stats = %+v, want total %d", got, stats.TotalClicks)
-			}
-			return err
-		}},
 		{operationBan, func(t *testing.T, s *Store) error {
 			got, err := s.Ban(context.Background(), "abc", link.BanReasonPhishing, link.BanSourceOperator)
 			if err == nil && (got == nil || got.Code != tracedLink.Code) {
@@ -266,7 +250,7 @@ func TestAdminOperationsRecordResult(t *testing.T) {
 		for _, tt := range results {
 			t.Run(op.operation+" "+tt.name, func(t *testing.T) {
 				reg := prometheus.NewRegistry()
-				s := New(stubStore{link: tracedLink, admin: admin, stats: stats, err: tt.err}, reg)
+				s := New(stubStore{link: tracedLink, admin: admin, err: tt.err}, reg)
 				if err := op.call(t, s); !errors.Is(err, tt.err) {
 					t.Fatalf("%s error = %v, want %v", op.operation, err, tt.err)
 				}

@@ -1,21 +1,49 @@
-package console
+package analytics
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 
-	"ori/internal/click"
+	"ori/internal/analytics/click"
+	"ori/internal/console"
 	"ori/internal/httpx"
+	"ori/internal/identity"
+	"ori/internal/idgen"
 	"ori/internal/link"
 )
 
-type statsHandler struct {
-	logger *slog.Logger
-	stats  LinkStatsStore
+// StatsReader 定义单链点击统计查询所需的只读存储能力。
+type StatsReader interface {
+	Stats(ctx context.Context, tenantID int64, code string, opts StatsOptions) (*Stats, error)
 }
 
-func newStatsHandler(logger *slog.Logger, stats LinkStatsStore) *statsHandler {
+type statsModule struct {
+	stats StatsReader
+}
+
+// NewStatsModule 构造短链点击统计查询模块（GET /api/v1/links/{code}/stats）。
+func NewStatsModule(stats StatsReader) console.Module {
+	if stats == nil {
+		return nil
+	}
+	return &statsModule{stats: stats}
+}
+
+func (m *statsModule) Name() string { return console.ModuleAnalytics }
+
+func (m *statsModule) RegisterRoutes(r console.RouteRegistrar) {
+	h := newStatsHandler(r.Logger, m.stats)
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/links/{code}/stats", r.Console(identity.PermStatsRead, h.handleStats))
+}
+
+type statsHandler struct {
+	logger *slog.Logger
+	stats  StatsReader
+}
+
+func newStatsHandler(logger *slog.Logger, stats StatsReader) *statsHandler {
 	return &statsHandler{
 		logger: logger,
 		stats:  stats,
@@ -88,7 +116,7 @@ devices、os、triggers 固定类别顺序补零；referrers、countries、brows
 */
 type linkStatsResponse struct {
 	Code           string                  `json:"code"`
-	Granularity    link.StatsGranularity   `json:"granularity"`
+	Granularity    StatsGranularity        `json:"granularity"`
 	TotalClicks    int64                   `json:"total_clicks"`
 	LastClickedAt  *time.Time              `json:"last_clicked_at,omitempty"`
 	RangeClicks    int64                   `json:"range_clicks"`
@@ -116,57 +144,58 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := PrincipalOrInternalError(h.logger, w, r)
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
-	code, ok := validLinkCode(h.logger, w, r)
-	if !ok {
+	code := r.PathValue("code")
+	if !idgen.ValidCode(code) {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, console.CodeLinkNotFound, "link not found")
 		return
 	}
 
 	opts, err := parseStatsOptions(r, time.Now().UTC())
 	if err != nil {
-		WriteMappedError(h.logger, w, r, "parse link stats", err)
+		console.WriteMappedError(h.logger, w, r, "parse link stats", err)
 		return
 	}
 
 	stats, err := h.stats.Stats(r.Context(), p.Tenant.ID, code, opts)
 	if err != nil {
-		handleAdminStoreError(h.logger, w, r, "link stats", err, code)
+		console.WriteMappedError(h.logger, w, r, "link stats", err, "code", code)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newLinkStatsResponse(stats))
 }
 
-func parseStatsOptions(r *http.Request, now time.Time) (link.StatsOptions, error) {
+func parseStatsOptions(r *http.Request, now time.Time) (StatsOptions, error) {
 	query := r.URL.Query()
 	granularity, err := parseStatsGranularity(query.Get("granularity"))
 	if err != nil {
-		return link.StatsOptions{}, err
+		return StatsOptions{}, err
 	}
-	if granularity == link.StatsGranularityHour {
+	if granularity == StatsGranularityHour {
 		from, to, err := parseHourlyStatsRange(query.Get("from"), query.Get("to"), now)
 		if err != nil {
-			return link.StatsOptions{}, err
+			return StatsOptions{}, err
 		}
-		return link.StatsOptions{From: from, To: to, Granularity: granularity}, nil
+		return StatsOptions{From: from, To: to, Granularity: granularity}, nil
 	}
 	from, to, err := parseDailyStatsRange(query.Get("from"), query.Get("to"), now)
 	if err != nil {
-		return link.StatsOptions{}, err
+		return StatsOptions{}, err
 	}
-	return link.StatsOptions{From: from, To: to, Granularity: granularity}, nil
+	return StatsOptions{From: from, To: to, Granularity: granularity}, nil
 }
 
-func parseStatsGranularity(raw string) (link.StatsGranularity, error) {
+func parseStatsGranularity(raw string) (StatsGranularity, error) {
 	switch raw {
-	case "", string(link.StatsGranularityDay):
-		return link.StatsGranularityDay, nil
-	case string(link.StatsGranularityHour):
-		return link.StatsGranularityHour, nil
+	case "", string(StatsGranularityDay):
+		return StatsGranularityDay, nil
+	case string(StatsGranularityHour):
+		return StatsGranularityHour, nil
 	default:
-		return "", InvalidRequestError("invalid granularity")
+		return "", console.InvalidRequestError("invalid granularity")
 	}
 }
 
@@ -187,10 +216,10 @@ func parseDailyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, time
 		from = to.AddDate(0, 0, -defaultStatsDays)
 	}
 	if !from.Before(to) {
-		return time.Time{}, time.Time{}, InvalidRequestError("from must be before to")
+		return time.Time{}, time.Time{}, console.InvalidRequestError("from must be before to")
 	}
 	if to.Sub(from) > maxStatsRange {
-		return time.Time{}, time.Time{}, InvalidRequestError("range must not exceed 90 days")
+		return time.Time{}, time.Time{}, console.InvalidRequestError("range must not exceed 90 days")
 	}
 	return from, to, nil
 }
@@ -212,10 +241,10 @@ func parseHourlyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, tim
 		from = to.Add(-defaultStatsHours * time.Hour)
 	}
 	if !from.Before(to) {
-		return time.Time{}, time.Time{}, InvalidRequestError("from must be before to")
+		return time.Time{}, time.Time{}, console.InvalidRequestError("from must be before to")
 	}
 	if to.Sub(from) > maxStatsHourlyRange {
-		return time.Time{}, time.Time{}, InvalidRequestError("range must not exceed 168 hours")
+		return time.Time{}, time.Time{}, console.InvalidRequestError("range must not exceed 168 hours")
 	}
 	return from, to, nil
 }
@@ -230,16 +259,16 @@ func parseAlignedTimeParam(raw, name string, align func(time.Time) time.Time) (t
 	}
 	at, err := time.Parse(time.RFC3339, raw)
 	if err != nil {
-		return time.Time{}, false, InvalidRequestError("invalid " + name)
+		return time.Time{}, false, console.InvalidRequestError("invalid " + name)
 	}
 	return align(at), true, nil
 }
 
 // newLinkStatsResponse 把领域结果补零成 API 表示。
-func newLinkStatsResponse(stats *link.Stats) linkStatsResponse {
+func newLinkStatsResponse(stats *Stats) linkStatsResponse {
 	granularity := stats.Granularity
 	if granularity == "" {
-		granularity = link.StatsGranularityDay
+		granularity = StatsGranularityDay
 	}
 
 	fromDay := link.DayStart(stats.From)
@@ -269,10 +298,10 @@ func newLinkStatsResponse(stats *link.Stats) linkStatsResponse {
 		UniqueVisitors: stats.UniqueVisitors,
 	}
 
-	if granularity == link.StatsGranularityHour {
+	if granularity == StatsGranularityHour {
 		fromHour := link.HourStart(stats.From)
 		toHour := link.HourStart(stats.To)
-		hourlyByHour := make(map[int64]link.HourClicks, len(stats.HourlyClicks))
+		hourlyByHour := make(map[int64]HourClicks, len(stats.HourlyClicks))
 		for _, h := range stats.HourlyClicks {
 			hourlyByHour[link.HourStart(h.Hour).Unix()] = h
 		}
@@ -286,7 +315,7 @@ func newLinkStatsResponse(stats *link.Stats) linkStatsResponse {
 			})
 		}
 	} else {
-		clicksByDay := make(map[string]link.DayClicks, len(stats.Clicks))
+		clicksByDay := make(map[string]DayClicks, len(stats.Clicks))
 		for _, day := range stats.Clicks {
 			clicksByDay[day.Day.Format("2006-01-02")] = day
 		}
@@ -339,7 +368,7 @@ func newLinkStatsResponse(stats *link.Stats) linkStatsResponse {
 	return resp
 }
 
-func dimensionCountMap(items []link.DimensionCount) map[string]int64 {
+func dimensionCountMap(items []DimensionCount) map[string]int64 {
 	m := make(map[string]int64, len(items))
 	for _, item := range items {
 		m[item.Value] = item.Clicks

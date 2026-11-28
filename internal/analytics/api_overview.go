@@ -1,4 +1,4 @@
-package console
+package analytics
 
 import (
 	"context"
@@ -7,45 +7,43 @@ import (
 	"strconv"
 	"time"
 
-	"ori/internal/click"
+	"ori/internal/analytics/click"
+	"ori/internal/console"
 	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/link"
 )
 
-// ModuleOverview 是组织级宏观数据看板模块名。
-const ModuleOverview = "overview"
-
-// OverviewStore 定义组织级宏观数据看板接口所需的只读存储能力。
-type OverviewStore interface {
-	OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOverviewOptions) (*link.OrgOverview, error)
+// OverviewReader 定义组织级宏观数据看板接口所需的只读存储能力。
+type OverviewReader interface {
+	OrgOverview(ctx context.Context, tenantID int64, opts OrgOverviewOptions) (*OrgOverview, error)
 }
 
 type overviewModule struct {
-	overview OverviewStore
+	overview OverviewReader
 }
 
 // NewOverviewModule 构造组织级宏观数据看板模块（GET /api/v1/analytics/overview，受 FEATURE_ANALYTICS 控制）。
-func NewOverviewModule(overview OverviewStore) Module {
+func NewOverviewModule(overview OverviewReader) console.Module {
 	if overview == nil {
 		return nil
 	}
 	return &overviewModule{overview: overview}
 }
 
-func (m *overviewModule) Name() string { return ModuleOverview }
+func (m *overviewModule) Name() string { return console.ModuleOverview }
 
-func (m *overviewModule) RegisterRoutes(r RouteRegistrar) {
+func (m *overviewModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newOverviewHandler(r.Logger, m.overview)
-	r.Mux.Handle("GET "+APIV1Prefix+"/analytics/overview", r.Console(identity.PermStatsRead, h.handleOverview))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/analytics/overview", r.Console(identity.PermStatsRead, h.handleOverview))
 }
 
 type overviewHandler struct {
 	logger   *slog.Logger
-	overview OverviewStore
+	overview OverviewReader
 }
 
-func newOverviewHandler(logger *slog.Logger, overview OverviewStore) *overviewHandler {
+func newOverviewHandler(logger *slog.Logger, overview OverviewReader) *overviewHandler {
 	return &overviewHandler{
 		logger:   logger,
 		overview: overview,
@@ -105,21 +103,27 @@ type orgOverviewDimensionsResponse struct {
 	Triggers       []orgOverviewDimensionItemResponse `json:"triggers"`
 }
 
+type overviewLinkTagResponse struct {
+	ID    int64         `json:"id"`
+	Name  string        `json:"name"`
+	Color link.TagColor `json:"color"`
+}
+
 type orgOverviewTopLinkResponse struct {
-	Rank              int               `json:"rank"`
-	Code              string            `json:"code"`
-	URL               string            `json:"url"`
-	Title             string            `json:"title,omitempty"`
-	Status            link.Status       `json:"status"`
-	BanReason         string            `json:"ban_reason,omitempty"`
-	Clicks            int64             `json:"clicks"`
-	BotClicks         int64             `json:"bot_clicks"`
-	PreviousClicks    int64             `json:"previous_clicks"`
-	PreviousBotClicks int64             `json:"previous_bot_clicks"`
-	ClicksChangePct   *float64          `json:"clicks_change_pct,omitempty"`
-	TotalClicks       int64             `json:"total_clicks"`
-	LastClickedAt     *time.Time        `json:"last_clicked_at,omitempty"`
-	Tags              []linkTagResponse `json:"tags"`
+	Rank              int                       `json:"rank"`
+	Code              string                    `json:"code"`
+	URL               string                    `json:"url"`
+	Title             string                    `json:"title,omitempty"`
+	Status            link.Status               `json:"status"`
+	BanReason         string                    `json:"ban_reason,omitempty"`
+	Clicks            int64                     `json:"clicks"`
+	BotClicks         int64                     `json:"bot_clicks"`
+	PreviousClicks    int64                     `json:"previous_clicks"`
+	PreviousBotClicks int64                     `json:"previous_bot_clicks"`
+	ClicksChangePct   *float64                  `json:"clicks_change_pct,omitempty"`
+	TotalClicks       int64                     `json:"total_clicks"`
+	LastClickedAt     *time.Time                `json:"last_clicked_at,omitempty"`
+	Tags              []overviewLinkTagResponse `json:"tags"`
 }
 
 type orgOverviewTagResponse struct {
@@ -164,23 +168,23 @@ func (h *overviewHandler) handleOverview(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := PrincipalOrInternalError(h.logger, w, r)
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
 	days, err := parseOverviewDays(r.URL.Query().Get("days"))
 	if err != nil {
-		WriteMappedError(h.logger, w, r, "parse org overview", err)
+		console.WriteMappedError(h.logger, w, r, "parse org overview", err)
 		return
 	}
 
-	overview, err := h.overview.OrgOverview(r.Context(), p.Tenant.ID, link.OrgOverviewOptions{
+	overview, err := h.overview.OrgOverview(r.Context(), p.Tenant.ID, OrgOverviewOptions{
 		Days: days,
 		Now:  time.Now().UTC(),
 	})
 	if err != nil {
-		WriteMappedError(h.logger, w, r, "org overview", err)
+		console.WriteMappedError(h.logger, w, r, "org overview", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newOrgOverviewResponse(overview))
@@ -188,19 +192,19 @@ func (h *overviewHandler) handleOverview(w http.ResponseWriter, r *http.Request)
 
 func parseOverviewDays(raw string) (int, error) {
 	if raw == "" {
-		return link.DefaultOverviewDays, nil
+		return DefaultOverviewDays, nil
 	}
 	days, err := strconv.Atoi(raw)
 	if err != nil {
-		return 0, InvalidFieldError(CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
+		return 0, console.InvalidFieldError(console.CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
 	}
-	if err := link.ValidateOverviewDays(days); err != nil {
-		return 0, InvalidFieldError(CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
+	if err := ValidateOverviewDays(days); err != nil {
+		return 0, console.InvalidFieldError(console.CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
 	}
 	return days, nil
 }
 
-func newOrgOverviewResponse(o *link.OrgOverview) orgOverviewResponse {
+func newOrgOverviewResponse(o *OrgOverview) orgOverviewResponse {
 	resp := orgOverviewResponse{
 		Days:         o.Days,
 		From:         link.DayKey(o.From),
@@ -269,9 +273,9 @@ func newOrgOverviewResponse(o *link.OrgOverview) orgOverviewResponse {
 	}
 
 	for _, tl := range o.TopLinks {
-		tags := make([]linkTagResponse, 0, len(tl.Tags))
+		tags := make([]overviewLinkTagResponse, 0, len(tl.Tags))
 		for _, t := range tl.Tags {
-			tags = append(tags, linkTagResponse{
+			tags = append(tags, overviewLinkTagResponse{
 				ID:    t.ID,
 				Name:  t.Name,
 				Color: t.Color,
@@ -296,38 +300,22 @@ func newOrgOverviewResponse(o *link.OrgOverview) orgOverviewResponse {
 	}
 
 	for _, tg := range o.Tags {
-		resp.Tags = append(resp.Tags, orgOverviewTagResponse{
-			Rank:              tg.Rank,
-			ID:                tg.ID,
-			Name:              tg.Name,
-			Color:             tg.Color,
-			LinkCount:         tg.LinkCount,
-			ActiveLinkCount:   tg.ActiveLinkCount,
-			Clicks:            tg.Clicks,
-			BotClicks:         tg.BotClicks,
-			PreviousClicks:    tg.PreviousClicks,
-			PreviousBotClicks: tg.PreviousBotClicks,
-			ClicksChangePct:   tg.ClicksChangePct,
-		})
+		resp.Tags = append(resp.Tags, orgOverviewTagResponse(tg))
 	}
 
 	return resp
 }
 
-func mapOverviewDimensions(items []link.OrgOverviewDimensionItem) []orgOverviewDimensionItemResponse {
+func mapOverviewDimensions(items []OrgOverviewDimensionItem) []orgOverviewDimensionItemResponse {
 	out := make([]orgOverviewDimensionItemResponse, 0, len(items))
 	for _, item := range items {
-		out = append(out, orgOverviewDimensionItemResponse{
-			Value:          item.Value,
-			Clicks:         item.Clicks,
-			PreviousClicks: item.PreviousClicks,
-		})
+		out = append(out, orgOverviewDimensionItemResponse(item))
 	}
 	return out
 }
 
-func zeroFillOverviewDimensions(categories []string, items []link.OrgOverviewDimensionItem) []orgOverviewDimensionItemResponse {
-	byValue := make(map[string]link.OrgOverviewDimensionItem, len(items))
+func zeroFillOverviewDimensions(categories []string, items []OrgOverviewDimensionItem) []orgOverviewDimensionItemResponse {
+	byValue := make(map[string]OrgOverviewDimensionItem, len(items))
 	for _, item := range items {
 		byValue[item.Value] = item
 	}

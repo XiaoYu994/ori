@@ -9,7 +9,6 @@ import (
 
 	"ori/internal/identity"
 	"ori/internal/job"
-	"ori/internal/link"
 	"ori/internal/pgtx"
 )
 
@@ -42,47 +41,6 @@ func WithAnalytics(enabled bool) StoreOption {
 	}
 }
 
-type linkRiskScanPayload struct {
-	LinkID int64  `json:"link_id"`
-	Code   string `json:"code"`
-	URL    string `json:"url"`
-}
-
-type linkPurgeStatsPayload struct {
-	LinkID int64 `json:"link_id"`
-}
-
-// RiskScanHook 返回异步 URL 风控入队钩子：响应短链创建、修改目标 URL 与从回收站恢复。
-func RiskScanHook() pgtx.TxHook {
-	return func(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
-		switch e := ev.(type) {
-		case link.CreatedEvent:
-			return insertJobTx(ctx, tx, job.KindLinkRiskScan, e.Link.TenantID, linkRiskScanPayload{
-				LinkID: e.Link.ID,
-				Code:   e.Link.Code,
-				URL:    e.Link.URL,
-			})
-		case link.UpdatedEvent:
-			if !e.URLChanged {
-				return nil
-			}
-			return insertJobTx(ctx, tx, job.KindLinkRiskScan, e.Link.TenantID, linkRiskScanPayload{
-				LinkID: e.Link.ID,
-				Code:   e.Link.Code,
-				URL:    e.Link.URL,
-			})
-		case link.RestoredEvent:
-			return insertJobTx(ctx, tx, job.KindLinkRiskScan, e.Link.TenantID, linkRiskScanPayload{
-				LinkID: e.Link.ID,
-				Code:   e.Link.Code,
-				URL:    e.Link.URL,
-			})
-		default:
-			return nil
-		}
-	}
-}
-
 // InvitationEmailHook 返回成员邀请异步发信入队钩子；无邮箱直兑链接邀请跳过入队。
 func InvitationEmailHook() pgtx.TxHook {
 	return func(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
@@ -111,17 +69,6 @@ func InvitationEmailHook() pgtx.TxHook {
 			return fmt.Errorf("enqueue email: %w", err)
 		}
 		return nil
-	}
-}
-
-// StatsPurgeHook 返回回收站短链物理删除后异步分批回收日统计表残留行的钩子（详见 docs/domains/links.md）。
-func StatsPurgeHook() pgtx.TxHook {
-	return func(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
-		e, ok := ev.(link.PurgedEvent)
-		if !ok {
-			return nil
-		}
-		return insertJobTx(ctx, tx, job.KindLinkPurgeStats, e.TenantID, linkPurgeStatsPayload{LinkID: e.LinkID})
 	}
 }
 

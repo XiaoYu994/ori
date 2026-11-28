@@ -122,7 +122,7 @@ func logStatus(t *testing.T, entry map[string]any) int {
 	return int(status)
 }
 
-// stubStore 只满足 New 的 Store 接口，供不访问链接存储的成员路由或隔离测试使用。
+// stubStore 只满足 New 的 LinkStore 接口，供不访问链接存储的成员路由或隔离测试使用。
 type stubStore struct{}
 
 func (*stubStore) Create(context.Context, *link.Link) error { return nil }
@@ -140,9 +140,6 @@ func (*stubStore) Restore(context.Context, int64, string) (*link.AdminLink, erro
 	return nil, link.ErrNotFound
 }
 func (*stubStore) PermanentDelete(context.Context, int64, string) error { return link.ErrNotFound }
-func (*stubStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {
-	return nil, link.ErrNotFound
-}
 
 /*
 TestConsoleRouteIsolation 验证 console 进程的路由边界：

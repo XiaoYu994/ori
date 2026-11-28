@@ -1,4 +1,4 @@
-package console
+package sse
 
 import (
 	"bufio"
@@ -19,12 +19,78 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 
+	"ori/internal/console"
 	"ori/internal/events"
 	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/link"
 	"ori/internal/tenant"
 )
+
+const sseTestAPIKey = "orik_00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+type sseAllowKey struct{}
+
+func (sseAllowKey) Authenticate(_ context.Context, token string) (identity.Principal, error) {
+	if token == sseTestAPIKey {
+		return identity.Principal{
+			Tenant:    tenant.Tenant{ID: 1},
+			ActorKind: identity.ActorAPIKey,
+			ActorID:   1,
+			Scopes:    identity.AllAPIKeyScopes(),
+		}, nil
+	}
+	return identity.Principal{}, identity.ErrUnauthenticated
+}
+
+func sseAuthorize(req *http.Request) {
+	req.Header.Set("Authorization", "Bearer "+sseTestAPIKey)
+}
+
+func sseTestRegistry() *prometheus.Registry {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(collectors.NewGoCollector())
+	return reg
+}
+
+type sseTestLinkStore struct{}
+
+func (sseTestLinkStore) Create(context.Context, *link.Link) error { return nil }
+func (sseTestLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
+	return nil, nil
+}
+func (sseTestLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (sseTestLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (sseTestLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
+func (sseTestLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (sseTestLinkStore) PermanentDelete(context.Context, int64, string) error {
+	return link.ErrNotFound
+}
+
+type sseStubSessionAuth struct {
+	fn func(ctx context.Context, token string, orgID int64) (identity.Principal, error)
+}
+
+func (s *sseStubSessionAuth) AuthenticateSessionForOrg(ctx context.Context, token string, orgID int64) (identity.Principal, error) {
+	if s.fn != nil {
+		return s.fn(ctx, token, orgID)
+	}
+	return identity.Principal{}, identity.ErrUnauthenticated
+}
+
+type sseCapabilitiesResponse struct {
+	Features struct {
+		Events bool `json:"events"`
+	} `json:"features"`
+}
 
 type sseFrame struct {
 	ID      string
@@ -118,15 +184,15 @@ func (b *blockingSubscriber) Subscribe(ctx context.Context, _ int64) (events.Sub
 	return nil, ctx.Err()
 }
 
-func newSSETestServer(t *testing.T, sub events.Subscriber, evOpts EventsOptions, sessions SessionStore, keys APIKeyAuthenticator, reqTimeout time.Duration) (*Server, *prometheus.Registry) {
+func newSSETestServer(t *testing.T, sub events.Subscriber, evOpts Options, sessions console.SessionStore, keys console.APIKeyAuthenticator, reqTimeout time.Duration) (*console.Server, *prometheus.Registry) {
 	t.Helper()
-	reg := newTestRegistry()
+	reg := sseTestRegistry()
 	evOpts.Registry = reg
-	var modules []Module
-	if m := NewEventsModule(sub, evOpts); m != nil {
+	var modules []console.Module
+	if m := NewConsoleModule(sub, evOpts); m != nil {
 		modules = append(modules, m)
 	}
-	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &stubStore{}, reqTimeout, reg, Options{
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, reqTimeout, reg, console.Options{
 		Keys:       keys,
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sessions,
@@ -136,7 +202,7 @@ func newSSETestServer(t *testing.T, sub events.Subscriber, evOpts EventsOptions,
 }
 
 func TestEventsCapabilitiesAndDisabled404(t *testing.T) {
-	disabledSrv, _ := newSSETestServer(t, nil, EventsOptions{}, nil, allowKey{}, 2*time.Second)
+	disabledSrv, _ := newSSETestServer(t, nil, Options{}, nil, sseAllowKey{}, 2*time.Second)
 	disabledH := disabledSrv.Routes()
 
 	capRec := httptest.NewRecorder()
@@ -144,7 +210,7 @@ func TestEventsCapabilitiesAndDisabled404(t *testing.T) {
 	if capRec.Code != http.StatusOK {
 		t.Fatalf("GET /capabilities = %d, want 200", capRec.Code)
 	}
-	var caps capabilitiesResponse
+	var caps sseCapabilitiesResponse
 	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
 		t.Fatalf("decode capabilities: %v", err)
 	}
@@ -153,7 +219,7 @@ func TestEventsCapabilitiesAndDisabled404(t *testing.T) {
 	}
 
 	evReq := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
-	authorize(evReq)
+	sseAuthorize(evReq)
 	evRec := httptest.NewRecorder()
 	disabledH.ServeHTTP(evRec, evReq)
 	if evRec.Code != http.StatusNotFound {
@@ -162,7 +228,7 @@ func TestEventsCapabilitiesAndDisabled404(t *testing.T) {
 
 	broker := events.NewMemoryBroker()
 	defer func() { _ = broker.Close() }()
-	enabledSrv, _ := newSSETestServer(t, broker, EventsOptions{}, nil, allowKey{}, 2*time.Second)
+	enabledSrv, _ := newSSETestServer(t, broker, Options{}, nil, sseAllowKey{}, 2*time.Second)
 	capRec2 := httptest.NewRecorder()
 	enabledSrv.Routes().ServeHTTP(capRec2, httptest.NewRequest(http.MethodGet, "/api/v1/capabilities", nil))
 	if err := json.Unmarshal(capRec2.Body.Bytes(), &caps); err != nil {
@@ -220,7 +286,7 @@ func TestEventsStreamAuthTenantIsolationRBACAndLastEventID(t *testing.T) {
 		},
 	}
 
-	srv, _ := newSSETestServer(t, broker, EventsOptions{
+	srv, _ := newSSETestServer(t, broker, Options{
 		HeartbeatInterval: 10 * time.Second,
 	}, sessions, keys, 2*time.Second)
 
@@ -262,14 +328,14 @@ func TestEventsStreamAuthTenantIsolationRBACAndLastEventID(t *testing.T) {
 	}
 
 	adminResp, adminR := openStream(func(r *http.Request) {
-		r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: adminToken})
+		r.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: adminToken})
 		r.Header.Set("X-Org-ID", "1")
 		r.Header.Set("Last-Event-ID", "1700-abc")
 	})
 	defer func() { _ = adminResp.Body.Close() }()
 
 	memberResp, memberR := openStream(func(r *http.Request) {
-		r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: memberToken})
+		r.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: memberToken})
 		r.Header.Set("X-Org-ID", "1")
 	})
 	defer func() { _ = memberResp.Body.Close() }()
@@ -280,7 +346,7 @@ func TestEventsStreamAuthTenantIsolationRBACAndLastEventID(t *testing.T) {
 	defer func() { _ = keyResp.Body.Close() }()
 
 	otherResp, otherR := openStream(func(r *http.Request) {
-		r.AddCookie(&http.Cookie{Name: SessionCookieName, Value: otherOrgToken})
+		r.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: otherOrgToken})
 		r.Header.Set("X-Org-ID", "2")
 	})
 	defer func() { _ = otherResp.Body.Close() }()
@@ -365,17 +431,17 @@ func TestEventsConcurrencyLimitTimeoutAndBrokerError(t *testing.T) {
 	broker := events.NewMemoryBroker()
 	defer func() { _ = broker.Close() }()
 
-	srv, reg := newSSETestServer(t, broker, EventsOptions{
+	srv, reg := newSSETestServer(t, broker, Options{
 		HeartbeatInterval:  5 * time.Second,
 		MaxConnsPerSubject: 2,
-	}, nil, allowKey{}, 2*time.Second)
+	}, nil, sseAllowKey{}, 2*time.Second)
 
 	ts := httptest.NewServer(srv.Routes())
 	defer ts.Close()
 
 	dial := func() *http.Response {
 		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/events", nil)
-		authorize(req)
+		sseAuthorize(req)
 		resp, err := ts.Client().Do(req)
 		if err != nil {
 			t.Fatalf("GET /events: %v", err)
@@ -424,20 +490,20 @@ func TestEventsConcurrencyLimitTimeoutAndBrokerError(t *testing.T) {
 	_ = r2.Body.Close()
 
 	// 鉴权握手超时测试（证明虽豁免全局 5s timeout，但鉴权慢查仍受 requestTimeout 保护并返回 504）。
-	slowAuth := &stubSessionAuth{
+	slowAuth := &sseStubSessionAuth{
 		fn: func(ctx context.Context, _ string, _ int64) (identity.Principal, error) {
 			<-ctx.Done()
 			return identity.Principal{}, ctx.Err()
 		},
 	}
-	slowAuthSrv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &stubStore{}, 25*time.Millisecond, newTestRegistry(), Options{
+	slowAuthSrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, 25*time.Millisecond, sseTestRegistry(), console.Options{
 		Authorizer: identity.NewMapAuthorizer(),
-		Sessions:   &combinedSessionStore{stubSessionAuth: slowAuth},
-		Modules:    []Module{NewEventsModule(broker, EventsOptions{})},
+		Sessions:   &combinedSessionStore{sseStubSessionAuth: slowAuth},
+		Modules:    []console.Module{NewConsoleModule(broker, Options{})},
 	})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
-	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "oris_" + strings.Repeat("aa", 32)})
+	req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: "oris_" + strings.Repeat("aa", 32)})
 	req.Header.Set("X-Org-ID", "1")
 	slowAuthSrv.Routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusGatewayTimeout {
@@ -445,9 +511,9 @@ func TestEventsConcurrencyLimitTimeoutAndBrokerError(t *testing.T) {
 	}
 
 	// Broker 订阅失败返回 503 + Retry-After。
-	downSrv, _ := newSSETestServer(t, failingSubscriber{err: errors.New("redis down")}, EventsOptions{}, nil, allowKey{}, time.Second)
+	downSrv, _ := newSSETestServer(t, failingSubscriber{err: errors.New("redis down")}, Options{}, nil, sseAllowKey{}, time.Second)
 	downReq := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
-	authorize(downReq)
+	sseAuthorize(downReq)
 	downRec := httptest.NewRecorder()
 	downSrv.Routes().ServeHTTP(downRec, downReq)
 	if downRec.Code != http.StatusServiceUnavailable {
@@ -459,12 +525,12 @@ func TestEventsConcurrencyLimitTimeoutAndBrokerError(t *testing.T) {
 
 	// 客户端在 Subscribe 完成前主动取消连接时，不记入已建流后的 closed_client 或 rejected_broker。
 	blockSub := &blockingSubscriber{started: make(chan struct{})}
-	blockSrv, blockReg := newSSETestServer(t, blockSub, EventsOptions{
+	blockSrv, blockReg := newSSETestServer(t, blockSub, Options{
 		SubscribeTimeout: 5 * time.Second,
-	}, nil, allowKey{}, time.Second)
+	}, nil, sseAllowKey{}, time.Second)
 	preCtx, preCancel := context.WithCancel(context.Background())
 	preReq := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(preCtx)
-	authorize(preReq)
+	sseAuthorize(preReq)
 	preDone := make(chan struct{})
 	go func() {
 		defer close(preDone)
@@ -540,16 +606,16 @@ func TestEventsHeartbeatLifetimeSlowConsumerAndWriteTimeout(t *testing.T) {
 		broker := events.NewMemoryBroker()
 		defer func() { _ = broker.Close() }()
 
-		srv, reg := newSSETestServer(t, broker, EventsOptions{
+		srv, reg := newSSETestServer(t, broker, Options{
 			HeartbeatInterval: 20 * time.Millisecond,
 			MaxLifetime:       85 * time.Millisecond,
-		}, nil, allowKey{}, time.Second)
+		}, nil, sseAllowKey{}, time.Second)
 
 		ts := httptest.NewServer(srv.Routes())
 		defer ts.Close()
 
 		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/events", nil)
-		authorize(req)
+		sseAuthorize(req)
 		resp, err := ts.Client().Do(req)
 		if err != nil {
 			t.Fatalf("GET /events: %v", err)
@@ -577,22 +643,22 @@ func TestEventsHeartbeatLifetimeSlowConsumerAndWriteTimeout(t *testing.T) {
 
 	t.Run("slow consumer eviction disconnects and records metric", func(t *testing.T) {
 		sub := newTestControlledSub()
-		reg := newTestRegistry()
-		mod := NewEventsModule(sub, EventsOptions{
+		reg := sseTestRegistry()
+		mod := NewConsoleModule(sub, Options{
 			HeartbeatInterval: 5 * time.Second,
 			MaxLifetime:       5 * time.Second,
 			WriteTimeout:      time.Second,
 			Registry:          reg,
 		})
-		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &stubStore{}, time.Second, reg, Options{
-			Keys:       allowKey{},
+		srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, time.Second, reg, console.Options{
+			Keys:       sseAllowKey{},
 			Authorizer: identity.NewMapAuthorizer(),
-			Modules:    []Module{mod},
+			Modules:    []console.Module{mod},
 		})
 
 		w := newBlockingSSEWriter()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
-		authorize(req)
+		sseAuthorize(req)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -615,24 +681,24 @@ func TestEventsHeartbeatLifetimeSlowConsumerAndWriteTimeout(t *testing.T) {
 		broker := events.NewMemoryBroker()
 		defer func() { _ = broker.Close() }()
 
-		reg := newTestRegistry()
-		mod := NewEventsModule(broker, EventsOptions{
+		reg := sseTestRegistry()
+		mod := NewConsoleModule(broker, Options{
 			HeartbeatInterval: 5 * time.Second,
 			MaxLifetime:       5 * time.Second,
 			WriteTimeout:      50 * time.Millisecond,
 			Registry:          reg,
 		})
-		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &stubStore{}, time.Second, reg, Options{
-			Keys:       allowKey{},
+		srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), sseTestLinkStore{}, time.Second, reg, console.Options{
+			Keys:       sseAllowKey{},
 			Authorizer: identity.NewMapAuthorizer(),
-			Modules:    []Module{mod},
+			Modules:    []console.Module{mod},
 		})
 
 		w := newBlockingSSEWriter()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
-		authorize(req)
+		sseAuthorize(req)
 
 		done := make(chan struct{})
 		go func() {
@@ -669,10 +735,10 @@ func TestEventsGracefulShutdownDoesNotHangServe(t *testing.T) {
 	defer func() { _ = broker.Close() }()
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv, reg := newSSETestServer(t, broker, EventsOptions{
+	srv, reg := newSSETestServer(t, broker, Options{
 		HeartbeatInterval: 20 * time.Millisecond,
 		WriteTimeout:      500 * time.Millisecond,
-	}, nil, allowKey{}, 60*time.Millisecond)
+	}, nil, sseAllowKey{}, 60*time.Millisecond)
 	srv.SetReadiness()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -700,7 +766,7 @@ func TestEventsGracefulShutdownDoesNotHangServe(t *testing.T) {
 
 	openTCPStream := func() (*http.Response, *bufio.Reader) {
 		req, _ := http.NewRequest(http.MethodGet, baseURL+"/api/v1/events", nil)
-		authorize(req)
+		sseAuthorize(req)
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("open stream: %v", err)
@@ -767,7 +833,7 @@ func TestEventsGracefulShutdownDoesNotHangServe(t *testing.T) {
 
 	// SetDraining 后对 handler 直接发起的新连接必须被拒绝 503。
 	drainReq := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
-	authorize(drainReq)
+	sseAuthorize(drainReq)
 	drainRec := httptest.NewRecorder()
 	srv.Routes().ServeHTTP(drainRec, drainReq)
 	if drainRec.Code != http.StatusServiceUnavailable {
@@ -796,7 +862,7 @@ func (*stubSessionStoreWithRoles) GetSessionInfo(context.Context, string) (ident
 func (*stubSessionStoreWithRoles) RevokeSession(context.Context, string) error { return nil }
 
 type combinedSessionStore struct {
-	*stubSessionAuth
+	*sseStubSessionAuth
 }
 
 func (*combinedSessionStore) CreateSessionForIdentity(context.Context, identity.ExternalIdentity, time.Duration) (identity.IssuedSession, error) {

@@ -2,6 +2,10 @@ package console_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -9,11 +13,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"ori/internal/analytics"
+	"ori/internal/analytics/click"
 	"ori/internal/audit"
 	"ori/internal/console"
 	"ori/internal/events"
+	"ori/internal/identity"
+	"ori/internal/link"
 	"ori/internal/safehttp"
+	"ori/internal/sse"
+	"ori/internal/tenant"
 	"ori/internal/webhook"
 )
 
@@ -37,6 +50,62 @@ func (contractWebhookStore) EnqueueWebhookTest(context.Context, int64, int64) (w
 }
 func (contractWebhookStore) ListWebhookDeliveries(context.Context, webhook.DeliveryListOptions) ([]webhook.Delivery, error) {
 	return nil, nil
+}
+
+type contractAnalyticsStore struct {
+	statsFn    func(context.Context, int64, string, analytics.StatsOptions) (*analytics.Stats, error)
+	overviewFn func(context.Context, int64, analytics.OrgOverviewOptions) (*analytics.OrgOverview, error)
+}
+
+func (c contractAnalyticsStore) Stats(ctx context.Context, tenantID int64, code string, opts analytics.StatsOptions) (*analytics.Stats, error) {
+	if c.statsFn != nil {
+		return c.statsFn(ctx, tenantID, code, opts)
+	}
+	return &analytics.Stats{Code: code, From: opts.From, To: opts.To, Granularity: opts.Granularity}, nil
+}
+
+func (c contractAnalyticsStore) OrgOverview(ctx context.Context, tenantID int64, opts analytics.OrgOverviewOptions) (*analytics.OrgOverview, error) {
+	if c.overviewFn != nil {
+		return c.overviewFn(ctx, tenantID, opts)
+	}
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	return &analytics.OrgOverview{Days: 7, From: now, To: now, PreviousFrom: now, PreviousTo: now}, nil
+}
+
+type contractAPIKeyAuth struct {
+	token string
+}
+
+func (a contractAPIKeyAuth) Authenticate(_ context.Context, tok string) (identity.Principal, error) {
+	if tok == a.token {
+		return identity.Principal{
+			Tenant:    tenant.Tenant{ID: 1},
+			ActorKind: identity.ActorAPIKey,
+			ActorID:   1,
+			Scopes:    identity.AllAPIKeyScopes(),
+		}, nil
+	}
+	return identity.Principal{}, identity.ErrUnauthenticated
+}
+
+type contractNoopLinkStore struct{}
+
+func (contractNoopLinkStore) Create(context.Context, *link.Link) error { return nil }
+func (contractNoopLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
+	return nil, nil
+}
+func (contractNoopLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (contractNoopLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (contractNoopLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
+func (contractNoopLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+	return nil, link.ErrNotFound
+}
+func (contractNoopLinkStore) PermanentDelete(context.Context, int64, string) error {
+	return link.ErrNotFound
 }
 
 func newContractWebhookCipher(t *testing.T) *webhook.SecretCipher {
@@ -155,8 +224,15 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	pathsMap := console.AsMapForTest(t, doc["paths"], "paths")
 
 	cipher := newContractWebhookCipher(t)
+	memEvents := events.NewMemoryBroker()
+	t.Cleanup(func() { _ = memEvents.Close() })
+	anStore := contractAnalyticsStore{}
+
 	mux := console.NewFullContractMuxForTest(t,
 		webhook.NewConsoleModule(contractWebhookStore{}, cipher, safehttp.URLValidationOptions{}),
+		sse.NewConsoleModule(memEvents, sse.Options{}),
+		analytics.NewStatsModule(anStore),
+		analytics.NewOverviewModule(anStore),
 	)
 
 	// 1. 正向校验：api/openapi.yaml 中每个 /api/v1/* 操作都能在完全装配的 console mux 匹配到精确路由模式。
@@ -188,11 +264,153 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	}
 
 	// 2. 反向守门：扫描 internal/console 与已垂直拆出的模块源码中的 Handle("METHOD ...") 声明，防止新增路由漏写 api/openapi.yaml。
-	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook")
+	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics")
 	for _, pat := range staticRoutes {
 		if _, ok := oaRoutes[pat]; !ok {
 			t.Errorf("registered console route %q is missing from api/openapi.yaml", pat)
 		}
+	}
+}
+
+func TestOpenAPIAnalyticsLiveResponsesConformToSchemas(t *testing.T) {
+	doc := console.LoadOpenAPISpecForTest(t)
+	components := console.AsMapForTest(t, doc["components"], "components")
+	schemas := console.AsMapForTest(t, components["schemas"], "components.schemas")
+
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	pct := 25.0
+	anStore := contractAnalyticsStore{
+		statsFn: func(_ context.Context, _ int64, code string, opts analytics.StatsOptions) (*analytics.Stats, error) {
+			return &analytics.Stats{
+				Code:           code,
+				Granularity:    analytics.StatsGranularityDay,
+				TotalClicks:    10,
+				LastClickedAt:  &now,
+				RangeClicks:    10,
+				RangeBotClicks: 1,
+				From:           opts.From,
+				To:             opts.To,
+				Clicks:         []analytics.DayClicks{{Day: opts.From, Clicks: 10, BotClicks: 1}},
+				Referrers:      []analytics.DimensionCount{{Value: "direct", Clicks: 9}},
+				Countries:      []analytics.DimensionCount{{Value: "CN", Clicks: 9}},
+				Devices:        []analytics.DimensionCount{{Value: click.DeviceDesktop, Clicks: 9}, {Value: click.DeviceBot, Clicks: 1}},
+				OS:             []analytics.DimensionCount{{Value: click.OSMacOS, Clicks: 9}},
+				Browsers:       []analytics.DimensionCount{{Value: click.BrowserChrome, Clicks: 9}},
+				Triggers:       []analytics.DimensionCount{{Value: click.TriggerClick, Clicks: 9}},
+				DailyVisitors:  []analytics.DayVisitors{{Day: opts.From, Visitors: 5}},
+				UniqueVisitors: 5,
+			}, nil
+		},
+		overviewFn: func(_ context.Context, _ int64, opts analytics.OrgOverviewOptions) (*analytics.OrgOverview, error) {
+			to := link.DayStart(now)
+			from := to.AddDate(0, 0, -(opts.Days - 1))
+			prevTo := from.AddDate(0, 0, -1)
+			prevFrom := from.AddDate(0, 0, -opts.Days)
+			return &analytics.OrgOverview{
+				Days:         opts.Days,
+				From:         from,
+				To:           to,
+				PreviousFrom: prevFrom,
+				PreviousTo:   prevTo,
+				Summary: analytics.OrgOverviewSummary{
+					Clicks:                  10,
+					BotClicks:               1,
+					PreviousClicks:          8,
+					PreviousBotClicks:       0,
+					ClicksChangePct:         &pct,
+					UniqueVisitors:          5,
+					PreviousUniqueVisitors:  4,
+					UniqueVisitorsChangePct: &pct,
+					TotalLinks:              2,
+					ActiveLinks:             2,
+					LinkUsage:               2,
+					LinkQuota:               100,
+				},
+				Daily: []analytics.OrgOverviewDay{{
+					Day:            from,
+					Clicks:         10,
+					BotClicks:      1,
+					Visitors:       5,
+					PreviousDay:    prevFrom,
+					PreviousClicks: 8,
+					MA7Clicks:      1.43,
+					MA7HumanClicks: 1.29,
+				}},
+				TopLinks: []analytics.OrgOverviewTopLink{{
+					Rank:        1,
+					ID:          1,
+					Code:        "AbC123xy",
+					URL:         "https://example.com/contract",
+					Title:       "Contract Link",
+					Status:      link.StatusActive,
+					Clicks:      10,
+					BotClicks:   1,
+					TotalClicks: 10,
+					Tags:        []link.TagSummary{{ID: 1, Name: "promo", Color: link.TagColorMint}},
+				}},
+				Tags: []analytics.OrgOverviewTagStats{{
+					Rank:            1,
+					ID:              1,
+					Name:            "promo",
+					Color:           link.TagColorMint,
+					LinkCount:       1,
+					ActiveLinkCount: 1,
+					Clicks:          10,
+					BotClicks:       1,
+				}},
+				Untagged: analytics.OrgOverviewUntaggedStats{
+					LinkCount:       1,
+					ActiveLinkCount: 1,
+				},
+			}, nil
+		},
+	}
+
+	tok := "orik_" + strings.Repeat("55", 32)
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), contractNoopLinkStore{}, 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:       contractAPIKeyAuth{token: tok},
+		Authorizer: identity.NewMapAuthorizer(),
+		Modules: []console.Module{
+			analytics.NewStatsModule(anStore),
+			analytics.NewOverviewModule(anStore),
+		},
+	})
+	h := srv.Routes()
+
+	doGet := func(target string) (*httptest.ResponseRecorder, any) {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var decoded any
+		if rec.Body.Len() > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("GET %s non-JSON (%d): %v", target, rec.Code, err)
+			}
+		}
+		return rec, decoded
+	}
+
+	recStats, bodyStats := doGet("/api/v1/links/AbC123xy/stats")
+	if recStats.Code != http.StatusOK {
+		t.Fatalf("GET /links/AbC123xy/stats = %d, body = %s", recStats.Code, recStats.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/LinkStatsResponse"}, bodyStats, "LinkStatsResponse")
+
+	recOv, bodyOv := doGet("/api/v1/analytics/overview?days=7")
+	if recOv.Code != http.StatusOK {
+		t.Fatalf("GET /analytics/overview = %d, body = %s", recOv.Code, recOv.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/OrgOverviewResponse"}, bodyOv, "OrgOverviewResponse")
+
+	recOvBad, bodyOvBad := doGet("/api/v1/analytics/overview?days=14")
+	if recOvBad.Code != http.StatusBadRequest {
+		t.Fatalf("GET /analytics/overview?days=14 = %d, want 400", recOvBad.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyOvBad, "ErrorResponse")
+	errObj := console.AsMapForTest(t, bodyOvBad, "error_response")
+	if details, _ := errObj["details"].(map[string]any); details["field"] != "days" {
+		t.Errorf("bad overview days details = %#v, want field=days", errObj["details"])
 	}
 }
 
@@ -204,7 +422,6 @@ func collectStaticConsoleRoutes(t *testing.T, dirs ...string) []string {
 		"capabilitiesPath": console.APIV1Prefix + "/capabilities",
 		"authLogoutPath":   console.APIV1Prefix + "/auth/logout",
 		"mePath":           console.APIV1Prefix + "/me",
-		"eventsPath":       console.APIV1Prefix + "/events",
 	}
 
 	var out []string

@@ -102,10 +102,6 @@ func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code st
 	return link.ErrNotFound
 }
 
-func (f *fakeStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {
-	return nil, link.ErrNotFound
-}
-
 func (f *fakeStore) Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	f.bans.Add(1)
 	return f.ban(ctx, code, reason, source)

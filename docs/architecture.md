@@ -14,7 +14,7 @@
 
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
-| `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `pgredirect`）、可选 Redis（只读 `cache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `identity`/`risk`/`job`/`audit`/`pgtx`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms` 依赖 |
+| `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `pgredirect`）、可选 Redis（只读 `cache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `identity`/`risk`/`job`/`audit`/`pgtx`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms`/`events`/`sse`/`analytics`（`analytics/click` 除外）依赖 |
 | `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `WEB_DIST_DIR` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0047](adr/0047-sse-realtime-events.md)） |
 | `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
 
@@ -49,24 +49,25 @@ ori/
 │   ├── console/         # 管理 HTTP 层（核心短链、capabilities、AuthMethod/Module 底座、限流与幂等）
 │   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化（子包 oauth/ 与测试假提供方）
 │   ├── audit/           # 审计领域模型、25 类动作与 8 键元数据白名单（零 PG/HTTP 依赖）
-│   ├── link/            # 领域模型（Link/AdminLink/Tag/校验/统计类型）与状态机
+│   ├── link/            # 领域模型（Link/AdminLink/Tag/校验）与状态机
 │   ├── tenant/          # 租户（组织）领域模型
 │   ├── idgen/           # 8 位 Base62 随机短码生成与校验
 │   ├── job/             # 数据库 Outbox 通用 Worker Pool、退避、Lease Reaper 与周期调度
 │   ├── events/          # 跨副本事件总线接口、有界 tenantHub 与单连接复用 Redis Pub/Sub（零内部依赖）
 │   ├── ratelimit/       # 零外部依赖进程内 LRU 令牌桶；子包 redisrl/ 实现 Redis Lua GCRA 与自动降级
 │   ├── safehttp/        # 零业务依赖防 SSRF 拨号校验、禁重定向客户端与按 host 限速
-│   ├── risk/            # 分层 URL 风控漏斗（L0 规则 + L1 GSB + L2 HTML 净文本 + L3 LLM）与 fail-open 缓存
+│   ├── risk/            # 分层 URL 风控漏斗（L0 规则 + L1 GSB + L2 HTML 净文本 + L3 LLM）、scan 作业与 TxHook
 │   ├── webhook/         # Webhook 垂直切片：订阅校验、AES-256-GCM 加解密、HMAC 签名、PostgreSQL 仓储、TxHook 扇出、HTTP 模块与投递熔断
+│   ├── sse/             # SSE 实时事件流 HTTP 模块（订阅 tenantHub 并推流，与 console 核心路由解耦）
+│   ├── analytics/       # 点击分析垂直切片：单链统计、组织看板、StatsPartitions、PurgeHook；子包 analytics/click/ 为 Bot 过滤/6 维分类/异步 ClickRecorder
 │   ├── mailer/          # 零第三方依赖标准库 SMTP 与开发 LogSender
 │   ├── sms/             # 短信通道抽象（WebhookSender + LogSender）
 │   ├── pgdb/            # 连接池打开、pgx.QueryTracer 追踪与事务辅助（零业务依赖）
 │   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook 与月分区 DDL 辅助
 │   ├── pgredirect/      # 跳转数据面专属只读查询与点击批量写出
-│   ├── postgres/        # 控制面存储门面：内嵌 pgredirect.Store，短链/身份/任务/统计/审计查询与内建事务钩子
+│   ├── postgres/        # 控制面存储门面：内嵌 pgredirect.Store，短链/身份/任务/审计查询与邮件事务钩子
 │   ├── cache/           # Redis 客户端、读写 Store 与只读 Reader（5m 正缓存 / 1m 负缓存 / singleflight / 舱壁）
 │   ├── storemetrics/    # 存储指标与 OTel Span 装饰器
-│   ├── click/           # 点击 6 维分类、Bot 过滤、UA 摘要与异步 ClickRecorder
 │   ├── config/          # 共用 YAML/Env 分层配置、ProxyConfig 与内置特性开关
 │   ├── memorystore/     # 内存存储（仅测试与本地开发）
 │   └── chaos/           # 仅测试演练用可控 TCP 延迟代理（arch-check 禁入 cmd/*）
@@ -78,8 +79,8 @@ ori/
 ## 依赖方向（由 `make arch-check` 强制守门）
 
 ```txt
-cmd/redirector    -> redirector, httpx, logx, tracex, buildinfo, pgdb, pgredirect, storemetrics(Reader), cache(Reader), click, config
-cmd/console       -> console, httpx, logx, tracex, buildinfo, audit, identity(/oauth), job, events, link, postgres, risk, safehttp, webhook, mailer, sms, storemetrics, cache, config
+cmd/redirector    -> redirector, httpx, logx, tracex, buildinfo, pgdb, pgredirect, storemetrics(Reader), cache(Reader), analytics/click, config
+cmd/console       -> console, httpx, logx, tracex, buildinfo, audit, identity(/oauth), job, events, link, pgtx, postgres, risk, sse, analytics, safehttp, webhook, mailer, sms, storemetrics, cache, config
 buildinfo         -> 标准库
 audit/link/idgen  -> 标准库（零 OTel）
 events            -> 标准库, go-redis, prometheus（零 internal/* 与 OTel）
@@ -90,10 +91,14 @@ mailer            -> 标准库（零 internal/* 与第三方）
 sms               -> safehttp, ratelimit, logx（零 PG/Redis/OAuth 与直接 OTel）
 pgdb              -> 标准库, pgx, OTel API
 pgtx              -> pgdb, audit, job, OTel API
-pgredirect        -> pgdb, link, click
-postgres          -> pgdb, pgtx, pgredirect, audit, link, click, idgen, identity, job, tenant, mailer, OTel API
-console           -> 标准库, httpx, logx, audit, click, events, identity, idgen, link, mailer, ratelimit(/redisrl), sms（零 webhook 与直接 safehttp 依赖）
+analytics/click   -> link, prometheus, OTel API, 标准库
+pgredirect        -> pgdb, link, analytics/click
+postgres          -> pgdb, pgtx, pgredirect, audit, link, idgen, identity, job, tenant, mailer, OTel API
+console           -> 标准库, httpx, logx, audit, analytics/click, identity, idgen, link, mailer, ratelimit(/redisrl), sms（零 webhook、risk、events、sse、analytics 根包与直接 safehttp 依赖）
 webhook           -> pgdb, pgtx, console, httpx, safehttp, audit, events, identity, job, link
+analytics         -> pgdb, pgtx, console, httpx, analytics/click, identity, idgen, job, link
+sse               -> console, events, httpx, identity
+risk              -> pgtx, safehttp, cache, events, audit, link, job
 ```
 
 `redirector` 与 `console` 的存储接口均由各自消费方定义，装饰器（`cache`、`storemetrics`）按读写分离提供 `Reader` 与完整 `Store`。

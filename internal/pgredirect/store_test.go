@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/click"
+	"ori/internal/analytics/click"
 	"ori/internal/link"
 	"ori/internal/pgdb"
 )

@@ -546,10 +546,6 @@ func scanJob(scanner rowScanner) (job.Job, error) {
 	return j, nil
 }
 
-func insertJobTx(ctx context.Context, tx *sql.Tx, kind string, tenantID int64, payload any) error {
-	return pgtx.EnqueueJob(ctx, tx, kind, tenantID, payload)
-}
-
 func traceparentFromContext(ctx context.Context) string {
 	return pgtx.TraceparentFromContext(ctx)
 }

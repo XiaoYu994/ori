@@ -9,7 +9,7 @@
 ## 1. 进程边界、运维隔离与静态门禁
 
 - **同模块三进程（互不 RPC 调用）**：
-  - `cmd/redirector`：公开跳转面，严禁引入 `identity`/`risk`/`job`/`audit`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms`/`events`；
+  - `cmd/redirector`：公开跳转面，严禁引入 `console`/`identity`/`risk`/`job`/`audit`/`pgtx`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms`/`events`/`sse`/`analytics`（`analytics/click` 除外）；
   - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`WEB_DIST_DIR`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
   - `cmd/console worker`：独立后台任务与定期维护进程；
   - **依赖守护**：由 `Makefile` `arch-check` 自动锁定各底座包单向依赖、隔离 `internal/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/tracex`。
@@ -23,7 +23,7 @@
 - **统一扁平错误模型（不做 2xx 包装信封）**：
   - 2xx 直出资源 JSON 或 `204`（状态码与 `Location`/`ETag`/`Retry-After`/`X-Request-ID`/`Cache-Control` 本身即外层信封）；
   - 非 2xx 一律返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}`，由 `console` 集中映射表 `writeMappedError` + `httpx.HandleStoreError` 收口（领域包保持零 `net/http` 依赖，`Cause` 仅进后端日志与 Span）。
-- **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口与 **70 个 `ErrorCode`**；后端 `openapi_contract_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
+- **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口与 **70 个 `ErrorCode`**；后端 `openapi_contract_test.go` 与 `openapi_routes_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
 
 ## 3. `Idempotency-Key` 并发状态机与写幂等
 
@@ -50,4 +50,4 @@
 ## 6. 关键源码
 
 - HTTP 与底座：[internal/httpx/](../../internal/httpx)、[internal/logx/](../../internal/logx)、[internal/tracex/](../../internal/tracex)、[internal/config/](../../internal/config)、[internal/events/](../../internal/events)
-- 限流、幂等、SSE 与契约：[internal/ratelimit/](../../internal/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/events.go](../../internal/console/events.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/chaos/](../../internal/chaos)
+- 限流、幂等、SSE 与契约：[internal/ratelimit/](../../internal/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/sse/api.go](../../internal/sse/api.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/console/openapi_routes_test.go](../../internal/console/openapi_routes_test.go)、[internal/chaos/](../../internal/chaos)

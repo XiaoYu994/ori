@@ -454,7 +454,7 @@ func TestCrossOriginProtection(t *testing.T) {
 				logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 				store:          store,
 				admin:          admin,
-				modules:        []Module{NewStatsModule(admin)},
+				modules:        []Module{stubStatsPermModule{}},
 				requestTimeout: 5 * time.Second,
 				registry:       newTestRegistry(),
 				keys:           allowKey{},
@@ -524,9 +524,6 @@ func TestConsoleRouteUserRolePermissions(t *testing.T) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
 					delFn: func(context.Context, int64, string) error { return nil },
-					statsFn: func(_ context.Context, _ int64, code string, opts link.StatsOptions) (*link.Stats, error) {
-						return &link.Stats{Code: code, From: opts.From, To: opts.To}, nil
-					},
 				}
 				sessions := &stubSessionAuth{
 					fn: func(context.Context, string, int64) (identity.Principal, error) {
@@ -542,7 +539,7 @@ func TestConsoleRouteUserRolePermissions(t *testing.T) {
 					logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 					store:          store,
 					admin:          admin,
-					modules:        []Module{NewStatsModule(admin)},
+					modules:        []Module{stubStatsPermModule{}},
 					requestTimeout: 5 * time.Second,
 					registry:       newTestRegistry(),
 					keys:           allowKey{},

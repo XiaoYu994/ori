@@ -190,7 +190,8 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		fi; \
 	}; \
 	check_absent ./cmd/redirector \
-		'^ori/internal/(console|identity|risk|job|audit|pgtx|postgres|safehttp|webhook|mailer|sms|events)(/|$$)' \
+		'^ori/internal/(console|identity|risk|job|audit|pgtx|postgres|safehttp|webhook|mailer|sms|events|sse)(/|$$)' \
+		'^ori/internal/analytics$$' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/buildinfo; \
@@ -221,10 +222,17 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/analytics/click \
+		ori/internal/link; \
+	check_absent ./internal/analytics/click \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/pgredirect \
 		ori/internal/pgdb \
 		ori/internal/link \
-		ori/internal/click; \
+		ori/internal/analytics/click; \
 	check_absent ./internal/pgredirect \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/coreos/go-oidc' \
@@ -299,11 +307,22 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_absent ./internal/console \
-		'^ori/internal/webhook(/|$$)'; \
+		'^ori/internal/(webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/analytics$$'; \
 	check_direct_absent ./internal/console \
 		'^ori/internal/safehttp(/|$$)'; \
 	check_absent ./internal/postgres \
-		'^ori/internal/webhook(/|$$)'; \
+		'^ori/internal/(webhook|risk|sse)(/|$$)' \
+		'^ori/internal/analytics$$'; \
+	check_absent ./internal/analytics \
+		'^ori/internal/(postgres|webhook|risk|sse|events)(/|$$)'; \
+	check_direct_absent ./internal/analytics \
+		'^ori/internal/safehttp(/|$$)'; \
+	check_absent ./internal/sse \
+		'^ori/internal/(pgdb|pgtx|pgredirect|postgres|webhook|risk)(/|$$)' \
+		'^ori/internal/analytics$$'; \
+	check_absent ./internal/risk \
+		'^ori/internal/(postgres|console|webhook|sse|analytics)(/|$$)'; \
 	echo "arch-check: ok"
 
 verify: check arch-check doc-check mod-check docker-version-check lint build ## 完整代码检查：check + arch-check + doc-check + mod-check + docker-version-check + golangci-lint + build

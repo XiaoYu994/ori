@@ -1,4 +1,4 @@
-package console
+package analytics
 
 import (
 	"context"
@@ -12,21 +12,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
-	"ori/internal/click"
+	"ori/internal/analytics/click"
+	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/link"
-	"ori/internal/memorystore"
 	"ori/internal/tenant"
 )
 
 type stubOverviewStore struct {
-	fn    func(ctx context.Context, tenantID int64, opts link.OrgOverviewOptions) (*link.OrgOverview, error)
+	fn    func(ctx context.Context, tenantID int64, opts OrgOverviewOptions) (*OrgOverview, error)
 	calls int
 }
 
-func (s *stubOverviewStore) OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOverviewOptions) (*link.OrgOverview, error) {
+func (s *stubOverviewStore) OrgOverview(ctx context.Context, tenantID int64, opts OrgOverviewOptions) (*OrgOverview, error) {
 	s.calls++
 	if s.fn != nil {
 		return s.fn(ctx, tenantID, opts)
@@ -34,16 +32,16 @@ func (s *stubOverviewStore) OrgOverview(ctx context.Context, tenantID int64, opt
 	return defaultStubOverview(opts), nil
 }
 
-func defaultStubOverview(opts link.OrgOverviewOptions) *link.OrgOverview {
+func defaultStubOverview(opts OrgOverviewOptions) *OrgOverview {
 	days := opts.Days
 	if days == 0 {
-		days = link.DefaultOverviewDays
+		days = DefaultOverviewDays
 	}
 	to := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	from := to.AddDate(0, 0, -(days - 1))
 	prevTo := from.AddDate(0, 0, -1)
 	prevFrom := from.AddDate(0, 0, -days)
-	return &link.OrgOverview{
+	return &OrgOverview{
 		Days:         days,
 		From:         from,
 		To:           to,
@@ -52,21 +50,54 @@ func defaultStubOverview(opts link.OrgOverviewOptions) *link.OrgOverview {
 	}
 }
 
-func newOverviewTestServer(store OverviewStore, keys APIKeyAuthenticator, sessions SessionStore) *Server {
-	var modules []Module
+type principalKey map[string]identity.Principal
+
+func (k principalKey) Authenticate(_ context.Context, token string) (identity.Principal, error) {
+	p, ok := k[token]
+	if !ok {
+		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+	return p, nil
+}
+
+type overviewSessionStore struct {
+	userID int64
+	role   identity.Role
+	orgID  int64
+}
+
+func (s *overviewSessionStore) AuthenticateSessionForOrg(_ context.Context, token string, orgID int64) (identity.Principal, error) {
+	if !identity.SessionToken.Valid(token) {
+		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+	if orgID != s.orgID {
+		return identity.Principal{}, identity.ErrOrgNotFound
+	}
+	return identity.Principal{
+		Tenant:    tenant.Tenant{ID: orgID},
+		ActorKind: identity.ActorUser,
+		ActorID:   s.userID,
+		Role:      s.role,
+	}, nil
+}
+func (*overviewSessionStore) CreateSessionForIdentity(context.Context, identity.ExternalIdentity, time.Duration) (identity.IssuedSession, error) {
+	return identity.IssuedSession{}, nil
+}
+func (*overviewSessionStore) GetSessionInfo(context.Context, string) (identity.SessionInfo, error) {
+	return identity.SessionInfo{}, identity.ErrUnauthenticated
+}
+func (*overviewSessionStore) RevokeSession(context.Context, string) error { return nil }
+
+func newOverviewTestServer(store OverviewReader, keys console.APIKeyAuthenticator, sessions console.SessionStore) *console.Server {
+	var modules []console.Module
 	if store != nil {
 		modules = append(modules, NewOverviewModule(store))
 	}
-	return newServer(serverDeps{
-		logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
-		store:          memorystore.New(),
-		admin:          &stubAdmin{},
-		keys:           keys,
-		sessions:       sessions,
-		authorizer:     identity.NewMapAuthorizer(),
-		modules:        modules,
-		requestTimeout: 5 * time.Second,
-		registry:       newTestRegistry(),
+	return console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), apiTestLinkStore{}, 5*time.Second, newTestRegistry(), console.Options{
+		Keys:       keys,
+		Sessions:   sessions,
+		Authorizer: identity.NewMapAuthorizer(),
+		Modules:    modules,
 	})
 }
 
@@ -82,16 +113,16 @@ func TestOverviewHandlerSuccessAndZeroFill(t *testing.T) {
 	var gotTenant int64
 	var gotDays int
 	store := &stubOverviewStore{
-		fn: func(_ context.Context, tenantID int64, opts link.OrgOverviewOptions) (*link.OrgOverview, error) {
+		fn: func(_ context.Context, tenantID int64, opts OrgOverviewOptions) (*OrgOverview, error) {
 			gotTenant = tenantID
 			gotDays = opts.Days
-			return &link.OrgOverview{
+			return &OrgOverview{
 				Days:         opts.Days,
 				From:         from,
 				To:           to,
 				PreviousFrom: prevFrom,
 				PreviousTo:   prevTo,
-				Summary: link.OrgOverviewSummary{
+				Summary: OrgOverviewSummary{
 					Clicks:                  30,
 					BotClicks:               3,
 					PreviousClicks:          20,
@@ -106,7 +137,7 @@ func TestOverviewHandlerSuccessAndZeroFill(t *testing.T) {
 					LinkUsage:               5,
 					LinkQuota:               100,
 				},
-				Daily: []link.OrgOverviewDay{
+				Daily: []OrgOverviewDay{
 					{
 						Day:               from,
 						Clicks:            5,
@@ -120,44 +151,47 @@ func TestOverviewHandlerSuccessAndZeroFill(t *testing.T) {
 						MA7HumanClicks:    4.0,
 					},
 				},
-				Dimensions: link.OrgOverviewDimensions{
-					DevicesTotal:  30,
-					Devices:       []link.OrgOverviewDimensionItem{{Value: click.DeviceMobile, Clicks: 20, PreviousClicks: 10}},
-					OSTotal:       27,
-					OS:            []link.OrgOverviewDimensionItem{{Value: click.OSIOS, Clicks: 27, PreviousClicks: 18}},
-					TriggersTotal: 27,
-					Triggers:      []link.OrgOverviewDimensionItem{{Value: click.TriggerQR, Clicks: 7, PreviousClicks: 3}},
+				Dimensions: OrgOverviewDimensions{
+					ReferrersTotal: 27,
+					Referrers:      []OrgOverviewDimensionItem{{Value: "direct", Clicks: 20, PreviousClicks: 10}},
+					Devices:        []OrgOverviewDimensionItem{{Value: click.DeviceMobile, Clicks: 20, PreviousClicks: 10}},
+					DevicesTotal:   30,
+					OS:             []OrgOverviewDimensionItem{{Value: click.OSIOS, Clicks: 27, PreviousClicks: 18}},
+					OSTotal:        27,
+					Triggers:       []OrgOverviewDimensionItem{{Value: click.TriggerQR, Clicks: 7, PreviousClicks: 3}},
+					TriggersTotal:  27,
 				},
-				TopLinks: []link.OrgOverviewTopLink{
+				TopLinks: []OrgOverviewTopLink{
 					{
 						Rank:          1,
-						ID:            10,
+						ID:            1,
 						Code:          "AbC123xy",
-						URL:           "https://example.com/landing",
-						Title:         "主推活动",
+						URL:           "https://example.com",
+						Title:         "Main",
 						Status:        link.StatusActive,
 						Clicks:        25,
 						BotClicks:     2,
-						TotalClicks:   100,
+						TotalClicks:   90,
 						LastClickedAt: &lastClicked,
-						Tags:          []link.TagSummary{{ID: 3, Name: "promo", Color: link.TagColorPeach}},
+						Tags: []link.TagSummary{
+							{ID: 3, Name: "promo", Color: link.TagColorMint},
+						},
 					},
 				},
-				Tags: []link.OrgOverviewTagStats{
+				Tags: []OrgOverviewTagStats{
 					{
 						Rank:            1,
 						ID:              3,
 						Name:            "promo",
-						Color:           link.TagColorPeach,
+						Color:           link.TagColorMint,
 						LinkCount:       2,
 						ActiveLinkCount: 2,
 						Clicks:          25,
 						BotClicks:       2,
 						PreviousClicks:  10,
-						ClicksChangePct: &pct,
 					},
 				},
-				Untagged: link.OrgOverviewUntaggedStats{
+				Untagged: OrgOverviewUntaggedStats{
 					LinkCount:       2,
 					ActiveLinkCount: 1,
 					Clicks:          5,
@@ -167,10 +201,10 @@ func TestOverviewHandlerSuccessAndZeroFill(t *testing.T) {
 		},
 	}
 
-	srv := newOverviewTestServer(store, allowKey{}, nil)
+	srv := newOverviewTestServer(store, allowAllStatsKey{}, nil)
 	h := srv.Routes()
 
-	rec := doAdminRequest(t, h, http.MethodGet, "/api/v1/analytics/overview", "")
+	rec := doAPIRequest(t, h, http.MethodGet, "/api/v1/analytics/overview")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /analytics/overview = %d, body = %s", rec.Code, rec.Body.String())
 	}
@@ -205,7 +239,7 @@ func TestOverviewHandlerSuccessAndZeroFill(t *testing.T) {
 	}
 
 	for _, days := range []int{30, 90} {
-		recRange := doAdminRequest(t, h, http.MethodGet, fmt.Sprintf("/api/v1/analytics/overview?days=%d", days), "")
+		recRange := doAPIRequest(t, h, http.MethodGet, fmt.Sprintf("/api/v1/analytics/overview?days=%d", days))
 		if recRange.Code != http.StatusOK || gotDays != days {
 			t.Errorf("days=%d -> status=%d gotDays=%d", days, recRange.Code, gotDays)
 		}
@@ -214,10 +248,10 @@ func TestOverviewHandlerSuccessAndZeroFill(t *testing.T) {
 
 func TestOverviewHandlerRejectsInvalidDaysWithoutQueryingStore(t *testing.T) {
 	store := &stubOverviewStore{}
-	h := newOverviewTestServer(store, allowKey{}, nil).Routes()
+	h := newOverviewTestServer(store, allowAllStatsKey{}, nil).Routes()
 
 	for _, raw := range []string{"0", "-7", "14", "91", "abc"} {
-		rec := doAdminRequest(t, h, http.MethodGet, "/api/v1/analytics/overview?days="+raw, "")
+		rec := doAPIRequest(t, h, http.MethodGet, "/api/v1/analytics/overview?days="+raw)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("days=%q status = %d, want 400", raw, rec.Code)
 		}
@@ -228,7 +262,7 @@ func TestOverviewHandlerRejectsInvalidDaysWithoutQueryingStore(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
 			t.Fatalf("decode error: %v", err)
 		}
-		if errBody.Code != CodeInvalidRequest || errBody.Details["field"] != "days" {
+		if errBody.Code != console.CodeInvalidRequest || errBody.Details["field"] != "days" {
 			t.Errorf("days=%q error = %+v, want INVALID_REQUEST + field=days", raw, errBody)
 		}
 	}
@@ -255,7 +289,7 @@ func TestOverviewHandlerAuthAndCapabilitiesGating(t *testing.T) {
 			Scopes:    []identity.Perm{identity.PermLinksRead},
 		},
 	}
-	sessions := &selfServiceSessionStore{userID: 7, role: identity.RoleViewer, orgID: 1}
+	sessions := &overviewSessionStore{userID: 7, role: identity.RoleViewer, orgID: 1}
 	srv := newOverviewTestServer(store, keys, sessions)
 	h := srv.Routes()
 
@@ -265,7 +299,11 @@ func TestOverviewHandlerAuthAndCapabilitiesGating(t *testing.T) {
 	if capRec.Code != http.StatusOK {
 		t.Fatalf("capabilities = %d", capRec.Code)
 	}
-	var caps capabilitiesResponse
+	var caps struct {
+		Features struct {
+			Analytics bool `json:"analytics"`
+		} `json:"features"`
+	}
 	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
 		t.Fatalf("decode caps: %v", err)
 	}
@@ -297,8 +335,8 @@ func TestOverviewHandlerAuthAndCapabilitiesGating(t *testing.T) {
 	// 会话鉴权：viewer 角色具备 stats:read 权限可正常访问。
 	validSessToken := "oris_" + strings.Repeat("ab", 32)
 	reqSess := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/overview", nil)
-	reqSess.AddCookie(&http.Cookie{Name: SessionCookieName, Value: validSessToken})
-	reqSess.Header.Set(orgIDHeader, "1")
+	reqSess.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: validSessToken})
+	reqSess.Header.Set("X-Org-ID", "1")
 	recSess := httptest.NewRecorder()
 	h.ServeHTTP(recSess, reqSess)
 	if recSess.Code != http.StatusOK {
@@ -331,16 +369,16 @@ func TestOverviewHandlerAuthAndCapabilitiesGating(t *testing.T) {
 
 	// Store 返回 ErrAnalyticsDisabled 时映射为 400 ANALYTICS_DISABLED。
 	errStore := &stubOverviewStore{
-		fn: func(context.Context, int64, link.OrgOverviewOptions) (*link.OrgOverview, error) {
+		fn: func(context.Context, int64, OrgOverviewOptions) (*OrgOverview, error) {
 			return nil, fmt.Errorf("org overview: %w", link.ErrAnalyticsDisabled)
 		},
 	}
-	errSrv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &stubStore{}, 5*time.Second, prometheus.NewRegistry(), Options{
-		Keys:       allowKey{},
+	errSrv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), apiTestLinkStore{}, 5*time.Second, newTestRegistry(), console.Options{
+		Keys:       allowAllStatsKey{},
 		Authorizer: identity.NewMapAuthorizer(),
-		Modules:    []Module{NewOverviewModule(errStore)},
+		Modules:    []console.Module{NewOverviewModule(errStore)},
 	})
-	recErr := doAdminRequest(t, errSrv.Routes(), http.MethodGet, "/api/v1/analytics/overview", "")
+	recErr := doAPIRequest(t, errSrv.Routes(), http.MethodGet, "/api/v1/analytics/overview")
 	if recErr.Code != http.StatusBadRequest {
 		t.Fatalf("ErrAnalyticsDisabled status = %d, want 400 (%s)", recErr.Code, recErr.Body.String())
 	}
