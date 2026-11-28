@@ -209,6 +209,8 @@ console:
 		{name: "pprof on all interfaces", yaml: "redirector:\n  pprof_addr: \":6060\"\n", wantErr: "redirector.pprof_addr"},
 		{name: "pprof on public address", yaml: "redirector:\n  pprof_addr: 0.0.0.0:6060\n", wantErr: "redirector.pprof_addr"},
 		{name: "pprof without port", yaml: "redirector:\n  pprof_addr: 127.0.0.1\n", wantErr: "redirector.pprof_addr"},
+		{name: "pprof collides with addr", yaml: "redirector:\n  addr: 127.0.0.1:8080\n  pprof_addr: 127.0.0.1:8080\n", wantErr: "redirector.pprof_addr must differ"},
+		{name: "pprof collides with ops_addr", yaml: "redirector:\n  ops_addr: 127.0.0.1:9080\n  pprof_addr: 127.0.0.1:9080\n", wantErr: "redirector.pprof_addr must differ"},
 		{name: "cache miss concurrency not positive", yaml: "redirector:\n  cache_miss_concurrency: 0\n", wantErr: "redirector.cache_miss_concurrency must be positive"},
 		{name: "negative access log sample rate", yaml: "redirector:\n  access_log_sample_rate: -0.1\n", wantErr: "redirector.access_log_sample_rate must be between 0 and 1"},
 		{name: "access log sample rate above 1", yaml: "redirector:\n  access_log_sample_rate: 1.5\n", wantErr: "redirector.access_log_sample_rate must be between 0 and 1"},

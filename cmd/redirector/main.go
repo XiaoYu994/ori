@@ -13,11 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
-	"net"
-	"net/http"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -240,7 +236,7 @@ func run(configPath string) error {
 	srv.SetReadiness()
 
 	if cfg.PprofAddr != "" {
-		stopPprof, err := servePprof(cfg.PprofAddr, logger, levelVar)
+		_, stopPprof, err := httpx.StartDebugServer(cfg.PprofAddr, logger, levelVar)
 		if err != nil {
 			return err
 		}
@@ -274,37 +270,4 @@ func run(configPath string) error {
 		ShutdownTimeout: cfg.ShutdownTimeout,
 		OnShutdown:      srv.SetDraining,
 	})
-}
-
-const (
-	// 阻塞每累计 100 微秒采一个样本。设成 1 会记下每一次阻塞，开销明显。
-	blockProfileRate = 100_000
-	// 每 100 次锁竞争采一个样本。
-	mutexProfileFraction = 100
-)
-
-/*
-servePprof 在 addr 上单独起一个只有剖析端点的 HTTP 服务，返回关闭它的函数。
-addr 已经由 config 校验为回环地址。
-*/
-func servePprof(addr string, logger *slog.Logger, levelVar *slog.LevelVar) (func(), error) {
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("listen pprof: %w", err)
-	}
-	runtime.SetBlockProfileRate(blockProfileRate)
-	runtime.SetMutexProfileFraction(mutexProfileFraction)
-
-	srv := &http.Server{
-		Handler:           httpx.DebugHandler(levelVar),
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("serve pprof", "err", err)
-		}
-	}()
-	logger.Info("pprof listening", "addr", addr)
-	return func() { _ = srv.Close() }, nil
 }

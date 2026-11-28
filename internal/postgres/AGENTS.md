@@ -20,5 +20,6 @@
    - 租约回写必须校验单调递增 Fencing Token（`jobs.lock_version`）。
    - 分区 DDL 必须在独立事务内设 `SET LOCAL lock_timeout = '3s'`，且绝不修改或删除 `*_default` 兜底分区。
 
-5. **迁移可逆性**：
+5. **迁移可逆性与增量 DDL 门禁**：
    - 所有迁移必须保证 `up -> down -> up` 可逆；改动后跑 `make test-db` 或 `make selfcheck` 全量重建验证。
+   - `028+` 新增 `.up.sql` 迁移受 `cmd/migrate` 增量 DDL 静态校验约束：已有表建索引必须单文件单语句 `CONCURRENTLY`，新增 `CHECK`/外键必须使用 `NOT VALID`，破坏性删改表/列/重命名必须走 Expand-Contract 或附 `-- ddl-lint:ignore <rule>: <reason>` 说明。

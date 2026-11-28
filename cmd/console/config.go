@@ -27,6 +27,7 @@ const (
 type ConsoleConfig struct {
 	config.BaseConfig
 
+	PprofAddr            string
 	Features             config.FeatureFlags
 	EmailEnabled         bool
 	OIDC                 OIDCConfig
@@ -185,6 +186,7 @@ func (c EmailOTPConfig) String() string {
 func (cfg ConsoleConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.Any("base", cfg.BaseConfig.LogValue()),
+		slog.String("pprof_addr", cfg.PprofAddr),
 		slog.Any("features", cfg.Features.LogValue()),
 		slog.Bool("email_enabled", cfg.EmailEnabled),
 		slog.String("public_url", cfg.PublicURL),
@@ -211,6 +213,7 @@ func (cfg ConsoleConfig) String() string {
 type consoleSection struct {
 	Addr          string          `yaml:"addr"`
 	OpsAddr       string          `yaml:"ops_addr"`
+	PprofAddr     string          `yaml:"pprof_addr"`
 	PublicURL     string          `yaml:"public_url"`
 	PublicBaseURL string          `yaml:"public_base_url"`
 	WebDistDir    string          `yaml:"web_dist_dir"`
@@ -334,6 +337,7 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 
 	cfg := ConsoleConfig{
 		BaseConfig:   base,
+		PprofAddr:    strings.TrimSpace(sec.PprofAddr),
 		Features:     features,
 		EmailEnabled: smtpCfg.Enabled(),
 		OIDC: OIDCConfig{
@@ -416,6 +420,12 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 
 	if cfg.OpsAddr != "" && cfg.OpsAddr == cfg.Addr {
 		return ConsoleConfig{}, errors.New("console.ops_addr must differ from addr")
+	}
+	if cfg.PprofAddr != "" && !config.IsLoopbackAddr(cfg.PprofAddr) {
+		return ConsoleConfig{}, errors.New("console.pprof_addr must be a loopback address such as 127.0.0.1:6061")
+	}
+	if cfg.PprofAddr != "" && (cfg.PprofAddr == cfg.Addr || cfg.PprofAddr == cfg.OpsAddr) {
+		return ConsoleConfig{}, errors.New("console.pprof_addr must differ from addr and ops_addr")
 	}
 	if cfg.WebhookSecretKey != "" {
 		if _, err := webhook.ParseMasterKeyHex(cfg.WebhookSecretKey); err != nil {

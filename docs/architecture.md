@@ -132,7 +132,7 @@ GET /r/{code} (同配 HEAD)
 
 采用**「代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag」**分层模型（[ADR 0035](adr/0035-layered-config-and-secret-separation.md)），三进程按 `yaml.Node` 仅解码各自节点；可用 `make console ARGS="config dump"` 校验并脱敏输出生效配置。
 
-- **Env-only 连接串与密钥（10 个，严禁写入 YAML）**：`DATABASE_URL`（必填）、`REDIS_URL`（留空禁用缓存与分布式限流）、`VISITOR_SALT`（开统计时 `redirector` 必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`。
+- **Env-only 连接串与密钥（11 个，严禁写入 YAML）**：`DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`（可选，`cmd/migrate` 专用 DDL 账号覆盖）、`REDIS_URL`（留空禁用缓存与分布式限流）、`VISITOR_SALT`（开统计时 `redirector` 必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`。
 - **配置入口与高频覆盖（13 个）**：`ORI_CONFIG`、`ADDR`、`OPS_ADDR`、`CONSOLE_ADDR`、`CONSOLE_OPS_ADDR`、`WORKER_ADDR`、`LOG_LEVEL`、`LOG_FORMAT`、`DRAIN_DELAY`、`TRUSTED_PROXIES`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`FEATURE_ANALYTICS`、`FEATURE_RISK_SCAN`。
 - **结构化与低频调优参数**：全部默认键值与注释以 [config.example.yaml](../config.example.yaml) 为唯一模板（受单测校验与代码默认值一致）。
 
@@ -141,5 +141,5 @@ GET /r/{code} (同配 HEAD)
 - **优雅退出**：收到 `SIGINT`/`SIGTERM` 后，`/readyz` 先返回 `503`（`/healthz` 保持 `200`）等待 `drain_delay`（默认 `5s`），随后进入 `http.Server.Shutdown`（上限 `shutdown_timeout` `10s`）；`redirector` 在 `Shutdown` 后另用 `shutdown_timeout` 排空点击缓冲，`worker` 等待在途任务回写，最后由最外层 LIFO `defer` 刷盘 OTel Span。再次信号立即强制退出。
 - **监控三支柱**：
   - **Metrics**：各进程通过自建 Registry 暴露 `/metrics`（`deploy/alerts.yml` 配置 13 条告警，指标清单见 [api.md](api.md)）；
-  - **Logs**：`internal/logx` 输出彩色 `text` 或严格 `json`，自动注入顶层关联 ID 并脱敏凭据；支持在回环 `pprof_addr` 上动态调整 `/debug/log/level`；
+  - **Logs**：`internal/logx` 输出彩色 `text` 或严格 `json`，自动注入顶层关联 ID 并脱敏凭据；支持在三进程各自的回环 `pprof_addr`（`redirector`/`console`/`worker`）上动态调整 `/debug/log/level`；
   - **Traces**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 后经 `internal/tracex` 上报 OTLP/HTTP（未配置零开销 Noop），本地可用 `make tracing` 起 Jaeger。

@@ -219,6 +219,21 @@ console:
 			wantErr: "console.ops_addr must differ from addr",
 		},
 		{
+			name: "pprof on loopback",
+			yaml: "console:\n  pprof_addr: 127.0.0.1:6061\n",
+			want: func() ConsoleConfig { c := defaults; c.PprofAddr = "127.0.0.1:6061"; return c }(),
+		},
+		{
+			name:    "pprof on public address rejected",
+			yaml:    "console:\n  pprof_addr: 0.0.0.0:6061\n",
+			wantErr: "console.pprof_addr",
+		},
+		{
+			name:    "pprof collides with ops_addr",
+			yaml:    "console:\n  ops_addr: 127.0.0.1:9081\n  pprof_addr: 127.0.0.1:9081\n",
+			wantErr: "console.pprof_addr must differ",
+		},
+		{
 			name:    "negative ip rate limit",
 			yaml:    "console:\n  ip_rate_limit: -1\n",
 			wantErr: "console.ip_rate_limit must not be negative",
@@ -529,6 +544,21 @@ func TestLoadWorkerConfig(t *testing.T) {
 			name: "defaults ignore redirector section",
 			yaml: "redirector:\n  cache_miss_concurrency: 0\n",
 			want: defaults,
+		},
+		{
+			name: "worker pprof on loopback",
+			yaml: "worker:\n  pprof_addr: 127.0.0.1:6062\n",
+			want: func() WorkerConfig { c := defaults; c.PprofAddr = "127.0.0.1:6062"; return c }(),
+		},
+		{
+			name:    "worker pprof on public address rejected",
+			yaml:    "worker:\n  pprof_addr: :6062\n",
+			wantErr: "worker.pprof_addr",
+		},
+		{
+			name:    "worker pprof collides with addr",
+			yaml:    "worker:\n  addr: 127.0.0.1:8082\n  pprof_addr: 127.0.0.1:8082\n",
+			wantErr: "worker.pprof_addr must differ",
 		},
 		{
 			name: "explicit worker values from yaml and env",
@@ -975,6 +1005,7 @@ func phoneOTPConfigEqual(a, b PhoneOTPConfig) bool {
 
 func consoleConfigEqual(a, b ConsoleConfig) bool {
 	return a.BaseConfig == b.BaseConfig &&
+		a.PprofAddr == b.PprofAddr &&
 		a.Features == b.Features &&
 		a.EmailEnabled == b.EmailEnabled &&
 		a.OIDC == b.OIDC &&
@@ -995,6 +1026,7 @@ func consoleConfigEqual(a, b ConsoleConfig) bool {
 
 func workerConfigEqual(a, b WorkerConfig) bool {
 	return a.BaseConfig == b.BaseConfig &&
+		a.PprofAddr == b.PprofAddr &&
 		a.Features == b.Features &&
 		a.Concurrency == b.Concurrency &&
 		a.MaxPerTenant == b.MaxPerTenant &&

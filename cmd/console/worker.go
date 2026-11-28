@@ -66,7 +66,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	if err != nil {
 		return err
 	}
-	logger, _ := cfg.NewLoggerWithService(os.Stdout, "console-worker")
+	logger, levelVar := cfg.NewLoggerWithService(os.Stdout, "console-worker")
 	info := buildinfo.Current()
 	logger.Info("starting console-worker",
 		"version", info.Version,
@@ -231,6 +231,14 @@ func runWorker(cliOpts workerCLIOptions) error {
 		<-signalCtx.Done()
 		stop()
 	}()
+
+	if cfg.PprofAddr != "" {
+		_, stopPprof, err := httpx.StartDebugServer(cfg.PprofAddr, logger, levelVar)
+		if err != nil {
+			return err
+		}
+		defer stopPprof()
+	}
 
 	var (
 		opsErrCh chan error

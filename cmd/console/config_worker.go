@@ -96,6 +96,7 @@ Addr 来自 WORKER_ADDR / worker.addr，默认空表示不开启运维 HTTP 端�
 type WorkerConfig struct {
 	config.BaseConfig
 
+	PprofAddr                     string
 	Features                      config.FeatureFlags
 	Concurrency                   int
 	MaxPerTenant                  int
@@ -141,6 +142,7 @@ func (cfg WorkerConfig) StoreFeatures() StoreFeatures {
 func (cfg WorkerConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.Any("base", cfg.BaseConfig.LogValue()),
+		slog.String("pprof_addr", cfg.PprofAddr),
 		slog.Any("features", cfg.Features.LogValue()),
 		slog.Int("concurrency", cfg.Concurrency),
 		slog.Int("max_per_tenant", cfg.MaxPerTenant),
@@ -180,6 +182,7 @@ func (cfg WorkerConfig) String() string {
 
 type workerSection struct {
 	Addr            string              `yaml:"addr"`
+	PprofAddr       string              `yaml:"pprof_addr"`
 	Concurrency     *int                `yaml:"concurrency"`
 	MaxPerTenant    *int                `yaml:"max_per_tenant"`
 	PollInterval    *config.Duration    `yaml:"poll_interval"`
@@ -290,6 +293,7 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 
 	cfg := WorkerConfig{
 		BaseConfig:               base,
+		PprofAddr:                strings.TrimSpace(sec.PprofAddr),
 		Features:                 features,
 		Concurrency:              job.DefaultConcurrency,
 		MaxPerTenant:             job.DefaultMaxPerTenant,
@@ -420,6 +424,12 @@ func applyWorkerYAML(cfg *WorkerConfig, sec workerSection) {
 }
 
 func validateWorker(cfg WorkerConfig) error {
+	if cfg.PprofAddr != "" && !config.IsLoopbackAddr(cfg.PprofAddr) {
+		return errors.New("worker.pprof_addr must be a loopback address such as 127.0.0.1:6062")
+	}
+	if cfg.PprofAddr != "" && cfg.PprofAddr == cfg.Addr {
+		return errors.New("worker.pprof_addr must differ from addr")
+	}
 	if cfg.Concurrency <= 0 {
 		return errors.New("worker.concurrency must be positive")
 	}

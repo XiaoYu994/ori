@@ -37,7 +37,7 @@ func runServe(cliOpts serveCLIOptions) error {
 	if err != nil {
 		return err
 	}
-	logger, _ := cfg.NewLoggerWithService(os.Stdout, "console")
+	logger, levelVar := cfg.NewLoggerWithService(os.Stdout, "console")
 	info := buildinfo.Current()
 	logger.Info("starting console",
 		"version", info.Version,
@@ -215,6 +215,14 @@ func runServe(cliOpts serveCLIOptions) error {
 		Redis 不探：写缓存失败只记日志，管理请求照常成功（缓存写失败 fail-open）。
 	*/
 	srv.SetReadiness(httpx.ReadyCheck{Name: "postgres", Ping: db.PingContext})
+
+	if cfg.PprofAddr != "" {
+		_, stopPprof, err := httpx.StartDebugServer(cfg.PprofAddr, logger, levelVar)
+		if err != nil {
+			return err
+		}
+		defer stopPprof()
+	}
 
 	handler := srv.Routes()
 	if cfg.OpsAddr != "" {

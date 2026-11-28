@@ -1,15 +1,27 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
+	"runtime"
 	"strings"
+	"sync"
 )
 
-const maxLogLevelBodyBytes = 1024
+const (
+	maxLogLevelBodyBytes = 1024
+	// 阻塞每累计 100 微秒采一个样本。设成 1 会记下每一次阻塞，开销明显。
+	blockProfileRate = 100_000
+	// 每 100 次锁竞争采一个样本。
+	mutexProfileFraction = 100
+)
 
 type logLevelPayload struct {
 	Level string `json:"level"`
@@ -63,6 +75,41 @@ func DebugHandler(level *slog.LevelVar) http.Handler {
 		})
 	}
 	return mux
+}
+
+/*
+StartDebugServer 在 addr 上同步监听并启动仅服务剖析与动态日志调级的回环 HTTP 服务。
+不设 WriteTimeout 也不挂请求超时中间件，避免 /debug/pprof/profile?seconds=30 等长采样被提前截断。
+*/
+func StartDebugServer(addr string, logger *slog.Logger, level *slog.LevelVar) (boundAddr string, stop func(), err error) {
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		return "", nil, fmt.Errorf("listen pprof: %w", err)
+	}
+	runtime.SetBlockProfileRate(blockProfileRate)
+	runtime.SetMutexProfileFraction(mutexProfileFraction)
+
+	srv := &http.Server{
+		Handler:           DebugHandler(level),
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+	bound := ln.Addr().String()
+	logger.Info("pprof listening", "addr", bound)
+
+	var once sync.Once
+	return bound, func() {
+		once.Do(func() {
+			_ = srv.Close()
+			if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				logger.Error("serve pprof", "err", serveErr)
+			}
+		})
+	}, nil
 }
 
 func readLogLevelInput(r *http.Request) (string, bool) {

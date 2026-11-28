@@ -178,6 +178,9 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	if cfg.PprofAddr != "" && !config.IsLoopbackAddr(cfg.PprofAddr) {
 		return RedirectorConfig{}, errors.New("redirector.pprof_addr must be a loopback address such as 127.0.0.1:6060")
 	}
+	if cfg.PprofAddr != "" && (cfg.PprofAddr == cfg.Addr || cfg.PprofAddr == cfg.OpsAddr) {
+		return RedirectorConfig{}, errors.New("redirector.pprof_addr must differ from addr and ops_addr")
+	}
 	if cfg.CacheMissConcurrency <= 0 {
 		return RedirectorConfig{}, errors.New("redirector.cache_miss_concurrency must be positive")
 	}

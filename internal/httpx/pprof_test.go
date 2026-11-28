@@ -2,11 +2,13 @@ package httpx
 
 import (
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPprofHandler(t *testing.T) {
@@ -92,4 +94,49 @@ func TestDebugHandlerLogLevel(t *testing.T) {
 			t.Fatalf("PUT invalid status=%d level=%v", rec.Code, level.Level())
 		}
 	})
+}
+
+func TestStartDebugServer(t *testing.T) {
+	var level slog.LevelVar
+	level.Set(slog.LevelInfo)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	addr, stop, err := StartDebugServer("127.0.0.1:0", logger, &level)
+	if err != nil {
+		t.Fatalf("StartDebugServer: %v", err)
+	}
+	defer stop()
+
+	tr := &http.Transport{DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: time.Second, Transport: tr}
+	base := "http://" + addr
+
+	resp, err := client.Get(base + "/debug/pprof/")
+	if err != nil {
+		t.Fatalf("GET /debug/pprof/: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /debug/pprof/ = %d, want 200", resp.StatusCode)
+	}
+
+	req, err := http.NewRequest(http.MethodPut, base+"/debug/log/level", strings.NewReader(`{"level":"debug"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("PUT /debug/log/level: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || level.Level() != slog.LevelDebug {
+		t.Fatalf("PUT status=%d level=%v", resp.StatusCode, level.Level())
+	}
+
+	// stop 必须幂等。
+	stop()
+	stop()
 }

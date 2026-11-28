@@ -430,6 +430,9 @@ grep -Fq 'redirector ' "$TMP/version_redirector.txt" || fail "redirector --versi
 grep -Fq 'console ' "$TMP/version_console.txt" || fail "console version 输出异常: $(cat "$TMP/version_console.txt")"
 ./bin/migrate --version >"$TMP/version_migrate.txt" || fail 'migrate --version 失败'
 grep -Fq 'migrate ' "$TMP/version_migrate.txt" || fail "migrate --version 输出异常: $(cat "$TMP/version_migrate.txt")"
+( cd "$TMP" && "$ROOT/bin/migrate" version -database "$TEST_DATABASE_URL" ) >"$TMP/migrate_cwd.txt" \
+	|| fail '在仓库目录外执行 migrate version 失败'
+grep -Fq 'schema version: ' "$TMP/migrate_cwd.txt" || fail "migrate version 输出异常: $(cat "$TMP/migrate_cwd.txt")"
 
 echo 'smoke: config dump'
 OIDC_CLIENT_SECRET=$SMOKE_OIDC_CLIENT_SECRET \

@@ -14,8 +14,8 @@
    - **极简单 PG 模式**：不传 `config.yaml`，设 `REDIS_URL="" FEATURE_ANALYTICS=false FEATURE_RISK_SCAN=false`，仅凭 PostgreSQL 即可启动全部核心功能（跨进程保持开关一致）。
 2. **启动依赖与迁移**：
    - 使用项目 Compose 时：`make deps-up`（启动 PostgreSQL、Redis、本地 Dex OIDC）；**本机已有实例时跳过此步**，直接把 `.env` 指向已有实例。
-   - 执行数据库迁移：`make migrate`（仅允许库名 `ori` 或 `ori_*`，HTTP 进程启动不自动迁移；如需查看版本运行 `go run ./cmd/migrate version`）。
-   - 迁移若中途失败导致 `schema_migrations` 标 `dirty`，确认无半截表后把版本改回上一版并置 `dirty = false`；测试库重跑 `make test-db` 即可。
+   - 执行数据库迁移：`make migrate`（仅允许库名 `ori` 或 `ori_*`，HTTP 进程启动不自动迁移；`cmd/migrate` 已通过 `go:embed` 内嵌 SQL 不再依赖工作目录，按 `-database > MIGRATE_DATABASE_URL > DATABASE_URL` 解析连接串，并默认注入会话级 `lock_timeout=3s` 与 `statement_timeout=30s`；支持 `go run ./cmd/migrate version` 与 `steps -n N`，`down` 及负数 `steps` 仅限 `*_test` 库）。
+   - 迁移若中途失败导致 `schema_migrations` 标 `dirty`，核实无半截表或残余索引后可运行 `go run ./cmd/migrate force -v <上一版本或已确认版本> -yes` 清除脏状态（`-v -1` 重置为 `none`）；测试库重跑 `make test-db` 即可。
 
 ### 启动进程（默认 `air` 热更新）
 
@@ -176,7 +176,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_links_search_trgm
    SELECT name, custom_plans, generic_plans, left(statement, 100) FROM pg_prepared_statements ORDER BY (custom_plans + generic_plans) DESC;
    ```
    若数据严重偏斜的租户查在 `generic_plans > 0` 后出现误选计划，优先优化索引选择性或拆分查询，勿盲目全局改 `plan_cache_mode`。
-4. **回环剖析与动态日志调级**（`redirector.pprof_addr: "127.0.0.1:6060"`）：
+4. **三进程回环剖析与动态日志调级**（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`，如 `"127.0.0.1:6060"` / `"6061"` / `"6062"`）：
    ```bash
    go tool pprof -http :0 'http://127.0.0.1:6060/debug/pprof/profile?seconds=10'
    curl -X PUT http://127.0.0.1:6060/debug/log/level -d '{"level":"debug"}'

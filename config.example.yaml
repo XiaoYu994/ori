@@ -67,6 +67,7 @@ redirector:
 console:
   addr: ":8081"       # 可用 CONSOLE_ADDR 环境变量覆盖
   ops_addr: ""        # 可选独立运维端口，可用 CONSOLE_OPS_ADDR 环境变量覆盖
+  pprof_addr: ""      # 仅允许回环地址，如 "127.0.0.1:6061"
   # 控制台对外公网基址（如 "http://127.0.0.1:8081" 或 "https://console.example.com"）：
   # 作为单一事实来源，自动推导 OIDC/GitHub 回调 URL、OTP Secure Cookie 属性及邀请链接。
   public_url: ""
@@ -106,6 +107,7 @@ console:
 # 后台任务进程（cmd/console worker）专属配置。
 worker:
   addr: ""            # 可选运维端口（如 "127.0.0.1:8082"），可用 WORKER_ADDR 环境变量覆盖
+  pprof_addr: ""      # 仅允许回环地址，如 "127.0.0.1:6062"
   concurrency: 8
   max_per_tenant: 4
   poll_interval: "200ms"

@@ -13,7 +13,8 @@
   - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`WEB_DIST_DIR`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
   - `cmd/console worker`：独立后台任务与定期维护进程；
   - **依赖守护**：由 `Makefile` `arch-check` 自动锁定各底座包单向依赖、隔离 `internal/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/tracex`。
-- **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；配置 `redirector.pprof_addr`（仅限回环地址）挂载 `/debug/pprof/` 与 `GET/PUT /debug/log/level`。
+- **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；三进程均可通过各自回环 `pprof_addr`（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`）统一挂载 `/debug/pprof/` 与不重启动态日志调级 `GET/PUT /debug/log/level`。
+- **迁移加固与镜像安全扫描**：[cmd/migrate](../../cmd/migrate) 通过 `go:embed` 内嵌 [migrations/](../../migrations) 摆脱工作目录依赖，按 `-database > MIGRATE_DATABASE_URL > DATABASE_URL` 支持 DDL/DML 账号隔离，统一在会话级注入 `lock_timeout`（默认 `3s`）与 `statement_timeout`（默认 `30s`），支持 `steps` 与 `force -v <N> -yes` 恢复，并对 `028+` 新增迁移实施增量 DDL 安全静态守门；CI 与每周安全巡检通过 SHA 锁定的 Trivy 扫描容器镜像 `HIGH,CRITICAL` 漏洞。
 
 ## 2. HTTP 洋葱中间件链、错误模型与 OpenAPI 契约
 
@@ -41,7 +42,7 @@
 
 ## 5. 分层配置与可观测性三支柱
 
-- **三层配置**：**代码内置默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag**；10 个连接串与密钥严格 Env-only（YAML `KnownFields(true)` 启动拦截误写密钥）；`console config dump` 校验并脱敏输出生效配置；支持仅靠默认值 + `DATABASE_URL` 启动极简模式。
+- **三层配置**：**代码内置默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag**；11 个连接串与密钥严格 Env-only（YAML `KnownFields(true)` 启动拦截误写密钥）；`console config dump` 校验并脱敏输出生效配置；支持仅靠默认值 + `DATABASE_URL` 启动极简模式。
 - **Logs / Metrics / Traces 协同**：
   - `internal/logx`：根 `slog` 统一包装（本地 `tint` 彩色 text / 生产 JSON），自动把顶层 `request_id`/`tenant_id`/`job_id`/`job_kind`/`trace_id`/`span_id` 带入全部层级日志、`RequestEvent` 汇聚宽访问日志（`redirector` 支持正常 `INFO` 采样与慢请求全保）、`LogValuer` 密钥脱敏；
   - Prometheus `/metrics`：自建 Registry 注入（含 13 条 `deploy/alerts.yml` 告警，完整指标清单见 [docs/api.md](../api.md)）；
