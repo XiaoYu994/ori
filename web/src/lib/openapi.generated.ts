@@ -1554,6 +1554,20 @@ export interface paths {
         query?: {
           limit?: number;
           action?: components['schemas']['AuditAction'];
+          /** @description Inclusive RFC3339 start timestamp (defaults to 30 days before `to` or current UTC time; max span 366 days) */
+          from?: string;
+          /** @description Inclusive RFC3339 end timestamp */
+          to?: string;
+          target_type?: components['schemas']['AuditTargetType'];
+          /** @description Resource identifier within `target_type` (requires `target_type`; max 128 UTF-8 bytes) */
+          target_id?: string;
+          /** @description Exact HTTP request ID or background job trace ID (`job:<id>`) */
+          request_id?: string;
+          /** @description Whitelisted metadata key (`metadata @> {meta_key: meta_value}`; must pair with `meta_value`) */
+          meta_key?: components['schemas']['AuditMetaFilterKey'];
+          /** @description Exact string value for `meta_key` (must pair with `meta_key`; max 2048 UTF-8 bytes) */
+          meta_value?: string;
+          /** @description Composite keyset cursor formatted as `<created_at_unix_nano>:<id>` */
           cursor?: string;
         };
         header?: {
@@ -2052,6 +2066,7 @@ export interface paths {
           trashed?: boolean;
           sort?: 'id' | 'clicks' | 'clicks_today';
           status?: components['schemas']['LinkStatus'];
+          /** @description Search across code, URL, and title (page 1 exact 8-char Base62 code probe hits unique index first, then falls back to pg_trgm GIN) */
           q?: string;
           tag_id?: string;
           tag_mode?: 'all' | 'any';
@@ -2527,6 +2542,18 @@ export interface components {
       | 'webhook.test'
       | 'webhook.auto_disable';
     /** @enum {string} */
+    AuditTargetType: 'org' | 'link' | 'tag' | 'member' | 'invitation' | 'api_key' | 'webhook';
+    /** @enum {string} */
+    AuditMetaFilterKey:
+      | 'url'
+      | 'previous_url'
+      | 'reason'
+      | 'source'
+      | 'email'
+      | 'role'
+      | 'delivery_id'
+      | 'disabled_reason';
+    /** @enum {string} */
     AuthFlowKind: 'redirect' | 'phone_otp' | 'email_otp';
     AuthMethodDescriptor: {
       id: string;
@@ -2944,7 +2971,7 @@ export interface components {
       actor_email?: string;
       actor_name?: string;
       action: components['schemas']['AuditAction'];
-      target_type: string;
+      target_type: components['schemas']['AuditTargetType'];
       target_id: string;
       request_id?: string;
       metadata: {

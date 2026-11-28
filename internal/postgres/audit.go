@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
+	"unicode"
 
 	"ori/internal/audit"
 	"ori/internal/pgdb"
@@ -18,37 +21,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`
        COALESCE(u.email, ''), COALESCE(u.name, ''),
        a.action, a.target_type, a.target_id, a.request_id, a.metadata, a.created_at`
 
-	/*
-		四条查询按是否有 action 与是否有 cursor 显式拆开，绝不写成 ($2 = '' OR a.action = $2)，
-		确保分别精确命中 idx_audit_logs_tenant_id 与 idx_audit_logs_tenant_action_id。
-	*/
-	listAuditLogsFirstSQL = `SELECT ` + auditLogColumns + `
-FROM audit_logs a
-LEFT JOIN users u ON a.actor_kind = 'user' AND u.id = a.actor_id
-WHERE a.tenant_id = $1
-ORDER BY a.id DESC
-LIMIT $2`
-
-	listAuditLogsAfterSQL = `SELECT ` + auditLogColumns + `
-FROM audit_logs a
-LEFT JOIN users u ON a.actor_kind = 'user' AND u.id = a.actor_id
-WHERE a.tenant_id = $1 AND a.id < $2
-ORDER BY a.id DESC
-LIMIT $3`
-
-	listAuditLogsFirstByActionSQL = `SELECT ` + auditLogColumns + `
-FROM audit_logs a
-LEFT JOIN users u ON a.actor_kind = 'user' AND u.id = a.actor_id
-WHERE a.tenant_id = $1 AND a.action = $2
-ORDER BY a.id DESC
-LIMIT $3`
-
-	listAuditLogsAfterByActionSQL = `SELECT ` + auditLogColumns + `
-FROM audit_logs a
-LEFT JOIN users u ON a.actor_kind = 'user' AND u.id = a.actor_id
-WHERE a.tenant_id = $1 AND a.action = $2 AND a.id < $3
-ORDER BY a.id DESC
-LIMIT $4`
+	probeSearchAuditLogIDsSQL = `SELECT id, created_at FROM ori_search_audit_log_ids($1, $2, $3::jsonb, $4)`
 )
 
 func auditMetaTuple(m audit.Meta) (string, sql.NullInt64, string) {
@@ -137,44 +110,35 @@ func insertAuditLogTx(
 	return nil
 }
 
-// ListAuditLogs 按 id 倒序返回指定租户的审计日志，支持按 action 筛选与 Keyset 游标分页。
+// ListAuditLogs 按 (created_at DESC, id DESC) 返回指定租户的审计日志，支持时间窗（月分区裁剪）、动作、目标对象、请求编号、受控元数据及复合游标分页。
 func (s *Store) ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]audit.Event, error) {
-	if opts.TenantID <= 0 {
-		return nil, fmt.Errorf("list audit logs: tenant id must be positive")
-	}
-	if opts.Limit <= 0 {
-		return nil, fmt.Errorf("list audit logs: limit must be positive")
-	}
-	if opts.Action != "" && !opts.Action.Valid() {
-		return nil, fmt.Errorf("list audit logs: invalid action %q", opts.Action)
-	}
-	if opts.Cursor != nil && opts.Cursor.ID <= 0 {
-		return nil, fmt.Errorf("list audit logs: cursor id must be positive")
+	metaJSON, upperBound, err := prepareAuditListQuery(opts)
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	var (
-		query string
-		args  []any
-	)
-	switch {
-	case opts.Action == "" && opts.Cursor == nil:
-		query = listAuditLogsFirstSQL
-		args = []any{opts.TenantID, opts.Limit}
-	case opts.Action == "" && opts.Cursor != nil:
-		query = listAuditLogsAfterSQL
-		args = []any{opts.TenantID, opts.Cursor.ID, opts.Limit}
-	case opts.Action != "" && opts.Cursor == nil:
-		query = listAuditLogsFirstByActionSQL
-		args = []any{opts.TenantID, string(opts.Action), opts.Limit}
-	default:
-		query = listAuditLogsAfterByActionSQL
-		args = []any{opts.TenantID, string(opts.Action), opts.Cursor.ID, opts.Limit}
-	}
 	var events []audit.Event
 	if err := s.withTenantReadTx(ctx, opts.TenantID, func(tx *sql.Tx) error {
+		var (
+			candidateIDs   []int64
+			candidateTimes []time.Time
+			useCandidates  bool
+		)
+		if len(metaJSON) > 0 {
+			var pErr error
+			candidateIDs, candidateTimes, useCandidates, pErr = probeSearchAuditLogIDsTx(ctx, tx, opts.From, upperBound, metaJSON)
+			if pErr != nil {
+				return pErr
+			}
+			if useCandidates && len(candidateIDs) == 0 {
+				events = []audit.Event{}
+				return nil
+			}
+		}
+		query, args := buildListAuditLogsQuery(opts, upperBound, metaJSON, candidateIDs, candidateTimes, useCandidates)
 		got, err := queryAuditLogs(ctx, tx, query, args...)
 		if err != nil {
 			return err
@@ -185,6 +149,160 @@ func (s *Store) ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]au
 		return nil, err
 	}
 	return events, nil
+}
+
+func prepareAuditListQuery(opts audit.ListOptions) (metaJSON []byte, upperBound *time.Time, err error) {
+	if opts.TenantID <= 0 {
+		return nil, nil, fmt.Errorf("list audit logs: tenant id must be positive")
+	}
+	if opts.Limit <= 0 {
+		return nil, nil, fmt.Errorf("list audit logs: limit must be positive")
+	}
+	if opts.Action != "" && !opts.Action.Valid() {
+		return nil, nil, fmt.Errorf("list audit logs: invalid action %q", opts.Action)
+	}
+	if opts.TargetType != "" && !opts.TargetType.Valid() {
+		return nil, nil, fmt.Errorf("list audit logs: invalid target_type %q", opts.TargetType)
+	}
+	if opts.TargetID != "" && opts.TargetType == "" {
+		return nil, nil, fmt.Errorf("list audit logs: target_id requires target_type")
+	}
+	if len(opts.TargetID) > audit.MaxTargetIDLen || strings.ContainsFunc(opts.TargetID, unicode.IsControl) {
+		return nil, nil, fmt.Errorf("list audit logs: invalid target_id")
+	}
+	if len(opts.RequestID) > audit.MaxRequestIDLen || strings.ContainsFunc(opts.RequestID, unicode.IsControl) {
+		return nil, nil, fmt.Errorf("list audit logs: invalid request_id")
+	}
+	if (opts.MetaKey == "") != (opts.MetaValue == "") {
+		return nil, nil, fmt.Errorf("list audit logs: meta_key and meta_value must be set together")
+	}
+	if opts.MetaKey != "" {
+		if !opts.MetaKey.Valid() {
+			return nil, nil, fmt.Errorf("list audit logs: invalid meta_key %q", opts.MetaKey)
+		}
+		if len(opts.MetaValue) > audit.MaxMetaValueLen || strings.ContainsFunc(opts.MetaValue, unicode.IsControl) {
+			return nil, nil, fmt.Errorf("list audit logs: invalid meta_value")
+		}
+		raw, err := json.Marshal(map[string]string{string(opts.MetaKey): opts.MetaValue})
+		if err != nil {
+			return nil, nil, fmt.Errorf("list audit logs: marshal meta filter: %w", err)
+		}
+		metaJSON = raw
+	}
+	if opts.From != nil && opts.To != nil && opts.From.After(*opts.To) {
+		return nil, nil, fmt.Errorf("list audit logs: from must not be after to")
+	}
+	if opts.Cursor != nil {
+		if opts.Cursor.ID <= 0 || opts.Cursor.CreatedAt.IsZero() {
+			return nil, nil, fmt.Errorf("list audit logs: cursor must have non-zero created_at and positive id")
+		}
+	}
+
+	if opts.To != nil {
+		t := opts.To.UTC()
+		upperBound = &t
+	}
+	if opts.Cursor != nil {
+		c := opts.Cursor.CreatedAt.UTC()
+		if upperBound == nil || c.Before(*upperBound) {
+			upperBound = &c
+		}
+	}
+	return metaJSON, upperBound, nil
+}
+
+func probeSearchAuditLogIDsTx(ctx context.Context, tx *sql.Tx, from, upperBound *time.Time, metaJSON []byte) ([]int64, []time.Time, bool, error) {
+	var pFrom, pTo sql.NullTime
+	if from != nil {
+		pFrom = sql.NullTime{Time: from.UTC(), Valid: true}
+	}
+	if upperBound != nil {
+		pTo = sql.NullTime{Time: upperBound.UTC(), Valid: true}
+	}
+	rows, err := tx.QueryContext(ctx, probeSearchAuditLogIDsSQL, pFrom, pTo, string(metaJSON), searchCandidateLimit+1)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("list audit logs: search candidate probe: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	ids := make([]int64, 0, 32)
+	times := make([]time.Time, 0, 32)
+	for rows.Next() {
+		var (
+			id        int64
+			createdAt time.Time
+		)
+		if err := rows.Scan(&id, &createdAt); err != nil {
+			return nil, nil, false, fmt.Errorf("list audit logs: scan candidate key: %w", err)
+		}
+		ids = append(ids, id)
+		times = append(times, createdAt.UTC())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, false, fmt.Errorf("list audit logs: iterate candidate keys: %w", err)
+	}
+	if len(ids) > searchCandidateLimit {
+		return nil, nil, false, nil
+	}
+	return ids, times, true, nil
+}
+
+func buildListAuditLogsQuery(
+	opts audit.ListOptions,
+	upperBound *time.Time,
+	metaJSON []byte,
+	candidateIDs []int64,
+	candidateTimes []time.Time,
+	useCandidates bool,
+) (string, []any) {
+	var b strings.Builder
+	b.WriteString("SELECT ")
+	b.WriteString(auditLogColumns)
+	b.WriteString("\nFROM audit_logs a")
+
+	args := []any{opts.TenantID}
+	if useCandidates && len(candidateIDs) > 0 {
+		args = append(args, candidateIDs, candidateTimes)
+		fmt.Fprintf(&b, "\nJOIN unnest($%d::bigint[], $%d::timestamptz[]) AS c(id, created_at) ON a.id = c.id AND a.created_at = c.created_at", len(args)-1, len(args))
+	}
+	b.WriteString("\nLEFT JOIN users u ON a.actor_kind = 'user' AND u.id = a.actor_id\nWHERE a.tenant_id = $1")
+
+	if opts.From != nil {
+		args = append(args, opts.From.UTC())
+		fmt.Fprintf(&b, "\n  AND a.created_at >= $%d", len(args))
+	}
+	if upperBound != nil {
+		args = append(args, upperBound.UTC())
+		fmt.Fprintf(&b, "\n  AND a.created_at <= $%d", len(args))
+	}
+	if opts.Cursor != nil {
+		args = append(args, opts.Cursor.CreatedAt.UTC(), opts.Cursor.ID)
+		fmt.Fprintf(&b, "\n  AND (a.created_at, a.id) < ($%d, $%d)", len(args)-1, len(args))
+	}
+	if opts.Action != "" {
+		args = append(args, string(opts.Action))
+		fmt.Fprintf(&b, "\n  AND a.action = $%d", len(args))
+	}
+	if opts.TargetType != "" {
+		args = append(args, string(opts.TargetType))
+		fmt.Fprintf(&b, "\n  AND a.target_type = $%d", len(args))
+	}
+	if opts.TargetID != "" {
+		args = append(args, opts.TargetID)
+		fmt.Fprintf(&b, "\n  AND a.target_id = $%d", len(args))
+	}
+	if opts.RequestID != "" {
+		args = append(args, opts.RequestID)
+		fmt.Fprintf(&b, "\n  AND a.request_id = $%d", len(args))
+	}
+	if len(metaJSON) > 0 {
+		args = append(args, string(metaJSON))
+		fmt.Fprintf(&b, "\n  AND a.metadata @> $%d::jsonb", len(args))
+	}
+
+	args = append(args, opts.Limit)
+	fmt.Fprintf(&b, "\nORDER BY a.created_at DESC, a.id DESC\nLIMIT $%d", len(args))
+	return b.String(), args
 }
 
 func queryAuditLogs(ctx context.Context, q queryContexter, query string, args ...any) ([]audit.Event, error) {

@@ -40,10 +40,12 @@ func (contractMemberStore) RemoveMember(context.Context, identity.RemoveMemberPa
 	return nil
 }
 
-type contractAuditStore struct{}
+type contractAuditStore struct {
+	events []audit.Event
+}
 
-func (contractAuditStore) ListAuditLogs(context.Context, audit.ListOptions) ([]audit.Event, error) {
-	return nil, nil
+func (c contractAuditStore) ListAuditLogs(context.Context, audit.ListOptions) ([]audit.Event, error) {
+	return c.events, nil
 }
 
 type contractLinkStore struct {
@@ -122,17 +124,7 @@ func TestOpenAPISpecVersionAndErrorCodeSync(t *testing.T) {
 
 	components := asMap(t, doc["components"], "components")
 	schemas := asMap(t, components["schemas"], "components.schemas")
-	errCodeSchema := asMap(t, schemas["ErrorCode"], "components.schemas.ErrorCode")
-	enumRaw := asSlice(t, errCodeSchema["enum"], "components.schemas.ErrorCode.enum")
-
-	specCodes := make([]string, 0, len(enumRaw))
-	for i, item := range enumRaw {
-		s, ok := item.(string)
-		if !ok || s == "" {
-			t.Fatalf("ErrorCode.enum[%d] = %#v, want non-empty string", i, item)
-		}
-		specCodes = append(specCodes, s)
-	}
+	specCodes := readSchemaEnumStrings(t, schemas, "ErrorCode")
 	slices.Sort(specCodes)
 
 	codeCodes := AllErrorCodes()
@@ -140,6 +132,45 @@ func TestOpenAPISpecVersionAndErrorCodeSync(t *testing.T) {
 		t.Fatalf("ErrorCode enum drift between api/openapi.yaml and internal/console/errors.go:\nopenapi(%d)=%v\nconsole(%d)=%v",
 			len(specCodes), specCodes, len(codeCodes), codeCodes)
 	}
+
+	targetTypes := audit.AllTargetTypes()
+	wantTargets := make([]string, 0, len(targetTypes))
+	for _, tt := range targetTypes {
+		wantTargets = append(wantTargets, string(tt))
+	}
+	slices.Sort(wantTargets)
+	specTargets := readSchemaEnumStrings(t, schemas, "AuditTargetType")
+	slices.Sort(specTargets)
+	if !slices.Equal(specTargets, wantTargets) {
+		t.Fatalf("AuditTargetType enum drift:\nopenapi=%v\naudit=%v", specTargets, wantTargets)
+	}
+
+	metaKeys := audit.AllMetaFilterKeys()
+	wantMetaKeys := make([]string, 0, len(metaKeys))
+	for _, mk := range metaKeys {
+		wantMetaKeys = append(wantMetaKeys, string(mk))
+	}
+	slices.Sort(wantMetaKeys)
+	specMetaKeys := readSchemaEnumStrings(t, schemas, "AuditMetaFilterKey")
+	slices.Sort(specMetaKeys)
+	if !slices.Equal(specMetaKeys, wantMetaKeys) {
+		t.Fatalf("AuditMetaFilterKey enum drift:\nopenapi=%v\naudit=%v", specMetaKeys, wantMetaKeys)
+	}
+}
+
+func readSchemaEnumStrings(t *testing.T, schemas map[string]any, name string) []string {
+	t.Helper()
+	s := asMap(t, schemas[name], "components.schemas."+name)
+	enumRaw := asSlice(t, s["enum"], "components.schemas."+name+".enum")
+	out := make([]string, 0, len(enumRaw))
+	for i, item := range enumRaw {
+		str, ok := item.(string)
+		if !ok || str == "" {
+			t.Fatalf("%s.enum[%d] = %#v, want non-empty string", name, i, item)
+		}
+		out = append(out, str)
+	}
+	return out
 }
 
 func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
@@ -297,6 +328,43 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 			NewTagsModule(&stubTagStore{
 				items: []link.Tag{{ID: 1, TenantID: 1, Name: "promo", Color: link.TagColorMint, LinkCount: 1, CreatedAt: now, UpdatedAt: now}},
 			}),
+			NewAuditModule(contractAuditStore{
+				events: []audit.Event{
+					{
+						ID:         12,
+						TenantID:   1,
+						ActorKind:  audit.ActorUser,
+						ActorEmail: "owner@example.com",
+						ActorName:  "Owner",
+						Action:     audit.ActionLinkUpdate,
+						TargetType: audit.TargetLink,
+						TargetID:   "AbCd1234",
+						RequestID:  "req-oa-1",
+						Metadata:   json.RawMessage(`{"previous_url":"https://legacy.example.com","url":"https://example.com/v2"}`),
+						CreatedAt:  now,
+					},
+					{
+						ID:         11,
+						TenantID:   1,
+						ActorKind:  audit.ActorSystem,
+						Action:     audit.ActionLinkCreate,
+						TargetType: audit.TargetLink,
+						TargetID:   "AbCd1234",
+						Metadata:   json.RawMessage(`{"url":"https://legacy.example.com"}`),
+						CreatedAt:  now.Add(-time.Minute),
+					},
+					{
+						ID:         10,
+						TenantID:   1,
+						ActorKind:  audit.ActorSystem,
+						Action:     audit.ActionOrgCreate,
+						TargetType: audit.TargetOrg,
+						TargetID:   "1",
+						Metadata:   json.RawMessage(`{}`),
+						CreatedAt:  now.Add(-2 * time.Minute),
+					},
+				},
+			}),
 			NewOrgsModule(sessions, &fakeOrgStore{
 				createFn: func(_ context.Context, _ int64, name string, _ int) (identity.CreatedOrg, error) {
 					return identity.CreatedOrg{ID: 9, Name: name, Role: identity.RoleOwner, CreatedAt: now}, nil
@@ -431,6 +499,32 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 		t.Fatalf("POST /tags replay = (%d, replayed=%q)", recTag2.Code, recTag2.Header().Get(IdempotencyReplayedHeader))
 	}
 	validateSchema(t, schemas, map[string]any{"$ref": "#/components/schemas/TagResponse"}, bodyTag2, "TagResponse")
+
+	// 8. Audit logs list 200 (with target & meta filters + composite next_cursor) & invalid cursor 400
+	sessionTok, _, _ := identity.SessionToken.Generate()
+	doSessionJSON := func(target string) (*httptest.ResponseRecorder, any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
+		req.Header.Set("X-Org-ID", "1")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var decoded any
+		if rec.Body.Len() > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("GET %s returned non-JSON (%d): %v", target, rec.Code, err)
+			}
+		}
+		return rec, decoded
+	}
+	recAudit, bodyAudit := doSessionJSON("/api/v1/audit-logs?limit=2&target_type=link&target_id=AbCd1234&meta_key=previous_url&meta_value=https://legacy.example.com")
+	if recAudit.Code != http.StatusOK {
+		t.Fatalf("GET /audit-logs = %d, body = %s", recAudit.Code, recAudit.Body.String())
+	}
+	validateSchema(t, schemas, map[string]any{"$ref": "#/components/schemas/ListAuditLogsResponse"}, bodyAudit, "ListAuditLogsResponse")
+
+	recBadAuditCursor, bodyBadAuditCursor := doSessionJSON("/api/v1/audit-logs?cursor=123")
+	assertErrorConformance(t, recBadAuditCursor, bodyBadAuditCursor, http.StatusBadRequest, CodeInvalidRequest)
 }
 
 func validateSchema(t *testing.T, schemas map[string]any, rawSchema map[string]any, val any, path string) {

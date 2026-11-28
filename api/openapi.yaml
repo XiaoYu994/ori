@@ -202,6 +202,27 @@ components:
         - webhook.rotate_secret
         - webhook.test
         - webhook.auto_disable
+    AuditTargetType:
+      type: string
+      enum:
+        - org
+        - link
+        - tag
+        - member
+        - invitation
+        - api_key
+        - webhook
+    AuditMetaFilterKey:
+      type: string
+      enum:
+        - url
+        - previous_url
+        - reason
+        - source
+        - email
+        - role
+        - delivery_id
+        - disabled_reason
     AuthFlowKind:
       type: string
       enum: [redirect, phone_otp, email_otp]
@@ -1096,7 +1117,7 @@ components:
         action:
           $ref: "#/components/schemas/AuditAction"
         target_type:
-          type: string
+          $ref: "#/components/schemas/AuditTargetType"
         target_id:
           type: string
         request_id:
@@ -2083,9 +2104,56 @@ paths:
           required: false
           schema:
             $ref: "#/components/schemas/AuditAction"
+        - name: from
+          in: query
+          required: false
+          description: Inclusive RFC3339 start timestamp (defaults to 30 days before `to` or current UTC time; max span 366 days)
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Inclusive RFC3339 end timestamp
+          schema:
+            type: string
+            format: date-time
+        - name: target_type
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditTargetType"
+        - name: target_id
+          in: query
+          required: false
+          description: Resource identifier within `target_type` (requires `target_type`; max 128 UTF-8 bytes)
+          schema:
+            type: string
+            maxLength: 128
+        - name: request_id
+          in: query
+          required: false
+          description: Exact HTTP request ID or background job trace ID (`job:<id>`)
+          schema:
+            type: string
+            maxLength: 128
+        - name: meta_key
+          in: query
+          required: false
+          description: "Whitelisted metadata key (`metadata @> {meta_key: meta_value}`; must pair with `meta_value`)"
+          schema:
+            $ref: "#/components/schemas/AuditMetaFilterKey"
+        - name: meta_value
+          in: query
+          required: false
+          description: Exact string value for `meta_key` (must pair with `meta_key`; max 2048 UTF-8 bytes)
+          schema:
+            type: string
+            maxLength: 2048
         - name: cursor
           in: query
           required: false
+          description: Composite keyset cursor formatted as `<created_at_unix_nano>:<id>`
           schema:
             type: string
       responses:
@@ -2377,6 +2445,7 @@ paths:
         - name: q
           in: query
           required: false
+          description: Search across code, URL, and title (page 1 exact 8-char Base62 code probe hits unique index first, then falls back to pg_trgm GIN)
           schema:
             type: string
         - name: tag_id

@@ -36,13 +36,38 @@ func TestEnumsValidAndAllActions(t *testing.T) {
 		t.Fatal("AllActions() returned shared backing array")
 	}
 
-	for _, tt := range []TargetType{TargetOrg, TargetLink, TargetTag, TargetMember, TargetInvitation, TargetAPIKey, TargetWebhook} {
+	targetTypes := AllTargetTypes()
+	if len(targetTypes) != 7 {
+		t.Fatalf("len(AllTargetTypes()) = %d, want 7", len(targetTypes))
+	}
+	for _, tt := range targetTypes {
 		if !tt.Valid() {
 			t.Errorf("%q.Valid() = false, want true", tt)
 		}
 	}
+	targetTypes[0] = "tampered"
+	if got := AllTargetTypes()[0]; got == "tampered" {
+		t.Fatal("AllTargetTypes() returned shared backing array")
+	}
 	if TargetType("session").Valid() {
 		t.Error(`TargetType("session").Valid() = true, want false`)
+	}
+
+	metaKeys := AllMetaFilterKeys()
+	if len(metaKeys) != 8 {
+		t.Fatalf("len(AllMetaFilterKeys()) = %d, want 8", len(metaKeys))
+	}
+	for _, mk := range metaKeys {
+		if !mk.Valid() {
+			t.Errorf("MetaFilterKey %q.Valid() = false, want true", mk)
+		}
+	}
+	metaKeys[0] = "tampered"
+	if got := AllMetaFilterKeys()[0]; got == "tampered" {
+		t.Fatal("AllMetaFilterKeys() returned shared backing array")
+	}
+	if MetaFilterKey("actor_ip").Valid() {
+		t.Error(`MetaFilterKey("actor_ip").Valid() = true, want false`)
 	}
 }
 
@@ -88,8 +113,8 @@ func TestSanitizeRequestID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := SanitizeRequestID(tt.in)
-			if !utf8.ValidString(got) || len(got) > maxRequestIDLen {
-				t.Fatalf("SanitizeRequestID(%q) = %q is invalid UTF-8 or over %d bytes", tt.in, got, maxRequestIDLen)
+			if !utf8.ValidString(got) || len(got) > MaxRequestIDLen {
+				t.Fatalf("SanitizeRequestID(%q) = %q is invalid UTF-8 or over %d bytes", tt.in, got, MaxRequestIDLen)
 			}
 			if got != tt.want {
 				t.Fatalf("SanitizeRequestID(%q) = %q, want %q", tt.in, got, tt.want)

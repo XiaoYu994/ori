@@ -1,353 +1,116 @@
-import { useMemo } from 'react';
-import {
-  ArrowRight,
-  Bot,
-  KeyRound,
-  Lock,
-  RefreshCw,
-  ScrollText,
-  Terminal,
-  User,
-} from 'lucide-react';
-import { Link, useSearchParams } from 'react-router';
+import { type FormEvent, useMemo, useState } from 'react';
+import { Lock, RefreshCw, ScrollText } from 'lucide-react';
+import { useSearchParams } from 'react-router';
 import { useCurrentOrg } from '@/app/org-context';
-import { routes } from '@/app/routes';
-import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { PageHeader } from '@/components/PageHeader';
-import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Select } from '@/components/ui/input';
+import { Input, Select } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { type Role, useWebhooksEnabled } from '@/features/auth/api';
+import { useWebhooksEnabled } from '@/features/auth/api';
 import { canReadAuditLogs, ROLE_LABELS } from '@/features/auth/permissions';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { formatDateTime, formatRelativeTime } from '@/lib/format';
+import {
+  MAX_AUDIT_META_VALUE_BYTES,
+  MAX_AUDIT_RANGE_DAYS,
+  MAX_AUDIT_REQUEST_ID_BYTES,
+  MAX_AUDIT_TARGET_ID_BYTES,
+} from '@/lib/constants';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
   type AuditAction,
-  type AuditActorKind,
-  type AuditEvent,
+  type AuditLogsFilters,
+  type AuditMetaFilterKey,
   type AuditTargetType,
+  type AuditTimeRange,
+  formatLocalDateInput,
+  resolveAuditTimeWindow,
   useInfiniteAuditLogs,
 } from './api';
+import {
+  ACTION_GROUPS,
+  ACTION_META,
+  isAuditAction,
+  isAuditMetaFilterKey,
+  isAuditTargetType,
+  isAuditTimeRange,
+  META_FILTER_KEY_LABELS,
+  META_FILTER_KEYS,
+  TARGET_TYPE_LABELS,
+  TARGET_TYPES,
+} from './audit-display';
+import { AuditTimeline } from './AuditTimeline';
 
-const ACTION_META: Record<AuditAction, { label: string; variant: BadgeProps['variant'] }> = {
-  'org.create': { label: '创建组织', variant: 'success' },
-  'tenant.limits_update': { label: '调整配额限流', variant: 'secondary' },
-  'link.create': { label: '创建短链', variant: 'success' },
-  'link.update': { label: '修改短链', variant: 'outline' },
-  'link.delete': { label: '删除短链', variant: 'destructive' },
-  'link.restore': { label: '恢复短链', variant: 'success' },
-  'link.purge': { label: '彻底删除短链', variant: 'destructive' },
-  'link.ban': { label: '封禁短链', variant: 'destructive' },
-  'link.unban': { label: '解封短链', variant: 'success' },
-  'tag.create': { label: '创建标签', variant: 'success' },
-  'tag.update': { label: '更新标签', variant: 'outline' },
-  'tag.delete': { label: '删除标签', variant: 'destructive' },
-  'member.role_update': { label: '变更成员角色', variant: 'secondary' },
-  'member.remove': { label: '移出成员', variant: 'destructive' },
-  'invitation.create': { label: '发起邀请', variant: 'outline' },
-  'invitation.revoke': { label: '撤销邀请', variant: 'destructive' },
-  'invitation.redeem': { label: '接受邀请', variant: 'success' },
-  'apikey.issue': { label: '创建 API Key', variant: 'success' },
-  'apikey.revoke': { label: '吊销 API Key', variant: 'destructive' },
-  'webhook.create': { label: '创建 Webhook', variant: 'success' },
-  'webhook.update': { label: '更新 Webhook', variant: 'outline' },
-  'webhook.delete': { label: '删除 Webhook', variant: 'destructive' },
-  'webhook.rotate_secret': { label: '更换 Webhook 密钥', variant: 'secondary' },
-  'webhook.test': { label: '发送 Webhook 测试', variant: 'outline' },
-  'webhook.auto_disable': { label: '自动暂停 Webhook', variant: 'destructive' },
-};
+const utf8Encoder = new TextEncoder();
 
-const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[] }> = [
-  {
-    label: '短链管理',
-    actions: [
-      'link.create',
-      'link.update',
-      'link.delete',
-      'link.restore',
-      'link.purge',
-      'link.ban',
-      'link.unban',
-      'tag.create',
-      'tag.update',
-      'tag.delete',
-    ],
-  },
-  {
-    label: '成员与邀请',
-    actions: [
-      'member.role_update',
-      'member.remove',
-      'invitation.create',
-      'invitation.revoke',
-      'invitation.redeem',
-    ],
-  },
-  {
-    label: 'API Keys',
-    actions: ['apikey.issue', 'apikey.revoke'],
-  },
-  {
-    label: 'Webhooks',
-    actions: [
-      'webhook.create',
-      'webhook.update',
-      'webhook.delete',
-      'webhook.rotate_secret',
-      'webhook.test',
-      'webhook.auto_disable',
-    ],
-  },
-  {
-    label: '组织与配额',
-    actions: ['org.create', 'tenant.limits_update'],
-  },
-];
-
-const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
-  org: '组织',
-  link: '短链',
-  tag: '标签',
-  member: '成员',
-  invitation: '邀请',
-  api_key: 'API Key',
-  webhook: 'Webhook',
-};
-
-const METADATA_KEY_LABELS: Record<string, string> = {
-  name: '名称',
-  color: '标签配色',
-  tag_ids: '关联标签 ID',
-  tag_id: '标签编号',
-  email: '邮箱',
-  role: '角色',
-  mode: '邀请方式',
-  method: '兑现途径',
-  already_member: '原本已是成员',
-  reason: '原因',
-  source: '来源',
-  previous_reason: '原封禁原因',
-  previous_source: '原封禁来源',
-  url: '目标地址',
-  title: '标题备注',
-  version: '版本号',
-  soft: '移入回收站',
-  trigger: '清理触发方式',
-  restored_from_trash: '从回收站拉回封禁',
-  disabled: '已停用',
-  enabled: '已启用',
-  scopes: '权限范围',
-  fields: '变更字段',
-  events: '订阅事件',
-  secret_prefix: '密钥前缀',
-  description: '备注',
-  delivery_id: '投递编号',
-  job_id: '任务编号',
-  consecutive_failures: '连续失败次数',
-  disabled_reason: '停用原因',
-  expires_at: '过期时间',
-  clear_expires_at: '清空过期时间',
-  external_id: '外部编号',
-};
-
-const CONSUMED_DIFF_KEYS = new Set([
-  'link_id',
-  'previous_role',
-  'new_role',
-  'previous_link_quota',
-  'link_quota',
-  'previous_rate_limit_per_second',
-  'rate_limit_per_second',
-]);
-
-function actorLabel(ev: AuditEvent): string {
-  switch (ev.actor_kind) {
-    case 'user':
-      return ev.actor_name || ev.actor_email || (ev.actor_id ? `用户 #${ev.actor_id}` : '用户');
-    case 'api_key':
-      return ev.actor_id ? `API Key #${ev.actor_id}` : 'API Key';
-    case 'operator':
-      return '平台管理员';
-    case 'system':
-      return '安全系统';
-    default:
-      return ev.actor_kind;
-  }
+function toDateInputValue(raw: string): string {
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  return formatLocalDateInput(d);
 }
 
-function ActorIcon({ kind }: { kind: AuditActorKind }) {
-  switch (kind) {
-    case 'user':
-      return <User className="size-4" />;
-    case 'api_key':
-      return <KeyRound className="size-4" />;
-    case 'operator':
-      return <Terminal className="size-4" />;
-    case 'system':
-    default:
-      return <Bot className="size-4" />;
-  }
+function defaultCustomDates(): { from: string; to: string } {
+  const now = new Date();
+  const fromDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30);
+  return { from: formatLocalDateInput(fromDate), to: formatLocalDateInput(now) };
 }
 
-function formatMetadataValue(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value.map((item) => formatMetadataValue(item)).join(', ');
-  }
-  if (typeof value === 'boolean') {
-    return value ? '是' : '否';
-  }
-  if (value === null || value === undefined) {
-    return '—';
-  }
-  if (typeof value === 'object') {
-    return JSON.stringify(value);
-  }
-  return String(value);
+interface FilterValidationInput {
+  range: AuditTimeRange;
+  from: string;
+  to: string;
+  targetType: AuditTargetType | '';
+  targetId: string;
+  requestId: string;
+  metaKey: string;
+  metaValue: string;
 }
 
-function formatRoleValue(val: unknown): string {
-  if (typeof val === 'string' && Object.hasOwn(ROLE_LABELS, val)) {
-    return ROLE_LABELS[val as Role];
+function validateAuditFilters(input: FilterValidationInput): string | null {
+  if (input.targetId && !input.targetType) {
+    return '按目标 ID 筛选时须先选择目标类型';
   }
-  return formatMetadataValue(val);
-}
-
-const BAN_REASON_VALUE_LABELS: Record<string, string> = {
-  phishing: '钓鱼风险',
-  malware: '恶意软件',
-  adult: '违规色情',
-  gambling: '涉赌风险',
-  drugs: '违禁药品',
-  spam: '垃圾推广',
-  other: '违规内容',
-};
-
-const BAN_SOURCE_VALUE_LABELS: Record<string, string> = {
-  operator: '平台人工',
-  risk: '自动风控',
-};
-
-const METADATA_ENUM_LABELS: Record<string, Record<string, string>> = {
-  reason: BAN_REASON_VALUE_LABELS,
-  previous_reason: BAN_REASON_VALUE_LABELS,
-  source: BAN_SOURCE_VALUE_LABELS,
-  previous_source: BAN_SOURCE_VALUE_LABELS,
-  mode: {
-    email: '指定邮箱',
-    link: '直兑链接',
-  },
-  method: {
-    link: '直兑链接',
-    email_login: '已验证邮箱登录',
-  },
-  disabled_reason: {
-    manual: '手动停用',
-    consecutive_failures: '连续失败自动暂停',
-  },
-};
-
-function formatMetadataEntryValue(key: string, val: unknown): string {
-  if (key === 'role') {
-    return formatRoleValue(val);
+  if (utf8Encoder.encode(input.targetId).length > MAX_AUDIT_TARGET_ID_BYTES) {
+    return `目标 ID 不能超过 ${MAX_AUDIT_TARGET_ID_BYTES} 字节`;
   }
-  if (typeof val === 'string' && Object.hasOwn(METADATA_ENUM_LABELS, key)) {
-    const dict = METADATA_ENUM_LABELS[key];
-    if (dict && Object.hasOwn(dict, val)) {
-      const mapped = dict[val];
-      if (mapped !== undefined) return mapped;
+  if (utf8Encoder.encode(input.requestId).length > MAX_AUDIT_REQUEST_ID_BYTES) {
+    return `请求编号不能超过 ${MAX_AUDIT_REQUEST_ID_BYTES} 字节`;
+  }
+  if (Boolean(input.metaKey) !== Boolean(input.metaValue)) {
+    return '元数据筛选必须同时填写元数据键和匹配值';
+  }
+  if (input.metaKey && !isAuditMetaFilterKey(input.metaKey)) {
+    return '不支持的元数据检索键';
+  }
+  if (utf8Encoder.encode(input.metaValue).length > MAX_AUDIT_META_VALUE_BYTES) {
+    return `元数据值不能超过 ${MAX_AUDIT_META_VALUE_BYTES} 字节`;
+  }
+  if (input.range === 'custom') {
+    const bounds = resolveAuditTimeWindow({
+      range: 'custom',
+      from: input.from,
+      to: input.to,
+    });
+    if ((input.from && !bounds.from) || (input.to && !bounds.to)) {
+      return '自定义起止时间格式无效';
+    }
+    const fromMs = bounds.from ? Date.parse(bounds.from) : NaN;
+    const toMs = bounds.to ? Date.parse(bounds.to) : NaN;
+    if (!Number.isNaN(fromMs) && !Number.isNaN(toMs) && fromMs > toMs) {
+      return '开始日期不能晚于结束日期';
+    }
+    const spanEndMs = Number.isNaN(toMs) ? Date.now() : toMs;
+    const spanStartMs = Number.isNaN(fromMs) ? spanEndMs - 30 * 86_400_000 : fromMs;
+    if (spanEndMs - spanStartMs > MAX_AUDIT_RANGE_DAYS * 86_400_000) {
+      return `单次查询时间跨度不能超过 ${MAX_AUDIT_RANGE_DAYS} 天`;
     }
   }
-  return formatMetadataValue(val);
-}
-
-function formatClockTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return formatRelativeTime(iso);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-interface MetadataChip {
-  key: string;
-  label: string;
-  value: string;
-  isDiff?: boolean;
-}
-
-function metadataEntries(metadata: Record<string, unknown>): MetadataChip[] {
-  const chips: MetadataChip[] = [];
-
-  if (metadata.previous_role !== undefined && metadata.new_role !== undefined) {
-    chips.push({
-      key: 'diff-role',
-      label: '角色变更',
-      value: `${formatRoleValue(metadata.previous_role)} → ${formatRoleValue(metadata.new_role)}`,
-      isDiff: true,
-    });
-  }
-
-  if (metadata.link_quota !== undefined) {
-    const prev = metadata.previous_link_quota;
-    chips.push({
-      key: 'diff-quota',
-      label: '月度配额',
-      value:
-        prev !== undefined
-          ? `${formatMetadataValue(prev)} → ${formatMetadataValue(metadata.link_quota)}`
-          : formatMetadataValue(metadata.link_quota),
-      isDiff: prev !== undefined,
-    });
-  }
-
-  if (metadata.rate_limit_per_second !== undefined) {
-    const prev = metadata.previous_rate_limit_per_second;
-    chips.push({
-      key: 'diff-rate',
-      label: '每秒限流',
-      value:
-        prev !== undefined
-          ? `${formatMetadataValue(prev)} → ${formatMetadataValue(metadata.rate_limit_per_second)}`
-          : formatMetadataValue(metadata.rate_limit_per_second),
-      isDiff: prev !== undefined,
-    });
-  }
-
-  for (const [key, val] of Object.entries(metadata)) {
-    if (CONSUMED_DIFF_KEYS.has(key) || val === null || val === undefined || val === '') continue;
-    chips.push({
-      key,
-      label: METADATA_KEY_LABELS[key] ?? key,
-      value: formatMetadataEntryValue(key, val),
-    });
-  }
-
-  return chips;
-}
-
-function dateGroupLabel(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '历史记录';
-  const now = new Date();
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
-  if (sameDay(d, now)) return '今天';
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (sameDay(d, yesterday)) return '昨天';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-function isAuditAction(raw: string | null): raw is AuditAction {
-  return Boolean(raw && Object.hasOwn(ACTION_META, raw));
+  return null;
 }
 
 export function AuditLogsPage() {
@@ -362,39 +125,239 @@ export function AuditLogsPage() {
 
   useDocumentTitle(`审计日志 · ${org.name}`);
 
+  const rawRange = searchParams.get('range');
+  const rangeFilter: AuditTimeRange = isAuditTimeRange(rawRange) ? rawRange : '30d';
+  const urlFrom = rangeFilter === 'custom' ? (searchParams.get('from') ?? '') : '';
+  const urlTo = rangeFilter === 'custom' ? (searchParams.get('to') ?? '') : '';
+
   const rawAction = searchParams.get('action');
   const actionFilter: AuditAction | '' = isAuditAction(rawAction) ? rawAction : '';
-  const logsQuery = useInfiniteAuditLogs(org.id, actionFilter, allowed);
+
+  const rawTargetType = searchParams.get('target_type');
+  const targetTypeFilter: AuditTargetType | '' = isAuditTargetType(rawTargetType)
+    ? rawTargetType
+    : '';
+  const targetIdFilter = searchParams.get('target_id') ?? '';
+  const requestIdFilter = searchParams.get('request_id') ?? '';
+  const rawMetaKey = searchParams.get('meta_key') ?? '';
+  const metaKeyFilter: AuditMetaFilterKey | '' = isAuditMetaFilterKey(rawMetaKey) ? rawMetaKey : '';
+  const metaValueFilter = searchParams.get('meta_value') ?? '';
+
+  const [prevUrlFrom, setPrevUrlFrom] = useState(urlFrom);
+  const [prevUrlTo, setPrevUrlTo] = useState(urlTo);
+  const [prevUrlTargetId, setPrevUrlTargetId] = useState(targetIdFilter);
+  const [prevUrlRequestId, setPrevUrlRequestId] = useState(requestIdFilter);
+  const [prevUrlMetaKey, setPrevUrlMetaKey] = useState(metaKeyFilter);
+  const [prevUrlMetaValue, setPrevUrlMetaValue] = useState(metaValueFilter);
+  const [fromDraft, setFromDraft] = useState(() => toDateInputValue(urlFrom));
+  const [toDraft, setToDraft] = useState(() => toDateInputValue(urlTo));
+  const [targetIdDraft, setTargetIdDraft] = useState(targetIdFilter);
+  const [requestIdDraft, setRequestIdDraft] = useState(requestIdFilter);
+  const [metaKeyDraft, setMetaKeyDraft] = useState<AuditMetaFilterKey | ''>(metaKeyFilter);
+  const [metaValueDraft, setMetaValueDraft] = useState(metaValueFilter);
+  const [draftError, setDraftError] = useState<string | null>(null);
+
+  if (prevUrlFrom !== urlFrom) {
+    setPrevUrlFrom(urlFrom);
+    setFromDraft(toDateInputValue(urlFrom));
+  }
+  if (prevUrlTo !== urlTo) {
+    setPrevUrlTo(urlTo);
+    setToDraft(toDateInputValue(urlTo));
+  }
+  if (prevUrlTargetId !== targetIdFilter) {
+    setPrevUrlTargetId(targetIdFilter);
+    setTargetIdDraft(targetIdFilter);
+  }
+  if (prevUrlRequestId !== requestIdFilter) {
+    setPrevUrlRequestId(requestIdFilter);
+    setRequestIdDraft(requestIdFilter);
+  }
+  if (prevUrlMetaKey !== metaKeyFilter) {
+    setPrevUrlMetaKey(metaKeyFilter);
+    setMetaKeyDraft(metaKeyFilter);
+  }
+  if (prevUrlMetaValue !== metaValueFilter) {
+    setPrevUrlMetaValue(metaValueFilter);
+    setMetaValueDraft(metaValueFilter);
+  }
+
+  const urlValidationError = useMemo(
+    () =>
+      validateAuditFilters({
+        range: rangeFilter,
+        from: urlFrom,
+        to: urlTo,
+        targetType: targetTypeFilter,
+        targetId: targetIdFilter,
+        requestId: requestIdFilter,
+        metaKey: rawMetaKey,
+        metaValue: metaValueFilter,
+      }),
+    [
+      rangeFilter,
+      urlFrom,
+      urlTo,
+      targetTypeFilter,
+      targetIdFilter,
+      requestIdFilter,
+      rawMetaKey,
+      metaValueFilter,
+    ],
+  );
+
+  const activeFilters: AuditLogsFilters = useMemo(
+    () => ({
+      range: rangeFilter,
+      from: urlFrom || undefined,
+      to: urlTo || undefined,
+      action: actionFilter,
+      targetType: targetTypeFilter,
+      targetId: targetIdFilter || undefined,
+      requestId: requestIdFilter || undefined,
+      metaKey: metaKeyFilter,
+      metaValue: metaValueFilter || undefined,
+    }),
+    [
+      rangeFilter,
+      urlFrom,
+      urlTo,
+      actionFilter,
+      targetTypeFilter,
+      targetIdFilter,
+      requestIdFilter,
+      metaKeyFilter,
+      metaValueFilter,
+    ],
+  );
+
+  const logsQuery = useInfiniteAuditLogs(org.id, activeFilters, allowed && !urlValidationError);
 
   const events = useMemo(
     () => logsQuery.data?.pages.flatMap((page) => page.items) ?? [],
     [logsQuery.data],
   );
 
-  const groupedEvents = useMemo(() => {
-    const groups: Array<{ dateLabel: string; items: AuditEvent[] }> = [];
-    for (const ev of events) {
-      const label = dateGroupLabel(ev.created_at);
-      const last = groups[groups.length - 1];
-      if (!last || last.dateLabel !== label) {
-        groups.push({ dateLabel: label, items: [ev] });
-      } else {
-        last.items.push(ev);
-      }
-    }
-    return groups;
-  }, [events]);
+  const hasAnyFilter = Boolean(
+    rangeFilter !== '30d' ||
+    actionFilter ||
+    targetTypeFilter ||
+    targetIdFilter ||
+    requestIdFilter ||
+    metaKeyFilter ||
+    metaValueFilter ||
+    rawMetaKey,
+  );
 
-  function handleActionFilterChange(nextAction: AuditAction | '') {
+  function updateSearchParams(mutate: (next: URLSearchParams) => void) {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
-        if (nextAction) next.set('action', nextAction);
-        else next.delete('action');
+        mutate(next);
         return next;
       },
       { replace: true },
     );
+  }
+
+  function handleActionFilterChange(nextAction: AuditAction | '') {
+    updateSearchParams((next) => {
+      if (nextAction) next.set('action', nextAction);
+      else next.delete('action');
+    });
+  }
+
+  function handleRangeChange(nextRange: AuditTimeRange) {
+    setDraftError(null);
+    updateSearchParams((next) => {
+      if (nextRange === '30d') {
+        next.delete('range');
+        next.delete('from');
+        next.delete('to');
+      } else if (nextRange === 'custom') {
+        next.set('range', 'custom');
+        const fallback = defaultCustomDates();
+        const nextFrom = fromDraft.trim() || fallback.from;
+        const nextTo = toDraft.trim() || fallback.to;
+        next.set('from', nextFrom);
+        next.set('to', nextTo);
+      } else {
+        next.set('range', nextRange);
+        next.delete('from');
+        next.delete('to');
+      }
+    });
+  }
+
+  function handleTargetTypeChange(nextType: AuditTargetType | '') {
+    setDraftError(null);
+    updateSearchParams((next) => {
+      if (nextType) {
+        next.set('target_type', nextType);
+        const trimmedId = targetIdDraft.trim();
+        if (trimmedId) next.set('target_id', trimmedId);
+        else next.delete('target_id');
+      } else {
+        next.delete('target_type');
+        next.delete('target_id');
+      }
+    });
+  }
+
+  function handleApplyFilters(e: FormEvent) {
+    e.preventDefault();
+    const nextFrom = rangeFilter === 'custom' ? fromDraft.trim() : '';
+    const nextTo = rangeFilter === 'custom' ? toDraft.trim() : '';
+    const nextTargetId = targetIdDraft.trim();
+    const nextRequestId = requestIdDraft.trim();
+    const nextMetaKey = metaKeyDraft;
+    const nextMetaValue = metaValueDraft.trim();
+
+    const err = validateAuditFilters({
+      range: rangeFilter,
+      from: nextFrom,
+      to: nextTo,
+      targetType: targetTypeFilter,
+      targetId: nextTargetId,
+      requestId: nextRequestId,
+      metaKey: nextMetaKey,
+      metaValue: nextMetaValue,
+    });
+    if (err) {
+      setDraftError(err);
+      return;
+    }
+    setDraftError(null);
+    updateSearchParams((next) => {
+      if (rangeFilter === 'custom') {
+        if (nextFrom) next.set('from', nextFrom);
+        else next.delete('from');
+        if (nextTo) next.set('to', nextTo);
+        else next.delete('to');
+      }
+      if (targetTypeFilter && nextTargetId) next.set('target_id', nextTargetId);
+      else next.delete('target_id');
+      if (nextRequestId) next.set('request_id', nextRequestId);
+      else next.delete('request_id');
+      if (nextMetaKey && nextMetaValue) {
+        next.set('meta_key', nextMetaKey);
+        next.set('meta_value', nextMetaValue);
+      } else {
+        next.delete('meta_key');
+        next.delete('meta_value');
+      }
+    });
+  }
+
+  function handleResetFilters() {
+    setDraftError(null);
+    setFromDraft('');
+    setToDraft('');
+    setTargetIdDraft('');
+    setRequestIdDraft('');
+    setMetaKeyDraft('');
+    setMetaValueDraft('');
+    setSearchParams({}, { replace: true });
   }
 
   if (!allowed) {
@@ -411,6 +374,8 @@ export function AuditLogsPage() {
     );
   }
 
+  const shownValidationError = draftError ?? urlValidationError;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -419,7 +384,7 @@ export function AuditLogsPage() {
           <Button
             variant="outline"
             size="sm"
-            disabled={logsQuery.isFetching}
+            disabled={logsQuery.isFetching || Boolean(urlValidationError)}
             onClick={() => void logsQuery.refetch()}
           >
             <RefreshCw className={cn('size-3.5', logsQuery.isFetching && 'animate-spin')} />
@@ -428,39 +393,162 @@ export function AuditLogsPage() {
         }
       />
 
-      {/* 筛选栏下沉正文顶部并按领域分组 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-paper-warm/50 px-3.5 py-2.5">
+      <form
+        noValidate
+        onSubmit={handleApplyFilters}
+        className="space-y-3 rounded-xl border border-border-soft bg-paper-warm/50 px-3.5 py-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              id="audit-range-filter"
+              name="range"
+              aria-label="时间范围"
+              value={rangeFilter}
+              onChange={(e) => handleRangeChange(e.target.value as AuditTimeRange)}
+            >
+              <option value="7d">近 7 天</option>
+              <option value="30d">近 30 天（默认）</option>
+              <option value="90d">近 90 天</option>
+              <option value="180d">近 180 天</option>
+              <option value="custom">自定义时间段</option>
+            </Select>
+
+            {rangeFilter === 'custom' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Input
+                  type="date"
+                  aria-label="起始日期"
+                  className="h-9 w-auto text-xs"
+                  value={fromDraft}
+                  onChange={(e) => {
+                    setFromDraft(e.target.value);
+                    setDraftError(null);
+                  }}
+                />
+                <span className="text-xs text-muted-foreground">至</span>
+                <Input
+                  type="date"
+                  aria-label="结束日期"
+                  className="h-9 w-auto text-xs"
+                  value={toDraft}
+                  onChange={(e) => {
+                    setToDraft(e.target.value);
+                    setDraftError(null);
+                  }}
+                />
+              </div>
+            )}
+
+            <Select
+              id="audit-action-filter"
+              name="action"
+              aria-label="按操作筛选"
+              value={actionFilter}
+              onChange={(e) => handleActionFilterChange(e.target.value as AuditAction | '')}
+            >
+              <option value="">全部操作</option>
+              {visibleActionGroups.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.actions.map((act) => (
+                    <option key={act} value={act}>
+                      {ACTION_META[act].label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </Select>
+
+            <Select
+              id="audit-target-type-filter"
+              name="target_type"
+              aria-label="目标类型"
+              value={targetTypeFilter}
+              onChange={(e) => handleTargetTypeChange(e.target.value as AuditTargetType | '')}
+            >
+              <option value="">全部对象类型</option>
+              {TARGET_TYPES.map((tt) => (
+                <option key={tt} value={tt}>
+                  {TARGET_TYPE_LABELS[tt]}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          <span className="text-xs text-muted-foreground">已加载 {events.length} 条记录</span>
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-ink-secondary">筛选操作类型</span>
+          <Input
+            aria-label="目标 ID"
+            placeholder={targetTypeFilter ? '目标 ID（如 AbC12345）' : '先选对象类型再填目标 ID'}
+            className="h-9 w-44 text-xs"
+            value={targetIdDraft}
+            onChange={(e) => {
+              setTargetIdDraft(e.target.value);
+              setDraftError(null);
+            }}
+          />
+
+          <Input
+            aria-label="请求编号"
+            placeholder="请求编号 / job:ID"
+            className="h-9 w-44 text-xs"
+            value={requestIdDraft}
+            onChange={(e) => {
+              setRequestIdDraft(e.target.value);
+              setDraftError(null);
+            }}
+          />
+
           <Select
-            id="audit-action-filter"
-            name="action"
-            aria-label="按操作筛选"
-            value={actionFilter}
-            onChange={(e) => handleActionFilterChange(e.target.value as AuditAction | '')}
+            id="audit-meta-key-filter"
+            name="meta_key"
+            aria-label="元数据键"
+            value={metaKeyDraft}
+            onChange={(e) => {
+              setMetaKeyDraft(e.target.value as AuditMetaFilterKey | '');
+              setDraftError(null);
+            }}
           >
-            <option value="">全部操作</option>
-            {visibleActionGroups.map((group) => (
-              <optgroup key={group.label} label={group.label}>
-                {group.actions.map((act) => (
-                  <option key={act} value={act}>
-                    {ACTION_META[act].label}
-                  </option>
-                ))}
-              </optgroup>
+            <option value="">元数据键（可选）</option>
+            {META_FILTER_KEYS.map((mk) => (
+              <option key={mk} value={mk}>
+                {META_FILTER_KEY_LABELS[mk]}（{mk}）
+              </option>
             ))}
           </Select>
-          {actionFilter && (
-            <Button variant="ghost" size="sm" onClick={() => handleActionFilterChange('')}>
-              重置
+
+          <Input
+            aria-label="元数据值"
+            placeholder="元数据精确值"
+            className="h-9 w-56 text-xs"
+            value={metaValueDraft}
+            onChange={(e) => {
+              setMetaValueDraft(e.target.value);
+              setDraftError(null);
+            }}
+          />
+
+          <Button type="submit" size="sm" variant="secondary">
+            应用筛选
+          </Button>
+
+          {(hasAnyFilter || draftError) && (
+            <Button type="button" variant="ghost" size="sm" onClick={handleResetFilters}>
+              重置筛选
             </Button>
           )}
         </div>
 
-        <span className="text-xs text-muted-foreground">已加载 {events.length} 条记录</span>
-      </div>
+        {shownValidationError && (
+          <p role="alert" className="text-xs font-medium text-stamp-red">
+            {shownValidationError}
+          </p>
+        )}
+      </form>
 
-      {logsQuery.isError && (
+      {logsQuery.isError && !urlValidationError && (
         <ErrorAlert
           message={`加载审计日志失败：${getErrorMessage(logsQuery.error)}`}
           error={logsQuery.error}
@@ -468,166 +556,39 @@ export function AuditLogsPage() {
         />
       )}
 
-      {logsQuery.isPending ? (
+      {!urlValidationError && logsQuery.isPending ? (
         <div className="space-y-2.5">
           <Skeleton className="h-[78px] w-full rounded-2xl" />
           <Skeleton className="h-[78px] w-full rounded-2xl" />
           <Skeleton className="h-[78px] w-full rounded-2xl" />
         </div>
-      ) : events.length === 0 ? (
+      ) : !urlValidationError && !logsQuery.isError && events.length === 0 ? (
         <EmptyState
           icon={ScrollText}
           illustration={<CourierCat pose="empty" />}
-          title={actionFilter ? '当前筛选下没有匹配的审计记录' : '还没有审计日志'}
+          title={hasAnyFilter ? '当前筛选下没有匹配的审计记录' : '近 30 天暂无审计日志'}
           description={
-            actionFilter
-              ? '尝试切换为「全部操作」查看该组织的其他变更记录。'
+            hasAnyFilter
+              ? '尝试扩大时间范围或重置筛选条件查看该组织的其他变更记录。'
               : '当成员创建或修改短链、邀请成员、创建密钥或触发风控封禁时，这里会按时间倒序展示轨迹。'
           }
           action={
-            actionFilter ? (
-              <Button variant="outline" onClick={() => handleActionFilterChange('')}>
-                查看全部操作
+            hasAnyFilter ? (
+              <Button variant="outline" onClick={handleResetFilters}>
+                重置筛选
               </Button>
             ) : undefined
           }
         />
-      ) : (
-        <div className="space-y-5">
-          {groupedEvents.map((group) => (
-            <section key={group.dateLabel} className="space-y-2">
-              <div className="flex items-center gap-2 px-1">
-                <span className="hl-swipe-yellow px-2 py-0.5 text-xs font-bold text-ink">
-                  {group.dateLabel}
-                </span>
-                <span className="h-px flex-1 border-t border-dashed border-ink/25" />
-              </div>
-
-              <div className="divide-y divide-border-soft overflow-hidden rounded-2xl border-[1.25px] border-ink bg-card">
-                {group.items.map((ev) => {
-                  const actionMeta = ACTION_META[ev.action] ?? {
-                    label: ev.action,
-                    variant: 'outline' as const,
-                  };
-                  const targetLabel = TARGET_TYPE_LABELS[ev.target_type] ?? ev.target_type;
-                  const details = metadataEntries(ev.metadata);
-                  const linkTargetReachable =
-                    ev.target_type === 'link' && ev.action !== 'link.delete';
-
-                  return (
-                    <div
-                      key={ev.id}
-                      className="group flex flex-col gap-2.5 px-4 py-3.5 transition-colors hover:bg-paper-warm/45"
-                    >
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border-[1.25px] border-ink/80 bg-paper-warm text-ink">
-                            <ActorIcon kind={ev.actor_kind} />
-                          </span>
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <Badge variant={actionMeta.variant} className="px-2 py-0.5 text-[11px]">
-                              {actionMeta.label}
-                            </Badge>
-                            <span className="truncate text-sm font-semibold text-ink">
-                              {actorLabel(ev)}
-                            </span>
-                            {ev.actor_kind === 'user' && ev.actor_email && ev.actor_name && (
-                              <span className="hidden truncate text-xs text-muted-foreground sm:inline">
-                                {ev.actor_email}
-                              </span>
-                            )}
-                            <ArrowRight
-                              className="size-3.5 shrink-0 text-ink/40"
-                              aria-hidden="true"
-                            />
-                            <span className="inline-flex items-center gap-1 rounded-md border border-ink/35 bg-paper-warm px-1.5 py-0.5 text-xs text-ink">
-                              <span className="text-muted-foreground">{targetLabel}</span>
-                              {linkTargetReachable ? (
-                                <Link
-                                  to={routes.linkStats(org.id, ev.target_id)}
-                                  className="font-mono font-bold text-ink underline decoration-hl-yellow decoration-2 underline-offset-2 hover:bg-hl-yellow/40"
-                                >
-                                  {ev.target_id}
-                                </Link>
-                              ) : (
-                                <code className="font-mono font-semibold text-ink">
-                                  {ev.target_id}
-                                </code>
-                              )}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1.5 pl-11 sm:pl-0">
-                          {ev.request_id && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground opacity-80 transition-opacity group-hover:opacity-100">
-                                  <span className="hidden max-w-[110px] truncate md:inline">
-                                    {ev.request_id}
-                                  </span>
-                                  <span className="font-sans md:hidden">请求编号</span>
-                                  <CopyButton
-                                    value={ev.request_id}
-                                    label={`复制请求编号 ${ev.request_id}`}
-                                    toastMessage="已复制请求编号"
-                                  />
-                                </span>
-                              </TooltipTrigger>
-                              <TooltipContent>请求编号：{ev.request_id}</TooltipContent>
-                            </Tooltip>
-                          )}
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-                                {formatClockTime(ev.created_at)}
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent>{formatDateTime(ev.created_at)}</TooltipContent>
-                          </Tooltip>
-                        </div>
-                      </div>
-
-                      {details.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pl-11">
-                          {details.map((entry) => (
-                            <span
-                              key={entry.key}
-                              title={`${entry.label}: ${entry.value}`}
-                              className={cn(
-                                'inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px]',
-                                entry.isDiff
-                                  ? 'border border-ink/40 bg-hl-yellow/45 font-medium text-ink'
-                                  : 'bg-paper-warm text-ink-secondary',
-                              )}
-                            >
-                              <span className="text-muted-foreground">{entry.label}:</span>
-                              <span className="truncate font-mono text-ink">{entry.value}</span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-
-          {logsQuery.hasNextPage && (
-            <div className="flex justify-center pt-1">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={logsQuery.isFetchingNextPage}
-                onClick={() => void logsQuery.fetchNextPage()}
-              >
-                {logsQuery.isFetchingNextPage ? '加载中…' : '加载更多记录'}
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
+      ) : !urlValidationError ? (
+        <AuditTimeline
+          orgId={org.id}
+          events={events}
+          hasNextPage={logsQuery.hasNextPage}
+          isFetchingNextPage={logsQuery.isFetchingNextPage}
+          onLoadMore={() => void logsQuery.fetchNextPage()}
+        />
+      ) : null}
     </div>
   );
 }

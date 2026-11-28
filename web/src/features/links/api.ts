@@ -7,6 +7,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import { auditKeys } from '@/features/audit/api';
 import { authKeys } from '@/features/auth/api';
 import { apiRequest } from '@/lib/api-client';
 import { DEFAULT_LINKS_PAGE_SIZE } from '@/lib/constants';
@@ -391,6 +392,7 @@ export function useCreateLink(orgId: number) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
       void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
       // 同步刷新 /me 让侧边栏与配额检测实时更新。
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
     },
@@ -505,6 +507,7 @@ export function useUpdateLink(orgId: number) {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
       void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     },
   });
 }
@@ -530,6 +533,7 @@ export function useDeleteLink(orgId: number) {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
       void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     },
   });
 }
@@ -551,6 +555,7 @@ export function useRestoreLink(orgId: number) {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
       void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     },
   });
 }
@@ -572,6 +577,7 @@ export function usePermanentDeleteLink(orgId: number) {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
       void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     },
   });
 }

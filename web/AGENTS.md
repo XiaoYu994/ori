@@ -11,7 +11,7 @@
 
 1. **单向依赖与领域隔离**：
    - `src/lib/`（零业务零 UI）、`src/components/`（零业务）与 `src/features/<domain>/` 领域隔离边界均由 `web/eslint.config.js` 自动拦截（同时开启 type-checked Promise 与穷举检查）；**新增 `src/features/<domain>/` 目录时必须同步将 `<domain>` 登记到 `FEATURE_DOMAINS`**，否则会静默脱离跨领域规则保护。
-   - `src/features/<domain>/` 之间默认隔离，仅允许复用 `features/auth/`（角色、权限、`capabilities`）或明确只读的 query hook（如 `api-keys` 复用 `members/api`），禁止领域间循环依赖或反向依赖 `app/{router,AuthGuard,ConsoleLayout}`；各领域类型、Query Keys 与 Hooks 统一放在各自 `api.ts`，不拆全局 `services/`、`types/`、`hooks/`。
+   - `src/features/<domain>/` 之间默认隔离，仅允许复用 `features/auth/`（角色、权限、`capabilities`）或明确只读的受控跨领域导出（如 `api-keys` 复用 `members/api`、`links` 复用 `audit/{api,audit-display,AuditTimeline}`），禁止领域间循环依赖或反向依赖 `app/{router,AuthGuard,ConsoleLayout}`；各领域类型、Query Keys 与 Hooks 统一放在各自 `api.ts`，不拆全局 `services/`、`types/`、`hooks/`。
    - `src/lib/api-client.ts` 不得硬编码业务路径前缀；跳过全局 401 跳转由调用方显式传 `skipAuthRedirect: true`。
 
 2. **单一事实来源（Single Source of Truth）**：

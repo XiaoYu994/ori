@@ -668,7 +668,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`)
 		{name: "status=disabled", status: link.StatusDisabled, wantIndexSub: "idx_links_tenant_disabled"},
 		{name: "status=expired", status: link.StatusExpired, wantIndexSub: "idx_links_tenant_expiring"},
 		{name: "status=active", status: link.StatusActive, wantIndexSub: "idx_links_tenant_id"},
-		{name: "search q", query: "needle-target", wantIndexSub: "idx_links_tenant_"},
+		{name: "search q", query: "needle-target", wantIndexSub: "idx_links_"},
 		{name: "trashed=true", trashed: true, wantIndexSub: "idx_links_tenant_deleted"},
 	}
 
@@ -680,9 +680,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`)
 				err     error
 			)
 			if tc.trashed {
-				sqlText, args, err = buildListTrashedLinksQuery(nil, targetTenant, 21, tc.query, nil, "", true)
+				sqlText, args, err = buildListTrashedLinksQuery(nil, targetTenant, 21, tc.query, nil, false, nil, "", true)
 			} else {
-				sqlText, args, err = buildListLinksQuery(link.SortID, nil, targetTenant, 21, tc.status, tc.query, nil, "", true)
+				sqlText, args, err = buildListLinksQuery(link.SortID, nil, targetTenant, 21, tc.status, tc.query, nil, false, nil, "", true)
 			}
 			if err != nil {
 				t.Fatalf("build query: %v", err)
@@ -876,5 +876,108 @@ func TestAdminTrashLifecycleAndCleanup(t *testing.T) {
 	}
 	if _, err := store.GetForTenant(ctx, tenantID, banned.Code); err != nil {
 		t.Errorf("banned link lost during cleanup: %v", err)
+	}
+}
+
+func TestAdminListExactCodeAndTrgmFuzzySearch(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	// 1. 精确 8 位 Base62 短码命中唯一索引后不再额外扫描 URL/标题包含同串的其他短链（ADR 0044）。
+	exact := &link.Link{URL: "https://exact.example.com/home", Title: "Exact target", TenantID: tenantID}
+	if err := store.Create(ctx, exact); err != nil {
+		t.Fatalf("create exact: %v", err)
+	}
+	urlShadow := &link.Link{URL: "https://shadow.example.com/" + exact.Code + "/campaign_50%", Title: "Campaign summer", TenantID: tenantID}
+	crossBoundary := &link.Link{URL: "https://boundary.example.com/path", Title: "Cross check", TenantID: tenantID}
+	chineseAndEsc := &link.Link{URL: "https://cn.example.com/promo_50%", Title: "春季新品发布会", TenantID: tenantID}
+	wildcardDistractor := &link.Link{URL: "https://cn.example.com/promoX509", Title: "Wildcard guard", TenantID: tenantID}
+	trashedExact := &link.Link{URL: "https://trash.example.com/archived", Title: "Archived item", TenantID: tenantID}
+
+	for _, l := range []*link.Link{urlShadow, crossBoundary, chineseAndEsc, wildcardDistractor, trashedExact} {
+		if err := store.Create(ctx, l); err != nil {
+			t.Fatalf("create link: %v", err)
+		}
+	}
+	if err := store.Delete(ctx, tenantID, trashedExact.Code); err != nil {
+		t.Fatalf("soft-delete %s: %v", trashedExact.Code, err)
+	}
+
+	gotExact, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: exact.Code})
+	if err != nil {
+		t.Fatalf("List exact 8-char code: %v", err)
+	}
+	if len(gotExact) != 1 || gotExact[0].Code != exact.Code {
+		t.Fatalf("exact 8-char search = %+v, want only %s", gotExact, exact.Code)
+	}
+
+	// SortClicksToday 在首屏同样命中精确探针；未命中时回落模糊检索。
+	gotExactToday, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortClicksToday, Query: exact.Code})
+	if err != nil {
+		t.Fatalf("List clicks_today exact: %v", err)
+	}
+	if len(gotExactToday) != 1 || gotExactToday[0].Code != exact.Code {
+		t.Fatalf("clicks_today exact = %+v, want only %s", gotExactToday, exact.Code)
+	}
+
+	// 2. 回收站精确 8 位探针。
+	gotTrashedExact, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Trashed: true, Query: trashedExact.Code})
+	if err != nil {
+		t.Fatalf("List trashed exact: %v", err)
+	}
+	if len(gotTrashedExact) != 1 || gotTrashedExact[0].Code != trashedExact.Code {
+		t.Fatalf("trashed exact = %+v, want only %s", gotTrashedExact, trashedExact.Code)
+	}
+
+	// 3. 8 位合法 Base62 但没有任何短码匹配（如 "campaign"），必须自动回落到 pg_trgm 模糊检索命中 URL/Title。
+	gotFallback, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: "campaign"})
+	if err != nil {
+		t.Fatalf("List 8-char fallback: %v", err)
+	}
+	if len(gotFallback) != 1 || gotFallback[0].Code != urlShadow.Code {
+		t.Fatalf("8-char fallback = %+v, want [%s]", gotFallback, urlShadow.Code)
+	}
+
+	// 4. 跨列拼接边界不可误匹配：code 后段 + " https" 在 code || ' ' || url 中存在但单列都不存在，必须被过滤。
+	gotCross, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: crossBoundary.Code[4:] + " https"})
+	if err != nil {
+		t.Fatalf("List cross-column guard: %v", err)
+	}
+	if len(gotCross) != 0 {
+		t.Fatalf("cross-column query returned %+v, want empty", gotCross)
+	}
+
+	// 5. 无 ESCAPE 子句依赖 PG 默认反斜杠转义：字面 % 与 _ 仍精确转义不作通配符（排除 promoX509），同时中文标题检索命中。
+	gotLiteralEsc, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: "promo_50%"})
+	if err != nil {
+		t.Fatalf("List literal escape: %v", err)
+	}
+	if len(gotLiteralEsc) != 1 || gotLiteralEsc[0].Code != chineseAndEsc.Code {
+		t.Fatalf("literal escape = %+v, want only %s", gotLiteralEsc, chineseAndEsc.Code)
+	}
+	gotChinese, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: "新品发布"})
+	if err != nil {
+		t.Fatalf("List Chinese trgm: %v", err)
+	}
+	if len(gotChinese) != 1 || gotChinese[0].Code != chineseAndEsc.Code {
+		t.Fatalf("Chinese search = %+v, want [%s]", gotChinese, chineseAndEsc.Code)
+	}
+
+	// 6. 带 Cursor 的首屏外查询不走精确短码短路；无匹配词在 clicks_today 下快速短路返回空切片。
+	gotWithCursor, err := store.List(ctx, link.ListOptions{
+		TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: exact.Code,
+		Cursor: &link.ListCursor{ID: urlShadow.ID + 100},
+	})
+	if err != nil {
+		t.Fatalf("List with cursor: %v", err)
+	}
+	if len(gotWithCursor) != 2 {
+		t.Fatalf("with-cursor fuzzy match len = %d, want 2 (exact + urlShadow)", len(gotWithCursor))
+	}
+	gotZeroToday, err := store.List(ctx, link.ListOptions{
+		TenantID: tenantID, Limit: 10, Sort: link.SortClicksToday, Query: "definitely-not-exists-xyz",
+	})
+	if err != nil || len(gotZeroToday) != 0 {
+		t.Fatalf("clicks_today zero-match = (%d, %v), want (0, nil)", len(gotZeroToday), err)
 	}
 }

@@ -97,7 +97,9 @@
 * **后端关键点**：独立封装 HTTP 幂等中间件/事务协同器，严谨处理“业务事务失败时幂等键如何不残留锁死”。
 * **前端关键点**：API 客户端自动为关键创建提交生成单次提交级别的 `Idempotency-Key`（重试同一次提交复用 Key，用户修改重填重置 Key）；表单全面升级 **Zod + React Hook Form**，实现声明式校验、脏表单离开/关闭提醒，以及服务端字段错误精准标红到输入框。
 
-#### 闭环 B2：短链模糊搜索优化 + 审计日志分区裁剪与 JSONB 检索闭环
+#### [已完成] 闭环 B2：短链模糊搜索优化 + 审计日志分区裁剪与 JSONB 检索闭环
+
+> **已于闭环 B2 落地**（见 [ADR 0044](adr/0044-link-search-trgm-and-audit-partition-query.md)、[10 万行 `EXPLAIN` 实证复盘](postmortems/2026-11-28-link-search-trgm-and-audit-partition-tuning.md) 与迁移 `027`）：迁移 `027` 启用 `pg_trgm` 并新建 `idx_links_search_trgm` 组合表达式 GIN，重建 5 条对齐 `(created_at DESC, id DESC)` 与 `jsonb_path_ops` 的审计索引，并通过窄只读、无 `tenant_id` 入参、默认拒绝的 `SECURITY DEFINER` 候选探针解决 PG 17 `ori_tenant` RLS 下非 `LEAKPROOF` 操作符阻断 GIN 的约束；`Store.List` 优先对首屏 8 位 Base62 执行精确探针后再回落模糊索引；`GET /api/v1/audit-logs` 全面切换到 `<unix_nano>:<id>` 复合游标（不留兼容壳）、默认 30 天时间窗、目标/请求/白名单 JSONB `@>` 检索与 `previous_url` 留痕；前端同步抽离 `<AuditTimeline />`、审计页筛选同步 URL Query 并为短链详情新增「操作历史」Tab。
 
 * **解决的断点**：消除大租户短链关键词搜索退化全表扫描；解决 `audit_logs` 月分区裁剪失效与 `metadata` 无法检索的问题；让前端能按短链或操作对象反向追溯审计轨迹。
 * **完整业务流程**：

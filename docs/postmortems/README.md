@@ -19,6 +19,7 @@
 | 2026-11-24 | [PostgreSQL 索引失效、队列积压雪崩与租约 ABA 覆盖审查](2026-11-24-postgres-schema-and-query-audit.md) | 架构审查 | [ADR 0022](../adr/0022-postgres-query-and-lease-hardening.md) |
 | 2026-11-24 | [日志体系与可观测性架构审查](2026-11-24-logging-system-audit.md) | 架构审查 | [ADR 0005](../adr/0005-prometheus-before-tracing.md)、[ADR 0023](../adr/0023-audit-logs.md) |
 | 2026-11-24 | [全量架构深度审查与四批次系统加固复盘](2026-11-24-full-architecture-audit.md) | 架构审查 | [ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)、[ADR 0025](../adr/0025-reconcile-cache-async-purge-and-audit-hardening.md)、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md) |
+| 2026-11-28 | [10 万行合成数据验证短链 pg_trgm 检索、RLS 下推阻断与审计分区裁剪](2026-11-28-link-search-trgm-and-audit-partition-tuning.md) | 闭环 B2 | [ADR 0044](../adr/0044-link-search-trgm-and-audit-partition-query.md) |
 | 2026-11-28 | [分布式 Redis Lua 限流、多副本缓存击穿对比、慢依赖混沌演练与 PG 诊断复盘](2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md) | 闭环 B3 演练与压测 | [ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md) |
 
 ## 模板

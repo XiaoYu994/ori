@@ -159,7 +159,7 @@ func TestEnsureAndDropMonthlyPartitions(t *testing.T) {
 /*
 TestPartitionedQueriesExplainAnalyze 写入跨多月合成数据并运行真实 EXPLAIN (ANALYZE, BUFFERS)，
 验证：(1) 日统计按日期范围查询命中分区裁剪，绝不扫描无关历史月分区；
-(2) audit_logs Keyset 游标查询命中 idx_audit_logs_tenant_id 索引；
+(2) audit_logs Keyset 游标查询命中 idx_audit_logs_tenant_created_id 索引；
 (3) PurgeLinkStatsBatch 按 PK 元组过滤命中索引。
 */
 func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
@@ -229,11 +229,11 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 			}
 		}
 
-		// 为 tenantID 写 15 条、为 noiseTenant 写 1,000 条 audit_logs，测试 ListAuditLogs 命中 idx_audit_logs_tenant_id。
+		// 为 tenantID 写 100 条（> LIMIT 20，确保走有序 Index Scan 而非 Bitmap Sort）、为 noiseTenant 写 1,000 条 audit_logs，测试分区裁剪与复合索引。
 		if _, err := store.db.ExecContext(ctx,
 			`INSERT INTO audit_logs (tenant_id, actor_kind, actor_id, action, target_type, target_id, request_id, metadata, created_at)
-             SELECT $1, 'system', NULL, $2, 'link', $3, 'req-explain', '{}'::jsonb, $4::timestamptz + (g * interval '1 second')
-             FROM generate_series(1, 15) AS g`,
+             SELECT $1, 'system', NULL, $2, 'link', CASE WHEN g <= 5 THEN $3 ELSE 'other-' || g END, CASE WHEN g <= 5 THEN 'req-explain' ELSE '' END, '{}'::jsonb, $4::timestamptz + (g * interval '1 second')
+             FROM generate_series(1, 100) AS g`,
 			tenantID, string(audit.ActionLinkCreate), l.Code, m.AddDate(0, 0, 1)); err != nil {
 			t.Fatalf("seed target audit_logs: %v", err)
 		}
@@ -308,17 +308,74 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 		t.Errorf("stale month visitor partition %s was NOT pruned:\n%s", prev2Suffix, visitorsPlan)
 	}
 
+	curEnd := curMonth.AddDate(0, 1, 0)
 	auditPlan := explainQuery(t, ctx, store,
 		`EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
          SELECT id, action FROM audit_logs
          WHERE tenant_id = $1
-         ORDER BY id DESC
+           AND created_at >= $2
+           AND created_at < $3
+         ORDER BY created_at DESC, id DESC
          LIMIT 20`,
-		tenantID)
-	t.Logf("audit_logs list plan:\n%s", auditPlan)
+		tenantID, curMonth, curEnd)
+	t.Logf("audit_logs windowed list plan:\n%s", auditPlan)
 	if (!strings.Contains(auditPlan, "Index Scan") && !strings.Contains(auditPlan, "Index Only Scan")) ||
-		!strings.Contains(auditPlan, "tenant_id_id_idx") {
-		t.Errorf("expected Index Scan on tenant_id_id_idx in audit_logs plan:\n%s", auditPlan)
+		!strings.Contains(auditPlan, "audit_logs_"+curSuffix+"_tenant_id_created_at_id_idx") {
+		t.Errorf("expected Index Scan on audit_logs_%s_tenant_id_created_at_id_idx:\n%s", curSuffix, auditPlan)
+	}
+	if strings.Contains(auditPlan, "audit_logs_"+prev2Suffix) {
+		t.Errorf("stale audit partition %s was NOT pruned:\n%s", prev2Suffix, auditPlan)
+	}
+
+	// 验证复合游标收紧独立 upperBound 后，当游标落入上月分区时当月分区也被裁剪。
+	cursorUpper := prevMonth.AddDate(0, 0, 2)
+	auditCursorPlan := explainQuery(t, ctx, store,
+		`EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+         SELECT id, action FROM audit_logs
+         WHERE tenant_id = $1
+           AND created_at >= $2
+           AND created_at <= $3
+           AND (created_at, id) < ($3, $4)
+         ORDER BY created_at DESC, id DESC
+         LIMIT 20`,
+		tenantID, prev2Month, cursorUpper, int64(999999999))
+	t.Logf("audit_logs composite cursor plan:\n%s", auditCursorPlan)
+	if strings.Contains(auditCursorPlan, "audit_logs_"+curSuffix) {
+		t.Errorf("future-relative partition %s was NOT pruned by cursor upper bound:\n%s", curSuffix, auditCursorPlan)
+	}
+	if !strings.Contains(auditCursorPlan, "audit_logs_"+prevSuffix+"_tenant_id_created_at_id_idx") {
+		t.Errorf("expected prev partition %s composite index in plan:\n%s", prevSuffix, auditCursorPlan)
+	}
+
+	auditTargetPlan := explainQuery(t, ctx, store,
+		`EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+         SELECT id, action FROM audit_logs
+         WHERE tenant_id = $1
+           AND created_at >= $2
+           AND created_at < $3
+           AND target_type = 'link'
+           AND target_id = $4
+         ORDER BY created_at DESC, id DESC
+         LIMIT 20`,
+		tenantID, curMonth, curEnd, l.Code)
+	t.Logf("audit_logs target lookup plan:\n%s", auditTargetPlan)
+	if !strings.Contains(auditTargetPlan, "target_type_target_id_created_") || strings.Contains(auditTargetPlan, "audit_logs_"+prev2Suffix) {
+		t.Errorf("audit target query missed index or failed partition pruning:\n%s", auditTargetPlan)
+	}
+
+	auditReqPlan := explainQuery(t, ctx, store,
+		`EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+         SELECT id, action FROM audit_logs
+         WHERE tenant_id = $1
+           AND created_at >= $2
+           AND created_at < $3
+           AND request_id = 'req-explain'
+         ORDER BY created_at DESC, id DESC
+         LIMIT 20`,
+		tenantID, curMonth, curEnd)
+	t.Logf("audit_logs request_id lookup plan:\n%s", auditReqPlan)
+	if !strings.Contains(auditReqPlan, "request_id_created_at_id_idx") || strings.Contains(auditReqPlan, "audit_logs_"+prev2Suffix) {
+		t.Errorf("audit request_id query missed partial index or failed partition pruning:\n%s", auditReqPlan)
 	}
 
 	purgePlan := explainQuery(t, ctx, store,

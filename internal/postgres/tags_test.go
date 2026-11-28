@@ -370,7 +370,7 @@ LIMIT 10`, tenantID, t2); err != nil {
 			{name: "intersection", mode: link.TagMatchAll},
 			{name: "union", mode: link.TagMatchAny},
 		} {
-			q, args, err := buildListLinksQuery(link.SortID, nil, tenantID, 20, "", "", []int64{t1, t2}, tc.mode, true)
+			q, args, err := buildListLinksQuery(link.SortID, nil, tenantID, 20, "", "", nil, false, []int64{t1, t2}, tc.mode, true)
 			if err != nil {
 				return err
 			}

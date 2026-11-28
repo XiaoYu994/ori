@@ -2,72 +2,125 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { apiRequest } from '@/lib/api-client';
 import { DEFAULT_AUDIT_LOGS_PAGE_SIZE } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
+import type { components } from '@/lib/openapi.generated';
 
-export type AuditActorKind = 'user' | 'api_key' | 'operator' | 'system';
+export type AuditActorKind = components['schemas']['AuditLogResponse']['actor_kind'];
+export type AuditAction = components['schemas']['AuditAction'];
+export type AuditTargetType = components['schemas']['AuditTargetType'];
+export type AuditMetaFilterKey = components['schemas']['AuditMetaFilterKey'];
+export type AuditEvent = components['schemas']['AuditLogResponse'];
+export type ListAuditLogsResponse = components['schemas']['ListAuditLogsResponse'];
 
-export type AuditAction =
-  | 'org.create'
-  | 'tenant.limits_update'
-  | 'link.create'
-  | 'link.update'
-  | 'link.delete'
-  | 'link.restore'
-  | 'link.purge'
-  | 'link.ban'
-  | 'link.unban'
-  | 'tag.create'
-  | 'tag.update'
-  | 'tag.delete'
-  | 'member.role_update'
-  | 'member.remove'
-  | 'invitation.create'
-  | 'invitation.revoke'
-  | 'invitation.redeem'
-  | 'apikey.issue'
-  | 'apikey.revoke'
-  | 'webhook.create'
-  | 'webhook.update'
-  | 'webhook.delete'
-  | 'webhook.rotate_secret'
-  | 'webhook.test'
-  | 'webhook.auto_disable';
+export type AuditTimeRange = '7d' | '30d' | '90d' | '180d' | 'custom';
 
-export type AuditTargetType =
-  'org' | 'link' | 'tag' | 'member' | 'invitation' | 'api_key' | 'webhook';
-
-export interface AuditEvent {
-  id: number;
-  actor_kind: AuditActorKind;
-  actor_id?: number;
-  actor_email?: string;
-  actor_name?: string;
-  action: AuditAction;
-  target_type: AuditTargetType;
-  target_id: string;
-  request_id?: string;
-  metadata: Record<string, unknown>;
-  created_at: string;
+export interface AuditLogsFilters {
+  range: AuditTimeRange;
+  from?: string;
+  to?: string;
+  action?: AuditAction | '';
+  targetType?: AuditTargetType | '';
+  targetId?: string;
+  requestId?: string;
+  metaKey?: AuditMetaFilterKey | '';
+  metaValue?: string;
 }
 
-export interface ListAuditLogsResponse {
-  items: AuditEvent[];
-  next_cursor?: string;
+const PRESET_DAYS: Record<Exclude<AuditTimeRange, '30d' | 'custom'>, number> = {
+  '7d': 7,
+  '90d': 90,
+  '180d': 180,
+};
+
+export function formatLocalDateInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function toRFC3339Bound(raw: string | undefined, endOfDay: boolean): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateMatch) {
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    const d = endOfDay
+      ? new Date(year, month - 1, day, 23, 59, 59, 999)
+      : new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+      return undefined;
+    }
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+export function resolveAuditTimeWindow(
+  filters: Pick<AuditLogsFilters, 'range' | 'from' | 'to'>,
+  now: Date = new Date(),
+): { from?: string; to?: string } {
+  const range = filters.range || '30d';
+  if (range === '30d') {
+    return {};
+  }
+  if (range === 'custom') {
+    return {
+      from: toRFC3339Bound(filters.from, false),
+      to: toRFC3339Bound(filters.to, true),
+    };
+  }
+  const days = PRESET_DAYS[range];
+  const from = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - days, 0, 0, 0, 0),
+  ).toISOString();
+  return { from };
+}
+
+function normalizeAuditListKey(filters: AuditLogsFilters) {
+  const range = filters.range || '30d';
+  const targetType = filters.targetType || '';
+  const metaKey = filters.metaKey && filters.metaValue ? filters.metaKey : '';
+  const metaValue = filters.metaKey && filters.metaValue ? filters.metaValue : '';
+  return {
+    range,
+    from: range === 'custom' ? filters.from || '' : '',
+    to: range === 'custom' ? filters.to || '' : '',
+    action: filters.action || '',
+    targetType,
+    targetId: targetType ? filters.targetId || '' : '',
+    requestId: filters.requestId || '',
+    metaKey,
+    metaValue,
+  } as const;
 }
 
 export const auditKeys = {
   all: (orgId: number) => ['orgs', orgId, 'audit-logs'] as const,
-  list: (orgId: number, action?: AuditAction | '') =>
-    ['orgs', orgId, 'audit-logs', 'list', action || 'all'] as const,
+  list: (orgId: number, filters: AuditLogsFilters) =>
+    ['orgs', orgId, 'audit-logs', 'list', normalizeAuditListKey(filters)] as const,
 };
 
 export function fetchAuditLogs(
   orgId: number,
-  params: { limit?: number; action?: AuditAction | ''; cursor?: string },
+  params: AuditLogsFilters & { limit?: number; cursor?: string },
   signal?: AbortSignal,
 ): Promise<ListAuditLogsResponse> {
   const q = new URLSearchParams();
   if (params.limit) q.set('limit', String(params.limit));
   if (params.action) q.set('action', params.action);
+  const windowBounds = resolveAuditTimeWindow(params);
+  if (windowBounds.from) q.set('from', windowBounds.from);
+  if (windowBounds.to) q.set('to', windowBounds.to);
+  if (params.targetType) {
+    q.set('target_type', params.targetType);
+    if (params.targetId) q.set('target_id', params.targetId);
+  }
+  if (params.requestId) q.set('request_id', params.requestId);
+  if (params.metaKey && params.metaValue) {
+    q.set('meta_key', params.metaKey);
+    q.set('meta_value', params.metaValue);
+  }
   if (params.cursor) q.set('cursor', params.cursor);
   const suffix = q.toString() ? `?${q.toString()}` : '';
   return apiRequest<ListAuditLogsResponse>(`${ENDPOINTS.auditLogs.list}${suffix}`, {
@@ -76,17 +129,16 @@ export function fetchAuditLogs(
   });
 }
 
-export function useInfiniteAuditLogs(orgId: number, action: AuditAction | '', enabled = true) {
+export function useInfiniteAuditLogs(orgId: number, filters: AuditLogsFilters, enabled = true) {
   return useInfiniteQuery({
-    queryKey: auditKeys.list(orgId, action),
+    queryKey: auditKeys.list(orgId, filters),
     initialPageParam: undefined as string | undefined,
     enabled,
-    // 审计页没有订阅其他模块的变更缓存，切回页面时总是刷新最新事件，保持领域单向隔离。
     staleTime: 0,
     queryFn: ({ pageParam, signal }) =>
       fetchAuditLogs(
         orgId,
-        { limit: DEFAULT_AUDIT_LOGS_PAGE_SIZE, action, cursor: pageParam },
+        { ...filters, limit: DEFAULT_AUDIT_LOGS_PAGE_SIZE, cursor: pageParam },
         signal,
       ),
     getNextPageParam: (lastPage) => lastPage.next_cursor,

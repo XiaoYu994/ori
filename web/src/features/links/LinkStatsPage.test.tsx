@@ -2,16 +2,17 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Role } from '@/features/auth/api';
 import { ROUTE_PATTERNS, routes } from '@/app/routes';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { LinkStatsPage } from './LinkStatsPage';
 
-function renderStatsPage(orgId = 1, code = 'AbC12345') {
+function renderStatsPage(orgId = 1, code = 'AbC12345', role: Role = 'owner', query = '') {
   return renderWithOrg(
     <Routes>
       <Route path={ROUTE_PATTERNS.orgLinkStats} element={<LinkStatsPage />} />
     </Routes>,
-    { orgId, route: routes.linkStats(orgId, code) },
+    { orgId, role, route: `${routes.linkStats(orgId, code)}${query}` },
   );
 }
 
@@ -326,5 +327,123 @@ describe('LinkStatsPage', () => {
       expect(detailCountAfter).toBeGreaterThan(detailCountBefore);
       expect(statsCountAfter).toBeGreaterThan(statsCountBefore);
     });
+  });
+
+  it('loads link history tab for owner, supports 90d window, links to audit page, and invalidates after disable', async () => {
+    const user = userEvent.setup();
+    let auditCallCount = 0;
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: false, webhooks: false, risk_scan: true, email: false },
+        });
+      }
+      if (parsed.pathname === '/api/v1/links/AbC12345' && init?.method === 'PATCH') {
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://v2.example.com',
+          status: 'disabled',
+          version: 2,
+          created_at: '2026-11-25T08:00:00Z',
+        });
+      }
+      if (parsed.pathname === '/api/v1/links/AbC12345') {
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://v2.example.com',
+          status: 'active',
+          version: 1,
+          created_at: '2026-11-25T08:00:00Z',
+        });
+      }
+      if (parsed.pathname === '/api/v1/audit-logs') {
+        auditCallCount += 1;
+        return jsonResponse({
+          items: [
+            {
+              id: 31,
+              actor_kind: 'user',
+              actor_id: 7,
+              actor_email: 'alice@example.com',
+              actor_name: 'Alice',
+              action: 'link.update',
+              target_type: 'link',
+              target_id: 'AbC12345',
+              request_id: 'req-hist-31',
+              metadata: {
+                fields: ['url'],
+                previous_url: 'https://v1.example.com',
+                url: 'https://v2.example.com',
+              },
+              created_at: '2026-11-25T09:00:00Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderStatsPage(1, 'AbC12345', 'owner');
+
+    await user.click(await screen.findByRole('tab', { name: '操作历史' }));
+
+    expect(await screen.findByText(/目标地址变更/)).toBeInTheDocument();
+    expect(screen.getByText('https://v1.example.com → https://v2.example.com')).toBeInTheDocument();
+    expect(
+      fetchSpy.mock.calls.some(([input]) => {
+        const params = new URL(String(input), 'http://localhost').searchParams;
+        return params.get('target_type') === 'link' && params.get('target_id') === 'AbC12345';
+      }),
+    ).toBe(true);
+
+    const fullAuditLink = screen.getByRole('link', { name: /在审计日志中查看/ });
+    expect(fullAuditLink).toHaveAttribute(
+      'href',
+      '/orgs/1/audit-logs?target_type=link&target_id=AbC12345',
+    );
+
+    const beforeSwitchCount = auditCallCount;
+    await user.click(screen.getByRole('button', { name: '近 90 天' }));
+    await waitFor(() => expect(auditCallCount).toBeGreaterThan(beforeSwitchCount));
+    expect(fullAuditLink).toHaveAttribute(
+      'href',
+      '/orgs/1/audit-logs?target_type=link&target_id=AbC12345&range=90d',
+    );
+
+    // 站内停用触发 auditKeys 缓存失效与重新拉取。
+    const beforeDisableCount = auditCallCount;
+    await user.click(screen.getByRole('button', { name: '停用' }));
+    await waitFor(() => expect(auditCallCount).toBeGreaterThan(beforeDisableCount));
+  });
+
+  it('blocks 操作历史 tab API calls for member role', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: false, webhooks: false, risk_scan: true, email: false },
+        });
+      }
+      if (url === '/api/v1/links/AbC12345') {
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://v2.example.com',
+          status: 'active',
+          created_at: '2026-11-25T08:00:00Z',
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderStatsPage(1, 'AbC12345', 'member', '?tab=history');
+
+    expect(await screen.findByText('仅所有者与管理员可查看操作历史')).toBeInTheDocument();
+    expect(
+      fetchSpy.mock.calls.some(([input]) => String(input).includes('/api/v1/audit-logs')),
+    ).toBe(false);
   });
 });

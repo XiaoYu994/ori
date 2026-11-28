@@ -32,6 +32,15 @@ function buildFeatureImportRestrictions(domain) {
       });
       continue;
     }
+    if (domain === 'links' && other === 'audit') {
+      patterns.push({
+        regex:
+          '^(@/features/|(\\.\\./)+(?:features/)?)audit(?!/api$|/audit-display$|/AuditTimeline$)(/.*)?$',
+        message:
+          'links 仅允许只读复用 audit/{api,audit-display,AuditTimeline}，禁止引入 audit 其他模块。',
+      });
+      continue;
+    }
     patterns.push({
       regex: `^(@/features/|(\\.\\./)+(?:features/)?)${other}(/|$)`,
       message: `features/${domain} 禁止跨领域依赖 features/${other}（仅允许复用 features/auth）。`,

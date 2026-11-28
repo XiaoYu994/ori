@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,12 +18,24 @@ import (
 	"ori/internal/link"
 )
 
+type fixedAuditModule struct {
+	handler *auditHandler
+}
+
+func (m fixedAuditModule) Name() string { return ModuleAudit }
+
+func (m fixedAuditModule) RegisterRoutes(r RouteRegistrar) {
+	r.Mux.Handle("GET "+apiV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, m.handler.handleList))
+}
+
 type fakeAuditLogStore struct {
 	listFn   func(ctx context.Context, opts audit.ListOptions) ([]audit.Event, error)
 	lastOpts audit.ListOptions
+	calls    int
 }
 
 func (f *fakeAuditLogStore) ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]audit.Event, error) {
+	f.calls++
 	f.lastOpts = opts
 	return f.listFn(ctx, opts)
 }
@@ -105,12 +119,16 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		},
 	}
 
+	auditHandler := newAuditHandler(selfServiceLogger(), auditStore)
+	fixedNow := now.Add(time.Minute)
+	auditHandler.now = func() time.Time { return fixedNow }
+
 	makeHandler := func(role identity.Role, authz Authorizer) http.Handler {
 		return New(selfServiceLogger(), &stubStore{}, 2*time.Second, prometheus.NewRegistry(), Options{
 			Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 			Authorizer: authz,
 			Sessions:   &selfServiceSessionStore{userID: 7, role: role, orgID: 1},
-			Modules:    []Module{NewAuditModule(auditStore)},
+			Modules:    []Module{fixedAuditModule{handler: auditHandler}},
 		}).Routes()
 	}
 
@@ -123,7 +141,7 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		return rec
 	}
 
-	// 1. owner / admin 成功读取，带 Cache-Control: no-store 与 next_cursor。
+	// 1. owner / admin 成功读取，带 Cache-Control: no-store、默认 30 天时间窗与复合 next_cursor。
 	hOwner := makeHandler(identity.RoleOwner, identity.NewMapAuthorizer())
 	rec := doSession(hOwner, "/api/v1/audit-logs?limit=2")
 	if rec.Code != http.StatusOK {
@@ -136,21 +154,44 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if len(resp.Items) != 2 || resp.NextCursor != "11" {
-		t.Fatalf("resp = %+v, want 2 items and next_cursor=11", resp)
+	wantCursor := strconv.FormatInt(now.Add(-time.Minute).UTC().UnixNano(), 10) + ":11"
+	if len(resp.Items) != 2 || resp.NextCursor != wantCursor {
+		t.Fatalf("resp = %+v, want 2 items and next_cursor=%s", resp, wantCursor)
 	}
 	if resp.Items[0].ActorEmail != "alice@example.com" || resp.Items[0].ActorName != "Alice" || resp.Items[0].RequestID != "req-12" {
 		t.Fatalf("first item = %+v", resp.Items[0])
 	}
+	if auditStore.lastOpts.From == nil || !auditStore.lastOpts.From.Equal(fixedNow.UTC().Add(-audit.DefaultListWindow)) || auditStore.lastOpts.To != nil {
+		t.Fatalf("default time window = (%v, %v), want from=%v to=nil", auditStore.lastOpts.From, auditStore.lastOpts.To, fixedNow.UTC().Add(-audit.DefaultListWindow))
+	}
 
-	// admin + action + cursor 传参解析正确。
+	// admin + action + target_type + target_id + request_id + meta_key/meta_value + 复合 cursor + to 锚定 30 天窗。
 	hAdmin := makeHandler(identity.RoleAdmin, identity.NewMapAuthorizer())
-	rec = doSession(hAdmin, "/api/v1/audit-logs?action=link.ban&cursor=20&limit=5")
+	cursorTS := now.Add(-10 * time.Minute).UTC()
+	compositeCursor := strconv.FormatInt(cursorTS.UnixNano(), 10) + ":20"
+	toAnchor := now.Add(-5 * time.Minute).UTC()
+	q := url.Values{}
+	q.Set("action", "link.ban")
+	q.Set("cursor", compositeCursor)
+	q.Set("limit", "5")
+	q.Set("to", toAnchor.Format(time.RFC3339))
+	q.Set("target_type", "link")
+	q.Set("target_id", "AbC12345")
+	q.Set("request_id", "job:42")
+	q.Set("meta_key", "previous_url")
+	q.Set("meta_value", "https://legacy.example.com/v1")
+	rec = doSession(hAdmin, "/api/v1/audit-logs?"+q.Encode())
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin filtered GET /audit-logs = %d (%s)", rec.Code, rec.Body.String())
 	}
 	if auditStore.lastOpts.TenantID != 1 || auditStore.lastOpts.Action != audit.ActionLinkBan ||
-		auditStore.lastOpts.Limit != 6 || auditStore.lastOpts.Cursor == nil || auditStore.lastOpts.Cursor.ID != 20 {
+		auditStore.lastOpts.Limit != 6 || auditStore.lastOpts.Cursor == nil ||
+		auditStore.lastOpts.Cursor.ID != 20 || !auditStore.lastOpts.Cursor.CreatedAt.Equal(cursorTS) ||
+		auditStore.lastOpts.TargetType != audit.TargetLink || auditStore.lastOpts.TargetID != "AbC12345" ||
+		auditStore.lastOpts.RequestID != "job:42" ||
+		auditStore.lastOpts.MetaKey != audit.MetaKeyPreviousURL || auditStore.lastOpts.MetaValue != "https://legacy.example.com/v1" ||
+		auditStore.lastOpts.To == nil || !auditStore.lastOpts.To.Equal(toAnchor) ||
+		auditStore.lastOpts.From == nil || !auditStore.lastOpts.From.Equal(toAnchor.Add(-audit.DefaultListWindow)) {
 		t.Fatalf("lastOpts = %+v", auditStore.lastOpts)
 	}
 
@@ -178,20 +219,46 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		}
 	}
 
-	// 4. 非法查询参数返回 400。
+	// 4. 非法查询参数（含旧单整数 cursor）一律返回 400。
+	tooOldFrom := fixedNow.Add(-(audit.MaxListWindow + time.Hour)).UTC().Format(time.RFC3339)
+	spanFrom := fixedNow.Add(-400 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	spanTo := fixedNow.UTC().Format(time.RFC3339)
+	callsBeforeInvalid := auditStore.calls
 	for _, bad := range []string{
 		"/api/v1/audit-logs?limit=0",
 		"/api/v1/audit-logs?limit=101",
 		"/api/v1/audit-logs?limit=abc",
 		"/api/v1/audit-logs?action=unknown.op",
 		"/api/v1/audit-logs?cursor=0",
+		"/api/v1/audit-logs?cursor=20",
 		"/api/v1/audit-logs?cursor=-5",
 		"/api/v1/audit-logs?cursor=notnum",
+		"/api/v1/audit-logs?cursor=0:20",
+		"/api/v1/audit-logs?cursor=1700000000000000000:0",
+		"/api/v1/audit-logs?from=bad-time",
+		"/api/v1/audit-logs?to=bad-time",
+		"/api/v1/audit-logs?from=" + fixedNow.Format(time.RFC3339) + "&to=" + now.Add(-time.Hour).Format(time.RFC3339),
+		"/api/v1/audit-logs?from=" + tooOldFrom,
+		"/api/v1/audit-logs?from=" + spanFrom + "&to=" + spanTo,
+		"/api/v1/audit-logs?target_type=invalid",
+		"/api/v1/audit-logs?target_id=AbCd1234",
+		"/api/v1/audit-logs?target_type=link&target_id=ab%00cd",
+		"/api/v1/audit-logs?target_type=link&target_id=" + strings.Repeat("x", audit.MaxTargetIDLen+1),
+		"/api/v1/audit-logs?request_id=req%001",
+		"/api/v1/audit-logs?request_id=" + strings.Repeat("r", audit.MaxRequestIDLen+1),
+		"/api/v1/audit-logs?meta_key=url",
+		"/api/v1/audit-logs?meta_value=https://example.com",
+		"/api/v1/audit-logs?meta_key=ip&meta_value=1.2.3.4",
+		"/api/v1/audit-logs?meta_key=url&meta_value=https://example.com/%00",
+		"/api/v1/audit-logs?meta_key=url&meta_value=" + strings.Repeat("m", audit.MaxMetaValueLen+1),
 	} {
 		rec := doSession(hOwner, bad)
 		if rec.Code != http.StatusBadRequest {
-			t.Errorf("GET %s = %d, want 400", bad, rec.Code)
+			t.Errorf("GET %s = %d, want 400 (%s)", bad, rec.Code, rec.Body.String())
 		}
+	}
+	if auditStore.calls != callsBeforeInvalid {
+		t.Errorf("auditStore.calls increased on invalid query params: before=%d after=%d", callsBeforeInvalid, auditStore.calls)
 	}
 }
 

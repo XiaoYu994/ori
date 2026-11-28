@@ -291,7 +291,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 		TenantID: tenant1,
 		Action:   audit.ActionInvitationCreate,
 		Limit:    2,
-		Cursor:   &audit.ListCursor{ID: filtered[1].ID},
+		Cursor:   &audit.ListCursor{CreatedAt: filtered[1].CreatedAt, ID: filtered[1].ID},
 	})
 	if err != nil || len(filteredPage2) != 1 || filteredPage2[0].TargetID != strconv.FormatInt(invOwner.ID, 10) {
 		t.Fatalf("filtered page 2 = %+v, err=%v", filteredPage2, err)
@@ -299,9 +299,16 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if _, err := store.ListAuditLogs(ctx, audit.ListOptions{
 		TenantID: tenant1,
 		Limit:    10,
-		Cursor:   &audit.ListCursor{ID: 0},
+		Cursor:   &audit.ListCursor{CreatedAt: time.Now().UTC(), ID: 0},
 	}); err == nil {
 		t.Fatal("ListAuditLogs with non-positive cursor id = nil error, want error")
+	}
+	if _, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID: tenant1,
+		Limit:    10,
+		Cursor:   &audit.ListCursor{ID: 1},
+	}); err == nil {
+		t.Fatal("ListAuditLogs with zero cursor created_at = nil error, want error")
 	}
 
 	// 9. 失败的变更操作与幂等空操作绝不产生审计日志。
@@ -461,6 +468,140 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 		badCtx := audit.WithMeta(bareCtx, badMeta)
 		if _, err := store.CreateOrgForUser(badCtx, ownerSess.User.ID, "Bad Org", 5); !errors.Is(err, audit.ErrMissingMeta) {
 			t.Fatalf("case %d CreateOrgForUser(badMeta) err = %v, want audit.ErrMissingMeta", i, err)
+		}
+	}
+}
+
+func TestAuditLogsFilteringCompositeCursorAndPreviousURL(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := context.Background()
+	opCtx := audit.WithMeta(ctx, audit.OperatorMeta("op-b2"))
+
+	// 1. 验证 Update 修改 URL 时记录 previous_url，未修改 URL 或仅改 title 时不冗余写入。
+	l := mustLink(t, "https://v1.example.com/landing", tenantID)
+	if err := store.Create(opCtx, l); err != nil {
+		t.Fatalf("create link: %v", err)
+	}
+	newURL := "https://v2.example.com/promo"
+	if _, err := store.Update(opCtx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+		t.Fatalf("update link url: %v", err)
+	}
+	sameTitle := "只改标题"
+	if _, err := store.Update(opCtx, tenantID, l.Code, link.Update{Title: &sameTitle}); err != nil {
+		t.Fatalf("update link title only: %v", err)
+	}
+	if _, err := store.Update(opCtx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+		t.Fatalf("update link same url: %v", err)
+	}
+
+	linkHistory, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID:   tenantID,
+		TargetType: audit.TargetLink,
+		TargetID:   l.Code,
+		Limit:      20,
+	})
+	if err != nil {
+		t.Fatalf("ListAuditLogs target link: %v", err)
+	}
+	if len(linkHistory) != 4 {
+		t.Fatalf("linkHistory len = %d, want 4", len(linkHistory))
+	}
+
+	prevURLMatches, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID:  tenantID,
+		MetaKey:   audit.MetaKeyPreviousURL,
+		MetaValue: "https://v1.example.com/landing",
+		Limit:     10,
+	})
+	if err != nil {
+		t.Fatalf("ListAuditLogs meta previous_url: %v", err)
+	}
+	if len(prevURLMatches) != 1 {
+		t.Fatalf("prevURLMatches = %d, want 1 (only when url actually changed)", len(prevURLMatches))
+	}
+	var updMeta map[string]any
+	if err := json.Unmarshal(prevURLMatches[0].Metadata, &updMeta); err != nil {
+		t.Fatalf("unmarshal update metadata: %v", err)
+	}
+	if updMeta["previous_url"] != "https://v1.example.com/landing" || updMeta["url"] != newURL {
+		t.Fatalf("update metadata = %+v, want previous_url + url", updMeta)
+	}
+
+	// 验证不存在的元数据键快速短路返回空切片。
+	emptyMeta, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID:  tenantID,
+		MetaKey:   audit.MetaKeyReason,
+		MetaValue: "non-existent-reason",
+		Limit:     10,
+	})
+	if err != nil || len(emptyMeta) != 0 {
+		t.Fatalf("emptyMeta = (%d, %v), want (0, nil)", len(emptyMeta), err)
+	}
+
+	// 2. 验证同时间戳下 (created_at, id) 复合游标翻页不漏行不重复、以及时间窗与 request_id 精确筛选。
+	sameTS := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Hour)
+	oldTS := sameTS.Add(-40 * 24 * time.Hour)
+	if _, err := store.db.ExecContext(ctx, `
+INSERT INTO audit_logs (tenant_id, actor_kind, actor_id, action, target_type, target_id, request_id, metadata, created_at)
+VALUES
+    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode1', 'req-tie-1', '{"reason":"phishing"}'::jsonb, $2),
+    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode2', 'req-tie-2', '{"reason":"phishing"}'::jsonb, $2),
+    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode3', 'req-tie-3', '{"reason":"phishing"}'::jsonb, $2),
+    ($1, 'system', NULL, 'link.ban', 'link', 'OldCode0', 'req-old-0', '{"reason":"phishing"}'::jsonb, $3)`,
+		tenantID, sameTS, oldTS); err != nil {
+		t.Fatalf("seed tie-breaker audit rows: %v", err)
+	}
+
+	reqFiltered, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID:  tenantID,
+		RequestID: "req-tie-2",
+		Limit:     10,
+	})
+	if err != nil || len(reqFiltered) != 1 || reqFiltered[0].TargetID != "TieCode2" {
+		t.Fatalf("reqFiltered = %+v, err=%v", reqFiltered, err)
+	}
+
+	winFrom := sameTS.Add(-time.Minute)
+	winTo := sameTS.Add(time.Minute)
+	p1, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID:  tenantID,
+		From:      &winFrom,
+		To:        &winTo,
+		MetaKey:   audit.MetaKeyReason,
+		MetaValue: "phishing",
+		Limit:     2,
+	})
+	if err != nil || len(p1) != 2 || p1[0].TargetID != "TieCode3" || p1[1].TargetID != "TieCode2" {
+		t.Fatalf("composite page 1 = %+v, err=%v", p1, err)
+	}
+	p2, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID:  tenantID,
+		From:      &winFrom,
+		To:        &winTo,
+		MetaKey:   audit.MetaKeyReason,
+		MetaValue: "phishing",
+		Limit:     2,
+		Cursor:    &audit.ListCursor{CreatedAt: p1[1].CreatedAt, ID: p1[1].ID},
+	})
+	if err != nil || len(p2) != 1 || p2[0].TargetID != "TieCode1" {
+		t.Fatalf("composite page 2 = %+v, err=%v (must exclude OldCode0)", p2, err)
+	}
+
+	// 3. 参数组合护栏校验。
+	badFrom := winTo.Add(time.Second)
+	for _, tc := range []struct {
+		name string
+		opts audit.ListOptions
+	}{
+		{"target_id without target_type", audit.ListOptions{TenantID: tenantID, TargetID: l.Code, Limit: 10}},
+		{"invalid target_type", audit.ListOptions{TenantID: tenantID, TargetType: audit.TargetType("bad"), Limit: 10}},
+		{"meta_key without value", audit.ListOptions{TenantID: tenantID, MetaKey: audit.MetaKeyURL, Limit: 10}},
+		{"meta_value without key", audit.ListOptions{TenantID: tenantID, MetaValue: "x", Limit: 10}},
+		{"invalid meta_key", audit.ListOptions{TenantID: tenantID, MetaKey: audit.MetaFilterKey("ip"), MetaValue: "1.1.1.1", Limit: 10}},
+		{"from after to", audit.ListOptions{TenantID: tenantID, From: &badFrom, To: &winTo, Limit: 10}},
+	} {
+		if _, err := store.ListAuditLogs(ctx, tc.opts); err == nil {
+			t.Errorf("%s: got nil error, want validation error", tc.name)
 		}
 	}
 }

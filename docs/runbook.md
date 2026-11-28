@@ -74,6 +74,18 @@ go run ./cmd/migrate version
 这种情况下不要再执行 `make up` 或 `make deps-up`：它们会尝试启动 compose 的
 PostgreSQL 并占用 5432 端口。Redis 仍然要在 `REDIS_URL` 上可连，启动时 Ping 失败进程会退出。
 
+### 生产大表迁移 `027` 在线建索引手册
+
+`cmd/migrate` 默认在事务块内运行单份 `.up.sql`，而 PostgreSQL 不允许在事务内及分区父表直接运行 `CREATE INDEX CONCURRENTLY`。百万级存量表升级迁移 `027` 前，请先在事务外以 DBA 角色预建索引再运行 `make migrate`（`027` 内的 `IF NOT EXISTS` 将秒级跳过）：
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_links_search_trgm
+    ON links USING gin ((code || ' ' || url || ' ' || title) gin_trgm_ops);
+```
+
+对于分区表 `audit_logs`：可逐个现有月分区（例如 `audit_logs_2026_11`）在事务外执行 `CREATE INDEX CONCURRENTLY` 创建对齐 `(tenant_id, ... , created_at DESC, id DESC)` 与 `USING gin (metadata jsonb_path_ops)` 的子索引后，在父表声明 `CREATE INDEX ... ON ONLY audit_logs ...` 并 `ALTER INDEX ... ATTACH PARTITION`；预建完成后运行 `go run ./cmd/migrate up` 仅校验 `IF NOT EXISTS` 并注册两枚只读探针函数，全程不锁表阻塞读写。
+
 ## 启动
 
 首次本地开发前建议先安装 `air`（装到 `GOPATH/bin`，不污染 `go.mod`）：

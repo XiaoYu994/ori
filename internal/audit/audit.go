@@ -16,7 +16,18 @@ import (
 	"unicode/utf8"
 )
 
-const maxRequestIDLen = 128
+const (
+	// MaxRequestIDLen 限制审计 request_id 的最大 UTF-8 字节数。
+	MaxRequestIDLen = 128
+	// MaxTargetIDLen 限制按目标对象筛选审计日志时 target_id 的最大 UTF-8 字节数。
+	MaxTargetIDLen = 128
+	// MaxMetaValueLen 限制按元数据精确筛选审计日志时 meta_value 的最大 UTF-8 字节数。
+	MaxMetaValueLen = 2048
+	// DefaultListWindow 定义审计日志列表缺省回溯时间窗（近 30 天，配合月分区裁剪）。
+	DefaultListWindow = 30 * 24 * time.Hour
+	// MaxListWindow 定义审计日志单次查询允许的最大时间跨度（366 天，含闰年与保留期覆盖）。
+	MaxListWindow = 366 * 24 * time.Hour
+)
 
 // ErrMissingMeta 表示写事务缺少有效的审计执行主体元数据（ADR 0025 fail-closed）。
 var ErrMissingMeta = errors.New("audit metadata missing or invalid")
@@ -150,10 +161,68 @@ const (
 	TargetWebhook    TargetType = "webhook"
 )
 
+// AllTargetTypes 返回全部受支持的审计目标资源类型；每次返回新切片。
+func AllTargetTypes() []TargetType {
+	return []TargetType{
+		TargetOrg,
+		TargetLink,
+		TargetTag,
+		TargetMember,
+		TargetInvitation,
+		TargetAPIKey,
+		TargetWebhook,
+	}
+}
+
 // Valid 报告 t 是否属于已定义的审计目标资源类型。
 func (t TargetType) Valid() bool {
 	switch t {
 	case TargetOrg, TargetLink, TargetTag, TargetMember, TargetInvitation, TargetAPIKey, TargetWebhook:
+		return true
+	default:
+		return false
+	}
+}
+
+// MetaFilterKey 限定审计元数据 JSONB 检索允许的顶层字符串键白名单（ADR 0044）。
+type MetaFilterKey string
+
+const (
+	MetaKeyURL            MetaFilterKey = "url"
+	MetaKeyPreviousURL    MetaFilterKey = "previous_url"
+	MetaKeyReason         MetaFilterKey = "reason"
+	MetaKeySource         MetaFilterKey = "source"
+	MetaKeyEmail          MetaFilterKey = "email"
+	MetaKeyRole           MetaFilterKey = "role"
+	MetaKeyDeliveryID     MetaFilterKey = "delivery_id"
+	MetaKeyDisabledReason MetaFilterKey = "disabled_reason"
+)
+
+// AllMetaFilterKeys 返回受支持的审计元数据检索键列表；每次返回新切片。
+func AllMetaFilterKeys() []MetaFilterKey {
+	return []MetaFilterKey{
+		MetaKeyURL,
+		MetaKeyPreviousURL,
+		MetaKeyReason,
+		MetaKeySource,
+		MetaKeyEmail,
+		MetaKeyRole,
+		MetaKeyDeliveryID,
+		MetaKeyDisabledReason,
+	}
+}
+
+// Valid 报告 k 是否属于受控的审计元数据检索键白名单。
+func (k MetaFilterKey) Valid() bool {
+	switch k {
+	case MetaKeyURL,
+		MetaKeyPreviousURL,
+		MetaKeyReason,
+		MetaKeySource,
+		MetaKeyEmail,
+		MetaKeyRole,
+		MetaKeyDeliveryID,
+		MetaKeyDisabledReason:
 		return true
 	default:
 		return false
@@ -256,9 +325,9 @@ func ValidateMeta(m Meta) error {
 	return nil
 }
 
-// SanitizeRequestID 清洗非法 UTF-8 字节并按 rune 边界截断到最多 128 字节，避免触发 PostgreSQL UTF-8 写入错误。
+// SanitizeRequestID 清洗非法 UTF-8 字节并按 rune 边界截断到最多 MaxRequestIDLen 字节，避免触发 PostgreSQL UTF-8 写入错误。
 func SanitizeRequestID(s string) string {
-	return truncateUTF8(s, maxRequestIDLen)
+	return truncateUTF8(s, MaxRequestIDLen)
 }
 
 func truncateUTF8(s string, maxBytes int) string {
@@ -301,15 +370,23 @@ type Event struct {
 	CreatedAt  time.Time
 }
 
-// ListCursor 是审计日志列表的 Keyset 游标（仅按 id 严格单调递减）。
+// ListCursor 是审计日志列表的 Keyset 游标（按 (created_at DESC, id DESC) 联合单调递减，配合分区裁剪）。
 type ListCursor struct {
-	ID int64
+	CreatedAt time.Time
+	ID        int64
 }
 
 // ListOptions 指定按租户查询审计日志的过滤和分页参数。
 type ListOptions struct {
-	TenantID int64
-	Action   Action
-	Limit    int
-	Cursor   *ListCursor
+	TenantID   int64
+	Action     Action
+	From       *time.Time
+	To         *time.Time
+	TargetType TargetType
+	TargetID   string
+	RequestID  string
+	MetaKey    MetaFilterKey
+	MetaValue  string
+	Limit      int
+	Cursor     *ListCursor
 }

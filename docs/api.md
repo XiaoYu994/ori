@@ -44,7 +44,7 @@
 | console | `GET` | `/api/v1/api-keys` | 当前组织 API Key 列表（不含明文，需要 `apikeys:read`，仅 `owner`/`admin` 会话） |
 | console | `POST` | `/api/v1/api-keys` | 为当前组织签发 API Key（明文只返回一次，需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
 | console | `DELETE` | `/api/v1/api-keys/{id}` | 吊销当前组织的 API Key（需要 `apikeys:write`，仅 `owner`/`admin` 会话） |
-| console | `GET` | `/api/v1/audit-logs` | 查询当前组织的操作审计日志（支持按 `action` 筛选与 Keyset 游标分页，需要 `audit:read`） |
+| console | `GET` | `/api/v1/audit-logs` | 查询当前组织的操作审计日志（支持时间窗、动作、目标对象、请求编号与受控元数据筛选及复合游标分页，需要 `audit:read`） |
 | console | `GET` | `/api/v1/webhooks` | 当前组织 Webhook 订阅列表（不含密文，需同时配置 `WEBHOOK_SECRET_KEY` 且启用 OIDC/GitHub 登录，需要 `webhooks:read`，仅 `owner`/`admin` 会话） |
 | console | `POST` | `/api/v1/webhooks` | 创建 Webhook 订阅（`secret` 明文仅返回一次，最多 5 个，需要 `webhooks:write`，仅 `owner`/`admin` 会话） |
 | console | `PATCH` | `/api/v1/webhooks/{id}` | 修改 Webhook `url`、`description`、`events` 或 `enabled`（手动启用清零连续失败计数，需要 `webhooks:write`） |
@@ -221,7 +221,7 @@ curl -s localhost:8081/api/v1/links?limit=20 \
 | `trashed` | `true`/`1` 时独立查询 30 天回收站（按 `deleted_at DESC, id DESC` 游标分页），默认 `false`/`0`；开启时不可同时传 `status` 或按点击排序，否则返回 400 |
 | `sort` | `id`（默认）、`clicks`（历史累计）、`clicks_today`（今日）；当 `FEATURE_ANALYTICS=false` 时传入 `clicks` 或 `clicks_today` 返回 `400 Bad Request`（`analytics is disabled`） |
 | `status` | 可选状态过滤：`active`、`disabled`、`expired`、`banned`（按 `banned > disabled > expired > active` 互斥分类）；非法值返回 400 |
-| `q` | 可选关键词搜索：在当前租户内对短码 `code`、目标 `url` 和 `title` 做大小写不敏感子串匹配（首尾空白忽略，最长 200 字节且不可含控制字符，超限返回 400） |
+| `q` | 可选关键词搜索：首尾空白忽略，最长 200 字节且不可含控制字符（超限返回 400）。第一页（无 `cursor`）若输入符合 8 位 Base62 短码则先探针直击唯一索引 `links_code_key`（命中即返回），未命中再通过 `pg_trgm` GIN 索引（`idx_links_search_trgm`）与精确三列 `ILIKE` 复核在 `code`/`url`/`title` 内做大小写不敏感子串检索（同时覆盖活跃与回收站） |
 | `tag_id` | 可选标签 ID 过滤，支持逗号分隔或重复参数（如 `?tag_id=1,2` 或 `?tag_id=1&tag_id=2`），最多 `10` 个正整数，去重后筛选；非法格式或超限返回 `400 invalid tag_id`；支持与 `status`、`q`、`sort`、`trashed` 组合 |
 | `tag_mode` | 多标签匹配模式：`all`（默认，交集：必须同时包含全部指定标签）或 `any`（并集：包含任一标签即可）；非法值返回 `400 invalid tag_mode` |
 | `cursor` | 上一页响应里的 `next_cursor`，原样传回；不透明 |
@@ -787,15 +787,19 @@ curl -i -X POST -b cookies.txt \
 
 ```bash
 curl -i -b cookies.txt -H 'X-Org-ID: 1' \
-  'localhost:8081/api/v1/audit-logs?limit=20&action=link.ban'
+  'localhost:8081/api/v1/audit-logs?limit=20&action=link.ban&target_type=link&target_id=AbC123xy'
 ```
 
-- 需要 `audit:read`（**仅授 `owner` 与 `admin` 会话**；`member`、`viewer` 与任何 API Key 一律返回 403），走管理 API 鉴权链并附带 `Cache-Control: no-store`（详见 [ADR 0023](adr/0023-audit-logs.md)）。
-- 查询参数：
+- 需要 `audit:read`（**仅授 `owner` 与 `admin` 会话**；`member`、`viewer` 与任何 API Key 一律返回 403），走管理 API 鉴权链并附带 `Cache-Control: no-store`（详见 [ADR 0023](adr/0023-audit-logs.md)、[ADR 0044](adr/0044-link-search-trgm-and-audit-partition-query.md)）。
+- 列表固定按 `(created_at DESC, id DESC)` 倒序返回，默认自动限定近 30 天时间窗以配合月分区裁剪与零 `Sort` 扫描：
   - `limit`：每页条数，默认 `20`，最大 `100`，非法值返回 `400 {"code":"INVALID_REQUEST","message":"invalid limit"}`。
-  - `action`：可选动作过滤，枚举值：`org.create`、`tenant.limits_update`、`link.create`、`link.update`、`link.delete`、`link.restore`、`link.purge`、`link.ban`、`link.unban`、`tag.create`、`tag.update`、`tag.delete`、`member.role_update`、`member.remove`、`invitation.create`、`invitation.revoke`、`invitation.redeem`、`apikey.issue`、`apikey.revoke`、`webhook.create`、`webhook.update`、`webhook.delete`、`webhook.rotate_secret`、`webhook.test`、`webhook.auto_disable`；非法值返回 `400 {"code":"INVALID_REQUEST","message":"invalid action"}`。
-  - `cursor`：可选游标（上一页返回的 `next_cursor`，即最后一条审计记录的正整数 `id`）；非法值返回 `400 {"code":"INVALID_REQUEST","message":"invalid cursor"}`。
-- 返回 `200 OK`：`{"items":[...],"next_cursor":"..."}`（无下一页时省略 `next_cursor`）。每项包含 `id`、`actor_kind`（`user` / `api_key` / `operator` / `system`）、可选 `actor_id` / `actor_email` / `actor_name`、`action`、`target_type`、`target_id`、可选 `request_id`（HTTP 请求 ID 或 worker `job:<id>`）、非敏感 `metadata` 对象与 `created_at`（UTC RFC3339）。
+  - `from` / `to`：可选 RFC3339 起止时间戳。未传 `from` 时以 `to`（若传）或当前 UTC 时刻自动回推 `30` 天；要求 `from <= to` 且单次查询跨度不超过 `366` 天，否则返回 `400 INVALID_REQUEST`。
+  - `action`：可选动作过滤，枚举值：`org.create`、`tenant.limits_update`、`link.create`、`link.update`、`link.delete`、`link.restore`、`link.purge`、`link.ban`、`link.unban`、`tag.create`、`tag.update`、`tag.delete`、`member.role_update`、`member.remove`、`invitation.create`、`invitation.revoke`、`invitation.redeem`、`apikey.issue`、`apikey.revoke`、`webhook.create`、`webhook.update`、`webhook.delete`、`webhook.rotate_secret`、`webhook.test`、`webhook.auto_disable`；非法值返回 `400 INVALID_REQUEST`。
+  - `target_type` / `target_id`：可选目标资源过滤。`target_type` 枚举为 `org`、`link`、`tag`、`member`、`invitation`、`api_key`、`webhook`；传 `target_id` 时必须同时传 `target_type`，且 `target_id` 最长 `128` UTF-8 字节。
+  - `request_id`：可选精确请求追踪号或后台任务号（`job:<id>`），最长 `128` UTF-8 字节。
+  - `meta_key` / `meta_value`：可选元数据 JSONB 精确键值过滤（`metadata @> {meta_key: meta_value}`），必须成对传递；`meta_key` 严格限定为 `url`、`previous_url`、`reason`、`source`、`email`、`role`、`delivery_id`、`disabled_reason` 8 个白名单键，`meta_value` 最长 `2048` UTF-8 字节。
+  - `cursor`：可选复合 Keyset 游标（上一页返回的 `next_cursor`，格式为 `<created_at_unix_nano>:<id>`）；旧版单整数游标或格式非法一律返回 `400 {"code":"INVALID_REQUEST","message":"invalid cursor"}`。
+- 返回 `200 OK`：`{"items":[...],"next_cursor":"..."}`（无下一页时省略 `next_cursor`）。每项包含 `id`、`actor_kind`（`user` / `api_key` / `operator` / `system`）、可选 `actor_id` / `actor_email` / `actor_name`、`action`、`target_type`、`target_id`、可选 `request_id`（HTTP 请求 ID 或 worker `job:<id>`）、非敏感 `metadata` 对象（其中 `link.update` 仅在真实修改 `url` 时额外记录 `previous_url`）与 `created_at`（UTC RFC3339）。
 - 审计事件与业务变更在同一数据库事务内原子提交，仅记录真实发生的状态变更（重复幂等 `ban`/`unban` 或校验失败的写操作不写入审计行）。
 
 ## Webhooks

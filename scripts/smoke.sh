@@ -1120,6 +1120,59 @@ for act in invitation.redeem link.ban link.unban; do
 	grep -Fq "\"action\":\"$act\"" "$TMP/body" || fail "smoke 租户审计日志缺少动作 $act: $(cat "$TMP/body")"
 done
 
+# 闭环 B2：验证复合游标分页、拒绝旧单整数游标、8 位精确命中与中文 pg_trgm 检索，以及 previous_url 元数据按目标追溯。
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$oidc_cookies" "$CONSOLE_BASE/api/v1/audit-logs?limit=2")
+assert_eq "$status" 200 'GET /api/v1/audit-logs?limit=2 状态码'
+audit_cursor=$(sed -n 's/.*"next_cursor":"\([^"]*\)".*/\1/p' "$TMP/body")
+[ -n "$audit_cursor" ] || fail "GET /api/v1/audit-logs?limit=2 缺少 next_cursor: $(cat "$TMP/body")"
+case "$audit_cursor" in
+*:*) ;;
+*) fail "审计游标不是 <unix_nano>:<id> 复合格式: $audit_cursor" ;;
+esac
+status=$(curl -sS --max-time 10 -G -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$oidc_cookies" \
+	--data-urlencode "limit=2" \
+	--data-urlencode "cursor=$audit_cursor" \
+	"$CONSOLE_BASE/api/v1/audit-logs")
+assert_eq "$status" 200 '审计复合游标翻页状态码'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$oidc_cookies" "$CONSOLE_BASE/api/v1/audit-logs?cursor=1")
+assert_eq "$status" 400 '旧版单整数审计游标应返回 400'
+grep -Fq '"code":"INVALID_REQUEST"' "$TMP/body" || fail "旧审计游标 400 响应体不对: $(cat "$TMP/body")"
+
+b2_old_url="https://example.com/smoke-b2-old"
+b2_new_url="https://example.com/smoke-b2-new"
+status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"$b2_old_url\",\"title\":\"闭环B2中文检索\"}")
+assert_eq "$status" 201 '创建 B2 冒烟短链状态码'
+b2_loc=$(header Location)
+b2_code=${b2_loc#/r/}
+status=$(request "$CONSOLE_BASE" GET "/api/v1/links?q=$b2_code")
+assert_eq "$status" 200 '8 位精确短码搜索状态码'
+grep -Fq "\"code\":\"$b2_code\"" "$TMP/body" || fail "精确短码搜索未命中 $b2_code: $(cat "$TMP/body")"
+status=$(curl -sS --max-time 10 -G -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-H "Authorization: Bearer $SMOKE_API_KEY" \
+	--data-urlencode "q=闭环B2中文" \
+	"$CONSOLE_BASE/api/v1/links")
+assert_eq "$status" 200 '中文 pg_trgm 模糊搜索状态码'
+grep -Fq "\"code\":\"$b2_code\"" "$TMP/body" || fail "中文搜索未命中 $b2_code: $(cat "$TMP/body")"
+status=$(request "$CONSOLE_BASE" PATCH "/api/v1/links/$b2_code" "{\"url\":\"$b2_new_url\",\"expected_version\":1}")
+assert_eq "$status" 200 '修改 B2 短链 URL 状态码'
+status=$(curl -sS --max-time 10 -G -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$oidc_cookies" \
+	--data-urlencode "target_type=link" \
+	--data-urlencode "target_id=$b2_code" \
+	--data-urlencode "meta_key=previous_url" \
+	--data-urlencode "meta_value=$b2_old_url" \
+	"$CONSOLE_BASE/api/v1/audit-logs")
+assert_eq "$status" 200 '按目标短链与 previous_url 检索审计日志状态码'
+grep -Fq '"action":"link.update"' "$TMP/body" || fail "B2 审计追溯缺少 link.update: $(cat "$TMP/body")"
+grep -Fq "\"previous_url\":\"$b2_old_url\"" "$TMP/body" || fail "B2 审计追溯缺少 previous_url: $(cat "$TMP/body")"
+
 # 验证带 ?return_to=/ 的登录回调返回 302 并落到 SPA 首页且写入 ori_session。
 return_cookies=$TMP/return_to_cookies.txt
 return_meta=$(curl -sS --max-time 10 -L \

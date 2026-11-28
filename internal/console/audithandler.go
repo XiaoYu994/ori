@@ -6,7 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"ori/internal/audit"
 	"ori/internal/httpx"
@@ -18,19 +21,21 @@ type AuditLogStore interface {
 }
 
 /*
-auditHandler 独立承接 GET /api/v1/audit-logs（ADR 0019、ADR 0023）。
+auditHandler 独立承接 GET /api/v1/audit-logs（ADR 0019、ADR 0023、ADR 0044）。
 仅允许拥有 audit:read 的会话用户（owner、admin）调用，并在 handler 内做 ActorUser 纵深防御；
 响应一律带 Cache-Control: no-store。
 */
 type auditHandler struct {
 	logger *slog.Logger
 	logs   AuditLogStore
+	now    func() time.Time
 }
 
 func newAuditHandler(logger *slog.Logger, logs AuditLogStore) *auditHandler {
 	return &auditHandler{
 		logger: logger,
 		logs:   logs,
+		now:    time.Now,
 	}
 }
 
@@ -82,7 +87,7 @@ func (h *auditHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	opts, err := parseAuditListOptions(r, p.Tenant.ID)
+	opts, err := parseAuditListOptions(r, p.Tenant.ID, h.now())
 	if err != nil {
 		writeMappedError(h.logger, w, r, "parse audit list", err)
 		return
@@ -106,13 +111,44 @@ func (h *auditHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		resp.Items = append(resp.Items, newAuditLogResponse(item))
 	}
 	if hasNext {
-		resp.NextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
+		resp.NextCursor = encodeAuditCursor(items[len(items)-1])
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
-func parseAuditListOptions(r *http.Request, tenantID int64) (audit.ListOptions, error) {
+func isValidAuditFilterText(s string, maxBytes int) bool {
+	return utf8.ValidString(s) && len(s) <= maxBytes && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+func encodeAuditCursor(last audit.Event) string {
+	return strconv.FormatInt(last.CreatedAt.UTC().UnixNano(), 10) + ":" + strconv.FormatInt(last.ID, 10)
+}
+
+func decodeAuditCursor(raw string) (*audit.ListCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	tsPart, idPart, ok := strings.Cut(raw, ":")
+	if !ok {
+		return nil, invalidRequestError("invalid cursor")
+	}
+	tsNano, ok := parseNonNegative(tsPart)
+	if !ok || tsNano <= 0 {
+		return nil, invalidRequestError("invalid cursor")
+	}
+	id, ok := parsePositiveInt64(idPart)
+	if !ok {
+		return nil, invalidRequestError("invalid cursor")
+	}
+	return &audit.ListCursor{
+		CreatedAt: time.Unix(0, tsNano).UTC(),
+		ID:        id,
+	}, nil
+}
+
+func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audit.ListOptions, error) {
 	query := r.URL.Query()
+	nowUTC := now.UTC()
 
 	pageLimit := defaultListLimit
 	if raw := query.Get("limit"); raw != "" {
@@ -131,19 +167,101 @@ func parseAuditListOptions(r *http.Request, tenantID int64) (audit.ListOptions, 
 		}
 	}
 
-	var cursor *audit.ListCursor
-	if raw := query.Get("cursor"); raw != "" {
-		id, ok := parsePositiveInt64(raw)
-		if !ok {
-			return audit.ListOptions{}, invalidRequestError("invalid cursor")
+	var (
+		fromTime *time.Time
+		toTime   *time.Time
+	)
+	if raw := query.Get("from"); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return audit.ListOptions{}, invalidRequestError("invalid from")
 		}
-		cursor = &audit.ListCursor{ID: id}
+		t := parsed.UTC()
+		fromTime = &t
+	}
+	if raw := query.Get("to"); raw != "" {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return audit.ListOptions{}, invalidRequestError("invalid to")
+		}
+		t := parsed.UTC()
+		toTime = &t
+	}
+	if fromTime != nil && toTime != nil && fromTime.After(*toTime) {
+		return audit.ListOptions{}, invalidRequestError("from must not be after to")
+	}
+	if fromTime == nil {
+		anchor := nowUTC
+		if toTime != nil {
+			anchor = *toTime
+		}
+		defaultFrom := anchor.Add(-audit.DefaultListWindow)
+		fromTime = &defaultFrom
+	}
+	spanEnd := nowUTC
+	if toTime != nil {
+		spanEnd = *toTime
+	}
+	if spanEnd.Sub(*fromTime) > audit.MaxListWindow {
+		return audit.ListOptions{}, invalidRequestError("time range exceeds 366 days")
+	}
+
+	var targetType audit.TargetType
+	if raw := query.Get("target_type"); raw != "" {
+		targetType = audit.TargetType(raw)
+		if !targetType.Valid() {
+			return audit.ListOptions{}, invalidRequestError("invalid target_type")
+		}
+	}
+	targetID := query.Get("target_id")
+	if targetID != "" {
+		if targetType == "" {
+			return audit.ListOptions{}, invalidRequestError("target_id requires target_type")
+		}
+		if !isValidAuditFilterText(targetID, audit.MaxTargetIDLen) {
+			return audit.ListOptions{}, invalidRequestError("invalid target_id")
+		}
+	}
+
+	requestID := query.Get("request_id")
+	if requestID != "" {
+		if !isValidAuditFilterText(requestID, audit.MaxRequestIDLen) {
+			return audit.ListOptions{}, invalidRequestError("invalid request_id")
+		}
+	}
+
+	metaKeyRaw := query.Get("meta_key")
+	metaValue := query.Get("meta_value")
+	if (metaKeyRaw == "") != (metaValue == "") {
+		return audit.ListOptions{}, invalidRequestError("meta_key and meta_value must be provided together")
+	}
+	var metaKey audit.MetaFilterKey
+	if metaKeyRaw != "" {
+		metaKey = audit.MetaFilterKey(metaKeyRaw)
+		if !metaKey.Valid() {
+			return audit.ListOptions{}, invalidRequestError("invalid meta_key")
+		}
+		if !isValidAuditFilterText(metaValue, audit.MaxMetaValueLen) {
+			return audit.ListOptions{}, invalidRequestError("invalid meta_value")
+		}
+	}
+
+	cursor, err := decodeAuditCursor(query.Get("cursor"))
+	if err != nil {
+		return audit.ListOptions{}, err
 	}
 
 	return audit.ListOptions{
-		TenantID: tenantID,
-		Action:   action,
-		Limit:    pageLimit + 1,
-		Cursor:   cursor,
+		TenantID:   tenantID,
+		Action:     action,
+		From:       fromTime,
+		To:         toTime,
+		TargetType: targetType,
+		TargetID:   targetID,
+		RequestID:  requestID,
+		MetaKey:    metaKey,
+		MetaValue:  metaValue,
+		Limit:      pageLimit + 1,
+		Cursor:     cursor,
 	}, nil
 }
