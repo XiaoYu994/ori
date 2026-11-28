@@ -10,7 +10,6 @@ import (
 	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/link"
-	"ori/internal/webhook"
 )
 
 // 控制台全量机器可读错误码，与 api/openapi.yaml 中 components.schemas.ErrorCode 一一对应。
@@ -77,11 +76,6 @@ const (
 	CodeInvalidTagName           = "INVALID_TAG_NAME"
 	CodeInvalidTagColor          = "INVALID_TAG_COLOR"
 	CodeAnalyticsDisabled        = "ANALYTICS_DISABLED"
-	CodeWebhookNotFound          = "WEBHOOK_NOT_FOUND"
-	CodeWebhookLimitExceeded     = "WEBHOOK_LIMIT_EXCEEDED"
-	CodeInvalidWebhookURL        = "INVALID_WEBHOOK_URL"
-	CodeInvalidWebhookDesc       = "INVALID_WEBHOOK_DESCRIPTION"
-	CodeInvalidWebhookEvents     = "INVALID_WEBHOOK_EVENTS"
 	CodeInvalidIdempotencyKey    = "INVALID_IDEMPOTENCY_KEY"
 	CodeIdempotencyInProgress    = "IDEMPOTENCY_IN_PROGRESS"
 	CodeIdempotencyKeyReused     = "IDEMPOTENCY_KEY_REUSED"
@@ -121,9 +115,6 @@ var allErrorCodes = []string{
 	CodeInvalidTitle,
 	CodeInvalidURL,
 	CodeInvalidUserName,
-	CodeInvalidWebhookDesc,
-	CodeInvalidWebhookEvents,
-	CodeInvalidWebhookURL,
 	CodeInvitationEmailMismatch,
 	CodeInvitationExpired,
 	CodeInvitationInvalid,
@@ -156,8 +147,6 @@ var allErrorCodes = []string{
 	CodeTagLimitExceeded,
 	CodeTagNotFound,
 	CodeUnauthorized,
-	CodeWebhookLimitExceeded,
-	CodeWebhookNotFound,
 }
 
 // AllErrorCodes 返回全部稳定错误码的有序副本，供 OpenAPI 契约测试与前端类型生成校对。
@@ -167,21 +156,23 @@ func AllErrorCodes() []string {
 	return slices.Compact(out)
 }
 
-func invalidRequestError(msg string) *httpx.APIError {
+// InvalidRequestError 构造通用的 400 INVALID_REQUEST 响应错误。
+func InvalidRequestError(msg string) *httpx.APIError {
 	return httpx.NewAPIError(http.StatusBadRequest, CodeInvalidRequest, msg)
 }
 
-func invalidFieldError(code, msg, field string) *httpx.APIError {
+// InvalidFieldError 构造附带 details.field 的 400 字段级校验错误。
+func InvalidFieldError(code, msg, field string) *httpx.APIError {
 	return httpx.NewAPIError(http.StatusBadRequest, code, msg).WithField(field)
 }
 
 /*
-writeMappedError 按固定三步把领域或协议错误收口到统一 {code, message, details} 响应：
+WriteMappedError 按固定三步把领域或协议错误收口到统一 {code, message, details} 响应：
 1. 若已是 *httpx.APIError（显式覆盖或解码阶段构建），直接写出并在 >=500 时记录内部错误；
 2. 否则查集中领域错误映射表 mapDomainError；
 3. 未命中则交由 httpx.HandleStoreError 处理客户端取消、504 超时、503 过载与 500 兜底。
 */
-func writeMappedError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, attrs ...any) {
+func WriteMappedError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, attrs ...any) {
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
@@ -243,9 +234,9 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 	case errors.Is(err, identity.ErrProviderUnavailable):
 		return httpx.NewAPIError(http.StatusBadGateway, CodeProviderUnavailable, err.Error()), true
 	case errors.Is(err, identity.ErrInvalidEmail):
-		return invalidFieldError(CodeInvalidEmail, identity.ErrInvalidEmail.Error(), "email"), true
+		return InvalidFieldError(CodeInvalidEmail, identity.ErrInvalidEmail.Error(), "email"), true
 	case errors.Is(err, identity.ErrInvalidPhone):
-		return invalidFieldError(CodeInvalidPhone, identity.ErrInvalidPhone.Error(), "phone"), true
+		return InvalidFieldError(CodeInvalidPhone, identity.ErrInvalidPhone.Error(), "phone"), true
 	case errors.Is(err, identity.ErrOTPInvalid):
 		return httpx.NewAPIError(http.StatusUnauthorized, CodeOTPInvalid, identity.ErrOTPInvalid.Error()), true
 	case errors.Is(err, identity.ErrOTPCooldown):
@@ -261,11 +252,11 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 		}
 		return e, true
 	case errors.Is(err, identity.ErrInvalidOTPChannel), errors.Is(err, identity.ErrInvalidSessionTTL):
-		return invalidRequestError(err.Error()), true
+		return InvalidRequestError(err.Error()), true
 	case errors.Is(err, identity.ErrInvalidExternalIdentity):
 		return httpx.NewAPIError(http.StatusBadRequest, CodeInvalidExternalIdentity, identity.ErrInvalidExternalIdentity.Error()), true
 	case errors.Is(err, identity.ErrInvalidUserName):
-		return invalidFieldError(CodeInvalidUserName, identity.ErrInvalidUserName.Error(), "name"), true
+		return InvalidFieldError(CodeInvalidUserName, identity.ErrInvalidUserName.Error(), "name"), true
 	case errors.Is(err, identity.ErrIdentityAlreadyBound):
 		return httpx.NewAPIError(http.StatusConflict, CodeIdentityAlreadyBound, identity.ErrIdentityAlreadyBound.Error()), true
 	case errors.Is(err, identity.ErrIdentityNotFound):
@@ -279,7 +270,7 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 	case errors.Is(err, identity.ErrOrgNotFound):
 		return httpx.NewAPIError(http.StatusNotFound, CodeOrgNotFound, identity.ErrOrgNotFound.Error()), true
 	case errors.Is(err, identity.ErrInvalidOrgName):
-		return invalidFieldError(CodeInvalidOrgName, identity.ErrInvalidOrgName.Error(), "name"), true
+		return InvalidFieldError(CodeInvalidOrgName, identity.ErrInvalidOrgName.Error(), "name"), true
 	case errors.Is(err, identity.ErrOrgLimitExceeded):
 		return httpx.NewAPIError(http.StatusConflict, CodeOrgLimitExceeded, identity.ErrOrgLimitExceeded.Error()), true
 	case errors.Is(err, identity.ErrMemberNotFound):
@@ -287,7 +278,7 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 	case errors.Is(err, identity.ErrMemberForbidden):
 		return httpx.NewAPIError(http.StatusForbidden, CodeMemberForbidden, identity.ErrMemberForbidden.Error()), true
 	case errors.Is(err, identity.ErrInvalidRole):
-		return invalidFieldError(CodeInvalidRole, identity.ErrInvalidRole.Error(), "role"), true
+		return InvalidFieldError(CodeInvalidRole, identity.ErrInvalidRole.Error(), "role"), true
 	case errors.Is(err, identity.ErrLastOwner):
 		return httpx.NewAPIError(http.StatusConflict, CodeLastOwnerRequired, identity.ErrLastOwner.Error()), true
 	case errors.Is(err, identity.ErrInvitationNotFound):
@@ -303,29 +294,17 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 	case errors.Is(err, identity.ErrInvitationEmailMismatch):
 		return httpx.NewAPIError(http.StatusForbidden, CodeInvitationEmailMismatch, identity.ErrInvitationEmailMismatch.Error()), true
 	case errors.Is(err, identity.ErrInvitationExpiresNotFuture):
-		return invalidFieldError(CodeInvalidExpiresAt, identity.ErrInvitationExpiresNotFuture.Error(), "expires_at"), true
+		return InvalidFieldError(CodeInvalidExpiresAt, identity.ErrInvitationExpiresNotFuture.Error(), "expires_at"), true
 	case errors.Is(err, identity.ErrExpiresNotFuture):
-		return invalidFieldError(CodeInvalidExpiresAt, identity.ErrExpiresNotFuture.Error(), "expires_at"), true
+		return InvalidFieldError(CodeInvalidExpiresAt, identity.ErrExpiresNotFuture.Error(), "expires_at"), true
 	case errors.Is(err, identity.ErrAPIKeyNotFound):
 		return httpx.NewAPIError(http.StatusNotFound, CodeAPIKeyNotFound, identity.ErrAPIKeyNotFound.Error()), true
 	case errors.Is(err, identity.ErrAPIKeyRevoked):
 		return httpx.NewAPIError(http.StatusConflict, CodeAPIKeyRevoked, identity.ErrAPIKeyRevoked.Error()), true
 	case errors.Is(err, identity.ErrInvalidAPIKeyName):
-		return invalidFieldError(CodeInvalidAPIKeyName, identity.ErrInvalidAPIKeyName.Error(), "name"), true
+		return InvalidFieldError(CodeInvalidAPIKeyName, identity.ErrInvalidAPIKeyName.Error(), "name"), true
 	case errors.Is(err, identity.ErrInvalidAPIKeyScope):
-		return invalidFieldError(CodeInvalidAPIKeyScope, identity.ErrInvalidAPIKeyScope.Error(), "scopes"), true
-
-	// webhook 领域错误
-	case errors.Is(err, webhook.ErrNotFound), errors.Is(err, webhook.ErrTenantNotFound):
-		return httpx.NewAPIError(http.StatusNotFound, CodeWebhookNotFound, webhook.ErrNotFound.Error()), true
-	case errors.Is(err, webhook.ErrLimitExceeded):
-		return httpx.NewAPIError(http.StatusConflict, CodeWebhookLimitExceeded, webhook.ErrLimitExceeded.Error()), true
-	case errors.Is(err, webhook.ErrInvalidURL):
-		return invalidFieldError(CodeInvalidWebhookURL, webhook.ErrInvalidURL.Error(), "url"), true
-	case errors.Is(err, webhook.ErrInvalidDescription):
-		return invalidFieldError(CodeInvalidWebhookDesc, webhook.ErrInvalidDescription.Error(), "description"), true
-	case errors.Is(err, webhook.ErrInvalidEvents):
-		return invalidFieldError(CodeInvalidWebhookEvents, webhook.ErrInvalidEvents.Error(), "events"), true
+		return InvalidFieldError(CodeInvalidAPIKeyScope, identity.ErrInvalidAPIKeyScope.Error(), "scopes"), true
 
 	// 请求期未预期超时交还 HandleStoreError
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

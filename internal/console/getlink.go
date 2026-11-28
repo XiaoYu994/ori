@@ -16,7 +16,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(s.logger, w, r)
+	p, ok := PrincipalOrInternalError(s.logger, w, r)
 	if !ok {
 		return
 	}

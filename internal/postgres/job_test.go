@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -664,8 +665,18 @@ func TestJobTraceparentPropagationAndConstraint(t *testing.T) {
 	if _, err := store.EnqueueJob(tracedCtx, EnqueueJobParams{Kind: job.KindLinkRiskScan, TenantID: &tenantID}); err != nil {
 		t.Fatalf("EnqueueJob traced: %v", err)
 	}
-	sub := seedTestWebhook(t, store, tenantID, "https://example.com/wh", webhook.EventLinkCreated)
-	if _, err := store.EnqueueWebhookTest(tracedCtx, tenantID, sub.ID); err != nil {
+	whStore := webhook.NewStore(store.db)
+	sub, err := whStore.CreateWebhook(tracedCtx, webhook.CreateParams{
+		TenantID:         tenantID,
+		URL:              "https://example.com/wh",
+		Events:           []webhook.EventType{webhook.EventLinkCreated},
+		SecretCiphertext: bytes.Repeat([]byte{0xab}, 64),
+		SecretPrefix:     "whsec_test",
+	})
+	if err != nil {
+		t.Fatalf("CreateWebhook: %v", err)
+	}
+	if _, err := whStore.EnqueueWebhookTest(tracedCtx, tenantID, sub.ID); err != nil {
 		t.Fatalf("EnqueueWebhookTest: %v", err)
 	}
 	l := mustLink(t, "https://example.com/traced", tenantID)

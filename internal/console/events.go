@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	eventsPath = apiV1Prefix + "/events"
+	eventsPath = APIV1Prefix + "/events"
 
 	defaultSSEHeartbeatInterval  = 25 * time.Second
 	defaultSSEMaxLifetime        = 15 * time.Minute
@@ -152,6 +152,10 @@ func NewEventsModule(sub events.Subscriber, opts EventsOptions) Module {
 
 func (m *eventsModule) Name() string { return ModuleEvents }
 
+func (m *eventsModule) StreamRoutes() []string {
+	return []string{http.MethodGet + " " + eventsPath}
+}
+
 func (m *eventsModule) RegisterRoutes(r RouteRegistrar) {
 	h := &eventsHandler{
 		logger:     r.Logger,
@@ -205,7 +209,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}

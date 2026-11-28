@@ -31,23 +31,23 @@ const (
 decodeExpiresAtError 把带 expires_at 字段的 JSON 解码错误收口为字段级结构化错误。
 */
 func decodeExpiresAtError(err error) *httpx.APIError {
-	if isJSONFieldError(err, "expires_at") {
-		return invalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
+	if IsJSONFieldError(err, "expires_at") {
+		return InvalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
 	}
-	return invalidRequestError(decodeErrorMessage(err))
+	return InvalidRequestError(DecodeErrorMessage(err))
 }
 
 /*
-decodeStrict 按严格模式解码单个 JSON 值：
+DecodeStrict 按严格模式解码单个 JSON 值：
 使用 Go 标准库 encoding/json/v2 一次性拒绝未知字段、重复键、大小写偏差与尾部多余内容，
 并保留带 JSON Pointer 与哨兵错误的结构化 *jsonv2.SemanticError，避免靠截取 err.Error() 字符串分流。
 */
-func decodeStrict(body []byte, dst any) error {
+func DecodeStrict(body []byte, dst any) error {
 	return jsonv2.Unmarshal(body, dst, jsonv2.RejectUnknownMembers(true))
 }
 
-// isJSONFieldError 报告 err 是否是指定顶层 JSON 字段的值解码失败（不含未知字段错误）。
-func isJSONFieldError(err error, field string) bool {
+// IsJSONFieldError 报告 err 是否是指定顶层 JSON 字段的值解码失败（不含未知字段错误）。
+func IsJSONFieldError(err error, field string) bool {
 	serr, ok := errors.AsType[*jsonv2.SemanticError](err)
 	if !ok || errors.Is(serr.Err, jsonv2.ErrUnknownName) {
 		return false
@@ -55,10 +55,10 @@ func isJSONFieldError(err error, field string) bool {
 	return serr.JSONPointer == jsontext.Pointer("/"+field)
 }
 
-// decodeErrorMessage 把通用 JSON 解码错误收成给客户端的短句。
+// DecodeErrorMessage 把通用 JSON 解码错误收成给客户端的短句。
 // 未知字段返回字段名（防止 expires_at 拼错成 expire_at 时静默忽略），其余语法与类型错统一收成 invalid JSON body。
-// 需要按字段返回专属提示的接口先用 isJSONFieldError 映射，再回落到这里。
-func decodeErrorMessage(err error) string {
+// 需要按字段返回专属提示的接口先用 IsJSONFieldError 映射，再回落到这里。
+func DecodeErrorMessage(err error) string {
 	if serr, ok := errors.AsType[*jsonv2.SemanticError](err); ok && errors.Is(serr.Err, jsonv2.ErrUnknownName) {
 		return fmt.Sprintf("unknown field %q", serr.JSONPointer.LastToken())
 	}
@@ -66,7 +66,7 @@ func decodeErrorMessage(err error) string {
 }
 
 /*
-readSmallRequestBody 读取管理 API 共用的小型 JSON 请求体，并限制大小。
+ReadSmallRequestBody 读取管理 API 共用的小型 JSON 请求体，并限制大小。
 返回 false 表示已经处理完响应（客户端断开、413、408、400 或服务端误关 body 的 500），handler 直接返回。
 
 一次读完整个 body：MaxBytesReader 的超限错误才能暴露出来，
@@ -74,7 +74,7 @@ readSmallRequestBody 读取管理 API 共用的小型 JSON 请求体，并限制
 客户端引发的读体失败（畸形 chunked、慢速读超时等）只记 Warn，不记 Error，
 避免状态码 4xx 与服务端 Error 告警级别冲突。
 */
-func readSmallRequestBody(logger *slog.Logger, w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+func ReadSmallRequestBody(logger *slog.Logger, w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	if httpx.IsClientGone(logger, r) {
 		return nil, false
 	}

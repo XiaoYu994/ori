@@ -1,0 +1,120 @@
+package webhook
+
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"ori/internal/link"
+	"ori/internal/pgtx"
+)
+
+type linkCreatedWebhookData struct {
+	LinkID    int64      `json:"link_id"`
+	Code      string     `json:"code"`
+	URL       string     `json:"url"`
+	Title     string     `json:"title,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+type linkUpdatedWebhookData struct {
+	LinkID        int64      `json:"link_id"`
+	Code          string     `json:"code"`
+	URL           string     `json:"url"`
+	Title         string     `json:"title,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	DisabledAt    *time.Time `json:"disabled_at,omitempty"`
+	ChangedFields []string   `json:"changed_fields"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type linkDeletedWebhookData struct {
+	LinkID    int64     `json:"link_id"`
+	Code      string    `json:"code"`
+	URL       string    `json:"url"`
+	DeletedAt time.Time `json:"deleted_at"`
+}
+
+type linkBannedWebhookData struct {
+	LinkID    int64          `json:"link_id"`
+	Code      string         `json:"code"`
+	URL       string         `json:"url"`
+	BannedAt  time.Time      `json:"banned_at"`
+	BanReason link.BanReason `json:"ban_reason"`
+	BanSource link.BanSource `json:"ban_source"`
+}
+
+type linkUnbannedWebhookData struct {
+	LinkID         int64          `json:"link_id"`
+	Code           string         `json:"code"`
+	URL            string         `json:"url"`
+	ExpiresAt      *time.Time     `json:"expires_at,omitempty"`
+	DisabledAt     *time.Time     `json:"disabled_at,omitempty"`
+	PreviousReason link.BanReason `json:"previous_reason,omitempty"`
+	PreviousSource link.BanSource `json:"previous_source,omitempty"`
+	UnbannedAt     time.Time      `json:"unbanned_at"`
+}
+
+// FanoutHook 返回租户 Webhook 事务内事件扇出钩子：覆盖短链 5 类生命周期事件。
+func FanoutHook() pgtx.TxHook {
+	return func(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
+		switch e := ev.(type) {
+		case link.CreatedEvent:
+			return enqueueWebhookEventTx(ctx, tx, e.Link.TenantID, EventLinkCreated, e.Link.CreatedAt, linkCreatedWebhookData{
+				LinkID:    e.Link.ID,
+				Code:      e.Link.Code,
+				URL:       e.Link.URL,
+				Title:     e.Link.Title,
+				ExpiresAt: e.Link.ExpiresAt,
+				CreatedAt: e.Link.CreatedAt,
+			})
+		case link.UpdatedEvent:
+			return enqueueWebhookEventTx(ctx, tx, e.Link.TenantID, EventLinkUpdated, e.UpdatedAt, linkUpdatedWebhookData{
+				LinkID:        e.Link.ID,
+				Code:          e.Link.Code,
+				URL:           e.Link.URL,
+				Title:         e.Link.Title,
+				ExpiresAt:     e.Link.ExpiresAt,
+				DisabledAt:    e.Link.DisabledAt,
+				ChangedFields: e.ChangedFields,
+				UpdatedAt:     e.UpdatedAt,
+			})
+		case link.DeletedEvent:
+			return enqueueWebhookEventTx(ctx, tx, e.TenantID, EventLinkDeleted, e.DeletedAt, linkDeletedWebhookData{
+				LinkID:    e.LinkID,
+				Code:      e.Code,
+				URL:       e.URL,
+				DeletedAt: e.DeletedAt,
+			})
+		case link.BannedEvent:
+			if !e.NewlyBanned || e.Link.Ban == nil {
+				return nil
+			}
+			return enqueueWebhookEventTx(ctx, tx, e.Link.TenantID, EventLinkBanned, e.Link.Ban.At, linkBannedWebhookData{
+				LinkID:    e.Link.ID,
+				Code:      e.Link.Code,
+				URL:       e.Link.URL,
+				BannedAt:  e.Link.Ban.At,
+				BanReason: e.Link.Ban.Reason,
+				BanSource: e.Link.Ban.Source,
+			})
+		case link.UnbannedEvent:
+			if !e.WasBanned {
+				return nil
+			}
+			return enqueueWebhookEventTx(ctx, tx, e.Link.TenantID, EventLinkUnbanned, e.UnbannedAt, linkUnbannedWebhookData{
+				LinkID:         e.Link.ID,
+				Code:           e.Link.Code,
+				URL:            e.Link.URL,
+				ExpiresAt:      e.Link.ExpiresAt,
+				DisabledAt:     e.Link.DisabledAt,
+				PreviousReason: e.PreviousReason,
+				PreviousSource: e.PreviousSource,
+				UnbannedAt:     e.UnbannedAt,
+			})
+		default:
+			return nil
+		}
+	}
+}

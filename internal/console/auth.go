@@ -55,11 +55,11 @@ func withAuthenticatedContext(ctx context.Context, p identity.Principal) context
 }
 
 /*
-principalOrInternalError 取出鉴权中间件写进 context 的执行主体。
+PrincipalOrInternalError 取出鉴权中间件写进 context 的执行主体。
 管理 handler 在 authenticate 里面，理论上不会缺失；缺失说明路由组装错了，
 返回 500，而不是把请求当成没有租户或放开访问。
 */
-func principalOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (identity.Principal, bool) {
+func PrincipalOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (identity.Principal, bool) {
 	p, ok := principalFrom(r.Context())
 	if !ok {
 		logger.ErrorContext(r.Context(), "missing principal in request context")
@@ -208,14 +208,15 @@ func parseOrgIDHeader(h http.Header) (int64, string, bool) {
 	if len(vals) > 1 {
 		return 0, "invalid X-Org-ID", false
 	}
-	id, ok := parsePositiveInt64(vals[0])
+	id, ok := ParsePositiveInt64(vals[0])
 	if !ok {
 		return 0, "invalid X-Org-ID", false
 	}
 	return id, "", true
 }
 
-func parsePositiveInt64(raw string) (int64, bool) {
+// ParsePositiveInt64 解析严格正整数路径参数或查询参数（> 0）。
+func ParsePositiveInt64(raw string) (int64, bool) {
 	id, ok := parseNonNegative(raw)
 	if !ok || id <= 0 {
 		return 0, false
@@ -238,7 +239,7 @@ func (s *Server) requirePerm(perm identity.Perm, next http.Handler) http.Handler
 			httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 			return
 		}
-		p, ok := principalOrInternalError(s.logger, w, r)
+		p, ok := PrincipalOrInternalError(s.logger, w, r)
 		if !ok {
 			return
 		}

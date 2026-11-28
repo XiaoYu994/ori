@@ -190,7 +190,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		fi; \
 	}; \
 	check_absent ./cmd/redirector \
-		'^ori/internal/(console|identity|risk|job|audit|postgres|safehttp|webhook|mailer|sms|events)(/|$$)' \
+		'^ori/internal/(console|identity|risk|job|audit|pgtx|postgres|safehttp|webhook|mailer|sms|events)(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/buildinfo; \
@@ -290,6 +290,20 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2' \
 		'^go\.opentelemetry\.io/'; \
+	check_internal_allow ./internal/pgtx \
+		ori/internal/pgdb \
+		ori/internal/audit; \
+	check_absent ./internal/pgtx \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/prometheus/' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2'; \
+	check_absent ./internal/console \
+		'^ori/internal/webhook(/|$$)'; \
+	check_direct_absent ./internal/console \
+		'^ori/internal/safehttp(/|$$)'; \
+	check_absent ./internal/postgres \
+		'^ori/internal/webhook(/|$$)'; \
 	echo "arch-check: ok"
 
 verify: check arch-check doc-check mod-check docker-version-check lint build ## 完整代码检查：check + arch-check + doc-check + mod-check + docker-version-check + golangci-lint + build

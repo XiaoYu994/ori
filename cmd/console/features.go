@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"ori/internal/config"
+	"ori/internal/pgtx"
 	"ori/internal/postgres"
 	"ori/internal/webhook"
 )
@@ -105,12 +106,12 @@ func loadLinkCLIStoreFeatures() (StoreFeatures, error) {
 }
 
 func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *postgres.Store {
-	var hooks []postgres.TxHook
+	var hooks []pgtx.TxHook
 	if f.RiskScan {
 		hooks = append(hooks, postgres.RiskScanHook())
 	}
 	if f.Webhooks {
-		hooks = append(hooks, postgres.WebhookFanoutHook())
+		hooks = append(hooks, webhook.FanoutHook())
 	}
 	if f.Email {
 		hooks = append(hooks, postgres.InvitationEmailHook())

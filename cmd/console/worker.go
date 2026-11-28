@@ -28,6 +28,7 @@ import (
 	"ori/internal/risk"
 	"ori/internal/storemetrics"
 	"ori/internal/tracex"
+	"ori/internal/webhook"
 )
 
 const (
@@ -119,6 +120,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	logger.Info("worker features configured", "enabled_features", enabledFeatures, "disabled_features", disabledFeatures)
 
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	whStore := webhook.NewStore(db)
 	metricsStore := storemetrics.New(pgStore, registry)
 	var banner risk.LinkBanner = metricsStore
 	cachedStore, rdb, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
@@ -170,7 +172,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		},
 		webhookWorkerModule{
 			secretKey:              cfg.WebhookSecretKey,
-			store:                  pgStore,
+			store:                  whStore,
 			events:                 eventPublisher,
 			timeout:                cfg.WebhookTimeout,
 			allowedPorts:           cfg.OutboundAllowedPorts,

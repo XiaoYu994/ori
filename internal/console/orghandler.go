@@ -55,22 +55,22 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	body, ok := readSmallRequestBody(h.logger, w, r)
+	body, ok := ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
 	}
 	var req createOrgRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
-		if isJSONFieldError(err, "name") {
-			apiErr = invalidFieldError(CodeInvalidOrgName, identity.ErrInvalidOrgName.Error(), "name")
+		if IsJSONFieldError(err, "name") {
+			apiErr = InvalidFieldError(CodeInvalidOrgName, identity.ErrInvalidOrgName.Error(), "name")
 		} else {
-			apiErr = invalidRequestError(decodeErrorMessage(err))
+			apiErr = InvalidRequestError(DecodeErrorMessage(err))
 		}
 		httpx.WriteAPIError(h.logger, r.Context(), w, apiErr)
 		return
@@ -78,7 +78,7 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 	created, err := h.orgs.CreateOrgForUser(r.Context(), info.User.ID, req.Name, h.maxOwned)
 	if err != nil {
-		writeMappedError(h.logger, w, r, "create org", err)
+		WriteMappedError(h.logger, w, r, "create org", err)
 		return
 	}
 

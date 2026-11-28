@@ -19,6 +19,7 @@ import (
 	"ori/internal/link"
 	"ori/internal/pgdb"
 	"ori/internal/pgredirect"
+	"ori/internal/pgtx"
 )
 
 const (
@@ -98,7 +99,7 @@ type Store struct {
 	db *sql.DB
 	// generate 可以替换，测试里用来强制制造短码冲突。
 	generate         func() (string, error)
-	txHooks          []TxHook
+	txHooks          []pgtx.TxHook
 	analyticsEnabled bool
 }
 
@@ -215,7 +216,7 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 				TagIDs:    normTagIDs,
 				Tags:      createdTags,
 			}
-			if err := s.dispatchTxHooks(ctx, tx, LinkCreatedEvent{Link: createdLink}); err != nil {
+			if err := s.dispatchTxHooks(ctx, tx, link.CreatedEvent{Link: createdLink}); err != nil {
 				return fmt.Errorf("insert link: %w", err)
 			}
 			createdID = id

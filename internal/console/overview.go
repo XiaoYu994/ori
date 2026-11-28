@@ -37,7 +37,7 @@ func (m *overviewModule) Name() string { return ModuleOverview }
 
 func (m *overviewModule) RegisterRoutes(r RouteRegistrar) {
 	h := newOverviewHandler(r.Logger, m.overview)
-	r.Mux.Handle("GET "+apiV1Prefix+"/analytics/overview", r.Console(identity.PermStatsRead, h.handleOverview))
+	r.Mux.Handle("GET "+APIV1Prefix+"/analytics/overview", r.Console(identity.PermStatsRead, h.handleOverview))
 }
 
 type overviewHandler struct {
@@ -164,14 +164,14 @@ func (h *overviewHandler) handleOverview(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
 	days, err := parseOverviewDays(r.URL.Query().Get("days"))
 	if err != nil {
-		writeMappedError(h.logger, w, r, "parse org overview", err)
+		WriteMappedError(h.logger, w, r, "parse org overview", err)
 		return
 	}
 
@@ -180,7 +180,7 @@ func (h *overviewHandler) handleOverview(w http.ResponseWriter, r *http.Request)
 		Now:  time.Now().UTC(),
 	})
 	if err != nil {
-		writeMappedError(h.logger, w, r, "org overview", err)
+		WriteMappedError(h.logger, w, r, "org overview", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newOrgOverviewResponse(overview))
@@ -192,10 +192,10 @@ func parseOverviewDays(raw string) (int, error) {
 	}
 	days, err := strconv.Atoi(raw)
 	if err != nil {
-		return 0, invalidFieldError(CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
+		return 0, InvalidFieldError(CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
 	}
 	if err := link.ValidateOverviewDays(days); err != nil {
-		return 0, invalidFieldError(CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
+		return 0, InvalidFieldError(CodeInvalidRequest, "days must be one of 7, 30, 90", "days")
 	}
 	return days, nil
 }

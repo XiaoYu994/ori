@@ -16,7 +16,6 @@ import (
 	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/link"
-	"ori/internal/safehttp"
 )
 
 /*
@@ -174,8 +173,14 @@ func TestAuthMethodAndModuleDuplicatePanics(t *testing.T) {
 	})
 }
 
+type stubNamedModule struct {
+	name string
+}
+
+func (m stubNamedModule) Name() string                  { return m.name }
+func (m stubNamedModule) RegisterRoutes(RouteRegistrar) {}
+
 func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
-	cipher := newTestWebhookCipher(t)
 	srv := New(selfServiceLogger(), &stubStore{}, time.Second, prometheus.NewRegistry(), Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		AuthMethods: []AuthMethod{
@@ -184,7 +189,7 @@ func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
 		},
 		Modules: []Module{
 			NewStatsModule(&stubAdmin{}),
-			NewWebhooksModule(&stubWebhookStore{}, cipher, safehttp.URLValidationOptions{}),
+			stubNamedModule{name: ModuleWebhooks},
 		},
 		RiskScanEnabled: true,
 		EmailEnabled:    true,

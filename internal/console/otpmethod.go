@@ -87,7 +87,7 @@ func dispatchOTPChallenge(
 			if retryAfter, ok := identity.OTPRetryAfter(err); ok {
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(retryAfter)))
 			}
-			writeMappedError(logger, w, r, "create "+string(channel)+" otp challenge", err)
+			WriteMappedError(logger, w, r, "create "+string(channel)+" otp challenge", err)
 			return
 		}
 		httpx.HandleStoreError(logger, w, r, "create "+string(channel)+" otp challenge", err)
@@ -133,7 +133,7 @@ func verifyOTPChallengeAndIssue(
 	secureCookies bool,
 ) {
 	if err := store.VerifyOTPChallenge(r.Context(), channel, target, code); err != nil {
-		writeMappedError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
+		WriteMappedError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
 		return
 	}
 
@@ -158,7 +158,7 @@ func verifyOTPChallengeAndBind(
 	target, code string,
 	id identity.ExternalIdentity,
 ) {
-	info, ok := sessionInfoOrInternalError(logger, w, r)
+	info, ok := SessionInfoOrInternalError(logger, w, r)
 	if !ok {
 		return
 	}
@@ -168,7 +168,7 @@ func verifyOTPChallengeAndBind(
 		return
 	}
 	if err := store.VerifyOTPChallenge(r.Context(), channel, target, code); err != nil {
-		writeMappedError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
+		WriteMappedError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
 		return
 	}
 
@@ -182,7 +182,7 @@ func verifyOTPChallengeAndBind(
 				"target", maskIdentityTarget(id.Issuer, id.Subject, id.Email),
 			)
 		}
-		writeMappedError(logger, w, r, "bind "+string(channel)+" identity", err)
+		WriteMappedError(logger, w, r, "bind "+string(channel)+" identity", err)
 		return
 	}
 
@@ -202,12 +202,12 @@ func verifyOTPChallengeAndBind(
 
 func otpDecodeError(err error, targetField, targetCode, invalidTargetMsg string) *httpx.APIError {
 	switch {
-	case isJSONFieldError(err, targetField):
-		return invalidFieldError(targetCode, invalidTargetMsg, targetField)
-	case isJSONFieldError(err, "code"):
-		return invalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code")
+	case IsJSONFieldError(err, targetField):
+		return InvalidFieldError(targetCode, invalidTargetMsg, targetField)
+	case IsJSONFieldError(err, "code"):
+		return InvalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code")
 	default:
-		return invalidRequestError(decodeErrorMessage(err))
+		return InvalidRequestError(DecodeErrorMessage(err))
 	}
 }
 

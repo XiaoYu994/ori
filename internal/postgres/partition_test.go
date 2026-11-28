@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ori/internal/audit"
+	"ori/internal/pgtx"
 )
 
 func TestMigration013PartitionedTablesAndDefault(t *testing.T) {
@@ -100,7 +101,7 @@ func TestEnsureAndDropMonthlyPartitions(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		// 测试结束清理可能多出来的 +3..+5 远期测试分区和 2019_01（保持默认迁移区间干净）。
-		base := utcMonthStart(now)
+		base := pgtx.UTCMonthStart(now)
 		for offset := 3; offset <= 5; offset++ {
 			m := base.AddDate(0, offset, 0)
 			for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
@@ -135,7 +136,7 @@ func TestEnsureAndDropMonthlyPartitions(t *testing.T) {
 		t.Fatalf("droppedAudit = %d, want >= 1", droppedAudit)
 	}
 
-	curSuffix := utcMonthStart(now).Format("2006_01")
+	curSuffix := pgtx.UTCMonthStart(now).Format("2006_01")
 	for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
 		for _, mustExist := range []string{tbl + "_default", tbl + "_" + curSuffix} {
 			var reg *string
@@ -167,7 +168,7 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 
 	now := time.Now().UTC()
-	curMonth := utcMonthStart(now)
+	curMonth := pgtx.UTCMonthStart(now)
 	prevMonth := curMonth.AddDate(0, -1, 0)
 	prev2Month := curMonth.AddDate(0, -2, 0)
 

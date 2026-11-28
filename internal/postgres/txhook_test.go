@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"ori/internal/audit"
 	"ori/internal/identity"
 	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/pgtx"
 	"ori/internal/webhook"
 )
 
@@ -33,8 +38,9 @@ func TestStoreNoHooksEnqueuesZeroJobs(t *testing.T) {
 	store, tenantID := newTestStoreWithOptions(t)
 	ctx := testAuditCtx(context.Background())
 
-	// 即使表里存在启用中的 Webhook 订阅，未挂载 WebhookFanoutHook 时也绝不扇出任务。
-	if _, err := store.CreateWebhook(ctx, webhook.CreateParams{
+	whStore := webhook.NewStore(store.db)
+	// 即使表里存在启用中的 Webhook 订阅，未挂载 webhook.FanoutHook 时也绝不扇出任务。
+	if _, err := whStore.CreateWebhook(ctx, webhook.CreateParams{
 		TenantID: tenantID,
 		URL:      "https://hooks.example.com/events",
 		Events: []webhook.EventType{
@@ -169,8 +175,8 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 
 func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 	hookErr := errors.New("injected tx hook failure")
-	failOnEvent := func(target func(TxEvent) bool) TxHook {
-		return func(_ context.Context, _ *sql.Tx, ev TxEvent) error {
+	failOnEvent := func(target func(pgtx.TxEvent) bool) pgtx.TxHook {
+		return func(_ context.Context, _ *sql.Tx, ev pgtx.TxEvent) error {
 			if target(ev) {
 				return hookErr
 			}
@@ -181,7 +187,7 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 	t.Run("create rollback", func(t *testing.T) {
 		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(
 			RiskScanHook(),
-			failOnEvent(func(ev TxEvent) bool { _, ok := ev.(LinkCreatedEvent); return ok }),
+			failOnEvent(func(ev pgtx.TxEvent) bool { _, ok := ev.(link.CreatedEvent); return ok }),
 		))
 		ctx := testAuditCtx(context.Background())
 
@@ -211,12 +217,12 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 
 	t.Run("ban rollback", func(t *testing.T) {
 		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(
-			WebhookFanoutHook(),
-			failOnEvent(func(ev TxEvent) bool { _, ok := ev.(LinkBannedEvent); return ok }),
+			webhook.FanoutHook(),
+			failOnEvent(func(ev pgtx.TxEvent) bool { _, ok := ev.(link.BannedEvent); return ok }),
 		))
 		ctx := testAuditCtx(context.Background())
 
-		if _, err := store.CreateWebhook(ctx, webhook.CreateParams{
+		if _, err := webhook.NewStore(store.db).CreateWebhook(ctx, webhook.CreateParams{
 			TenantID:         tenantID,
 			URL:              "https://hooks.example.com/ban-rollback",
 			Events:           []webhook.EventType{webhook.EventLinkBanned},
@@ -248,7 +254,7 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 	t.Run("invitation rollback", func(t *testing.T) {
 		store, tenantID := newTestStoreWithOptions(t, WithTxHooks(
 			InvitationEmailHook(),
-			failOnEvent(func(ev TxEvent) bool { _, ok := ev.(InvitationCreatedEvent); return ok }),
+			failOnEvent(func(ev pgtx.TxEvent) bool { _, ok := ev.(identity.InvitationCreatedEvent); return ok }),
 		))
 		ctx := testAuditCtx(context.Background())
 
@@ -317,5 +323,187 @@ func TestStoreWithAnalyticsDisabled(t *testing.T) {
 	}
 	if updated.ClicksToday != 0 {
 		t.Errorf("Update ClicksToday = %d, want 0 (must skip link_clicks_daily)", updated.ClicksToday)
+	}
+}
+
+func seedTestWebhookForTxHook(t *testing.T, db *sql.DB, tenantID int64, rawURL string, events ...webhook.EventType) webhook.Subscription {
+	t.Helper()
+	ctx := testAuditCtx(context.Background())
+	key, err := webhook.ParseMasterKeyHex(strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatalf("ParseMasterKeyHex: %v", err)
+	}
+	c, err := webhook.NewSecretCipher(key)
+	if err != nil {
+		t.Fatalf("NewSecretCipher: %v", err)
+	}
+	plain, prefix, err := webhook.GenerateSecret()
+	if err != nil {
+		t.Fatalf("GenerateSecret: %v", err)
+	}
+	ct, err := c.Encrypt(tenantID, plain)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	sub, err := webhook.NewStore(db).CreateWebhook(ctx, webhook.CreateParams{
+		TenantID:         tenantID,
+		URL:              rawURL,
+		Description:      "test hook",
+		Events:           events,
+		SecretCiphertext: ct,
+		SecretPrefix:     prefix,
+	})
+	if err != nil {
+		t.Fatalf("CreateWebhook: %v", err)
+	}
+	return sub
+}
+
+func claimAllPendingJobsForTxHook(t *testing.T, store *Store) []job.Job {
+	t.Helper()
+	ctx := context.Background()
+	var out []job.Job
+	for {
+		batch, err := store.Claim(ctx, job.ClaimParams{
+			Kinds:    []string{job.KindWebhookDeliver, job.KindLinkRiskScan, job.KindLinkPurgeStats, job.KindInvitationEmail},
+			Limit:    100,
+			Lease:    time.Minute,
+			LockedBy: "wh-test",
+		})
+		if err != nil {
+			t.Fatalf("Claim: %v", err)
+		}
+		if len(batch) == 0 {
+			return out
+		}
+		for _, j := range batch {
+			if err := store.Complete(ctx, j.ID, "wh-test", j.LockVersion); err != nil {
+				t.Fatalf("Complete job %d: %v", j.ID, err)
+			}
+			out = append(out, j)
+		}
+	}
+}
+
+func TestWebhookOutboxFanoutAndIdempotencyAndInvitationEmail(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	subAll := seedTestWebhookForTxHook(t, store.db, tenantID, "https://hooks.example.com/all", webhook.AllSubscribableEvents()...)
+	subBanOnly := seedTestWebhookForTxHook(t, store.db, tenantID, "https://hooks.example.com/ban", webhook.EventLinkBanned)
+
+	// 1. Create 短码冲突回滚不会漏发或重发重复 webhook.deliver。
+	codes := []string{"dupcode1", "dupcode1", "uniq0001"}
+	store.generate = func() (string, error) {
+		c := codes[0]
+		codes = codes[1:]
+		return c, nil
+	}
+	first := mustLink(t, "https://example.com/1", tenantID)
+	if err := store.Create(ctx, first); err != nil {
+		t.Fatalf("Create first: %v", err)
+	}
+	second := mustLink(t, "https://example.com/2", tenantID)
+	if err := store.Create(ctx, second); err != nil {
+		t.Fatalf("Create second after collision: %v", err)
+	}
+	jobs := claimAllPendingJobsForTxHook(t, store)
+	var createdDeliveries []webhook.DeliverPayload
+	for _, j := range jobs {
+		if j.Kind == job.KindWebhookDeliver {
+			var p webhook.DeliverPayload
+			if err := json.Unmarshal(j.Payload, &p); err != nil {
+				t.Fatalf("unmarshal webhook payload: %v", err)
+			}
+			createdDeliveries = append(createdDeliveries, p)
+		}
+	}
+	if len(createdDeliveries) != 2 || createdDeliveries[0].Event != webhook.EventLinkCreated {
+		t.Fatalf("created webhook deliveries = %+v, want 2 (1 per Create)", createdDeliveries)
+	}
+
+	// 2. Ban & 幂等重复 Ban：仅第一次入队且 subAll + subBanOnly 共享同一个 event_id。
+	if _, err := store.Ban(ctx, second.Code, link.BanReasonPhishing, link.BanSourceRisk); err != nil {
+		t.Fatalf("Ban 1st: %v", err)
+	}
+	if _, err := store.Ban(ctx, second.Code, link.BanReasonMalware, link.BanSourceOperator); err != nil {
+		t.Fatalf("Ban 2nd idempotent: %v", err)
+	}
+	banJobs := claimAllPendingJobsForTxHook(t, store)
+	var banPayloads []webhook.DeliverPayload
+	for _, j := range banJobs {
+		if j.Kind == job.KindWebhookDeliver {
+			var p webhook.DeliverPayload
+			_ = json.Unmarshal(j.Payload, &p)
+			banPayloads = append(banPayloads, p)
+		}
+	}
+	if len(banPayloads) != 2 {
+		t.Fatalf("ban webhook jobs = %d, want 2 (1 each for subAll & subBanOnly)", len(banPayloads))
+	}
+	if banPayloads[0].EventID != banPayloads[1].EventID || banPayloads[0].Event != webhook.EventLinkBanned {
+		t.Fatalf("ban payloads = %+v, want shared event_id for link.banned", banPayloads)
+	}
+	if banPayloads[0].WebhookID == banPayloads[1].WebhookID || (banPayloads[0].WebhookID != subAll.ID && banPayloads[1].WebhookID != subAll.ID) || (banPayloads[0].WebhookID != subBanOnly.ID && banPayloads[1].WebhookID != subBanOnly.ID) {
+		t.Fatalf("unexpected webhook IDs in ban fanout: %+v", banPayloads)
+	}
+
+	// 3. Unban & 幂等重复 Unban；Update；Delete 均触发对应单事件。
+	if _, err := store.Unban(ctx, second.Code); err != nil {
+		t.Fatalf("Unban 1st: %v", err)
+	}
+	if _, err := store.Unban(ctx, second.Code); err != nil {
+		t.Fatalf("Unban 2nd idempotent: %v", err)
+	}
+	disabled := true
+	if _, err := store.Update(ctx, tenantID, second.Code, link.Update{Disabled: &disabled}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if err := store.Delete(ctx, tenantID, second.Code); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	restJobs := claimAllPendingJobsForTxHook(t, store)
+	eventCounts := map[webhook.EventType]int{}
+	for _, j := range restJobs {
+		if j.Kind == job.KindWebhookDeliver {
+			var p webhook.DeliverPayload
+			_ = json.Unmarshal(j.Payload, &p)
+			eventCounts[p.Event]++
+		}
+	}
+	if eventCounts[webhook.EventLinkUnbanned] != 1 || eventCounts[webhook.EventLinkUpdated] != 1 || eventCounts[webhook.EventLinkDeleted] != 1 {
+		t.Fatalf("eventCounts = %+v, want unbanned=1 updated=1 deleted=1", eventCounts)
+	}
+
+	// 4. CreateInvitation 同事务入队去重 invitation.email + GetInvitationEmailTarget 查询实时信息。
+	issuedInv, err := store.CreateInvitation(ctx, CreateInvitationParams{
+		TenantID: tenantID,
+		Email:    "invitee@example.com",
+		Role:     identity.RoleAdmin,
+	})
+	if err != nil {
+		t.Fatalf("CreateInvitation: %v", err)
+	}
+	inv := issuedInv.Invitation
+	invJobs := claimAllPendingJobsForTxHook(t, store)
+	if len(invJobs) != 1 || invJobs[0].Kind != job.KindInvitationEmail || invJobs[0].DedupKey != "invitation:"+strconv.FormatInt(inv.ID, 10) {
+		t.Fatalf("invitation jobs = %+v, want 1 invitation.email with dedup key", invJobs)
+	}
+	var emailJobPayload struct {
+		InvitationID int64  `json:"invitation_id"`
+		Token        string `json:"token"`
+	}
+	if err := json.Unmarshal(invJobs[0].Payload, &emailJobPayload); err != nil {
+		t.Fatalf("decode invitation.email payload: %v", err)
+	}
+	if emailJobPayload.InvitationID != inv.ID || emailJobPayload.Token != issuedInv.Token {
+		t.Fatalf("invitation.email payload = %+v, want id=%d token=%q", emailJobPayload, inv.ID, issuedInv.Token)
+	}
+	target, err := store.GetInvitationEmailTarget(ctx, inv.ID)
+	if err != nil {
+		t.Fatalf("GetInvitationEmailTarget: %v", err)
+	}
+	if target.Email != "invitee@example.com" || target.TenantName != "test" || !target.Pending(time.Now()) {
+		t.Fatalf("email target = %+v", target)
 	}
 }

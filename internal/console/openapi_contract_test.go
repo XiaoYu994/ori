@@ -12,8 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,24 +20,10 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"ori/internal/audit"
-	"ori/internal/events"
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/memorystore"
-	"ori/internal/safehttp"
 )
-
-type contractMemberStore struct{}
-
-func (contractMemberStore) ListMembers(context.Context, int64) ([]identity.Member, error) {
-	return nil, nil
-}
-func (contractMemberStore) UpdateMemberRole(context.Context, identity.UpdateMemberRoleParams) (identity.Member, error) {
-	return identity.Member{}, nil
-}
-func (contractMemberStore) RemoveMember(context.Context, identity.RemoveMemberParams) error {
-	return nil
-}
 
 type contractAuditStore struct {
 	events []audit.Event
@@ -115,205 +99,6 @@ func asSlice(t *testing.T, v any, path string) []any {
 		t.Fatalf("%s is %T, want []any", path, v)
 	}
 	return s
-}
-
-func TestOpenAPISpecVersionAndErrorCodeSync(t *testing.T) {
-	doc := loadOpenAPISpec(t)
-	if ver, _ := doc["openapi"].(string); ver != "3.1.0" {
-		t.Fatalf("openapi version = %q, want 3.1.0", ver)
-	}
-
-	components := asMap(t, doc["components"], "components")
-	schemas := asMap(t, components["schemas"], "components.schemas")
-	specCodes := readSchemaEnumStrings(t, schemas, "ErrorCode")
-	slices.Sort(specCodes)
-
-	codeCodes := AllErrorCodes()
-	if !slices.Equal(specCodes, codeCodes) {
-		t.Fatalf("ErrorCode enum drift between api/openapi.yaml and internal/console/errors.go:\nopenapi(%d)=%v\nconsole(%d)=%v",
-			len(specCodes), specCodes, len(codeCodes), codeCodes)
-	}
-
-	targetTypes := audit.AllTargetTypes()
-	wantTargets := make([]string, 0, len(targetTypes))
-	for _, tt := range targetTypes {
-		wantTargets = append(wantTargets, string(tt))
-	}
-	slices.Sort(wantTargets)
-	specTargets := readSchemaEnumStrings(t, schemas, "AuditTargetType")
-	slices.Sort(specTargets)
-	if !slices.Equal(specTargets, wantTargets) {
-		t.Fatalf("AuditTargetType enum drift:\nopenapi=%v\naudit=%v", specTargets, wantTargets)
-	}
-
-	metaKeys := audit.AllMetaFilterKeys()
-	wantMetaKeys := make([]string, 0, len(metaKeys))
-	for _, mk := range metaKeys {
-		wantMetaKeys = append(wantMetaKeys, string(mk))
-	}
-	slices.Sort(wantMetaKeys)
-	specMetaKeys := readSchemaEnumStrings(t, schemas, "AuditMetaFilterKey")
-	slices.Sort(specMetaKeys)
-	if !slices.Equal(specMetaKeys, wantMetaKeys) {
-		t.Fatalf("AuditMetaFilterKey enum drift:\nopenapi=%v\naudit=%v", specMetaKeys, wantMetaKeys)
-	}
-
-	sseEventTypes := events.AllEventTypes()
-	wantEventTypes := make([]string, 0, len(sseEventTypes))
-	for _, et := range sseEventTypes {
-		wantEventTypes = append(wantEventTypes, string(et))
-	}
-	slices.Sort(wantEventTypes)
-	specEventTypes := readSchemaEnumStrings(t, schemas, "SSEEventType")
-	slices.Sort(specEventTypes)
-	if !slices.Equal(specEventTypes, wantEventTypes) {
-		t.Fatalf("SSEEventType enum drift:\nopenapi=%v\nevents=%v", specEventTypes, wantEventTypes)
-	}
-
-	sseResourceTypes := events.AllResourceTypes()
-	wantResourceTypes := make([]string, 0, len(sseResourceTypes))
-	for _, rt := range sseResourceTypes {
-		wantResourceTypes = append(wantResourceTypes, string(rt))
-	}
-	slices.Sort(wantResourceTypes)
-	specResourceTypes := readSchemaEnumStrings(t, schemas, "SSEResourceType")
-	slices.Sort(specResourceTypes)
-	if !slices.Equal(specResourceTypes, wantResourceTypes) {
-		t.Fatalf("SSEResourceType enum drift:\nopenapi=%v\nevents=%v", specResourceTypes, wantResourceTypes)
-	}
-}
-
-func readSchemaEnumStrings(t *testing.T, schemas map[string]any, name string) []string {
-	t.Helper()
-	s := asMap(t, schemas[name], "components.schemas."+name)
-	enumRaw := asSlice(t, s["enum"], "components.schemas."+name+".enum")
-	out := make([]string, 0, len(enumRaw))
-	for i, item := range enumRaw {
-		str, ok := item.(string)
-		if !ok || str == "" {
-			t.Fatalf("%s.enum[%d] = %#v, want non-empty string", name, i, item)
-		}
-		out = append(out, str)
-	}
-	return out
-}
-
-func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
-	doc := loadOpenAPISpec(t)
-	pathsMap := asMap(t, doc["paths"], "paths")
-
-	cipher := newTestWebhookCipher(t)
-	sessions := &selfServiceSessionStore{userID: 1, role: identity.RoleOwner, orgID: 1}
-	oidcMethod := mustOAuthMethod(t, "oidc", selfServiceOIDC{})
-	githubMethod := mustOAuthMethod(t, "github", selfServiceOIDC{})
-	otpStore := &stubOTPStore{}
-	emailMethod, err := NewEmailOTPAuthMethod("email", EmailOTPOptions{Store: otpStore, Sender: &stubEmailOTPMailer{}})
-	if err != nil {
-		t.Fatalf("NewEmailOTPAuthMethod: %v", err)
-	}
-	phoneMethod, err := NewPhoneOTPAuthMethod("phone", PhoneOTPOptions{Store: otpStore, Sender: &stubSMSSender{}})
-	if err != nil {
-		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
-	}
-
-	admin := &stubAdmin{}
-	memEvents := events.NewMemoryBroker()
-	t.Cleanup(func() { _ = memEvents.Close() })
-	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), &contractLinkStore{mem: memorystore.New(), admin: admin}, 5*time.Second, prometheus.NewRegistry(), Options{
-		Keys:           tenantKey{testAPIKey: {ID: 1}},
-		Authorizer:     identity.NewMapAuthorizer(),
-		Sessions:       sessions,
-		IdentityBinder: &stubIdentityBinder{},
-		AuthMethods:    []AuthMethod{oidcMethod, githubMethod, emailMethod, phoneMethod},
-		Idempotency:    newFakeIdempotencyStore(),
-		Modules: []Module{
-			NewOrgsModule(sessions, &fakeOrgStore{}),
-			NewMembersModule(contractMemberStore{}),
-			NewInvitationsModule(sessions, &fakeInvitationStore{}),
-			NewAPIKeysModule(&fakeAPIKeyStore{}),
-			NewAuditModule(contractAuditStore{}),
-			NewWebhooksModule(&stubWebhookStore{}, cipher, safehttp.URLValidationOptions{}),
-			NewStatsModule(admin),
-			NewOverviewModule(&stubOverviewStore{}),
-			NewAccountModule(sessions, &stubAccountStore{}),
-			NewTagsModule(&stubTagStore{}),
-			NewEventsModule(memEvents, EventsOptions{}),
-		},
-	})
-
-	mux := http.NewServeMux()
-	srv.registerRoutes(mux)
-
-	// 1. 正向校验：api/openapi.yaml 中每个 /api/v1/* 操作都能在完全装配的 console mux 匹配到精确路由模式。
-	oaRoutes := make(map[string]struct{})
-	for routePath, pathItemAny := range pathsMap {
-		if !strings.HasPrefix(routePath, apiV1Prefix) {
-			continue
-		}
-		pathItem := asMap(t, pathItemAny, "paths."+routePath)
-		concretePath := routePath
-		concretePath = strings.ReplaceAll(concretePath, "{code}", "AbC123xy")
-		concretePath = strings.ReplaceAll(concretePath, "{id}", "1")
-		concretePath = strings.ReplaceAll(concretePath, "{user_id}", "2")
-
-		for _, method := range []string{"get", "post", "patch", "delete"} {
-			if _, hasOp := pathItem[method]; !hasOp {
-				continue
-			}
-			upperMethod := strings.ToUpper(method)
-			wantPattern := upperMethod + " " + routePath
-			oaRoutes[wantPattern] = struct{}{}
-
-			req := httptest.NewRequest(upperMethod, concretePath, nil)
-			_, gotPattern := mux.Handler(req)
-			if gotPattern != wantPattern {
-				t.Errorf("openapi operation %q resolved on ServeMux to %q, want %q", wantPattern, gotPattern, wantPattern)
-			}
-		}
-	}
-
-	// 2. 反向守门：扫描 internal/console 非测试源码中的 Handle("METHOD ...") 声明，防止新增路由漏写 api/openapi.yaml。
-	staticRoutes := collectStaticConsoleRoutes(t)
-	for _, pat := range staticRoutes {
-		if _, ok := oaRoutes[pat]; !ok {
-			t.Errorf("registered console route %q is missing from api/openapi.yaml", pat)
-		}
-	}
-}
-
-func collectStaticConsoleRoutes(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatalf("glob go files: %v", err)
-	}
-	reHandle := regexp.MustCompile(`Handle\("((?:GET|POST|PATCH|DELETE))\s+"\s*\+\s*([A-Za-z0-9_]+)(?:\s*\+\s*"([^"]*)")?`)
-	constMap := map[string]string{
-		"apiV1Prefix":      apiV1Prefix,
-		"capabilitiesPath": capabilitiesPath,
-		"authLogoutPath":   authLogoutPath,
-		"mePath":           mePath,
-	}
-
-	var out []string
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, m := range reHandle.FindAllStringSubmatch(string(raw), -1) {
-			method, sym, suffix := m[1], m[2], m[3]
-			prefix, ok := constMap[sym]
-			if !ok {
-				continue
-			}
-			out = append(out, method+" "+prefix+suffix)
-		}
-	}
-	return out
 }
 
 func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {

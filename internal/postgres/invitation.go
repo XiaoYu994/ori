@@ -201,7 +201,7 @@ func (s *Store) CreateInvitation(ctx context.Context, p CreateInvitationParams) 
 		if err := insertAuditLogTx(ctx, tx, inv.TenantID, explicitUserID, audit.ActionInvitationCreate, audit.TargetInvitation, strconv.FormatInt(inv.ID, 10), auditMeta); err != nil {
 			return fmt.Errorf("create invitation: %w", err)
 		}
-		if err := s.dispatchTxHooks(ctx, tx, InvitationCreatedEvent{Invitation: inv, Token: token}); err != nil {
+		if err := s.dispatchTxHooks(ctx, tx, identity.InvitationCreatedEvent{Invitation: inv, Token: token}); err != nil {
 			return fmt.Errorf("create invitation: %w", err)
 		}
 		return nil

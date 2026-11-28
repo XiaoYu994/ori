@@ -873,7 +873,7 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, scanned.Code, auditMeta); err != nil {
 			return fmt.Errorf("update link: %w", err)
 		}
-		if err := s.dispatchTxHooks(ctx, tx, LinkUpdatedEvent{
+		if err := s.dispatchTxHooks(ctx, tx, link.UpdatedEvent{
 			Link:          scanned.Link,
 			URLChanged:    hasURL,
 			ChangedFields: metaFields,
@@ -936,7 +936,7 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 		}); err != nil {
 			return fmt.Errorf("delete link: %w", err)
 		}
-		if err := s.dispatchTxHooks(ctx, tx, LinkDeletedEvent{
+		if err := s.dispatchTxHooks(ctx, tx, link.DeletedEvent{
 			TenantID:  tenantID,
 			LinkID:    id,
 			Code:      code,
@@ -1006,7 +1006,7 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link
 		}); err != nil {
 			return fmt.Errorf("restore link: %w", err)
 		}
-		if err := s.dispatchTxHooks(ctx, tx, LinkRestoredEvent{
+		if err := s.dispatchTxHooks(ctx, tx, link.RestoredEvent{
 			Link:       scanned.Link,
 			RestoredAt: updatedAt,
 		}); err != nil {
@@ -1070,7 +1070,7 @@ func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string
 		}); err != nil {
 			return fmt.Errorf("permanent delete link: %w", err)
 		}
-		if err := s.dispatchTxHooks(ctx, tx, LinkPurgedEvent{
+		if err := s.dispatchTxHooks(ctx, tx, link.PurgedEvent{
 			TenantID: tenantID,
 			LinkID:   id,
 			Code:     code,
@@ -1123,16 +1123,16 @@ func (s *Store) CleanupTrashedLinks(ctx context.Context, retention time.Duration
 	return count, nil
 }
 
-func scanCleanupPurgedEvents(ctx context.Context, tx *sql.Tx, retention time.Duration, limit int) ([]LinkPurgedEvent, error) {
+func scanCleanupPurgedEvents(ctx context.Context, tx *sql.Tx, retention time.Duration, limit int) ([]link.PurgedEvent, error) {
 	rows, err := tx.QueryContext(ctx, cleanupTrashedLinksSQL, retention.Microseconds(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("cleanup trashed links: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var events []LinkPurgedEvent
+	var events []link.PurgedEvent
 	for rows.Next() {
-		var ev LinkPurgedEvent
+		var ev link.PurgedEvent
 		if err := rows.Scan(&ev.TenantID, &ev.LinkID, &ev.Code, &ev.URL, &ev.PurgedAt); err != nil {
 			return nil, fmt.Errorf("cleanup trashed links: %w", err)
 		}
@@ -1233,7 +1233,7 @@ func (s *Store) ban(ctx context.Context, code, expectedURL string, reason link.B
 				return fmt.Errorf("ban link: %w", err)
 			}
 		}
-		if err := s.dispatchTxHooks(ctx, tx, LinkBannedEvent{
+		if err := s.dispatchTxHooks(ctx, tx, link.BannedEvent{
 			Link:        *cur,
 			NewlyBanned: newlyBanned,
 		}); err != nil {
@@ -1301,7 +1301,7 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 				return fmt.Errorf("unban link: %w", err)
 			}
 		}
-		if err := s.dispatchTxHooks(ctx, tx, LinkUnbannedEvent{
+		if err := s.dispatchTxHooks(ctx, tx, link.UnbannedEvent{
 			Link:           *cur,
 			WasBanned:      wasBanned,
 			PreviousReason: prevReason,

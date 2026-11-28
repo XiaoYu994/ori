@@ -5,8 +5,8 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 
 ## 包划分、注释与命名
 
-- **按业务领域或底座边界分包**：包名短小全小写（如 `link`、`tenant`、`click`、`httpx`），避开标准库重名。对照 Java 常见按 `handler/`、`service/`、`dto/` 技术层横向切分的习惯，Go 更强调按领域聚拢依赖，避免跨包循环依赖与无意义的数据搬运。
-- **文件名全小写直接连写**：如 `clientip.go`、`ratelimit.go`，不用 `doc.go`、`utils.go`、`common.go` 等泛化名。
+- **按业务领域或底座边界分包**：包名短小全小写（如 `link`、`tenant`、`click`、`httpx`），避开标准库重名，且不加 `ori` 项目名前缀（`module ori` 已提供命名空间）。对照 Java 常见按 `handler/`、`service/`、`dto/` 技术层横向切分的习惯，Go 更强调按领域聚拢依赖，避免跨包循环依赖与无意义的数据搬运。
+- **固定角色文件名与单下划线分组**：垂直模块使用固定角色文件名（`<pkg>.go` 模型与错误、`store.go` 仓储、`api.go` HTTP 模块、`worker.go` 后台任务、`hook.go` 事务钩子、`metrics.go` 指标）。独立单职责文件用全小写连写（如 `clientip.go`、`ratelimit.go`），同角色拆出多文件时用单下划线作前缀分组（如 `store_query.go` / `store_write.go`、`feature_webhooks.go`、`config_serve.go` / `config_worker.go`）；不用 `doc.go`、`utils.go`、`common.go` 等泛化名。
 - **注释格式与职责**：单行注释用 `//`；多行注释用 `/* ... */`，块内行首不加 `*`。注释写“为什么”和“注意什么”，不复述代码。
 - **包注释**：写在包主文件顶部，以 `Package 包名` 开头（`main` 包以 `Command 命令名` 开头）。
 - **路由命名空间**：管理 API 走 `/api/v1`，公开跳转固定 `/r/{code}`，运维端点（`/healthz`、`/readyz`、`/metrics`）不版本化。
@@ -25,7 +25,7 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 - **先具体类型后抽象**：先用具体类型写，出现第二个实现或测试替换外部依赖时再抽接口；泛型同理，在至少 3 处存在稳定正交重复时再抽薄辅助（如 `pgdb.QueryAll[T]`、`job.JSONHandler[P]`）。
 - **横切关注点显式组合（对照 Java AOP / Spring）**：不使用运行时反射、注解代理或 `@Transactional` / `@PreAuthorize` 式隐式切面；HTTP 鉴权、CSRF 与 `Cache-Control: no-store` 在路由装配层通过高阶函数组合（`RouteRegistrar.UserConsole`、`NoStoreCSRF`、`requireSession`、`noStore`），后台任务 JSON 解码与系统审计默认值在 `job.Chain` / `job.JSONHandler` 与 `workerRegistry.Handle`（`audit.EnsureMeta`）统一注入；跨进程共用的配置校验（如 `mailer.SMTPConfig.Validate()`）内聚在领域包内作唯一事实来源。业务权限判定（如 `CanManageMembers`）与领域逻辑保持显式直写，避免为了“像注解一样省事”丢失调用链可见性。
 - **模块化扩展点**：新增外围特性或登录方式时，优先复用既有扩展点并通过 `GET /api/v1/capabilities` 自动对外宣告，不把新特性硬耦合进核心短链写事务或核心 `Server` 主体：
-  - 存储层事务内事件：`postgres.TxHook`（见 `internal/postgres/txhook.go`）
+  - 存储层事务内事件：`pgtx.TxHook`（见 `internal/pgtx/hook.go`）
   - 控制面登录方式：`console.AuthMethod`、`console.SessionIssuer`、`console.OAuthClient`
   - 控制面业务模块：`console.Module`
   - 后台任务模块：`WorkerModule`（见 `cmd/console/workermodule.go`）

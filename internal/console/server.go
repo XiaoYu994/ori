@@ -200,8 +200,14 @@ func newServer(d serverDeps) *Server {
 	}
 
 	modules, moduleSet := indexModules(d.modules)
-	if _, ok := moduleSet[ModuleEvents]; ok {
-		base.SetStreamRoutes("GET " + eventsPath)
+	var streamRoutes []string
+	for _, m := range modules {
+		if sr, ok := m.(StreamRouteProvider); ok {
+			streamRoutes = append(streamRoutes, sr.StreamRoutes()...)
+		}
+	}
+	if len(streamRoutes) > 0 {
+		base.SetStreamRoutes(streamRoutes...)
 	}
 
 	var web http.Handler
@@ -273,5 +279,5 @@ func (s *Server) handleAdminStoreError(w http.ResponseWriter, r *http.Request, o
 }
 
 func handleAdminStoreError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, code string) {
-	writeMappedError(logger, w, r, op, err, "code", code)
+	WriteMappedError(logger, w, r, op, err, "code", code)
 }

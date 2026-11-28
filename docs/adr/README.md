@@ -13,7 +13,7 @@ ADR（Architecture Decision Record）只记录**跨模块、高逆转成本的�
 - 状态：`Proposed`（提议中）、`Accepted`（已采纳）、`Superseded by ADR XXXX`（已被取代）、`Deprecated`（不再推荐）。
 - 命名：`NNNN-短标题.md`，编号递增不复用；历史重构整理或合流后允许保留原编号**跳号**，避免打断既有代码与提交关联。
 
-## 核心 ADR 索引（19 篇）
+## 核心 ADR 索引（20 篇）
 
 ### 1. 架构边界、进程划分与配置
 
@@ -24,6 +24,7 @@ ADR（Architecture Decision Record）只记录**跨模块、高逆转成本的�
 | [0024](0024-process-boundary-and-ops-isolation.md) | 进程边界净化、运维端口隔离、可信代理链与鉴权前限流 | Accepted |
 | [0029](0029-modular-feature-plugins.md) | 模块化特性插件架构与垂直特性装配 | Accepted |
 | [0035](0035-layered-config-and-secret-separation.md) | 分层配置架构（YAML + 密钥走 Env）与配置精简 | Accepted |
+| [0048](0048-vertical-module-package-layout.md) | 底座层与垂直业务模块分包规范 | Accepted |
 
 ### 2. 数据存储、分片边界与租户隔离
 

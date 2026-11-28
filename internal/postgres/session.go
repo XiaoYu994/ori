@@ -11,6 +11,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/identity"
+	"ori/internal/pgtx"
 	"ori/internal/tenant"
 )
 
@@ -547,19 +548,5 @@ func (s *Store) CleanupRevokedSessions(ctx context.Context, retention time.Durat
 }
 
 func (s *Store) execRetentionCleanup(ctx context.Context, op, query string, retention time.Duration, limit int) (int64, error) {
-	if retention < 0 {
-		return 0, fmt.Errorf("%s: retention must not be negative", op)
-	}
-	if limit <= 0 {
-		return 0, fmt.Errorf("%s: limit must be positive", op)
-	}
-	res, err := s.db.ExecContext(ctx, query, retention.Microseconds(), limit)
-	if err != nil {
-		return 0, fmt.Errorf("%s: %w", op, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("%s: %w", op, err)
-	}
-	return n, nil
+	return pgtx.ExecRetentionCleanup(ctx, s.db, op, query, retention, limit)
 }

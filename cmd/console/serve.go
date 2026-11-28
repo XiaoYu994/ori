@@ -27,6 +27,7 @@ import (
 	"ori/internal/ratelimit/redisrl"
 	"ori/internal/storemetrics"
 	"ori/internal/tracex"
+	"ori/internal/webhook"
 )
 
 func runServe(cliOpts serveCLIOptions) error {
@@ -156,7 +157,8 @@ func runServe(cliOpts serveCLIOptions) error {
 			console.NewAuditModule(pgStore),
 		)
 	}
-	whModule, err := initWebhooksConsoleModule(cfg, cliOpts.allowTestHosts, pgStore, sessions != nil, logger)
+	whStore := webhook.NewStore(db)
+	whModule, err := initWebhooksConsoleModule(cfg, cliOpts.allowTestHosts, whStore, sessions != nil, logger)
 	if err != nil {
 		return err
 	}

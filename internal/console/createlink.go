@@ -25,7 +25,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, ok := readSmallRequestBody(s.logger, w, r)
+	body, ok := ReadSmallRequestBody(s.logger, w, r)
 	if !ok {
 		return
 	}
@@ -34,10 +34,10 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var apiErr *httpx.APIError
 		switch {
-		case isJSONFieldError(err, "title"):
-			apiErr = invalidFieldError(CodeInvalidTitle, "invalid title", "title")
-		case isJSONFieldError(err, "tag_ids"):
-			apiErr = invalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
+		case IsJSONFieldError(err, "title"):
+			apiErr = InvalidFieldError(CodeInvalidTitle, "invalid title", "title")
+		case IsJSONFieldError(err, "tag_ids"):
+			apiErr = InvalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		default:
 			apiErr = decodeExpiresAtError(err)
 		}
@@ -47,26 +47,26 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 	l, err := link.NewLink(req.URL, req.ExpiresAt)
 	if err != nil {
-		writeMappedError(s.logger, w, r, "new link", err)
+		WriteMappedError(s.logger, w, r, "new link", err)
 		return
 	}
 
 	title, err := link.ValidateTitle(req.Title)
 	if err != nil {
-		writeMappedError(s.logger, w, r, "validate title", err)
+		WriteMappedError(s.logger, w, r, "validate title", err)
 		return
 	}
 	l.Title = title
 
 	tagIDs, err := link.NormalizeTagIDs(req.TagIDs, link.MaxTagsPerLink)
 	if err != nil {
-		writeMappedError(s.logger, w, r, "validate tag_ids", err)
+		WriteMappedError(s.logger, w, r, "validate tag_ids", err)
 		return
 	}
 	l.TagIDs = tagIDs
 
 	// 租户与创建者来自鉴权中间件，不能从请求体传入。
-	p, ok := principalOrInternalError(s.logger, w, r)
+	p, ok := PrincipalOrInternalError(s.logger, w, r)
 	if !ok {
 		return
 	}
@@ -77,7 +77,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.store.Create(r.Context(), l); err != nil {
-		writeMappedError(s.logger, w, r, "create link", err)
+		WriteMappedError(s.logger, w, r, "create link", err)
 		return
 	}
 
@@ -89,7 +89,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 // decodeCreateRequest 按严格模式解码创建短链请求，未知字段（例如拼错的 expire_at）会被拒绝。
 func decodeCreateRequest(body []byte) (createLinkRequest, error) {
 	var req createLinkRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		return createLinkRequest{}, err
 	}
 	return req, nil

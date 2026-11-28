@@ -17,7 +17,6 @@ import (
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/logx"
-	"ori/internal/webhook"
 )
 
 func TestAllErrorCodesSortedUniqueAndValid(t *testing.T) {
@@ -80,13 +79,6 @@ func TestMapDomainErrorAndFieldDetails(t *testing.T) {
 			wantField:  "email",
 		},
 		{
-			name:       "invalid webhook events sets events field",
-			err:        webhook.ErrInvalidEvents,
-			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeInvalidWebhookEvents,
-			wantField:  "events",
-		},
-		{
 			name:       "org not found",
 			err:        identity.ErrOrgNotFound,
 			wantStatus: http.StatusNotFound,
@@ -124,7 +116,7 @@ func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
 		apiErr := httpx.NewAPIError(http.StatusInternalServerError, CodeInternalError, "internal error").
 			WithCause(errors.New("secret postgres dsn"))
 
-		writeMappedError(logger, rec, req, "create link", apiErr)
+		WriteMappedError(logger, rec, req, "create link", apiErr)
 
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500", rec.Code)
@@ -152,9 +144,9 @@ func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
 		rec := httptest.NewRecorder()
 
-		writeMappedError(
+		WriteMappedError(
 			logger, rec, req, "login",
-			invalidFieldError(CodeInvalidEmail, "please enter a valid work email", "email"),
+			InvalidFieldError(CodeInvalidEmail, "please enter a valid work email", "email"),
 		)
 
 		if rec.Code != http.StatusBadRequest {
@@ -178,7 +170,7 @@ func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/links", nil)
 		rec := httptest.NewRecorder()
 
-		writeMappedError(logger, rec, req, "list links", fmt.Errorf("query: %w", context.DeadlineExceeded))
+		WriteMappedError(logger, rec, req, "list links", fmt.Errorf("query: %w", context.DeadlineExceeded))
 
 		if rec.Code != http.StatusGatewayTimeout {
 			t.Fatalf("status = %d, want 504", rec.Code)

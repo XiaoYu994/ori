@@ -35,7 +35,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(s.logger, w, r)
+	p, ok := PrincipalOrInternalError(s.logger, w, r)
 	if !ok {
 		return
 	}
@@ -44,13 +44,13 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, ok := readSmallRequestBody(s.logger, w, r)
+	body, ok := ReadSmallRequestBody(s.logger, w, r)
 	if !ok {
 		return
 	}
 	update, err := decodeUpdateRequest(body)
 	if err != nil {
-		writeMappedError(s.logger, w, r, "decode update link", err)
+		WriteMappedError(s.logger, w, r, "decode update link", err)
 		return
 	}
 
@@ -82,15 +82,15 @@ decodeUpdateRequest 解析 PATCH 语义：
 */
 func decodeUpdateRequest(body []byte) (link.Update, error) {
 	var req updateLinkRequest
-	if err := decodeStrict(body, &req); err != nil {
-		return link.Update{}, invalidRequestError(decodeErrorMessage(err))
+	if err := DecodeStrict(body, &req); err != nil {
+		return link.Update{}, InvalidRequestError(DecodeErrorMessage(err))
 	}
 
 	var update link.Update
 	if req.URL != nil {
 		var raw string
 		if err := json.Unmarshal(req.URL, &raw); err != nil {
-			return link.Update{}, invalidFieldError(CodeInvalidURL, "invalid url", "url")
+			return link.Update{}, InvalidFieldError(CodeInvalidURL, "invalid url", "url")
 		}
 		valid, err := link.ValidateURL(raw)
 		if err != nil {
@@ -101,11 +101,11 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 
 	if req.Title != nil {
 		if string(bytes.TrimSpace(req.Title)) == "null" {
-			return link.Update{}, invalidFieldError(CodeInvalidTitle, "invalid title", "title")
+			return link.Update{}, InvalidFieldError(CodeInvalidTitle, "invalid title", "title")
 		}
 		var raw string
 		if err := json.Unmarshal(req.Title, &raw); err != nil {
-			return link.Update{}, invalidFieldError(CodeInvalidTitle, "invalid title", "title")
+			return link.Update{}, InvalidFieldError(CodeInvalidTitle, "invalid title", "title")
 		}
 		valid, err := link.ValidateTitle(raw)
 		if err != nil {
@@ -120,11 +120,11 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		} else {
 			var raw string
 			if err := json.Unmarshal(req.ExpiresAt, &raw); err != nil {
-				return link.Update{}, invalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
+				return link.Update{}, InvalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
 			}
 			at, err := time.Parse(time.RFC3339, raw)
 			if err != nil {
-				return link.Update{}, invalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
+				return link.Update{}, InvalidFieldError(CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
 			}
 			expires, err := link.ValidateExpiresAt(&at)
 			if err != nil {
@@ -137,22 +137,22 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	if req.Disabled != nil {
 		// encoding/json 把 null 解进 bool 时返回 nil 并保持零值，必须显式区分。
 		if string(bytes.TrimSpace(req.Disabled)) == "null" {
-			return link.Update{}, invalidFieldError(CodeInvalidRequest, "invalid disabled", "disabled")
+			return link.Update{}, InvalidFieldError(CodeInvalidRequest, "invalid disabled", "disabled")
 		}
 		var raw bool
 		if err := json.Unmarshal(req.Disabled, &raw); err != nil {
-			return link.Update{}, invalidFieldError(CodeInvalidRequest, "invalid disabled", "disabled")
+			return link.Update{}, InvalidFieldError(CodeInvalidRequest, "invalid disabled", "disabled")
 		}
 		update.Disabled = &raw
 	}
 
 	if req.TagIDs != nil {
 		if string(bytes.TrimSpace(req.TagIDs)) == "null" {
-			return link.Update{}, invalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
+			return link.Update{}, InvalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		}
 		var raw []int64
 		if err := json.Unmarshal(req.TagIDs, &raw); err != nil {
-			return link.Update{}, invalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
+			return link.Update{}, InvalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		}
 		norm, err := link.NormalizeTagIDs(raw, link.MaxTagsPerLink)
 		if err != nil {
@@ -166,17 +166,17 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 
 	if req.ExpectedVersion != nil {
 		if string(bytes.TrimSpace(req.ExpectedVersion)) == "null" {
-			return link.Update{}, invalidFieldError(CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
+			return link.Update{}, InvalidFieldError(CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
 		}
 		var ver int
 		if err := json.Unmarshal(req.ExpectedVersion, &ver); err != nil || ver <= 0 {
-			return link.Update{}, invalidFieldError(CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
+			return link.Update{}, InvalidFieldError(CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
 		}
 		update.ExpectedVersion = &ver
 	}
 
 	if update.Empty() {
-		return link.Update{}, invalidRequestError("at least one of url, title, expires_at, disabled or tag_ids is required")
+		return link.Update{}, InvalidRequestError("at least one of url, title, expires_at, disabled or tag_ids is required")
 	}
 	return update, nil
 }

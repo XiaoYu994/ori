@@ -6,7 +6,7 @@ import (
 	"ori/internal/httpx"
 )
 
-const capabilitiesPath = apiV1Prefix + "/capabilities"
+const capabilitiesPath = APIV1Prefix + "/capabilities"
 
 type featureCapabilities struct {
 	Analytics bool `json:"analytics"`

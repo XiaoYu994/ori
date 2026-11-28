@@ -28,7 +28,7 @@ initWebhooksConsoleModule 按配置装配管理进程 Webhook HTTP 模块。
 func initWebhooksConsoleModule(
 	cfg ConsoleConfig,
 	allowTestHosts []string,
-	store console.WebhookStore,
+	store webhook.APIStore,
 	sessionsEnabled bool,
 	logger *slog.Logger,
 ) (console.Module, error) {
@@ -51,7 +51,7 @@ func initWebhooksConsoleModule(
 	if logger != nil {
 		logger.Info("webhooks api enabled")
 	}
-	return console.NewWebhooksModule(store, cipher, safehttp.URLValidationOptions{
+	return webhook.NewConsoleModule(store, cipher, safehttp.URLValidationOptions{
 		AllowedPorts:     cfg.OutboundAllowedPorts,
 		AllowedHostPorts: allowTestHosts,
 	}), nil

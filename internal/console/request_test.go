@@ -185,9 +185,9 @@ func TestReadSmallRequestBodyErrorHandlingAndLogLevels(t *testing.T) {
 			req, spy := tt.setupReq()
 			rec := httptest.NewRecorder()
 
-			body, ok := readSmallRequestBody(logger, rec, req)
+			body, ok := ReadSmallRequestBody(logger, rec, req)
 			if ok || body != nil {
-				t.Fatalf("readSmallRequestBody() = (%q, %v), want (nil, false)", body, ok)
+				t.Fatalf("ReadSmallRequestBody() = (%q, %v), want (nil, false)", body, ok)
 			}
 			if tt.wantReads >= 0 && spy.reads != tt.wantReads {
 				t.Errorf("body reads = %d, want %d", spy.reads, tt.wantReads)
@@ -237,7 +237,7 @@ func TestReadSmallRequestBodyMalformedChunkedUsesWarn(t *testing.T) {
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(done)
-		readSmallRequestBody(logger, w, r)
+		ReadSmallRequestBody(logger, w, r)
 	}))
 	defer ts.Close()
 
@@ -353,9 +353,9 @@ func TestDecodeStrictAndFieldErrorMapping(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var req multiTimeRequest
-			err := decodeStrict([]byte(tt.body), &req)
+			err := DecodeStrict([]byte(tt.body), &req)
 			if err == nil {
-				t.Fatalf("decodeStrict(%s) = nil, want error", tt.body)
+				t.Fatalf("DecodeStrict(%s) = nil, want error", tt.body)
 			}
 			got := decodeExpiresAtError(err)
 			if got.Message != tt.wantMsg {

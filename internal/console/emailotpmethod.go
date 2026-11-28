@@ -50,7 +50,7 @@ func NewEmailOTPAuthMethod(id string, opts EmailOTPOptions) (*EmailOTPAuthMethod
 	if opts.Sender == nil {
 		return nil, fmt.Errorf("email otp auth method %q: mailer sender is nil", id)
 	}
-	base := apiV1Prefix + "/auth/" + id
+	base := APIV1Prefix + "/auth/" + id
 	return &EmailOTPAuthMethod{
 		id:             id,
 		sendCodePath:   base + "/send-code",
@@ -114,19 +114,19 @@ func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	body, ok := readSmallRequestBody(logger, w, r)
+	body, ok := ReadSmallRequestBody(logger, w, r)
 	if !ok {
 		return
 	}
 	var req sendEmailOTPRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
 		return
 	}
 
 	email, err := identity.NormalizeEmail(req.Email)
 	if err != nil {
-		writeMappedError(logger, w, r, "normalize email otp target", err)
+		WriteMappedError(logger, w, r, "normalize email otp target", err)
 		return
 	}
 
@@ -144,23 +144,23 @@ func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 		return "", "", identity.ExternalIdentity{}, false
 	}
 
-	body, ok := readSmallRequestBody(logger, w, r)
+	body, ok := ReadSmallRequestBody(logger, w, r)
 	if !ok {
 		return "", "", identity.ExternalIdentity{}, false
 	}
 	var req verifyEmailOTPRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 
 	email, err := identity.NormalizeEmail(req.Email)
 	if err != nil {
-		writeMappedError(logger, w, r, "normalize email otp target", err)
+		WriteMappedError(logger, w, r, "normalize email otp target", err)
 		return "", "", identity.ExternalIdentity{}, false
 	}
 	if !identity.ValidOTPCode(req.Code) {
-		httpx.WriteAPIError(logger, r.Context(), w, invalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
+		httpx.WriteAPIError(logger, r.Context(), w, InvalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 

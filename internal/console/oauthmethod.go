@@ -79,7 +79,7 @@ func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error)
 	h.Write([]byte{0})
 	h.Write(rawKey)
 	key := h.Sum(nil)
-	base := apiV1Prefix + "/auth/" + id
+	base := APIV1Prefix + "/auth/" + id
 	return &OAuthAuthMethod{
 		id:           id,
 		loginPath:    base + "/login",
@@ -179,7 +179,7 @@ func (m *OAuthAuthMethod) handleLink(w http.ResponseWriter, r *http.Request, log
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(logger, w, r)
+	info, ok := SessionInfoOrInternalError(logger, w, r)
 	if !ok {
 		return
 	}

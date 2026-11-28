@@ -22,7 +22,8 @@ func sessionInfoFrom(ctx context.Context) (identity.SessionInfo, bool) {
 	return info, ok
 }
 
-func sessionInfoOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (identity.SessionInfo, bool) {
+// SessionInfoOrInternalError 取出纯会话守卫写进 context 的登录态信息；缺失说明路由装配有误，返回 500。
+func SessionInfoOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (identity.SessionInfo, bool) {
 	info, ok := sessionInfoFrom(r.Context())
 	if !ok {
 		logger.ErrorContext(r.Context(), "missing session info in request context")
@@ -66,7 +67,7 @@ func requireUser(logger *slog.Logger) func(http.Handler) http.Handler {
 			if httpx.IsClientGone(logger, r) {
 				return
 			}
-			p, ok := principalOrInternalError(logger, w, r)
+			p, ok := PrincipalOrInternalError(logger, w, r)
 			if !ok {
 				return
 			}

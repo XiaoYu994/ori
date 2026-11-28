@@ -15,7 +15,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(s.logger, w, r)
+	p, ok := PrincipalOrInternalError(s.logger, w, r)
 	if !ok {
 		return
 	}
@@ -39,7 +39,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(s.logger, w, r)
+	p, ok := PrincipalOrInternalError(s.logger, w, r)
 	if !ok {
 		return
 	}
@@ -69,7 +69,7 @@ func (s *Server) handlePermanentDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(s.logger, w, r)
+	p, ok := PrincipalOrInternalError(s.logger, w, r)
 	if !ok {
 		return
 	}

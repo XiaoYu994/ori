@@ -14,6 +14,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/link"
+	"ori/internal/pgtx"
 )
 
 func execExpectDenied(t *testing.T, ctx context.Context, tx *sql.Tx, label, query string, args ...any) {
@@ -389,12 +390,12 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginTx: %v", err)
 		}
-		if _, err := tx.ExecContext(ctx, setTenantRoleSQL); err != nil {
+		if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE ori_tenant`); err != nil {
 			_ = tx.Rollback()
 			t.Fatalf("SET LOCAL ROLE: %v", err)
 		}
 		if emptyFirst {
-			if _, err := tx.ExecContext(ctx, setTenantIDSQL, ""); err != nil {
+			if _, err := tx.ExecContext(ctx, `SELECT set_config('app.tenant_id', $1, true)`, ""); err != nil {
 				_ = tx.Rollback()
 				t.Fatalf("set empty app.tenant_id: %v", err)
 			}
@@ -431,8 +432,8 @@ func TestRLSAuditLogsDynamicPartitions(t *testing.T) {
 	}
 
 	timestamps := []time.Time{
-		now,                                  // 当月分区
-		utcMonthStart(now).AddDate(0, 2, 10), // EnsureAuditPartitions 动态新建的未来月分区
+		now, // 当月分区
+		pgtx.UTCMonthStart(now).AddDate(0, 2, 10),    // EnsureAuditPartitions 动态新建的未来月分区
 		time.Date(2099, 1, 15, 0, 0, 0, 0, time.UTC), // audit_logs_default 兜底分区
 	}
 	for i, ts := range timestamps {
@@ -486,7 +487,7 @@ func TestRLSPoolConnectionNoLeak(t *testing.T) {
 		if err := singleDB.QueryRowContext(ctx, `SELECT current_user, COALESCE(current_setting('app.tenant_id', true), '')`).Scan(&curUser, &setting); err != nil {
 			t.Fatalf("%s inspect conn: %v", step, err)
 		}
-		if curUser == tenantRLSRole || setting != "" {
+		if curUser == pgtx.TenantRLSRole || setting != "" {
 			t.Fatalf("%s leaked connection state: current_user=%q app.tenant_id=%q", step, curUser, setting)
 		}
 	}
@@ -496,7 +497,7 @@ func TestRLSPoolConnectionNoLeak(t *testing.T) {
 		if err := tx.QueryRowContext(ctx, `SELECT current_user, current_setting('app.tenant_id', true)`).Scan(&curUser, &setting); err != nil {
 			return err
 		}
-		if curUser != tenantRLSRole || setting != fmt.Sprintf("%d", tenantA) {
+		if curUser != pgtx.TenantRLSRole || setting != fmt.Sprintf("%d", tenantA) {
 			t.Fatalf("in tenantA tx: user=%q setting=%q", curUser, setting)
 		}
 		return nil
@@ -603,7 +604,7 @@ ANALYZE webhook_deliveries;
 			t.Errorf("webhooks fanout query missed idx_webhooks_tenant_enabled under RLS:\n%s", hooksPlan)
 		}
 
-		dlvPlan := explainTxQuery(t, ctx, tx, listWebhookDeliveriesFirstSQL, targetTenant, 7, 20)
+		dlvPlan := explainTxQuery(t, ctx, tx, `SELECT id, tenant_id, webhook_id, job_id, delivery_id, event, attempt, status, http_status, duration_ms, error_message, response_snippet, created_at FROM webhook_deliveries WHERE tenant_id = $1 AND webhook_id = $2 ORDER BY id DESC LIMIT $3`, targetTenant, 7, 20)
 		if !strings.Contains(dlvPlan, "idx_webhook_deliveries_tenant_webhook_id") || strings.Contains(dlvPlan, "Seq Scan on webhook_deliveries") {
 			t.Errorf("webhook_deliveries query missed idx_webhook_deliveries_tenant_webhook_id under RLS:\n%s", dlvPlan)
 		}

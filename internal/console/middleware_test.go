@@ -15,9 +15,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/identity"
 	"ori/internal/link"
-	"ori/internal/safehttp"
 	"ori/internal/tenant"
-	"ori/internal/webhook"
 )
 
 type middlewareCountingSessionMgr struct {
@@ -141,47 +139,10 @@ func (s *middlewareSpyStore) ListAuditLogs(context.Context, audit.ListOptions) (
 	return nil, nil
 }
 
-func (s *middlewareSpyStore) ListWebhooks(context.Context, int64) ([]webhook.Subscription, error) {
-	s.calls++
-	return nil, nil
-}
-func (s *middlewareSpyStore) CreateWebhook(context.Context, webhook.CreateParams) (webhook.Subscription, error) {
-	s.calls++
-	return webhook.Subscription{}, nil
-}
-func (s *middlewareSpyStore) UpdateWebhook(context.Context, webhook.UpdateParams) (webhook.Subscription, error) {
-	s.calls++
-	return webhook.Subscription{}, nil
-}
-func (s *middlewareSpyStore) DeleteWebhook(context.Context, int64, int64) error {
-	s.calls++
-	return nil
-}
-func (s *middlewareSpyStore) RotateWebhookSecret(context.Context, int64, int64, []byte, string) (webhook.Subscription, error) {
-	s.calls++
-	return webhook.Subscription{}, nil
-}
-func (s *middlewareSpyStore) EnqueueWebhookTest(context.Context, int64, int64) (webhook.TestEnqueueResult, error) {
-	s.calls++
-	return webhook.TestEnqueueResult{}, nil
-}
-func (s *middlewareSpyStore) ListWebhookDeliveries(context.Context, webhook.DeliveryListOptions) ([]webhook.Delivery, error) {
-	s.calls++
-	return nil, nil
-}
-
 func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	spy := &middlewareSpyStore{}
 	sess := &middlewareCountingSessionMgr{}
-	key, err := webhook.ParseMasterKeyHex(strings.Repeat("12", 32))
-	if err != nil {
-		t.Fatalf("ParseMasterKeyHex: %v", err)
-	}
-	cipher, err := webhook.NewSecretCipher(key)
-	if err != nil {
-		t.Fatalf("NewSecretCipher: %v", err)
-	}
 	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
 
 	h := New(logger, spy, 2*time.Second, prometheus.NewRegistry(), Options{
@@ -193,7 +154,6 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 			NewInvitationsModule(sess, spy),
 			NewAPIKeysModule(spy),
 			NewAuditModule(spy),
-			NewWebhooksModule(spy, cipher, safehttp.URLValidationOptions{}),
 		},
 	}).Routes()
 
@@ -212,13 +172,6 @@ func TestUserConsoleRouteDefenseInDepth(t *testing.T) {
 		{http.MethodPost, "/api/v1/api-keys", `{"scopes":["links:read"]}`},
 		{http.MethodDelete, "/api/v1/api-keys/2", ""},
 		{http.MethodGet, "/api/v1/audit-logs", ""},
-		{http.MethodGet, "/api/v1/webhooks", ""},
-		{http.MethodPost, "/api/v1/webhooks", `{"url":"https://hooks.example.com","events":["link.created"]}`},
-		{http.MethodPatch, "/api/v1/webhooks/2", `{"enabled":false}`},
-		{http.MethodDelete, "/api/v1/webhooks/2", ""},
-		{http.MethodPost, "/api/v1/webhooks/2/rotate-secret", ""},
-		{http.MethodPost, "/api/v1/webhooks/2/test", ""},
-		{http.MethodGet, "/api/v1/webhooks/2/deliveries", ""},
 	}
 
 	for _, rt := range routes {

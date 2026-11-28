@@ -15,6 +15,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/idgen"
 	"ori/internal/link"
+	"ori/internal/webhook"
 )
 
 func testAuditCtx(ctx context.Context) context.Context {
@@ -25,7 +26,7 @@ func allBuiltinTestTxHooks() []StoreOption {
 	return []StoreOption{
 		WithTxHooks(
 			RiskScanHook(),
-			WebhookFanoutHook(),
+			webhook.FanoutHook(),
 			InvitationEmailHook(),
 			StatsPurgeHook(),
 		),

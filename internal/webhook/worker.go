@@ -37,7 +37,7 @@ const (
 
 var webhookDurationBuckets = prometheus.ExponentialBuckets(0.005, 2, 12)
 
-// DeliveryStore 定义 webhook.deliver 处理器依赖的最小持久化能力，由 postgres.Store 实现。
+// DeliveryStore 定义 webhook.deliver 处理器依赖的最小持久化能力，由 webhook.Store 实现。
 type DeliveryStore interface {
 	GetWebhookForDelivery(ctx context.Context, webhookID int64) (DeliveryTarget, error)
 	RecordWebhookDelivery(ctx context.Context, p RecordDeliveryParams) (autoDisabled bool, err error)

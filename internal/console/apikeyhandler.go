@@ -83,14 +83,14 @@ func (h *apiKeyHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
 	keys, err := h.apiKeys.ListOrgAPIKeys(r.Context(), p.Tenant.ID)
 	if err != nil {
-		writeMappedError(h.logger, w, r, "list api keys", err)
+		WriteMappedError(h.logger, w, r, "list api keys", err)
 		return
 	}
 	now := time.Now().UTC()
@@ -105,24 +105,24 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	body, ok := readSmallRequestBody(h.logger, w, r)
+	body, ok := ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
 	}
 	var req issueAPIKeyRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		httpx.WriteAPIError(h.logger, r.Context(), w, decodeExpiresAtError(err))
 		return
 	}
 
 	keyName, err := identity.NormalizeAPIKeyName(req.Name)
 	if err != nil {
-		writeMappedError(h.logger, w, r, "validate api key name", err)
+		WriteMappedError(h.logger, w, r, "validate api key name", err)
 		return
 	}
 
@@ -132,7 +132,7 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	scopes, err := identity.NormalizeAPIKeyScopes(rawScopes)
 	if err != nil {
-		writeMappedError(h.logger, w, r, "validate api key scopes", err)
+		WriteMappedError(h.logger, w, r, "validate api key scopes", err)
 		return
 	}
 
@@ -144,7 +144,7 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: req.ExpiresAt,
 	})
 	if err != nil {
-		writeMappedError(h.logger, w, r, "issue api key", err)
+		WriteMappedError(h.logger, w, r, "issue api key", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, issueAPIKeyResponse{
@@ -157,18 +157,18 @@ func (h *apiKeyHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	keyID, ok := parsePositiveInt64(r.PathValue("id"))
+	keyID, ok := ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid api key id")
 		return
 	}
 	if err := h.apiKeys.RevokeOrgAPIKey(r.Context(), p.Tenant.ID, keyID); err != nil {
-		writeMappedError(h.logger, w, r, "revoke api key", err)
+		WriteMappedError(h.logger, w, r, "revoke api key", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -209,7 +209,7 @@ func (s *Server) rateLimit(next http.Handler) http.Handler {
 		if s.handleRateLimitContextDone(w, r) {
 			return
 		}
-		p, ok := principalOrInternalError(s.logger, w, r)
+		p, ok := PrincipalOrInternalError(s.logger, w, r)
 		if !ok {
 			return
 		}

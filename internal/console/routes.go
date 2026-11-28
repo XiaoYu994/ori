@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	// apiV1Prefix 是管理 API 的版本前缀。
-	apiV1Prefix = "/api/v1"
+	// APIV1Prefix 是管理 API 的版本前缀。
+	APIV1Prefix = "/api/v1"
 	// redirectPrefix 用于创建响应里的 Location 拼装（/r/{code}）。
 	redirectPrefix = "/r/"
 )
@@ -42,13 +42,13 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	for _, m := range s.modules {
 		m.RegisterRoutes(reg)
 	}
-	mux.Handle("POST "+apiV1Prefix+"/links", s.consoleRoute(identity.PermLinksWrite, s.idempotencyRoute(identity.IdempotencyScopeTenant, "POST "+apiV1Prefix+"/links", s.handleCreate)))
-	mux.Handle("GET "+apiV1Prefix+"/links", s.consoleRoute(identity.PermLinksRead, s.handleList))
-	mux.Handle("GET "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksRead, s.handleGet))
-	mux.Handle("PATCH "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleUpdate))
-	mux.Handle("DELETE "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleDelete))
-	mux.Handle("POST "+apiV1Prefix+"/links/{code}/restore", s.consoleRoute(identity.PermLinksWrite, s.handleRestore))
-	mux.Handle("DELETE "+apiV1Prefix+"/links/{code}/permanent", s.consoleRoute(identity.PermLinksWrite, s.handlePermanentDelete))
+	mux.Handle("POST "+APIV1Prefix+"/links", s.consoleRoute(identity.PermLinksWrite, s.idempotencyRoute(identity.IdempotencyScopeTenant, "POST "+APIV1Prefix+"/links", s.handleCreate)))
+	mux.Handle("GET "+APIV1Prefix+"/links", s.consoleRoute(identity.PermLinksRead, s.handleList))
+	mux.Handle("GET "+APIV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksRead, s.handleGet))
+	mux.Handle("PATCH "+APIV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleUpdate))
+	mux.Handle("DELETE "+APIV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleDelete))
+	mux.Handle("POST "+APIV1Prefix+"/links/{code}/restore", s.consoleRoute(identity.PermLinksWrite, s.handleRestore))
+	mux.Handle("DELETE "+APIV1Prefix+"/links/{code}/permanent", s.consoleRoute(identity.PermLinksWrite, s.handlePermanentDelete))
 	if s.web != nil {
 		mux.Handle("/", s.web)
 	}
@@ -101,7 +101,7 @@ func (s *Server) streamConsoleRoute(perm identity.Perm, h http.HandlerFunc) http
 			passed          bool
 		)
 		guard := s.consoleRoute(perm, func(w http.ResponseWriter, r *http.Request) {
-			p, ok := principalOrInternalError(s.logger, w, r)
+			p, ok := PrincipalOrInternalError(s.logger, w, r)
 			if !ok {
 				return
 			}

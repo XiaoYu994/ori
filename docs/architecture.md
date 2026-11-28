@@ -14,7 +14,7 @@
 
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
-| `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `pgredirect`）、可选 Redis（只读 `cache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `identity`/`risk`/`job`/`audit`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms` 依赖 |
+| `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `pgredirect`）、可选 Redis（只读 `cache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `identity`/`risk`/`job`/`audit`/`pgtx`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms` 依赖 |
 | `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `WEB_DIST_DIR` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0047](adr/0047-sse-realtime-events.md)） |
 | `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
 
@@ -57,12 +57,13 @@ ori/
 │   ├── ratelimit/       # 零外部依赖进程内 LRU 令牌桶；子包 redisrl/ 实现 Redis Lua GCRA 与自动降级
 │   ├── safehttp/        # 零业务依赖防 SSRF 拨号校验、禁重定向客户端与按 host 限速
 │   ├── risk/            # 分层 URL 风控漏斗（L0 规则 + L1 GSB + L2 HTML 净文本 + L3 LLM）与 fail-open 缓存
-│   ├── webhook/         # Webhook 订阅校验、AES-256-GCM 加解密、HMAC 签名与投递熔断
+│   ├── webhook/         # Webhook 垂直切片：订阅校验、AES-256-GCM 加解密、HMAC 签名、PostgreSQL 仓储、TxHook 扇出、HTTP 模块与投递熔断
 │   ├── mailer/          # 零第三方依赖标准库 SMTP 与开发 LogSender
 │   ├── sms/             # 短信通道抽象（WebhookSender + LogSender）
 │   ├── pgdb/            # 连接池打开、pgx.QueryTracer 追踪与事务辅助（零业务依赖）
+│   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook 与月分区 DDL 辅助
 │   ├── pgredirect/      # 跳转数据面专属只读查询与点击批量写出
-│   ├── postgres/        # 控制面存储门面：内嵌 pgredirect.Store，RLS 事务、TxHook、分区维护与业务查询
+│   ├── postgres/        # 控制面存储门面：内嵌 pgredirect.Store，短链/身份/任务/统计/审计查询与内建事务钩子
 │   ├── cache/           # Redis 客户端、读写 Store 与只读 Reader（5m 正缓存 / 1m 负缓存 / singleflight / 舱壁）
 │   ├── storemetrics/    # 存储指标与 OTel Span 装饰器
 │   ├── click/           # 点击 6 维分类、Bot 过滤、UA 摘要与异步 ClickRecorder
@@ -88,8 +89,11 @@ safehttp          -> ratelimit, 标准库（零业务/存储/cache/config/OTel�
 mailer            -> 标准库（零 internal/* 与第三方）
 sms               -> safehttp, ratelimit, logx（零 PG/Redis/OAuth 与直接 OTel）
 pgdb              -> 标准库, pgx, OTel API
+pgtx              -> pgdb, audit, job, OTel API
 pgredirect        -> pgdb, link, click
-postgres          -> pgdb, pgredirect, audit, link, click, idgen, identity, job, tenant, webhook, mailer, OTel API
+postgres          -> pgdb, pgtx, pgredirect, audit, link, click, idgen, identity, job, tenant, mailer, OTel API
+console           -> 标准库, httpx, logx, audit, click, events, identity, idgen, link, mailer, ratelimit(/redisrl), sms（零 webhook 与直接 safehttp 依赖）
+webhook           -> pgdb, pgtx, console, httpx, safehttp, audit, events, identity, job, link
 ```
 
 `redirector` 与 `console` 的存储接口均由各自消费方定义，装饰器（`cache`、`storemetrics`）按读写分离提供 `Reader` 与完整 `Store`。

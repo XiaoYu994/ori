@@ -105,7 +105,7 @@ func (h *invitationHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -127,17 +127,17 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	body, ok := readSmallRequestBody(h.logger, w, r)
+	body, ok := ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
 	}
 	var req createInvitationRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		httpx.WriteAPIError(h.logger, r.Context(), w, decodeExpiresAtError(err))
 		return
 	}
@@ -147,13 +147,13 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 		var err error
 		email, err = identity.NormalizeEmail(req.Email)
 		if err != nil {
-			writeMappedError(h.logger, w, r, "normalize invitation email", err)
+			WriteMappedError(h.logger, w, r, "normalize invitation email", err)
 			return
 		}
 	}
 	role := identity.Role(req.Role)
 	if !role.Valid() {
-		writeMappedError(h.logger, w, r, "validate invitation role", identity.ErrInvalidRole)
+		WriteMappedError(h.logger, w, r, "validate invitation role", identity.ErrInvalidRole)
 		return
 	}
 	if !identity.CanAssignMemberRole(p.Role, role) {
@@ -169,7 +169,7 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 		ExpiresAt: req.ExpiresAt,
 	})
 	if err != nil {
-		writeMappedError(h.logger, w, r, "create invitation", err)
+		WriteMappedError(h.logger, w, r, "create invitation", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, createdInvitationResponse{
@@ -182,7 +182,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -191,7 +191,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	invID, ok := parsePositiveInt64(r.PathValue("id"))
+	invID, ok := ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid invitation id")
 		return
@@ -202,7 +202,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 		InvitationID: invID,
 		ActorRole:    p.Role,
 	}); err != nil {
-		writeMappedError(h.logger, w, r, "revoke invitation", err)
+		WriteMappedError(h.logger, w, r, "revoke invitation", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -225,17 +225,17 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	body, ok := readSmallRequestBody(h.logger, w, r)
+	body, ok := ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
 	}
 	var req invitationTokenRequest
-	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, decodeErrorMessage(err))
+	if err := DecodeStrict(body, &req); err != nil {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, DecodeErrorMessage(err))
 		return
 	}
 	if !identity.InvitationToken.Valid(req.Token) {
-		writeMappedError(h.logger, w, r, "preview invitation", identity.ErrInvitationInvalid)
+		WriteMappedError(h.logger, w, r, "preview invitation", identity.ErrInvitationInvalid)
 		return
 	}
 
@@ -255,7 +255,7 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 
 	preview, err := h.invitations.PreviewInvitation(r.Context(), req.Token, viewerUserID)
 	if err != nil {
-		writeMappedError(h.logger, w, r, "preview invitation", err)
+		WriteMappedError(h.logger, w, r, "preview invitation", err)
 		return
 	}
 	resp := invitationPreviewResponse{
@@ -287,22 +287,22 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	body, ok := readSmallRequestBody(h.logger, w, r)
+	body, ok := ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
 	}
 	var req invitationTokenRequest
-	if err := decodeStrict(body, &req); err != nil {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, decodeErrorMessage(err))
+	if err := DecodeStrict(body, &req); err != nil {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, DecodeErrorMessage(err))
 		return
 	}
 	if !identity.InvitationToken.Valid(req.Token) {
-		writeMappedError(h.logger, w, r, "accept invitation", identity.ErrInvitationInvalid)
+		WriteMappedError(h.logger, w, r, "accept invitation", identity.ErrInvitationInvalid)
 		return
 	}
 
@@ -312,7 +312,7 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 		MaxOwnedOrgs: h.maxOwned,
 	})
 	if err != nil {
-		writeMappedError(h.logger, w, r, "accept invitation", err)
+		WriteMappedError(h.logger, w, r, "accept invitation", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, acceptInvitationResponse{

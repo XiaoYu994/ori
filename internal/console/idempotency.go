@@ -59,13 +59,13 @@ func computeIdempotencyRequestHash(method, routePattern string, body []byte) []b
 func idempotencyScopeID(logger *slog.Logger, w http.ResponseWriter, r *http.Request, scope identity.IdempotencyScope) (int64, bool) {
 	switch scope {
 	case identity.IdempotencyScopeTenant:
-		p, ok := principalOrInternalError(logger, w, r)
+		p, ok := PrincipalOrInternalError(logger, w, r)
 		if !ok {
 			return 0, false
 		}
 		return p.Tenant.ID, true
 	case identity.IdempotencyScopeUser:
-		info, ok := sessionInfoOrInternalError(logger, w, r)
+		info, ok := SessionInfoOrInternalError(logger, w, r)
 		if !ok {
 			return 0, false
 		}
@@ -115,7 +115,7 @@ func requireIdempotency(
 		if r.Body == nil {
 			r.Body = http.NoBody
 		}
-		body, ok := readSmallRequestBody(logger, w, r)
+		body, ok := ReadSmallRequestBody(logger, w, r)
 		if !ok {
 			return
 		}
@@ -138,7 +138,7 @@ func requireIdempotency(
 			LeaseTTL:    idempotencyLeaseTTL,
 		})
 		if err != nil {
-			writeMappedError(logger, w, r, "begin idempotency", err)
+			WriteMappedError(logger, w, r, "begin idempotency", err)
 			return
 		}
 

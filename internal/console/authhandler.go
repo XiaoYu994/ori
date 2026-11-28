@@ -17,8 +17,8 @@ const (
 	// SessionCookieName 是服务端会话 Cookie 名，作用范围限定在 /api/，不发往 /r/{code}。
 	SessionCookieName = "ori_session"
 
-	authLogoutPath    = apiV1Prefix + "/auth/logout"
-	mePath            = apiV1Prefix + "/me"
+	authLogoutPath    = APIV1Prefix + "/auth/logout"
+	mePath            = APIV1Prefix + "/me"
 	sessionCookiePath = "/api/"
 )
 
@@ -279,7 +279,7 @@ func (h *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}

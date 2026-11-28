@@ -25,7 +25,7 @@ type fixedAuditModule struct {
 func (m fixedAuditModule) Name() string { return ModuleAudit }
 
 func (m fixedAuditModule) RegisterRoutes(r RouteRegistrar) {
-	r.Mux.Handle("GET "+apiV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, m.handler.handleList))
+	r.Mux.Handle("GET "+APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, m.handler.handleList))
 }
 
 type fakeAuditLogStore struct {

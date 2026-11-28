@@ -9,10 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"go.opentelemetry.io/otel/propagation"
-	"go.opentelemetry.io/otel/trace"
-
 	"ori/internal/job"
+	"ori/internal/pgtx"
 )
 
 const (
@@ -29,9 +27,6 @@ VALUES ($1, $2, $3::jsonb, $4, $5, now() + ($6::bigint * interval '1 microsecond
 ON CONFLICT (kind, dedup_key) WHERE dedup_key IS NOT NULL AND status IN ('pending', 'running')
 DO NOTHING
 RETURNING id`
-
-	insertJobTxSQL = `INSERT INTO jobs (kind, tenant_id, payload, traceparent)
-VALUES ($1, NULLIF($2::bigint, 0), $3::jsonb, $4)`
 
 	/*
 		关闭单租户限并发（MaxPerTenant <= 0）时按注册 kind 走极简快路径：
@@ -551,23 +546,10 @@ func scanJob(scanner rowScanner) (job.Job, error) {
 	return j, nil
 }
 
-// insertJobTx 在当前事务内按 Go 结构体载荷入队一条异步任务，并写入可选 W3C traceparent，供控制面多步写事务复用。
 func insertJobTx(ctx context.Context, tx *sql.Tx, kind string, tenantID int64, payload any) error {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("enqueue job %s: marshal payload: %w", kind, err)
-	}
-	if _, err := tx.ExecContext(ctx, insertJobTxSQL, kind, tenantID, string(raw), traceparentFromContext(ctx)); err != nil {
-		return fmt.Errorf("enqueue job %s: %w", kind, err)
-	}
-	return nil
+	return pgtx.EnqueueJob(ctx, tx, kind, tenantID, payload)
 }
 
 func traceparentFromContext(ctx context.Context) string {
-	if ctx == nil || !trace.SpanContextFromContext(ctx).IsValid() {
-		return ""
-	}
-	carrier := propagation.MapCarrier{}
-	propagation.TraceContext{}.Inject(ctx, carrier)
-	return carrier.Get("traceparent")
+	return pgtx.TraceparentFromContext(ctx)
 }

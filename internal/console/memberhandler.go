@@ -67,7 +67,7 @@ func (h *memberHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -94,28 +94,28 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	targetUserID, ok := parsePositiveInt64(r.PathValue("user_id"))
+	targetUserID, ok := ParsePositiveInt64(r.PathValue("user_id"))
 	if !ok {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid user_id")
 		return
 	}
 
-	body, ok := readSmallRequestBody(h.logger, w, r)
+	body, ok := ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
 	}
 	var req updateMemberRoleRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
-		if isJSONFieldError(err, "role") {
-			apiErr = invalidFieldError(CodeInvalidRole, "invalid role", "role")
+		if IsJSONFieldError(err, "role") {
+			apiErr = InvalidFieldError(CodeInvalidRole, "invalid role", "role")
 		} else {
-			apiErr = invalidRequestError(decodeErrorMessage(err))
+			apiErr = InvalidRequestError(DecodeErrorMessage(err))
 		}
 		httpx.WriteAPIError(h.logger, r.Context(), w, apiErr)
 		return
@@ -123,7 +123,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 
 	newRole := identity.Role(req.Role)
 	if !newRole.Valid() {
-		httpx.WriteAPIError(h.logger, r.Context(), w, invalidFieldError(CodeInvalidRole, "invalid role", "role"))
+		httpx.WriteAPIError(h.logger, r.Context(), w, InvalidFieldError(CodeInvalidRole, "invalid role", "role"))
 		return
 	}
 	if !identity.CanAssignMemberRole(p.Role, newRole) {
@@ -138,7 +138,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 		NewRole:      newRole,
 	})
 	if err != nil {
-		writeMappedError(h.logger, w, r, "update member role", err, "target_user_id", targetUserID)
+		WriteMappedError(h.logger, w, r, "update member role", err, "target_user_id", targetUserID)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newMemberResponse(updated))
@@ -152,7 +152,7 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	p, ok := principalOrInternalError(h.logger, w, r)
+	p, ok := PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -161,7 +161,7 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetUserID, ok := parsePositiveInt64(r.PathValue("user_id"))
+	targetUserID, ok := ParsePositiveInt64(r.PathValue("user_id"))
 	if !ok {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid user_id")
 		return
@@ -172,7 +172,7 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 		ActorUserID:  p.ActorID,
 		TargetUserID: targetUserID,
 	}); err != nil {
-		writeMappedError(h.logger, w, r, "remove member", err, "target_user_id", targetUserID)
+		WriteMappedError(h.logger, w, r, "remove member", err, "target_user_id", targetUserID)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

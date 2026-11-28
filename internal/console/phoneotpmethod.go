@@ -49,7 +49,7 @@ func NewPhoneOTPAuthMethod(id string, opts PhoneOTPOptions) (*PhoneOTPAuthMethod
 	if opts.Sender == nil {
 		return nil, fmt.Errorf("phone otp auth method %q: sms sender is nil", id)
 	}
-	base := apiV1Prefix + "/auth/" + id
+	base := APIV1Prefix + "/auth/" + id
 	return &PhoneOTPAuthMethod{
 		id:             id,
 		sendCodePath:   base + "/send-code",
@@ -113,19 +113,19 @@ func (m *PhoneOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	body, ok := readSmallRequestBody(logger, w, r)
+	body, ok := ReadSmallRequestBody(logger, w, r)
 	if !ok {
 		return
 	}
 	var req sendPhoneOTPRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "phone", CodeInvalidPhone, identity.ErrInvalidPhone.Error()))
 		return
 	}
 
 	phone, err := identity.NormalizePhone(req.Phone)
 	if err != nil {
-		writeMappedError(logger, w, r, "normalize phone otp target", err)
+		WriteMappedError(logger, w, r, "normalize phone otp target", err)
 		return
 	}
 
@@ -147,23 +147,23 @@ func (m *PhoneOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 		return "", "", identity.ExternalIdentity{}, false
 	}
 
-	body, ok := readSmallRequestBody(logger, w, r)
+	body, ok := ReadSmallRequestBody(logger, w, r)
 	if !ok {
 		return "", "", identity.ExternalIdentity{}, false
 	}
 	var req verifyPhoneOTPRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "phone", CodeInvalidPhone, identity.ErrInvalidPhone.Error()))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 
 	phone, err := identity.NormalizePhone(req.Phone)
 	if err != nil {
-		writeMappedError(logger, w, r, "normalize phone otp target", err)
+		WriteMappedError(logger, w, r, "normalize phone otp target", err)
 		return "", "", identity.ExternalIdentity{}, false
 	}
 	if !identity.ValidOTPCode(req.Code) {
-		httpx.WriteAPIError(logger, r.Context(), w, invalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
+		httpx.WriteAPIError(logger, r.Context(), w, InvalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 

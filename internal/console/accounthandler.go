@@ -90,22 +90,22 @@ func (h *accountHandler) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	body, ok := readSmallRequestBody(h.logger, w, r)
+	body, ok := ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
 	}
 	var req updateAccountProfileRequest
-	if err := decodeStrict(body, &req); err != nil {
+	if err := DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
-		if isJSONFieldError(err, "name") {
-			apiErr = invalidFieldError(CodeInvalidUserName, identity.ErrInvalidUserName.Error(), "name")
+		if IsJSONFieldError(err, "name") {
+			apiErr = InvalidFieldError(CodeInvalidUserName, identity.ErrInvalidUserName.Error(), "name")
 		} else {
-			apiErr = invalidRequestError(decodeErrorMessage(err))
+			apiErr = InvalidRequestError(DecodeErrorMessage(err))
 		}
 		httpx.WriteAPIError(h.logger, r.Context(), w, apiErr)
 		return
@@ -113,7 +113,7 @@ func (h *accountHandler) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 
 	updated, err := h.store.UpdateUserProfile(r.Context(), info.User.ID, req.Name)
 	if err != nil {
-		writeMappedError(h.logger, w, r, "update account profile", err)
+		WriteMappedError(h.logger, w, r, "update account profile", err)
 		return
 	}
 
@@ -131,7 +131,7 @@ func (h *accountHandler) handleListIdentities(w http.ResponseWriter, r *http.Req
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -155,12 +155,12 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	identityID, ok := parsePositiveInt64(r.PathValue("id"))
+	identityID, ok := ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid identity id")
 		return
@@ -175,7 +175,7 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 				"identity_id", identityID,
 			)
 		}
-		writeMappedError(h.logger, w, r, "unlink user identity", err)
+		WriteMappedError(h.logger, w, r, "unlink user identity", err)
 		return
 	}
 
@@ -193,7 +193,7 @@ func (h *accountHandler) handleListSessions(w http.ResponseWriter, r *http.Reque
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
@@ -227,23 +227,23 @@ func (h *accountHandler) handleRevokeSession(w http.ResponseWriter, r *http.Requ
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
-	sessionID, ok := parsePositiveInt64(r.PathValue("id"))
+	sessionID, ok := ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "invalid session id")
 		return
 	}
 	if sessionID == info.SessionID {
-		writeMappedError(h.logger, w, r, "revoke user session", identity.ErrCannotRevokeCurrentSession)
+		WriteMappedError(h.logger, w, r, "revoke user session", identity.ErrCannotRevokeCurrentSession)
 		return
 	}
 
 	if err := h.store.RevokeUserSession(r.Context(), info.User.ID, sessionID); err != nil {
-		writeMappedError(h.logger, w, r, "revoke user session", err)
+		WriteMappedError(h.logger, w, r, "revoke user session", err)
 		return
 	}
 
@@ -259,14 +259,14 @@ func (h *accountHandler) handleRevokeOtherSessions(w http.ResponseWriter, r *htt
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
-	info, ok := sessionInfoOrInternalError(h.logger, w, r)
+	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
 
 	revokedCount, err := h.store.RevokeOtherUserSessions(r.Context(), info.User.ID, info.SessionID)
 	if err != nil {
-		writeMappedError(h.logger, w, r, "revoke other user sessions", err)
+		WriteMappedError(h.logger, w, r, "revoke other user sessions", err)
 		return
 	}
 

@@ -1,4 +1,4 @@
-package postgres
+package webhook
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/job"
 	"ori/internal/pgdb"
-	"ori/internal/webhook"
+	"ori/internal/pgtx"
 )
 
 const (
@@ -136,13 +136,23 @@ WHERE id IN (
 )`
 )
 
+// Store 实现 Webhook 订阅管理、投递目标查询、投递明细落库与清理的 PostgreSQL 仓储。
+type Store struct {
+	db *sql.DB
+}
+
+// NewStore 构造 Webhook PostgreSQL 仓储。
+func NewStore(db *sql.DB) *Store {
+	return &Store{db: db}
+}
+
 // ListWebhooks 按 id 倒序返回指定组织的全部 Webhook 订阅（不含加密密文）。
-func (s *Store) ListWebhooks(ctx context.Context, tenantID int64) ([]webhook.Subscription, error) {
+func (s *Store) ListWebhooks(ctx context.Context, tenantID int64) ([]Subscription, error) {
 	if tenantID <= 0 {
-		return nil, webhook.ErrTenantNotFound
+		return nil, ErrTenantNotFound
 	}
-	var out []webhook.Subscription
-	err := s.withTenantReadTx(ctx, tenantID, func(tx *sql.Tx) error {
+	var out []Subscription
+	err := pgtx.WithTenantReadTx(ctx, s.db, tenantID, func(tx *sql.Tx) error {
 		got, err := pgdb.QueryAll(ctx, tx, scanWebhookSubscription, listWebhooksSQL, tenantID)
 		if err != nil {
 			return fmt.Errorf("list webhooks: %w", err)
@@ -160,36 +170,36 @@ func (s *Store) ListWebhooks(ctx context.Context, tenantID int64) ([]webhook.Sub
 CreateWebhook 在同一事务内锁住租户行校验单租户订阅上限（最多 MaxPerTenant 条），
 写入加密后的订阅密钥与 webhook.create 审计日志。
 */
-func (s *Store) CreateWebhook(ctx context.Context, p webhook.CreateParams) (webhook.Subscription, error) {
+func (s *Store) CreateWebhook(ctx context.Context, p CreateParams) (Subscription, error) {
 	if p.TenantID <= 0 {
-		return webhook.Subscription{}, webhook.ErrTenantNotFound
+		return Subscription{}, ErrTenantNotFound
 	}
 	if len(p.Events) == 0 {
-		return webhook.Subscription{}, webhook.ErrInvalidEvents
+		return Subscription{}, ErrInvalidEvents
 	}
 	if len(p.SecretCiphertext) == 0 || p.SecretPrefix == "" {
-		return webhook.Subscription{}, errors.New("create webhook: secret ciphertext and prefix are required")
+		return Subscription{}, errors.New("create webhook: secret ciphertext and prefix are required")
 	}
 	if err := ctx.Err(); err != nil {
-		return webhook.Subscription{}, err
+		return Subscription{}, err
 	}
 	var explicitUserID int64
 	if p.CreatedBy != nil {
 		if *p.CreatedBy <= 0 {
-			return webhook.Subscription{}, errors.New("create webhook: created_by must be positive")
+			return Subscription{}, errors.New("create webhook: created_by must be positive")
 		}
 		explicitUserID = *p.CreatedBy
 	}
-	if _, _, _, err := requireAuditMetaOrUser(ctx, explicitUserID); err != nil {
-		return webhook.Subscription{}, fmt.Errorf("create webhook: %w", err)
+	if _, _, _, err := pgtx.RequireAuditMetaOrUser(ctx, explicitUserID); err != nil {
+		return Subscription{}, fmt.Errorf("create webhook: %w", err)
 	}
 
-	var sub webhook.Subscription
-	err := s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
+	var sub Subscription
+	err := pgtx.WithTenantTx(ctx, s.db, p.TenantID, nil, func(tx *sql.Tx) error {
 		var lockedTenantID int64
 		err := tx.QueryRowContext(ctx, lockTenantForWebhookCreateSQL, p.TenantID).Scan(&lockedTenantID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return webhook.ErrTenantNotFound
+			return ErrTenantNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("create webhook: lock tenant: %w", err)
@@ -199,8 +209,8 @@ func (s *Store) CreateWebhook(ctx context.Context, p webhook.CreateParams) (webh
 		if err := tx.QueryRowContext(ctx, countWebhooksByTenantSQL, p.TenantID).Scan(&count); err != nil {
 			return fmt.Errorf("create webhook: count webhooks: %w", err)
 		}
-		if count >= webhook.MaxPerTenant {
-			return webhook.ErrLimitExceeded
+		if count >= MaxPerTenant {
+			return ErrLimitExceeded
 		}
 
 		var createdBy sql.NullInt64
@@ -216,7 +226,7 @@ func (s *Store) CreateWebhook(ctx context.Context, p webhook.CreateParams) (webh
 		}
 		sub = created
 
-		if err := insertAuditLogTx(ctx, tx, sub.TenantID, explicitUserID, audit.ActionWebhookCreate, audit.TargetWebhook, strconv.FormatInt(sub.ID, 10), map[string]any{
+		if err := pgtx.InsertAuditLog(ctx, tx, sub.TenantID, explicitUserID, audit.ActionWebhookCreate, audit.TargetWebhook, strconv.FormatInt(sub.ID, 10), map[string]any{
 			"url":           sub.URL,
 			"events":        eventStrings,
 			"secret_prefix": sub.SecretPrefix,
@@ -227,31 +237,31 @@ func (s *Store) CreateWebhook(ctx context.Context, p webhook.CreateParams) (webh
 		return nil
 	})
 	if err != nil {
-		return webhook.Subscription{}, err
+		return Subscription{}, err
 	}
 	return sub, nil
 }
 
 // UpdateWebhook 局部更新订阅配置；重新启用时同步清零连续失败计数与停用原因。
-func (s *Store) UpdateWebhook(ctx context.Context, p webhook.UpdateParams) (webhook.Subscription, error) {
+func (s *Store) UpdateWebhook(ctx context.Context, p UpdateParams) (Subscription, error) {
 	if p.TenantID <= 0 || p.WebhookID <= 0 {
-		return webhook.Subscription{}, webhook.ErrNotFound
+		return Subscription{}, ErrNotFound
 	}
 	if p.URL == nil && p.Description == nil && p.Events == nil && p.Enabled == nil {
-		return webhook.Subscription{}, errors.New("update webhook: no fields to update")
+		return Subscription{}, errors.New("update webhook: no fields to update")
 	}
 	if err := ctx.Err(); err != nil {
-		return webhook.Subscription{}, err
+		return Subscription{}, err
 	}
-	if _, _, _, err := requireAuditMeta(ctx); err != nil {
-		return webhook.Subscription{}, fmt.Errorf("update webhook: %w", err)
+	if _, _, _, err := pgtx.RequireAuditMeta(ctx); err != nil {
+		return Subscription{}, fmt.Errorf("update webhook: %w", err)
 	}
 
-	var updated webhook.Subscription
-	err := s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
+	var updated Subscription
+	err := pgtx.WithTenantTx(ctx, s.db, p.TenantID, nil, func(tx *sql.Tx) error {
 		cur, err := scanWebhookSubscription(tx.QueryRowContext(ctx, lockWebhookSQL, p.WebhookID, p.TenantID))
 		if errors.Is(err, sql.ErrNoRows) {
-			return webhook.ErrNotFound
+			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("update webhook: lock: %w", err)
@@ -291,12 +301,12 @@ func (s *Store) UpdateWebhook(ctx context.Context, p webhook.UpdateParams) (webh
 			if *p.Enabled {
 				nextEnabled = true
 				nextFailures = 0
-				nextReason = webhook.DisabledReasonNone
+				nextReason = DisabledReasonNone
 				nextDisabledAt = sql.NullTime{}
 			} else if cur.Enabled {
 				// 仅在由启用切为停用时写成 manual；原本已熔断停用时保留 consecutive_failures 与原时间。
 				nextEnabled = false
-				nextReason = webhook.DisabledReasonManual
+				nextReason = DisabledReasonManual
 				nextDisabledAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
 			}
 		}
@@ -310,13 +320,13 @@ func (s *Store) UpdateWebhook(ctx context.Context, p webhook.UpdateParams) (webh
 			return fmt.Errorf("update webhook: %w", err)
 		}
 		updated = res
-		if err := insertAuditLogTx(ctx, tx, p.TenantID, 0, audit.ActionWebhookUpdate, audit.TargetWebhook, strconv.FormatInt(p.WebhookID, 10), auditMeta); err != nil {
+		if err := pgtx.InsertAuditLog(ctx, tx, p.TenantID, 0, audit.ActionWebhookUpdate, audit.TargetWebhook, strconv.FormatInt(p.WebhookID, 10), auditMeta); err != nil {
 			return fmt.Errorf("update webhook: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return webhook.Subscription{}, err
+		return Subscription{}, err
 	}
 	return updated, nil
 }
@@ -324,19 +334,19 @@ func (s *Store) UpdateWebhook(ctx context.Context, p webhook.UpdateParams) (webh
 // DeleteWebhook 按租户删除 Webhook 订阅并写审计日志。
 func (s *Store) DeleteWebhook(ctx context.Context, tenantID, webhookID int64) error {
 	if tenantID <= 0 || webhookID <= 0 {
-		return webhook.ErrNotFound
+		return ErrNotFound
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, _, _, err := requireAuditMeta(ctx); err != nil {
+	if _, _, _, err := pgtx.RequireAuditMeta(ctx); err != nil {
 		return fmt.Errorf("delete webhook: %w", err)
 	}
 
-	return s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+	return pgtx.WithTenantTx(ctx, s.db, tenantID, nil, func(tx *sql.Tx) error {
 		cur, err := scanWebhookSubscription(tx.QueryRowContext(ctx, lockWebhookSQL, webhookID, tenantID))
 		if errors.Is(err, sql.ErrNoRows) {
-			return webhook.ErrNotFound
+			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("delete webhook: lock: %w", err)
@@ -344,7 +354,7 @@ func (s *Store) DeleteWebhook(ctx context.Context, tenantID, webhookID int64) er
 		if _, err := tx.ExecContext(ctx, deleteWebhookSQL, webhookID, tenantID); err != nil {
 			return fmt.Errorf("delete webhook: %w", err)
 		}
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionWebhookDelete, audit.TargetWebhook, strconv.FormatInt(webhookID, 10), map[string]any{
+		if err := pgtx.InsertAuditLog(ctx, tx, tenantID, 0, audit.ActionWebhookDelete, audit.TargetWebhook, strconv.FormatInt(webhookID, 10), map[string]any{
 			"url": cur.URL,
 		}); err != nil {
 			return fmt.Errorf("delete webhook: %w", err)
@@ -354,28 +364,28 @@ func (s *Store) DeleteWebhook(ctx context.Context, tenantID, webhookID int64) er
 }
 
 // RotateWebhookSecret 替换加密签名密钥与前缀，并写入审计日志。
-func (s *Store) RotateWebhookSecret(ctx context.Context, tenantID, webhookID int64, ciphertext []byte, prefix string) (webhook.Subscription, error) {
+func (s *Store) RotateWebhookSecret(ctx context.Context, tenantID, webhookID int64, ciphertext []byte, prefix string) (Subscription, error) {
 	if tenantID <= 0 || webhookID <= 0 {
-		return webhook.Subscription{}, webhook.ErrNotFound
+		return Subscription{}, ErrNotFound
 	}
 	if err := ctx.Err(); err != nil {
-		return webhook.Subscription{}, err
+		return Subscription{}, err
 	}
-	if _, _, _, err := requireAuditMeta(ctx); err != nil {
-		return webhook.Subscription{}, fmt.Errorf("rotate webhook secret: %w", err)
+	if _, _, _, err := pgtx.RequireAuditMeta(ctx); err != nil {
+		return Subscription{}, fmt.Errorf("rotate webhook secret: %w", err)
 	}
 
-	var updated webhook.Subscription
-	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+	var updated Subscription
+	err := pgtx.WithTenantTx(ctx, s.db, tenantID, nil, func(tx *sql.Tx) error {
 		res, err := scanWebhookSubscription(tx.QueryRowContext(ctx, rotateWebhookSecretSQL, webhookID, tenantID, ciphertext, prefix))
 		if errors.Is(err, sql.ErrNoRows) {
-			return webhook.ErrNotFound
+			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("rotate webhook secret: %w", err)
 		}
 		updated = res
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionWebhookRotateSecret, audit.TargetWebhook, strconv.FormatInt(webhookID, 10), map[string]any{
+		if err := pgtx.InsertAuditLog(ctx, tx, tenantID, 0, audit.ActionWebhookRotateSecret, audit.TargetWebhook, strconv.FormatInt(webhookID, 10), map[string]any{
 			"secret_prefix": updated.SecretPrefix,
 		}); err != nil {
 			return fmt.Errorf("rotate webhook secret: %w", err)
@@ -383,31 +393,31 @@ func (s *Store) RotateWebhookSecret(ctx context.Context, tenantID, webhookID int
 		return nil
 	})
 	if err != nil {
-		return webhook.Subscription{}, err
+		return Subscription{}, err
 	}
 	return updated, nil
 }
 
 // EnqueueWebhookTest 为指定订阅同事务入队一条 max_attempts=1 的 webhook.ping 测试任务并记审计。
-func (s *Store) EnqueueWebhookTest(ctx context.Context, tenantID, webhookID int64) (webhook.TestEnqueueResult, error) {
+func (s *Store) EnqueueWebhookTest(ctx context.Context, tenantID, webhookID int64) (TestEnqueueResult, error) {
 	if tenantID <= 0 || webhookID <= 0 {
-		return webhook.TestEnqueueResult{}, webhook.ErrNotFound
+		return TestEnqueueResult{}, ErrNotFound
 	}
 	if err := ctx.Err(); err != nil {
-		return webhook.TestEnqueueResult{}, err
+		return TestEnqueueResult{}, err
 	}
-	if _, _, _, err := requireAuditMeta(ctx); err != nil {
-		return webhook.TestEnqueueResult{}, fmt.Errorf("enqueue webhook test: %w", err)
+	if _, _, _, err := pgtx.RequireAuditMeta(ctx); err != nil {
+		return TestEnqueueResult{}, fmt.Errorf("enqueue webhook test: %w", err)
 	}
 
-	var out webhook.TestEnqueueResult
-	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+	var out TestEnqueueResult
+	err := pgtx.WithTenantTx(ctx, s.db, tenantID, nil, func(tx *sql.Tx) error {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, webhookExistsForTenantSQL, webhookID, tenantID).Scan(&exists); err != nil {
 			return fmt.Errorf("enqueue webhook test: check webhook: %w", err)
 		}
 		if !exists {
-			return webhook.ErrNotFound
+			return ErrNotFound
 		}
 
 		eventID, err := newWebhookEventID()
@@ -424,10 +434,10 @@ func (s *Store) EnqueueWebhookTest(ctx context.Context, tenantID, webhookID int6
 		if err != nil {
 			return fmt.Errorf("enqueue webhook test: marshal data: %w", err)
 		}
-		payloadJSON, err := json.Marshal(webhook.DeliverPayload{
+		payloadJSON, err := json.Marshal(DeliverPayload{
 			WebhookID:  webhookID,
 			EventID:    eventID,
-			Event:      webhook.EventPing,
+			Event:      EventPing,
 			OccurredAt: time.Now().UTC(),
 			Data:       dataJSON,
 		})
@@ -437,25 +447,25 @@ func (s *Store) EnqueueWebhookTest(ctx context.Context, tenantID, webhookID int6
 
 		var jobID int64
 		if err := tx.QueryRowContext(ctx, insertWebhookTestJobSQL,
-			job.KindWebhookDeliver, tenantID, string(payloadJSON), traceparentFromContext(ctx),
+			job.KindWebhookDeliver, tenantID, string(payloadJSON), pgtx.TraceparentFromContext(ctx),
 		).Scan(&jobID); err != nil {
 			return fmt.Errorf("enqueue webhook test: insert job: %w", err)
 		}
-		deliveryID := webhook.FormatDeliveryID(jobID)
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionWebhookTest, audit.TargetWebhook, strconv.FormatInt(webhookID, 10), map[string]any{
+		deliveryID := FormatDeliveryID(jobID)
+		if err := pgtx.InsertAuditLog(ctx, tx, tenantID, 0, audit.ActionWebhookTest, audit.TargetWebhook, strconv.FormatInt(webhookID, 10), map[string]any{
 			"job_id":      jobID,
 			"delivery_id": deliveryID,
 		}); err != nil {
 			return fmt.Errorf("enqueue webhook test: %w", err)
 		}
-		out = webhook.TestEnqueueResult{
+		out = TestEnqueueResult{
 			JobID:      jobID,
 			DeliveryID: deliveryID,
 		}
 		return nil
 	})
 	if err != nil {
-		return webhook.TestEnqueueResult{}, err
+		return TestEnqueueResult{}, err
 	}
 	return out, nil
 }
@@ -478,7 +488,7 @@ func enqueueWebhookEventTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	tenantID int64,
-	event webhook.EventType,
+	event EventType,
 	occurredAt time.Time,
 	data any,
 ) error {
@@ -492,7 +502,7 @@ func enqueueWebhookEventTx(
 	}
 	if _, err := tx.ExecContext(ctx, enqueueWebhookEventSQL,
 		job.KindWebhookDeliver, eventID, string(event), occurredAt.UTC(), string(dataJSON),
-		webhook.DefaultMaxAttempts, traceparentFromContext(ctx), tenantID,
+		DefaultMaxAttempts, pgtx.TraceparentFromContext(ctx), tenantID,
 	); err != nil {
 		return fmt.Errorf("enqueue webhook %s: %w", event, err)
 	}
@@ -500,9 +510,9 @@ func enqueueWebhookEventTx(
 }
 
 // ListWebhookDeliveries 按 id 倒序游标分页返回单条订阅的投递尝试记录。
-func (s *Store) ListWebhookDeliveries(ctx context.Context, opts webhook.DeliveryListOptions) ([]webhook.Delivery, error) {
+func (s *Store) ListWebhookDeliveries(ctx context.Context, opts DeliveryListOptions) ([]Delivery, error) {
 	if opts.TenantID <= 0 || opts.WebhookID <= 0 {
-		return nil, webhook.ErrNotFound
+		return nil, ErrNotFound
 	}
 	if opts.Limit <= 0 {
 		return nil, errors.New("list webhook deliveries: limit must be positive")
@@ -511,18 +521,18 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, opts webhook.Delivery
 		return nil, errors.New("list webhook deliveries: cursor id must be positive")
 	}
 
-	out := make([]webhook.Delivery, 0, opts.Limit)
-	err := s.withTenantReadTx(ctx, opts.TenantID, func(tx *sql.Tx) error {
+	out := make([]Delivery, 0, opts.Limit)
+	err := pgtx.WithTenantReadTx(ctx, s.db, opts.TenantID, func(tx *sql.Tx) error {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, webhookExistsForTenantSQL, opts.WebhookID, opts.TenantID).Scan(&exists); err != nil {
 			return fmt.Errorf("list webhook deliveries: check webhook: %w", err)
 		}
 		if !exists {
-			return webhook.ErrNotFound
+			return ErrNotFound
 		}
 
 		var (
-			got []webhook.Delivery
+			got []Delivery
 			err error
 		)
 		if opts.Cursor == nil {
@@ -543,19 +553,19 @@ func (s *Store) ListWebhookDeliveries(ctx context.Context, opts webhook.Delivery
 }
 
 // GetWebhookForDelivery 在 worker 投递前加载订阅当前 URL、启用状态与密文密钥。
-func (s *Store) GetWebhookForDelivery(ctx context.Context, webhookID int64) (webhook.DeliveryTarget, error) {
+func (s *Store) GetWebhookForDelivery(ctx context.Context, webhookID int64) (DeliveryTarget, error) {
 	if webhookID <= 0 {
-		return webhook.DeliveryTarget{}, webhook.ErrNotFound
+		return DeliveryTarget{}, ErrNotFound
 	}
-	var target webhook.DeliveryTarget
+	var target DeliveryTarget
 	err := s.db.QueryRowContext(ctx, getWebhookForDeliverySQL, webhookID).Scan(
 		&target.ID, &target.TenantID, &target.URL, &target.Enabled, &target.SecretCiphertext,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return webhook.DeliveryTarget{}, webhook.ErrNotFound
+		return DeliveryTarget{}, ErrNotFound
 	}
 	if err != nil {
-		return webhook.DeliveryTarget{}, fmt.Errorf("get webhook for delivery: %w", err)
+		return DeliveryTarget{}, fmt.Errorf("get webhook for delivery: %w", err)
 	}
 	return target, nil
 }
@@ -564,18 +574,18 @@ func (s *Store) GetWebhookForDelivery(ctx context.Context, webhookID int64) (web
 RecordWebhookDelivery 持久化单次投递尝试记录；
 对非 webhook.ping 业务事件，成功时条件清零连续失败计数，终态失败时累计并在达到阈值时同事务自动停用并写系统审计日志。
 */
-func (s *Store) RecordWebhookDelivery(ctx context.Context, p webhook.RecordDeliveryParams) (bool, error) {
+func (s *Store) RecordWebhookDelivery(ctx context.Context, p RecordDeliveryParams) (bool, error) {
 	if p.TenantID <= 0 || p.WebhookID <= 0 || p.JobID <= 0 {
 		return false, errors.New("record webhook delivery: invalid ids")
 	}
 	if p.TerminalFailure && !p.IsPing && p.MaxConsecutiveFailures > 0 {
-		if _, _, _, err := requireAuditMeta(ctx); err != nil {
+		if _, _, _, err := pgtx.RequireAuditMeta(ctx); err != nil {
 			return false, fmt.Errorf("record webhook delivery: %w", err)
 		}
 	}
 
 	autoDisabled := false
-	err := s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
+	err := pgtx.WithTenantTx(ctx, s.db, p.TenantID, nil, func(tx *sql.Tx) error {
 		var httpStatus sql.NullInt64
 		if p.HTTPStatus != nil {
 			httpStatus = sql.NullInt64{Int64: int64(*p.HTTPStatus), Valid: true}
@@ -590,7 +600,7 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, p webhook.RecordDeliv
 		switch {
 		case p.IsPing:
 			// webhook.ping 不修改熔断计数器，也不触发自动停用。
-		case p.Status == webhook.StatusSuccess:
+		case p.Status == StatusSuccess:
 			if _, err := tx.ExecContext(ctx, resetWebhookFailuresSQL, p.WebhookID, p.TenantID); err != nil {
 				return fmt.Errorf("record webhook delivery: reset failures: %w", err)
 			}
@@ -603,12 +613,12 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, p webhook.RecordDeliv
 			if err == nil && wasEnabled {
 				nextFailures := prevFailures + 1
 				nextEnabled := true
-				var nextReason webhook.DisabledReason
+				var nextReason DisabledReason
 				var nextDisabledAt sql.NullTime
 				if p.MaxConsecutiveFailures > 0 && nextFailures >= p.MaxConsecutiveFailures {
 					autoDisabled = true
 					nextEnabled = false
-					nextReason = webhook.DisabledReasonConsecutiveFailures
+					nextReason = DisabledReasonConsecutiveFailures
 					nextDisabledAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
 				}
 				if _, err := tx.ExecContext(ctx, incrementWebhookFailureSQL,
@@ -617,9 +627,9 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, p webhook.RecordDeliv
 					return fmt.Errorf("record webhook delivery: update failure count: %w", err)
 				}
 				if autoDisabled {
-					if err := insertAuditLogTx(ctx, tx, p.TenantID, 0, audit.ActionWebhookAutoDisable, audit.TargetWebhook, strconv.FormatInt(p.WebhookID, 10), map[string]any{
+					if err := pgtx.InsertAuditLog(ctx, tx, p.TenantID, 0, audit.ActionWebhookAutoDisable, audit.TargetWebhook, strconv.FormatInt(p.WebhookID, 10), map[string]any{
 						"consecutive_failures": nextFailures,
-						"disabled_reason":      string(webhook.DisabledReasonConsecutiveFailures),
+						"disabled_reason":      string(DisabledReasonConsecutiveFailures),
 						"delivery_id":          p.DeliveryID,
 					}); err != nil {
 						return fmt.Errorf("record webhook delivery: audit auto disable: %w", err)
@@ -639,12 +649,12 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, p webhook.RecordDeliv
 
 // CleanupWebhookDeliveries 分批删除早于 retention 的历史投递明细，控制表膨胀。
 func (s *Store) CleanupWebhookDeliveries(ctx context.Context, retention time.Duration, limit int) (int64, error) {
-	return s.execRetentionCleanup(ctx, "cleanup webhook deliveries", cleanupWebhookDeliveriesSQL, retention, limit)
+	return pgtx.ExecRetentionCleanup(ctx, s.db, "cleanup webhook deliveries", cleanupWebhookDeliveriesSQL, retention, limit)
 }
 
-func scanWebhookSubscription(scanner rowScanner) (webhook.Subscription, error) {
+func scanWebhookSubscription(scanner pgdb.RowScanner) (Subscription, error) {
 	var (
-		sub        webhook.Subscription
+		sub        Subscription
 		eventsRaw  []string
 		reasonStr  string
 		disabledAt sql.NullTime
@@ -655,14 +665,14 @@ func scanWebhookSubscription(scanner rowScanner) (webhook.Subscription, error) {
 		&sub.SecretPrefix, &sub.Enabled, &sub.ConsecutiveFailures, &reasonStr,
 		&disabledAt, &createdBy, &sub.CreatedAt, &sub.UpdatedAt,
 	); err != nil {
-		return webhook.Subscription{}, err
+		return Subscription{}, err
 	}
-	sub.Events = make([]webhook.EventType, len(eventsRaw))
+	sub.Events = make([]EventType, len(eventsRaw))
 	for i, ev := range eventsRaw {
-		sub.Events[i] = webhook.EventType(ev)
+		sub.Events[i] = EventType(ev)
 	}
-	sub.DisabledReason = webhook.DisabledReason(reasonStr)
-	sub.DisabledAt = nullTimeUTC(disabledAt)
+	sub.DisabledReason = DisabledReason(reasonStr)
+	sub.DisabledAt = pgdb.NullTimeUTC(disabledAt)
 	if createdBy.Valid {
 		v := createdBy.Int64
 		sub.CreatedBy = &v
@@ -672,9 +682,9 @@ func scanWebhookSubscription(scanner rowScanner) (webhook.Subscription, error) {
 	return sub, nil
 }
 
-func scanWebhookDelivery(scanner rowScanner) (webhook.Delivery, error) {
+func scanWebhookDelivery(scanner pgdb.RowScanner) (Delivery, error) {
 	var (
-		d          webhook.Delivery
+		d          Delivery
 		eventStr   string
 		statusStr  string
 		httpStatus sql.NullInt64
@@ -684,10 +694,10 @@ func scanWebhookDelivery(scanner rowScanner) (webhook.Delivery, error) {
 		&eventStr, &d.Attempt, &statusStr, &httpStatus, &d.DurationMs,
 		&d.ErrorMessage, &d.ResponseSnippet, &d.CreatedAt,
 	); err != nil {
-		return webhook.Delivery{}, err
+		return Delivery{}, err
 	}
-	d.Event = webhook.EventType(eventStr)
-	d.Status = webhook.DeliveryStatus(statusStr)
+	d.Event = EventType(eventStr)
+	d.Status = DeliveryStatus(statusStr)
 	if httpStatus.Valid {
 		code := int(httpStatus.Int64)
 		d.HTTPStatus = &code
@@ -696,7 +706,7 @@ func scanWebhookDelivery(scanner rowScanner) (webhook.Delivery, error) {
 	return d, nil
 }
 
-func eventsToStrings(events []webhook.EventType) []string {
+func eventsToStrings(events []EventType) []string {
 	out := make([]string, len(events))
 	for i, ev := range events {
 		out[i] = string(ev)
