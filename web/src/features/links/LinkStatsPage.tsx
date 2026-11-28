@@ -9,6 +9,7 @@ import {
   HelpCircle,
   Info,
   Link2,
+  MapPin,
   Monitor,
   MousePointerClick,
   Pencil,
@@ -38,6 +39,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useCapabilities } from '@/features/auth/api';
 import { canWriteLinks } from '@/features/auth/permissions';
@@ -46,43 +48,79 @@ import { cn } from '@/lib/cn';
 import { extractHost, formatDateTime, formatNumber } from '@/lib/format';
 import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
-import {
-  type StatsRangeDays,
-  useDeleteLink,
-  useLinkDetail,
-  useLinkStats,
-  useUpdateLink,
-} from './api';
+import { type StatsRange, useDeleteLink, useLinkDetail, useLinkStats, useUpdateLink } from './api';
 import { AreaTrendChart } from './AreaTrendChart';
 import { BreakdownBarList } from './BreakdownBarList';
 import {
   formatBanReason,
-  formatClientLabel,
+  formatBrowserLabel,
+  formatCountryLabel,
   formatDeviceLabel,
+  formatOSLabel,
   formatReferrerLabel,
+  formatTriggerLabel,
 } from './link-labels';
 import { LinkFormDialog } from './LinkFormDialog';
 import { LinkStatusBadge } from './LinkStatusBadge';
 
-const DEVICE_ICONS = {
-  desktop: Monitor,
-  mobile: Smartphone,
-  tablet: Tablet,
-  bot: Bot,
-  other: HelpCircle,
-} as const;
+type EnvDimTab = 'devices' | 'os' | 'browsers' | 'triggers';
 
-const CLIENT_ICONS = {
-  browser: Compass,
-  bot: Bot,
-  cli: Terminal,
-  other: HelpCircle,
-} as const;
+const RANGE_DISPLAY_LABEL: Record<StatsRange, string> = {
+  '24h': '近 24 小时',
+  '7d': '近 7 天',
+  '30d': '近 30 天',
+  '90d': '近 90 天',
+};
 
-function parseDaysParam(raw: string | null): StatsRangeDays {
-  if (raw === '30') return 30;
-  if (raw === '90') return 90;
-  return 7;
+function getDeviceIcon(device: string) {
+  switch (device) {
+    case 'desktop':
+      return Monitor;
+    case 'mobile':
+      return Smartphone;
+    case 'tablet':
+      return Tablet;
+    case 'bot':
+      return Bot;
+    default:
+      return HelpCircle;
+  }
+}
+
+function getOSIcon(os: string) {
+  switch (os) {
+    case 'ios':
+    case 'android':
+      return Smartphone;
+    case 'windows':
+    case 'macos':
+    case 'chromeos':
+      return Monitor;
+    case 'linux':
+      return Terminal;
+    default:
+      return HelpCircle;
+  }
+}
+
+function getBrowserIcon(browser: string) {
+  switch (browser) {
+    case 'cli':
+      return Terminal;
+    case 'other':
+      return HelpCircle;
+    default:
+      return Compass;
+  }
+}
+
+function getTriggerIcon(trigger: string) {
+  return trigger === 'qr' ? QrCode : MousePointerClick;
+}
+
+function parseRangeParam(raw: string | null): StatsRange {
+  if (raw === '24h' || raw === '30d' || raw === '90d') return raw;
+  return '7d';
 }
 
 function readReturnFromState(state: unknown): string | null {
@@ -112,8 +150,9 @@ export function LinkStatsPage() {
     capabilitiesQuery.isSuccess && !capabilitiesQuery.data.features.analytics;
   const writable = canWriteLinks(org.role);
 
-  const days = parseDaysParam(searchParams.get('days'));
-  const [dimTab, setDimTab] = useState<'devices' | 'clients'>('devices');
+  const range = parseRangeParam(searchParams.get('range'));
+  const [hideBots, setHideBots] = useState(false);
+  const [dimTab, setDimTab] = useState<EnvDimTab>('devices');
   const [qrOpen, setQrOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -126,7 +165,7 @@ export function LinkStatsPage() {
     detailQuery.error instanceof APIError &&
     detailQuery.error.status === 404;
   const detailFailed = detailQuery.isError && !detailQuery.data;
-  const statsQuery = useLinkStats(org.id, code, days, analyticsEnabled && !detailNotFound);
+  const statsQuery = useLinkStats(org.id, code, range, analyticsEnabled && !detailNotFound);
   const updateLink = useUpdateLink(org.id);
   const deleteLink = useDeleteLink(org.id);
 
@@ -134,16 +173,17 @@ export function LinkStatsPage() {
   const fullShortUrl = buildShortUrl(code, publicBaseUrl);
   const shortLabel = formatShortLabel(code, publicBaseUrl);
   const link = detailQuery.data;
+  const lastClickedAt = link?.last_clicked_at ?? statsQuery.data?.last_clicked_at;
   const host = link ? extractHost(link.url) : code;
   const isBanned = link?.status === 'banned';
   const isRefreshing = detailQuery.isFetching || (analyticsEnabled && statsQuery.isFetching);
 
-  function handleChangeDays(nextDays: StatsRangeDays) {
+  function handleChangeRange(nextRange: StatsRange) {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
-        if (nextDays === 7) next.delete('days');
-        else next.set('days', String(nextDays));
+        if (nextRange === '7d') next.delete('range');
+        else next.set('range', nextRange);
         return next;
       },
       { replace: true },
@@ -242,7 +282,7 @@ export function LinkStatsPage() {
                     </div>
                   ) : link ? (
                     <>
-                      <div className="flex flex-col gap-0.5 text-xs text-ink-secondary sm:flex-row sm:items-center sm:gap-2">
+                      <div className="flex flex-col gap-0.5 text-xs text-ink-secondary sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-2 sm:gap-y-0.5">
                         <span className="flex min-w-0 items-center gap-1" title={link.url}>
                           <span className="shrink-0">指向</span>
                           {isBanned ? (
@@ -263,6 +303,7 @@ export function LinkStatsPage() {
                         <span className="shrink-0 whitespace-nowrap text-muted-foreground">
                           <span className="hidden sm:inline">· </span>
                           创建于 {formatDateTime(link.created_at)}
+                          {lastClickedAt ? ` · 最近访问 ${formatDateTime(lastClickedAt)}` : ''}
                           {link.expires_at ? ` · 过期 ${formatDateTime(link.expires_at)}` : ''}
                         </span>
                       </div>
@@ -349,15 +390,16 @@ export function LinkStatsPage() {
                   刷新
                 </Button>
                 {!analyticsDisabledByServer && !capabilitiesQuery.isError && (
-                  <SegmentedControl<StatsRangeDays>
+                  <SegmentedControl<StatsRange>
                     ariaLabel="统计时间窗口"
                     size="md"
-                    value={days}
-                    onChange={handleChangeDays}
+                    value={range}
+                    onChange={handleChangeRange}
                     options={[
-                      { value: 7, label: '近 7 天' },
-                      { value: 30, label: '近 30 天' },
-                      { value: 90, label: '近 90 天' },
+                      { value: '24h', label: '24 小时' },
+                      { value: '7d', label: '近 7 天' },
+                      { value: '30d', label: '近 30 天' },
+                      { value: '90d', label: '近 90 天' },
                     ]}
                   />
                 )}
@@ -431,149 +473,248 @@ export function LinkStatsPage() {
               <Skeleton className="h-72 rounded-2xl" />
             </div>
           ) : statsQuery.data ? (
-            <>
-              <div className="grid gap-4 sm:grid-cols-3">
-                <Card>
-                  <CardHeader className="flex-row items-center justify-between pb-1">
-                    <CardDescription className="text-xs font-medium text-ink-secondary">
-                      历史总点击
-                    </CardDescription>
-                    <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-yellow/75 text-ink">
-                      <MousePointerClick className="size-3.5" />
-                    </span>
-                  </CardHeader>
-                  <CardContent>
-                    <span className="hl-swipe-yellow inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                      {formatNumber(statsQuery.data.total_clicks)}
-                    </span>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardHeader className="flex-row items-center justify-between pb-1">
-                    <CardDescription className="text-xs font-medium text-ink-secondary">
-                      近 {days} 天点击
-                    </CardDescription>
-                    <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-mint/80 text-ink">
-                      <TrendingUp className="size-3.5" />
-                    </span>
-                  </CardHeader>
-                  <CardContent>
-                    <span className="hl-swipe-mint inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                      {formatNumber(statsQuery.data.range_clicks)}
-                    </span>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardHeader className="flex-row items-center justify-between pb-1">
-                    <CardDescription className="flex items-center gap-1 text-xs font-medium text-ink-secondary">
-                      近 {days} 天访客（日去重累计）
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            aria-label="独立访客口径说明"
-                            className="inline-flex text-ink-secondary hover:text-ink cursor-help"
-                          >
-                            <Info className="size-3.5" />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          每日按独立访客匿名去重后累计；同一访客在不同日期访问会分别计入。
-                        </TooltipContent>
-                      </Tooltip>
-                    </CardDescription>
-                    <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-peach/70 text-ink">
-                      <Users className="size-3.5" />
-                    </span>
-                  </CardHeader>
-                  <CardContent>
-                    <span className="hl-swipe-peach inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                      {formatNumber(statsQuery.data.unique_visitors)}
-                    </span>
-                  </CardContent>
-                </Card>
-              </div>
+            (() => {
+              const stats = statsQuery.data;
+              const displayedRangeClicks = hideBots
+                ? Math.max(0, stats.range_clicks - stats.range_bot_clicks)
+                : stats.range_clicks;
+              const chartDailyClicks = (stats.clicks ?? []).map((item) => ({
+                day: item.day,
+                clicks: hideBots ? Math.max(0, item.clicks - item.bot_clicks) : item.clicks,
+              }));
+              const chartHourlyClicks = (stats.hourly_clicks ?? []).map((item) => ({
+                hour: item.hour,
+                clicks: hideBots ? Math.max(0, item.clicks - item.bot_clicks) : item.clicks,
+              }));
+              const visibleDevices = stats.devices
+                .filter((d) => !(hideBots && d.device === 'bot'))
+                .slice()
+                .sort((a, b) => b.clicks - a.clicks);
 
-              <Card>
-                <CardHeader className="flex-row items-center justify-between gap-4">
-                  <CardTitle>访问趋势</CardTitle>
-                  <CourierCat pose="analytics" className="hidden h-11 w-14 shrink-0 sm:block" />
-                </CardHeader>
-                <CardContent>
-                  <AreaTrendChart
-                    shortUrl={fullShortUrl}
-                    clicks={statsQuery.data.clicks}
-                    visitors={statsQuery.data.daily_visitors}
-                  />
-                </CardContent>
-              </Card>
+              return (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <Card>
+                      <CardHeader className="flex-row items-center justify-between pb-1">
+                        <CardDescription className="text-xs font-medium text-ink-secondary">
+                          历史总点击
+                        </CardDescription>
+                        <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-yellow/75 text-ink">
+                          <MousePointerClick className="size-3.5" />
+                        </span>
+                      </CardHeader>
+                      <CardContent>
+                        <span className="hl-swipe-yellow inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
+                          {formatNumber(stats.total_clicks)}
+                        </span>
+                      </CardContent>
+                    </Card>
+                    <Card>
+                      <CardHeader className="flex-row items-center justify-between pb-1">
+                        <CardDescription className="text-xs font-medium text-ink-secondary">
+                          {RANGE_DISPLAY_LABEL[range]}点击
+                        </CardDescription>
+                        <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-mint/80 text-ink">
+                          <TrendingUp className="size-3.5" />
+                        </span>
+                      </CardHeader>
+                      <CardContent>
+                        <span className="hl-swipe-mint inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
+                          {formatNumber(displayedRangeClicks)}
+                        </span>
+                        {stats.range_bot_clicks > 0 && (
+                          <p className="mt-1 text-[11px] text-muted-foreground">
+                            {hideBots
+                              ? `已过滤 ${formatNumber(stats.range_bot_clicks)} 次机器人访问`
+                              : `含 ${formatNumber(stats.range_bot_clicks)} 次机器人访问`}
+                          </p>
+                        )}
+                      </CardContent>
+                    </Card>
+                    <Card>
+                      <CardHeader className="flex-row items-center justify-between pb-1">
+                        <CardDescription className="flex items-center gap-1 text-xs font-medium text-ink-secondary">
+                          {range === '24h'
+                            ? '近 24 小时访客（按 UTC 日汇总）'
+                            : `${RANGE_DISPLAY_LABEL[range]}访客（日去重累计）`}
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="独立访客口径说明"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              每日按独立访客匿名去重后累计（自动排除已知爬虫与预览机器人）；同一访客在不同
+                              UTC 日期访问会分别计入。
+                            </TooltipContent>
+                          </Tooltip>
+                        </CardDescription>
+                        <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-peach/70 text-ink">
+                          <Users className="size-3.5" />
+                        </span>
+                      </CardHeader>
+                      <CardContent>
+                        <span className="hl-swipe-peach inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
+                          {formatNumber(stats.unique_visitors)}
+                        </span>
+                      </CardContent>
+                    </Card>
+                  </div>
 
-              <div className="grid gap-6 lg:grid-cols-2">
-                <Card>
-                  <CardHeader>
-                    <CardTitle>主要来源网站</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <BreakdownBarList
-                      tone="mint"
-                      emptyText="该时间范围内暂无来源记录。"
-                      items={statsQuery.data.referrers.map((r) => ({
-                        key: r.referrer,
-                        label: formatReferrerLabel(r.referrer),
-                        count: r.clicks,
-                        icon: Globe,
-                      }))}
-                    />
-                  </CardContent>
-                </Card>
+                  <Card>
+                    <CardHeader className="flex-row flex-wrap items-center justify-between gap-4">
+                      <CardTitle>访问趋势</CardTitle>
+                      <div className="flex items-center gap-4">
+                        <label
+                          htmlFor="hide-bots-switch"
+                          className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink-secondary select-none"
+                        >
+                          <Switch
+                            id="hide-bots-switch"
+                            checked={hideBots}
+                            onCheckedChange={setHideBots}
+                          />
+                          <span>隐藏机器人</span>
+                        </label>
+                        <CourierCat
+                          pose="analytics"
+                          className="hidden h-11 w-14 shrink-0 sm:block"
+                        />
+                      </div>
+                    </CardHeader>
+                    <CardContent>
+                      <AreaTrendChart
+                        shortUrl={fullShortUrl}
+                        granularity={stats.granularity}
+                        clicks={chartDailyClicks}
+                        hourlyClicks={chartHourlyClicks}
+                        visitors={stats.daily_visitors}
+                      />
+                    </CardContent>
+                  </Card>
 
-                <Card>
-                  <CardHeader className="flex-row items-center justify-between gap-2">
-                    <CardTitle>访问环境分布</CardTitle>
-                    <SegmentedControl<'devices' | 'clients'>
-                      ariaLabel="切换访问环境维度"
-                      value={dimTab}
-                      onChange={setDimTab}
-                      options={[
-                        { value: 'devices', label: '设备' },
-                        { value: 'clients', label: '客户端' },
-                      ]}
-                    />
-                  </CardHeader>
-                  <CardContent>
-                    {dimTab === 'devices' ? (
-                      <BreakdownBarList
-                        tone="peach"
-                        emptyText="该时间范围内暂无设备分布数据。"
-                        items={statsQuery.data.devices
-                          .slice()
-                          .sort((a, b) => b.clicks - a.clicks)
-                          .map((d) => ({
+                  {stats.granularity === 'hour' && (
+                    <p className="text-xs text-muted-foreground">
+                      注：24
+                      小时视图下趋势图按整点小时统计；下方访客数与来源、国家/地区、访问环境分布按所覆盖的
+                      UTC 自然日口径聚合，且已自动排除机器人（设备栏单独统计）。
+                    </p>
+                  )}
+
+                  <div className="grid gap-6 lg:grid-cols-2">
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>主要来源网站</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <BreakdownBarList
+                          tone="mint"
+                          emptyText="该时间范围内暂无来源记录。"
+                          items={stats.referrers.map((r) => ({
+                            key: r.referrer,
+                            label: formatReferrerLabel(r.referrer),
+                            count: r.clicks,
+                            icon: Globe,
+                          }))}
+                        />
+                      </CardContent>
+                    </Card>
+
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>主要国家 / 地区</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <BreakdownBarList
+                          tone="yellow"
+                          emptyText="该时间范围内暂无国家或地区记录。"
+                          items={stats.countries.map((c) => ({
+                            key: c.country,
+                            label: formatCountryLabel(c.country),
+                            count: c.clicks,
+                            icon: MapPin,
+                          }))}
+                        />
+                      </CardContent>
+                    </Card>
+                  </div>
+
+                  <Card>
+                    <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+                      <CardTitle>访问环境分布</CardTitle>
+                      <SegmentedControl<EnvDimTab>
+                        ariaLabel="切换访问环境维度"
+                        value={dimTab}
+                        onChange={setDimTab}
+                        options={[
+                          { value: 'devices', label: '设备' },
+                          { value: 'os', label: '系统' },
+                          { value: 'browsers', label: '浏览器' },
+                          { value: 'triggers', label: '访问方式' },
+                        ]}
+                      />
+                    </CardHeader>
+                    <CardContent>
+                      {dimTab === 'devices' ? (
+                        <BreakdownBarList
+                          tone="peach"
+                          emptyText="该时间范围内暂无设备分布数据。"
+                          items={visibleDevices.map((d) => ({
                             key: d.device,
                             label: formatDeviceLabel(d.device),
                             count: d.clicks,
-                            icon: DEVICE_ICONS[d.device as keyof typeof DEVICE_ICONS] ?? HelpCircle,
+                            icon: getDeviceIcon(d.device),
                           }))}
-                      />
-                    ) : (
-                      <BreakdownBarList
-                        tone="yellow"
-                        emptyText="该时间范围内暂无客户端分布数据。"
-                        items={statsQuery.data.clients
-                          .slice()
-                          .sort((a, b) => b.clicks - a.clicks)
-                          .map((c) => ({
-                            key: c.client,
-                            label: formatClientLabel(c.client),
-                            count: c.clicks,
-                            icon: CLIENT_ICONS[c.client as keyof typeof CLIENT_ICONS] ?? HelpCircle,
+                        />
+                      ) : dimTab === 'os' ? (
+                        <BreakdownBarList
+                          tone="yellow"
+                          emptyText="该时间范围内暂无操作系统分布数据。"
+                          items={stats.os
+                            .slice()
+                            .sort((a, b) => b.clicks - a.clicks)
+                            .map((item) => ({
+                              key: item.os,
+                              label: formatOSLabel(item.os),
+                              count: item.clicks,
+                              icon: getOSIcon(item.os),
+                            }))}
+                        />
+                      ) : dimTab === 'browsers' ? (
+                        <BreakdownBarList
+                          tone="mint"
+                          emptyText="该时间范围内暂无浏览器分布数据。"
+                          items={stats.browsers.map((b) => ({
+                            key: b.browser,
+                            label: formatBrowserLabel(b.browser),
+                            count: b.clicks,
+                            icon: getBrowserIcon(b.browser),
                           }))}
-                      />
-                    )}
-                  </CardContent>
-                </Card>
-              </div>
-            </>
+                        />
+                      ) : (
+                        <BreakdownBarList
+                          tone="peach"
+                          emptyText="该时间范围内暂无访问方式数据。"
+                          items={stats.triggers
+                            .slice()
+                            .sort((a, b) => b.clicks - a.clicks)
+                            .map((tr) => ({
+                              key: tr.trigger,
+                              label: formatTriggerLabel(tr.trigger),
+                              count: tr.clicks,
+                              icon: getTriggerIcon(tr.trigger),
+                            }))}
+                        />
+                      )}
+                    </CardContent>
+                  </Card>
+                </>
+              );
+            })()
           ) : null}
         </>
       )}

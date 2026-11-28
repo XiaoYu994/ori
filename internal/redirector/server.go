@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -54,15 +55,21 @@ type Options struct {
 	AccessLogSampleRate *float64
 	// AccessLogSlowThreshold 为正时覆盖默认慢请求门槛。
 	AccessLogSlowThreshold time.Duration
+	// GeoCountryHeader 指定可信代理注入的国家代码请求头（如 CF-IPCountry）；须配合 TrustedProxies 使用。
+	GeoCountryHeader string
+	// GeoLookup 提供离线 MMDB 国家码解析（nil 时不启用本地库兜底）。
+	GeoLookup CountryLookup
 }
 
 // Server 持有跳转进程需要的依赖，复用 httpx 提供的运维端点与通用中间件。
 type Server struct {
-	base        *httpx.Server
-	logger      *slog.Logger
-	store       LinkStore
-	clicks      ClickRecorder
-	visitorSalt []byte
+	base             *httpx.Server
+	logger           *slog.Logger
+	store            LinkStore
+	clicks           ClickRecorder
+	visitorSalt      []byte
+	geoCountryHeader string
+	geoLookup        CountryLookup
 }
 
 // New 组装公开跳转进程，只挂载 /r/{code} 与通用运维端点。
@@ -79,11 +86,13 @@ func New(logger *slog.Logger, store LinkStore, requestTimeout time.Duration, reg
 		Treat404AsInfo: true,
 	})
 	return &Server{
-		base:        base,
-		logger:      base.Logger(),
-		store:       store,
-		clicks:      opts.Clicks,
-		visitorSalt: opts.VisitorSalt,
+		base:             base,
+		logger:           base.Logger(),
+		store:            store,
+		clicks:           opts.Clicks,
+		visitorSalt:      opts.VisitorSalt,
+		geoCountryHeader: http.CanonicalHeaderKey(strings.TrimSpace(opts.GeoCountryHeader)),
+		geoLookup:        opts.GeoLookup,
 	}
 }
 

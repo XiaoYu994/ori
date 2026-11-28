@@ -128,11 +128,12 @@ X-Request-ID: 6f1c0b5e9a2d47c8b3e1d4a607958f12
   "expires_at": "2026-12-01T00:00:00Z",
   "created_at": "2026-11-15T10:00:00Z",
   "clicks": 42,
-  "clicks_today": 3
+  "clicks_today": 3,
+  "last_clicked_at": "2026-11-15T12:30:00Z"
 }
 ```
 
-`expires_at`、`disabled_at`、`banned_at` 和 `ban_reason` 为空时省略。启用统计（`FEATURE_ANALYTICS=true`）时 `clicks` 是终身累计、`clicks_today` 是 UTC 今天的点击数（包括 `0`）；关闭统计（`FEATURE_ANALYTICS=false`）时响应直接省略 `clicks` 与 `clicks_today` 字段，不输出假默认值 `0`（[ADR 0029](adr/0029-modular-feature-plugins.md)）。
+`expires_at`、`disabled_at`、`banned_at`、`ban_reason` 和 `last_clicked_at` 为空时省略。启用统计（`FEATURE_ANALYTICS=true`）时 `clicks` 是终身累计、`clicks_today` 是 UTC 今天的点击数（包括 `0`），`last_clicked_at` 在有记录时返回最近一次点击 UTC 时间；关闭统计（`FEATURE_ANALYTICS=false`）时响应直接省略 `clicks`、`clicks_today` 与 `last_clicked_at` 字段，不输出假默认值（[ADR 0029](adr/0029-modular-feature-plugins.md)）。
 
 `status` 总是有，按优先级取第一个成立的值：
 
@@ -167,7 +168,7 @@ curl -s localhost:8081/api/v1/links?limit=20 \
 ```json
 {
   "items": [
-    {"code":"AbC123xy","url":"https://example.com/path","status":"active","created_at":"2026-11-15T10:00:00Z","clicks":42,"clicks_today":3}
+    {"code":"AbC123xy","url":"https://example.com/path","status":"active","created_at":"2026-11-15T10:00:00Z","clicks":42,"clicks_today":3,"last_clicked_at":"2026-11-15T12:30:00Z"}
   ],
   "next_cursor": "42:7"
 }
@@ -225,37 +226,56 @@ curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy \
 ## 统计
 
 ```bash
-curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?from=2026-11-08T00:00:00Z&to=2026-11-15T00:00:00Z' \
+curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?granularity=day&from=2026-11-08T00:00:00Z&to=2026-11-15T00:00:00Z' \
   -H 'Authorization: Bearer slk_...'
 ```
 
 查询参数：
 
-- `from`、`to`：RFC3339，转成 UTC 后按天取整。默认 `to` 为当前 UTC 日期，`from` 为 `to - 7 天`。
-- 要求 `from < to`，跨度不超过 90 天；非法参数返回 400。
-- 两端所在的整日都计入。链接按 `code + tenant_id` 查；过期链接可以看，已删除或其他租户的链接返回 404。
+- `granularity`：`day`（默认）或 `hour`；其他值返回 400。
+- `from`、`to`：RFC3339，按粒度归约到 UTC 日起点（`day`）或 UTC 整点（`hour`），要求 `from < to`；非法参数返回 400：
+  - `granularity=day`：默认 `to` 为当前 UTC 日期、`from` 为 `to - 7 天`，跨度不超过 90 天；两端所在的整日都计入。
+  - `granularity=hour`：默认 `to` 为当前 UTC 整点、`from` 为 `to - 23 小时`（共 24 个小时桶），跨度不超过 168 小时（7 天）；两端所在的整点小时都计入。
+- 链接按 `code + tenant_id` 查；过期链接可以看，已删除或其他租户的链接返回 404。当 `FEATURE_ANALYTICS=false` 时该端点未挂载，返回 404。
+
+`granularity=day` 示例响应：
 
 ```json
 {
   "code": "AbC123xy",
+  "granularity": "day",
   "total_clicks": 1234,
+  "last_clicked_at": "2026-11-15T12:30:00Z",
   "range_clicks": 120,
+  "range_bot_clicks": 15,
   "from": "2026-11-08T00:00:00Z",
   "to": "2026-11-15T00:00:00Z",
-  "clicks": [{"day":"2026-11-08","clicks":10}],
+  "clicks": [{"day":"2026-11-08","clicks":10,"bot_clicks":2}],
   "referrers": [{"referrer":"news.ycombinator.com","clicks":30}],
-  "devices": [{"device":"desktop","clicks":40},{"device":"mobile","clicks":50}],
-  "clients": [{"client":"browser","clicks":80},{"client":"bot","clicks":5}],
+  "countries": [{"country":"US","clicks":40},{"country":"unknown","clicks":65}],
+  "devices": [{"device":"desktop","clicks":40},{"device":"mobile","clicks":65},{"device":"bot","clicks":15}],
+  "os": [{"os":"macos","clicks":40},{"os":"ios","clicks":65}],
+  "browsers": [{"browser":"wechat","clicks":55},{"browser":"chrome","clicks":50}],
+  "triggers": [{"trigger":"click","clicks":90},{"trigger":"qr","clicks":15}],
   "daily_visitors": [{"day":"2026-11-08","visitors":8}],
   "unique_visitors": 42
 }
 ```
 
-- `total_clicks` 取 `links.clicks`，是终身累计；`range_clicks` 是本次时间范围内的日表之和。迁移前的点击只有 `total_clicks`，没有时间分布。
-- `clicks`、`daily_visitors` 按天补零；`devices` 固定返回 `desktop`、`mobile`、`tablet`、`bot`、`other` 五个类别，`clients` 固定返回 `browser`、`bot`、`cli`、`other` 四个类别，没有数据的补 0。
-- `referrers` 取范围内点击数最多的 10 个 host，按点击数降序、host 升序；不返回合并的 long tail 行。
-- `unique_visitors` 是 `daily_visitors` 之和，按天去重后相加，不是跨天唯一人数。同一访客换 IP、换 User-Agent 或跨天都会算成多个。
-- 统计来自写入时的日聚合，只能看聚合结果，不能回查单次点击。来源、设备、客户端和访客从这一版上线后开始记录；迁移前的历史只有 `total_clicks`。
+当 `granularity=hour` 时，响应省略 `clicks`，改返回连续整点补零的 `hourly_clicks`：
+
+```json
+"hourly_clicks": [{"hour":"2026-11-15T11:00:00Z","clicks":12,"bot_clicks":1}]
+```
+
+- `total_clicks` 取 `links.clicks`，是终身累计；`last_clicked_at` 在有记录时返回最近一次点击时间（未记录过时省略）；`range_clicks` 为本次时间窗口内的总点击之和，`range_bot_clicks` 为其中机器人/预览爬虫点击数（纯真人点击 = `clicks - bot_clicks`）。
+- 趋势与补零：`granularity=day` 返回按天补零的 `clicks`；`granularity=hour` 返回按 UTC 整点补零的 `hourly_clicks`（小时表默认保留 30 天）；`daily_visitors` 始终按所覆盖的 UTC 自然日区间补零。
+- 机器人去噪语义：`bot` 点击仅计入 `total_clicks`、`range_clicks` / `bot_clicks` 与 `devices` 中的 `bot` 类，不写入 `daily_visitors` 和其余人类维度（`referrers`、`countries`、`os`、`browsers`、`triggers`）。
+- 维度口径：
+  - `referrers` Top 10、`countries` Top 10（标准两位 ISO 3166-1 alpha-2 代码或 `unknown`）、`browsers` Top 12（含 `wechat`、`wecom`、`dingtalk`、`lark`、`cli` 等），均按点击降序、取值升序；
+  - `devices`（`desktop`、`mobile`、`tablet`、`bot`、`other`）、`os`（`ios`、`android`、`windows`、`macos`、`linux`、`chromeos`、`other`）、`triggers`（`click`、`qr`）按固定类别顺序补 0。
+- `granularity=hour` 对齐说明：小时窗口下 `hourly_clicks`、`range_clicks`、`range_bot_clicks` 按精确 UTC 整点汇总；由于维度和访客表为日粒度，`referrers`、`countries`、`devices`、`os`、`browsers`、`triggers` 与 `daily_visitors` 按该窗口覆盖的 UTC 自然日区间汇总。
+- `unique_visitors` 是 `daily_visitors` 之和，按天去重后相加（已排除机器人），不是跨天唯一人数。同一访客换 IP、换 User-Agent 或跨天都会算成多个。
 
 ## 能力发现与回调跳转
 

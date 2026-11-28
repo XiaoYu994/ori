@@ -251,7 +251,8 @@ export function LinkCard({
             </TooltipTrigger>
             <TooltipContent>
               累计 {formatNumber(link.clicks)} 次点击，今日 {formatNumber(link.clicks_today ?? 0)}{' '}
-              次（点击查看详情）
+              次{link.last_clicked_at ? ` · 最近访问 ${formatDateTime(link.last_clicked_at)}` : ''}
+              （点击查看详情）
             </TooltipContent>
           </Tooltip>
         )}

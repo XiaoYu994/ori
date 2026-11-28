@@ -151,7 +151,7 @@ type LinkAdmin interface {
 
 // LinkStats 是点击统计查询。
 type LinkStats interface {
-	Stats(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error)
+	Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 // LinkTakedown 是平台封禁和解封，按短码操作，不需要租户 ID。
@@ -490,8 +490,8 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 }
 
 // Stats 直接查 PostgreSQL，不经过缓存；管理接口流量低，先不做结果缓存。
-func (s *Store) Stats(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error) {
-	return s.next.Stats(ctx, tenantID, code, from, to)
+func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
+	return s.next.Stats(ctx, tenantID, code, opts)
 }
 
 /*

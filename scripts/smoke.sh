@@ -636,6 +636,20 @@ status=$(request_redirect "$REDIRECTOR_BASE" "/r/$code" \
 	'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36')
 assert_eq "$status" 302 '相同客户端再次跳转'
 
+echo 'smoke: qr and bot tracking'
+# 带 ?qr=1 的微信 iOS 扫码，302 目标 Location 不得泄露 qr=1；记入独立的 iOS + 微信 + 扫码访客。
+status=$(request_redirect "$REDIRECTOR_BASE" "/r/$code?qr=1" \
+	'https://poster.example.com/campaign' \
+	'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.40')
+assert_eq "$status" 302 '二维码扫码跳转'
+assert_eq "$(header Location)" "$newurl" '扫码跳转 Location 不应携带 qr=1'
+
+# 预览机器人只计入总点击、bot_clicks 与 device=bot，不污染独立访客与人类维度。
+status=$(request_redirect "$REDIRECTOR_BASE" "/r/$code" \
+	'https://bot-preview.example.com/' \
+	'WhatsApp/2.23.20.0 A')
+assert_eq "$status" 302 '机器人预览跳转'
+
 echo 'smoke: sorting'
 for sort in id clicks clicks_today; do
 	status=$(request "$CONSOLE_BASE" GET "/api/v1/links?limit=10&sort=$sort")
@@ -648,13 +662,29 @@ echo 'smoke: stats'
 sleep 2
 status=$(request "$CONSOLE_BASE" GET "/api/v1/links/$code/stats")
 assert_eq "$status" 200 'GET /api/v1/links/{code}/stats 状态码'
-# 三次 GET：smoke-client-a 一次，Chrome 两次。同一 IP 和同一天里，Chrome 两次合成一个访客。
-grep -E -q '"total_clicks":3[,}]' "$TMP/body" || fail "统计里 total_clicks 不是 3: $(cat "$TMP/body")"
-grep -E -q '"unique_visitors":2[,}]' "$TMP/body" || fail "统计里 unique_visitors 不是 2: $(cat "$TMP/body")"
+# 五次 GET：smoke-client-a 一次，Chrome 两次（同一访客），微信扫码一次，WhatsApp 机器人一次（不计 UV）。
+grep -E -q '"total_clicks":5[,}]' "$TMP/body" || fail "统计里 total_clicks 不是 5: $(cat "$TMP/body")"
+grep -E -q '"range_bot_clicks":1[,}]' "$TMP/body" || fail "统计里 range_bot_clicks 不是 1: $(cat "$TMP/body")"
+grep -E -q '"unique_visitors":3[,}]' "$TMP/body" || fail "统计里 unique_visitors 不是 3: $(cat "$TMP/body")"
+grep -q '"last_clicked_at"' "$TMP/body" || fail '统计里没有 last_clicked_at'
 grep -q '"referrer":"news.ycombinator.com"' "$TMP/body" || fail '统计里没有 Referer host'
-grep -q '"device":"desktop"' "$TMP/body" || fail '统计里没有设备类别'
-grep -q '"client":"browser"' "$TMP/body" || fail '统计里没有客户端类别'
+if grep -q '"referrer":"bot-preview.example.com"' "$TMP/body"; then
+	fail "机器人流量污染了来源统计: $(cat "$TMP/body")"
+fi
+grep -q '"countries"' "$TMP/body" || fail '统计里没有 countries'
+grep -q '"device":"desktop"' "$TMP/body" || fail '统计里没有桌面设备类别'
+grep -q '"device":"bot"' "$TMP/body" || fail '统计里没有机器人设备类别'
+grep -q '"os":"ios"' "$TMP/body" || fail '统计里没有 ios 系统类别'
+grep -q '"browser":"wechat"' "$TMP/body" || fail '统计里没有 wechat 浏览器类别'
+grep -q '"browser":"chrome"' "$TMP/body" || fail '统计里没有 chrome 浏览器类别'
+grep -q '"trigger":"qr"' "$TMP/body" || fail '统计里没有 qr 扫码触发方式'
 grep -q '"daily_visitors"' "$TMP/body" || fail '统计里没有每日访客'
+
+status=$(request "$CONSOLE_BASE" GET "/api/v1/links/$code/stats?granularity=hour")
+assert_eq "$status" 200 'GET /api/v1/links/{code}/stats?granularity=hour 状态码'
+grep -q '"granularity":"hour"' "$TMP/body" || fail "小时统计 granularity 不是 hour: $(cat "$TMP/body")"
+grep -q '"hourly_clicks"' "$TMP/body" || fail '小时统计里没有 hourly_clicks'
+grep -E -q '"range_bot_clicks":1[,}]' "$TMP/body" || fail "小时统计里 range_bot_clicks 不是 1: $(cat "$TMP/body")"
 
 echo 'smoke: delete'
 status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$code")

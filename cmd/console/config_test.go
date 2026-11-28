@@ -99,21 +99,22 @@ func defaultConsoleConfig() ConsoleConfig {
 
 func defaultWorkerConfig() WorkerConfig {
 	return WorkerConfig{
-		BaseConfig:         defaultBaseConfig(""),
-		Features:           config.FeatureFlags{Analytics: true, RiskScan: true},
-		Concurrency:        job.DefaultConcurrency,
-		MaxPerTenant:       job.DefaultMaxPerTenant,
-		PollInterval:       job.DefaultPollInterval,
-		LeaseDuration:      job.DefaultLeaseDuration,
-		JobTimeout:         job.DefaultJobTimeout,
-		ReapInterval:       job.DefaultReapInterval,
-		CleanupInterval:    defaultWorkerCleanupInterval,
-		RetentionShort:     defaultWorkerShortRetention,
-		RetentionLong:      defaultWorkerLongRetention,
-		StatsRetentionDays: defaultStatsRetentionDays,
-		AuditRetentionDays: defaultAuditRetentionDays,
-		RiskFetchTimeout:   risk.DefaultFetchTimeout,
-		RiskHostRateLimit:  risk.DefaultHostRateLimit,
+		BaseConfig:               defaultBaseConfig(""),
+		Features:                 config.FeatureFlags{Analytics: true, RiskScan: true},
+		Concurrency:              job.DefaultConcurrency,
+		MaxPerTenant:             job.DefaultMaxPerTenant,
+		PollInterval:             job.DefaultPollInterval,
+		LeaseDuration:            job.DefaultLeaseDuration,
+		JobTimeout:               job.DefaultJobTimeout,
+		ReapInterval:             job.DefaultReapInterval,
+		CleanupInterval:          defaultWorkerCleanupInterval,
+		RetentionShort:           defaultWorkerShortRetention,
+		RetentionLong:            defaultWorkerLongRetention,
+		StatsRetentionDays:       defaultStatsRetentionDays,
+		HourlyStatsRetentionDays: defaultHourlyStatsRetentionDays,
+		AuditRetentionDays:       defaultAuditRetentionDays,
+		RiskFetchTimeout:         risk.DefaultFetchTimeout,
+		RiskHostRateLimit:        risk.DefaultHostRateLimit,
 		RiskGSB: RiskGSBConfig{
 			BaseURL: risk.DefaultGSBBaseURL,
 			Timeout: risk.DefaultGSBTimeout,
@@ -547,6 +548,7 @@ worker:
     short: 24h
     long: 168h
     stats_days: 45
+    hourly_stats_days: 14
     audit_days: 365
   risk:
     fetch_timeout: 3s
@@ -588,6 +590,7 @@ worker:
 				RetentionShort:                24 * time.Hour,
 				RetentionLong:                 168 * time.Hour,
 				StatsRetentionDays:            45,
+				HourlyStatsRetentionDays:      14,
 				AuditRetentionDays:            365,
 				RiskFetchTimeout:              3 * time.Second,
 				RiskHostRateLimit:             5,
@@ -767,6 +770,11 @@ smtp:
 			name:    "non-positive stats retention days",
 			yaml:    "worker:\n  retention:\n    stats_days: 0\n",
 			wantErr: "worker.retention.stats_days must be positive",
+		},
+		{
+			name:    "non-positive hourly stats retention days",
+			yaml:    "worker:\n  retention:\n    hourly_stats_days: 0\n",
+			wantErr: "worker.retention.hourly_stats_days must be positive",
 		},
 		{
 			name:    "non-positive audit retention days",
@@ -998,6 +1006,7 @@ func workerConfigEqual(a, b WorkerConfig) bool {
 		a.RetentionShort == b.RetentionShort &&
 		a.RetentionLong == b.RetentionLong &&
 		a.StatsRetentionDays == b.StatsRetentionDays &&
+		a.HourlyStatsRetentionDays == b.HourlyStatsRetentionDays &&
 		a.AuditRetentionDays == b.AuditRetentionDays &&
 		a.RiskFetchTimeout == b.RiskFetchTimeout &&
 		a.RiskHostRateLimit == b.RiskHostRateLimit &&

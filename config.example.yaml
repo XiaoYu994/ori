@@ -59,6 +59,9 @@ redirector:
   cache_miss_concurrency: 8
   access_log_sample_rate: 1.0
   access_log_slow_threshold: "200ms"
+  geoip:
+    country_header: ""
+    mmdb_path: ""
 
 # 管理进程 HTTP 模式（cmd/console serve）专属配置。
 console:
@@ -114,6 +117,7 @@ worker:
     short: "168h"     # sessions、done_jobs、webhook_deliveries 保留期
     long: "720h"      # dead_jobs、invitations 保留期
     stats_days: 90
+    hourly_stats_days: 30
     audit_days: 180
   risk:
     fetch_timeout: "5s"

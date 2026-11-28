@@ -37,7 +37,7 @@ type LinkAdminStore interface {
 
 // LinkStatsStore 提供统计查询，不经过 Redis 缓存。
 type LinkStatsStore interface {
-	Stats(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error)
+	Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 // LinkStore 是管理进程核心短链接口需要的存储能力（不含可选统计查询）。

@@ -249,8 +249,9 @@ func TestRedirectRecordsClickMetadata(t *testing.T) {
 	if got.LinkID != 42 || got.Referrer != "news.example.com" {
 		t.Errorf("click = %+v, want link 42 and referrer news.example.com", got)
 	}
-	if got.Device != click.DeviceMobile || got.Client != click.ClientBrowser {
-		t.Errorf("device/client = %q/%q, want mobile/browser", got.Device, got.Client)
+	if got.Device != click.DeviceMobile || got.OS != click.OSIOS || got.Browser != click.BrowserSafari ||
+		got.Trigger != click.TriggerClick || got.Country != click.CountryUnknown {
+		t.Errorf("metadata = %+v, want mobile/ios/safari/click/unknown", got)
 	}
 	if len(got.VisitorHash) != 16 {
 		t.Errorf("VisitorHash length = %d, want 16", len(got.VisitorHash))
@@ -258,6 +259,110 @@ func TestRedirectRecordsClickMetadata(t *testing.T) {
 	if got.At.IsZero() {
 		t.Error("At is zero")
 	}
+}
+
+type stubCountryLookup struct {
+	country string
+}
+
+func (s stubCountryLookup) LookupCountry(string) string { return s.country }
+
+func TestRedirectQRTriggerAndGeoCountryResolution(t *testing.T) {
+	store := &stubStore{links: map[string]*link.Link{
+		"AbC123xy": {ID: 42, Code: "AbC123xy", URL: "https://example.com/target?keep=1"},
+	}}
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+
+	t.Run("qr marker sets trigger without leaking to target location", func(t *testing.T) {
+		sink := &recordSink{}
+		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), store, 5*time.Second, newTestRegistry(), Options{
+			Clicks: sink,
+		})
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/r/AbC123xy?qr=1", nil))
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302", rec.Code)
+		}
+		if loc := rec.Header().Get("Location"); loc != "https://example.com/target?keep=1" {
+			t.Errorf("Location = %q, want target URL without qr=1", loc)
+		}
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if len(sink.clicks) != 1 || sink.clicks[0].Trigger != click.TriggerQR {
+			t.Errorf("clicks = %+v, want single qr trigger", sink.clicks)
+		}
+	})
+
+	t.Run("trusted proxy accepts country header and invalid header falls back to mmdb", func(t *testing.T) {
+		sink := &recordSink{}
+		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), store, 5*time.Second, newTestRegistry(), Options{
+			Clicks:            sink,
+			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: trusted,
+			GeoCountryHeader:  "CF-IPCountry",
+			GeoLookup:         stubCountryLookup{country: "JP"},
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/r/AbC123xy", nil)
+		req.RemoteAddr = "10.0.0.5:4567"
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		req.Header.Set("CF-IPCountry", "us")
+		srv.Routes().ServeHTTP(httptest.NewRecorder(), req)
+
+		req2 := httptest.NewRequest(http.MethodGet, "/r/AbC123xy", nil)
+		req2.RemoteAddr = "10.0.0.5:4567"
+		req2.Header.Set("X-Forwarded-For", "203.0.113.9")
+		req2.Header.Set("CF-IPCountry", "XX")
+		srv.Routes().ServeHTTP(httptest.NewRecorder(), req2)
+
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if len(sink.clicks) != 2 || sink.clicks[0].Country != "US" || sink.clicks[1].Country != "JP" {
+			t.Errorf("countries = %+v, want US then JP", sink.clicks)
+		}
+	})
+
+	t.Run("untrusted peer cannot spoof geo country header", func(t *testing.T) {
+		sink := &recordSink{}
+		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), store, 5*time.Second, newTestRegistry(), Options{
+			Clicks:            sink,
+			TrustProxyHeaders: true,
+			TrustedProxyCIDRs: trusted,
+			GeoCountryHeader:  "CF-IPCountry",
+			GeoLookup:         stubCountryLookup{country: "DE"},
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/r/AbC123xy", nil)
+		req.RemoteAddr = "198.51.100.8:1234"
+		req.Header.Set("CF-IPCountry", "US")
+		srv.Routes().ServeHTTP(httptest.NewRecorder(), req)
+
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if len(sink.clicks) != 1 || sink.clicks[0].Country != "DE" {
+			t.Errorf("country = %+v, want fallback DE (spoofed header ignored)", sink.clicks)
+		}
+	})
+
+	t.Run("bot request still redirects 302 and omits visitor hash", func(t *testing.T) {
+		sink := &recordSink{}
+		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), store, 5*time.Second, newTestRegistry(), Options{
+			Clicks:      sink,
+			VisitorSalt: []byte("salt"),
+		})
+		req := httptest.NewRequest(http.MethodGet, "/r/AbC123xy?qr=1", nil)
+		req.Header.Set("User-Agent", "WhatsApp/2.23.20.0 A")
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302", rec.Code)
+		}
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		if len(sink.clicks) != 1 || !sink.clicks[0].IsBot || sink.clicks[0].VisitorHash != nil || sink.clicks[0].Device != click.DeviceBot {
+			t.Errorf("bot click = %+v, want IsBot=true Device=bot VisitorHash=nil", sink.clicks)
+		}
+	})
 }
 
 /*
@@ -503,7 +608,7 @@ func TestRedirectVisitorHashAndAccessLogShareClientIP(t *testing.T) {
 		t.Fatalf("clicks = %d, want 1", len(sink.clicks))
 	}
 	got := sink.clicks[0]
-	want := click.NewClick(42, got.At, "", req.UserAgent(), "203.0.113.9", salt)
+	want := click.NewClick(click.Input{LinkID: 42, At: got.At, UserAgent: req.UserAgent(), ClientIP: "203.0.113.9", Salt: salt})
 	if !bytes.Equal(got.VisitorHash, want.VisitorHash) {
 		t.Errorf("VisitorHash = %x, want %x (for client IP 203.0.113.9)", got.VisitorHash, want.VisitorHash)
 	}

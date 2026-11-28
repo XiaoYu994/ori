@@ -10,6 +10,17 @@ export function buildShortUrl(code: string, publicBaseUrl?: string): string {
   return `${base}/r/${code}`;
 }
 
+// 为二维码编码 URL 追加 ?qr=1 标识，redirector 据此记录扫码触发来源，同时不修改页面展示和复制文本。
+export function appendQRMarker(shortUrl: string): string {
+  try {
+    const u = new URL(shortUrl);
+    u.searchParams.set('qr', '1');
+    return u.toString();
+  } catch {
+    return `${shortUrl}${shortUrl.includes('?') ? '&' : '?'}qr=1`;
+  }
+}
+
 // 短链展示文案：若配置了独立的公开域名，展示 host/r/code 让用户一眼看清最终发出去的域名。
 export function formatShortLabel(code: string, publicBaseUrl?: string): string {
   if (!publicBaseUrl?.trim()) {

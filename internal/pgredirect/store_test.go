@@ -45,7 +45,7 @@ func openTestRedirectStore(t *testing.T) (*Store, *sql.DB, int64) {
 	t.Cleanup(release)
 
 	if _, err := db.ExecContext(ctx, `TRUNCATE links, api_keys, tenants,
-    link_clicks_daily, link_dimension_daily, link_visitors_daily,
+    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily,
     users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
     webhooks, webhook_deliveries RESTART IDENTITY`); err != nil {
 		t.Fatalf("truncate: %v", err)
@@ -113,27 +113,50 @@ func TestRecordClicksAggregates(t *testing.T) {
 		t.Fatalf("insert link: %v", err)
 	}
 
-	day := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	day := time.Date(2026, 11, 10, 12, 15, 0, 0, time.UTC)
 	hash := []byte("0123456789abcdef")
 	if err := store.RecordClicks(ctx, []click.Click{
-		{LinkID: linkID, At: day, Referrer: "example.com", Device: click.DeviceDesktop, Client: click.ClientBrowser, VisitorHash: hash},
-		{LinkID: linkID, At: day.Add(time.Minute), Referrer: "example.com", Device: click.DeviceDesktop, Client: click.ClientBrowser, VisitorHash: hash},
+		{
+			LinkID: linkID, At: day, Referrer: "example.com", Device: click.DeviceDesktop,
+			OS: click.OSMacOS, Browser: click.BrowserChrome, Country: "US", Trigger: click.TriggerClick,
+			VisitorHash: hash,
+		},
+		{
+			LinkID: linkID, At: day.Add(time.Minute), Referrer: "example.com", Device: click.DeviceDesktop,
+			OS: click.OSMacOS, Browser: click.BrowserChrome, Country: "US", Trigger: click.TriggerQR,
+			VisitorHash: hash,
+		},
+		{
+			LinkID: linkID, At: day.Add(2 * time.Minute), IsBot: true, Device: click.DeviceBot,
+			Referrer: "evil.example", Country: "US", VisitorHash: hash,
+		},
 	}); err != nil {
 		t.Fatalf("RecordClicks: %v", err)
 	}
 
-	var total, daily, visitors int64
-	if err := db.QueryRowContext(ctx, `SELECT clicks FROM links WHERE id = $1`, linkID).Scan(&total); err != nil {
+	var (
+		total, daily, dailyBot, hourly, hourlyBot, visitors int64
+		lastClickedAt                                       sql.NullTime
+	)
+	if err := db.QueryRowContext(ctx, `SELECT clicks, last_clicked_at FROM links WHERE id = $1`, linkID).Scan(&total, &lastClickedAt); err != nil {
 		t.Fatalf("select total clicks: %v", err)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT clicks FROM link_clicks_daily WHERE link_id = $1 AND day = '2026-11-10'`, linkID).Scan(&daily); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT clicks, bot_clicks FROM link_clicks_daily WHERE link_id = $1 AND day = '2026-11-10'`, linkID).Scan(&daily, &dailyBot); err != nil {
 		t.Fatalf("select daily clicks: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT clicks, bot_clicks FROM link_clicks_hourly WHERE link_id = $1 AND hour = '2026-11-10T12:00:00Z'`, linkID).Scan(&hourly, &hourlyBot); err != nil {
+		t.Fatalf("select hourly clicks: %v", err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM link_visitors_daily WHERE link_id = $1 AND day = '2026-11-10'`, linkID).Scan(&visitors); err != nil {
 		t.Fatalf("count visitors: %v", err)
 	}
-	if total != 2 || daily != 2 || visitors != 1 {
-		t.Fatalf("counts = (total=%d daily=%d visitors=%d), want (2, 2, 1)", total, daily, visitors)
+	if total != 3 || daily != 3 || dailyBot != 1 || hourly != 3 || hourlyBot != 1 || visitors != 1 {
+		t.Fatalf("counts = (total=%d daily=%d/%d hourly=%d/%d visitors=%d), want (3, 3/1, 3/1, 1)",
+			total, daily, dailyBot, hourly, hourlyBot, visitors)
+	}
+	wantLast := day.Add(2 * time.Minute)
+	if !lastClickedAt.Valid || !lastClickedAt.Time.UTC().Equal(wantLast) {
+		t.Fatalf("last_clicked_at = %v, want %v", lastClickedAt, wantLast)
 	}
 }
 
@@ -147,7 +170,10 @@ func BenchmarkAggregateClicks(b *testing.B) {
 			At:          at,
 			Referrer:    "news.ycombinator.com",
 			Device:      click.DeviceDesktop,
-			Client:      click.ClientBrowser,
+			OS:          click.OSWindows,
+			Browser:     click.BrowserChrome,
+			Country:     "US",
+			Trigger:     click.TriggerClick,
 			VisitorHash: fmt.Appendf(nil, "visitor-%08d", i),
 		})
 	}

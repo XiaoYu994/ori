@@ -68,12 +68,33 @@ func (s *Server) recordClick(r *http.Request, id int64) {
 	if s.clicks == nil || id <= 0 {
 		return
 	}
-	s.clicks.Record(click.NewClick(
-		id,
-		time.Now().UTC(),
-		r.Referer(),
-		r.UserAgent(),
-		httpx.ClientIPFrom(r.Context()),
-		s.visitorSalt,
-	))
+	clientIP := httpx.ClientIPFrom(r.Context())
+	s.clicks.Record(click.NewClick(click.Input{
+		LinkID:    id,
+		At:        time.Now().UTC(),
+		Referer:   r.Referer(),
+		UserAgent: r.UserAgent(),
+		ClientIP:  clientIP,
+		Country:   s.resolveCountry(r, clientIP),
+		Trigger:   click.TriggerFromQuery(r.URL.Query().Get("qr")),
+		Salt:      s.visitorSalt,
+	}))
+}
+
+/*
+resolveCountry 优先读取经入口可信代理验真后的国家代码头，
+头部未提供或为无效/占位符（如 XX/T1）时回退到本地离线 MMDB，最终兜底 unknown。
+*/
+func (s *Server) resolveCountry(r *http.Request, clientIP string) string {
+	if s.geoCountryHeader != "" && httpx.FromTrustedProxyContext(r.Context()) {
+		if code := click.NormalizeCountry(r.Header.Get(s.geoCountryHeader)); code != click.CountryUnknown {
+			return code
+		}
+	}
+	if s.geoLookup != nil && clientIP != "" {
+		if code := click.NormalizeCountry(s.geoLookup.LookupCountry(clientIP)); code != click.CountryUnknown {
+			return code
+		}
+	}
+	return click.CountryUnknown
 }

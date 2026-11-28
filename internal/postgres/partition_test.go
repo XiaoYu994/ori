@@ -17,6 +17,7 @@ func TestMigration013PartitionedTablesAndDefault(t *testing.T) {
 
 	for _, table := range []string{
 		"link_clicks_daily",
+		"link_clicks_hourly",
 		"link_dimension_daily",
 		"link_visitors_daily",
 		"audit_logs",
@@ -88,6 +89,7 @@ func TestEnsureAndDropMonthlyPartitions(t *testing.T) {
 	// 手工挂上一个远古 2019_01 分区用于测试 DropExpiredMonthlyPartitions，同时验证 _default 与当月分区绝不被删除。
 	for _, ddl := range []string{
 		`CREATE TABLE IF NOT EXISTS link_clicks_daily_2019_01 PARTITION OF link_clicks_daily FOR VALUES FROM ('2019-01-01') TO ('2019-02-01')`,
+		`CREATE TABLE IF NOT EXISTS link_clicks_hourly_2019_01 PARTITION OF link_clicks_hourly FOR VALUES FROM ('2019-01-01 00:00:00+00') TO ('2019-02-01 00:00:00+00')`,
 		`CREATE TABLE IF NOT EXISTS link_dimension_daily_2019_01 PARTITION OF link_dimension_daily FOR VALUES FROM ('2019-01-01') TO ('2019-02-01')`,
 		`CREATE TABLE IF NOT EXISTS link_visitors_daily_2019_01 PARTITION OF link_visitors_daily FOR VALUES FROM ('2019-01-01') TO ('2019-02-01')`,
 		`CREATE TABLE IF NOT EXISTS audit_logs_2019_01 PARTITION OF audit_logs FOR VALUES FROM ('2019-01-01 00:00:00+00') TO ('2019-02-01 00:00:00+00')`,
@@ -101,12 +103,12 @@ func TestEnsureAndDropMonthlyPartitions(t *testing.T) {
 		base := utcMonthStart(now)
 		for offset := 3; offset <= 5; offset++ {
 			m := base.AddDate(0, offset, 0)
-			for _, tbl := range []string{"link_clicks_daily", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
+			for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
 				_, _ = store.db.ExecContext(context.Background(),
 					"DROP TABLE IF EXISTS "+tbl+"_"+m.Format("2006_01"))
 			}
 		}
-		for _, tbl := range []string{"link_clicks_daily", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
+		for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
 			_, _ = store.db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+tbl+"_2019_01")
 		}
 	})
@@ -118,6 +120,13 @@ func TestEnsureAndDropMonthlyPartitions(t *testing.T) {
 	if droppedStats < 3 {
 		t.Fatalf("droppedStats = %d, want >= 3", droppedStats)
 	}
+	droppedHourly, err := store.DropExpiredHourlyStatsPartitions(ctx, now, 30)
+	if err != nil {
+		t.Fatalf("DropExpiredHourlyStatsPartitions: %v", err)
+	}
+	if droppedHourly < 1 {
+		t.Fatalf("droppedHourly = %d, want >= 1", droppedHourly)
+	}
 	droppedAudit, err := store.DropExpiredAuditPartitions(ctx, now, 180)
 	if err != nil {
 		t.Fatalf("DropExpiredAuditPartitions: %v", err)
@@ -127,7 +136,7 @@ func TestEnsureAndDropMonthlyPartitions(t *testing.T) {
 	}
 
 	curSuffix := utcMonthStart(now).Format("2006_01")
-	for _, tbl := range []string{"link_clicks_daily", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
+	for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "audit_logs"} {
 		for _, mustExist := range []string{tbl + "_default", tbl + "_" + curSuffix} {
 			var reg *string
 			if err := store.db.QueryRowContext(ctx, `SELECT to_regclass($1)::text`, mustExist).Scan(&reg); err != nil {
@@ -164,6 +173,7 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 
 	l := createLink(t, store, tenantID, "https://example.com/explain-part")
 	other := createLink(t, store, tenantID, "https://example.com/explain-other")
+	hourlyNoise := createLink(t, store, tenantID, "https://example.com/explain-hourly-noise")
 	noiseTenant := insertTenant(t, store, "explain-noise")
 
 	// 写入三个不同月份的数据：curMonth、prevMonth、prev2Month。
@@ -176,6 +186,11 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 					`INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, $3, 10)`,
 					tenantID, linkID, day); err != nil {
 					t.Fatalf("seed clicks: %v", err)
+				}
+				if _, err := store.db.ExecContext(ctx,
+					`INSERT INTO link_clicks_hourly (link_id, hour, clicks, bot_clicks) VALUES ($1, $2, 10, 1)`,
+					linkID, day); err != nil {
+					t.Fatalf("seed hourly clicks: %v", err)
 				}
 				if _, err := store.db.ExecContext(ctx,
 					`INSERT INTO link_dimension_daily (link_id, day, dimension, value, clicks) VALUES ($1, $2, 'referrer', 'example.com', 5)`,
@@ -195,13 +210,23 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 			}
 		}
 
-		// 为 other.ID 批量生成 1,000 条不同 visitor_hash（跨页），测试 PurgeLinkStatsBatch 命中主键索引。
+		// 为 other.ID 和 hourlyNoise 批量生成跨页噪声数据，测试 PurgeLinkStatsBatch 命中主键索引（而非 1 页表触发的 Seq Scan）。
 		if _, err := store.db.ExecContext(ctx,
 			`INSERT INTO link_visitors_daily (link_id, day, visitor_hash)
              SELECT $1, $2::date, decode(lpad(to_hex(g), 32, '0'), 'hex')
              FROM generate_series(1, 1000) AS g`,
 			other.ID, m.AddDate(0, 0, 1)); err != nil {
 			t.Fatalf("seed noise visitors: %v", err)
+		}
+		for _, noiseID := range []int64{other.ID, hourlyNoise.ID} {
+			if _, err := store.db.ExecContext(ctx,
+				`INSERT INTO link_clicks_hourly (link_id, hour, clicks, bot_clicks)
+                 SELECT $1, $2::timestamptz + (g * interval '1 hour'), 3, 1
+                 FROM generate_series(0, 599) AS g
+                 ON CONFLICT DO NOTHING`,
+				noiseID, m); err != nil {
+				t.Fatalf("seed noise hourly clicks: %v", err)
+			}
 		}
 
 		// 为 tenantID 写 15 条、为 noiseTenant 写 1,000 条 audit_logs，测试 ListAuditLogs 命中 idx_audit_logs_tenant_id。
@@ -221,11 +246,12 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 		}
 	}
 
-	if _, err := store.db.ExecContext(ctx, `ANALYZE link_clicks_daily; ANALYZE link_dimension_daily; ANALYZE link_visitors_daily; ANALYZE audit_logs;`); err != nil {
+	if _, err := store.db.ExecContext(ctx, `ANALYZE link_clicks_daily; ANALYZE link_clicks_hourly; ANALYZE link_dimension_daily; ANALYZE link_visitors_daily; ANALYZE audit_logs;`); err != nil {
 		t.Fatalf("ANALYZE partitioned tables: %v", err)
 	}
 
 	curSuffix := curMonth.Format("2006_01")
+	prevSuffix := prevMonth.Format("2006_01")
 	prev2Suffix := prev2Month.Format("2006_01")
 
 	clicksPlan := explainQuery(t, ctx, store,
@@ -240,6 +266,33 @@ func TestPartitionedQueriesExplainAnalyze(t *testing.T) {
 	}
 	if strings.Contains(clicksPlan, "link_clicks_daily_"+prev2Suffix) {
 		t.Errorf("stale month partition %s was NOT pruned:\n%s", prev2Suffix, clicksPlan)
+	}
+
+	hourlyPlan := explainQuery(t, ctx, store,
+		`EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+         SELECT hour, clicks, bot_clicks FROM link_clicks_hourly
+         WHERE link_id = $1 AND hour >= $2 AND hour < $3
+         ORDER BY hour`,
+		l.ID, curMonth, curMonth.AddDate(0, 1, 0))
+	t.Logf("hourly clicks partition pruning plan:\n%s", hourlyPlan)
+	if !strings.Contains(hourlyPlan, "link_clicks_hourly_"+curSuffix) {
+		t.Errorf("expected current month hourly partition %s in plan:\n%s", curSuffix, hourlyPlan)
+	}
+	if strings.Contains(hourlyPlan, "link_clicks_hourly_"+prevSuffix) {
+		t.Errorf("stale month hourly partition %s was NOT pruned:\n%s", prevSuffix, hourlyPlan)
+	}
+
+	purgeHourlyPlan := explainQuery(t, ctx, store,
+		`EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+         SELECT link_id, hour
+         FROM link_clicks_hourly
+         WHERE link_id = $1
+         LIMIT 50`,
+		l.ID)
+	t.Logf("purge hourly PK plan:\n%s", purgeHourlyPlan)
+	if (!strings.Contains(purgeHourlyPlan, "Index Only Scan") && !strings.Contains(purgeHourlyPlan, "Index Scan")) ||
+		!strings.Contains(purgeHourlyPlan, "_pkey") {
+		t.Errorf("expected index scan on _pkey in purge hourly PK plan:\n%s", purgeHourlyPlan)
 	}
 
 	visitorsPlan := explainQuery(t, ctx, store,

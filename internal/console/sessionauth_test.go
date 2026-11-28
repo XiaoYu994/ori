@@ -524,8 +524,8 @@ func TestConsoleRouteUserRolePermissions(t *testing.T) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
 					delFn: func(context.Context, int64, string) error { return nil },
-					statsFn: func(_ context.Context, _ int64, code string, from, to time.Time) (*link.Stats, error) {
-						return &link.Stats{Code: code, From: from, To: to}, nil
+					statsFn: func(_ context.Context, _ int64, code string, opts link.StatsOptions) (*link.Stats, error) {
+						return &link.Stats{Code: code, From: opts.From, To: opts.To}, nil
 					},
 				}
 				sessions := &stubSessionAuth{

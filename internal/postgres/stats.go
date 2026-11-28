@@ -15,44 +15,74 @@ const readFixedDimensionsSQL = `SELECT dimension, value, sum(clicks)
 FROM link_dimension_daily
 WHERE link_id = $1
   AND day BETWEEN $2::date AND $3::date
-  AND dimension IN ($4, $5)
+  AND dimension IN ($4, $5, $6)
 GROUP BY dimension, value
 ORDER BY dimension, sum(clicks) DESC, value`
 
 /*
-Stats 读取一条链接的日统计。
+Stats 读取一条链接的日/小时趋势、Bot 计数、维度分布和每日访客。
 
-整个查询在一个只读的 REPEATABLE READ 事务里：先确认链接存在并取终身累计，
-再读三张日表，同一批点击的各维度在响应里是同一个快照。
+整个查询在一个只读的 REPEATABLE READ 事务里：先确认链接存在并取终身累计与最后点击时间，
+再读趋势表、维度表和访客表，同一批点击的各维度在响应里是同一个快照。
+在 granularity=hour 时，趋势序列按精确小时区间读取 link_clicks_hourly，
+维度和访客仍按覆盖的 UTC 自然日区间读取（ADR 0038）。
 链接按 code + tenant_id 查，过期链接可以看，已删除或其他租户的链接返回 ErrNotFound。
 */
-func (s *Store) Stats(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error) {
+func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
 	if tenantID <= 0 {
 		return nil, link.ErrNotFound
 	}
+	granularity := opts.Granularity
+	if granularity == "" {
+		granularity = link.StatsGranularityDay
+	}
+	var from, to time.Time
+	switch granularity {
+	case link.StatsGranularityDay:
+		from = link.DayStart(opts.From)
+		to = link.DayStart(opts.To)
+	case link.StatsGranularityHour:
+		from = link.HourStart(opts.From)
+		to = link.HourStart(opts.To)
+	default:
+		return nil, fmt.Errorf("link stats: unknown granularity %q", granularity)
+	}
+
 	stats := &link.Stats{
-		Code: code,
-		From: link.DayStart(from),
-		To:   link.DayStart(to),
+		Code:        code,
+		Granularity: granularity,
+		From:        from,
+		To:          to,
 	}
 	err := s.withTenantTx(ctx, tenantID, &sql.TxOptions{
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
-		var linkID int64
+		var (
+			linkID        int64
+			lastClickedAt sql.NullTime
+		)
 		err := tx.QueryRowContext(ctx,
-			`SELECT id, clicks FROM links WHERE code = $1 AND tenant_id = $2`,
-			code, tenantID).Scan(&linkID, &stats.TotalClicks)
+			`SELECT id, clicks, last_clicked_at FROM links WHERE code = $1 AND tenant_id = $2`,
+			code, tenantID).Scan(&linkID, &stats.TotalClicks, &lastClickedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return link.ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("link stats: %w", err)
 		}
+		stats.LastClickedAt = nullTimeUTC(lastClickedAt)
 
-		fromDay, toDay := link.DayKey(stats.From), link.DayKey(stats.To)
-		if err := readDailyClicks(ctx, tx, linkID, fromDay, toDay, stats); err != nil {
-			return err
+		fromDay, toDay := link.DayKey(from), link.DayKey(to)
+		switch granularity {
+		case link.StatsGranularityHour:
+			if err := readHourlyClicks(ctx, tx, linkID, from, to, stats); err != nil {
+				return err
+			}
+		case link.StatsGranularityDay:
+			if err := readDailyClicks(ctx, tx, linkID, fromDay, toDay, stats); err != nil {
+				return err
+			}
 		}
 		if err := readDimensionClicks(ctx, tx, linkID, fromDay, toDay, stats); err != nil {
 			return err
@@ -67,7 +97,7 @@ func (s *Store) Stats(ctx context.Context, tenantID int64, code string, from, to
 
 func readDailyClicks(ctx context.Context, tx *sql.Tx, linkID int64, from, to string, stats *link.Stats) error {
 	rows, err := tx.QueryContext(ctx, `
-SELECT day, clicks
+SELECT day, clicks, bot_clicks
 FROM link_clicks_daily
 WHERE link_id = $1 AND day BETWEEN $2::date AND $3::date
 ORDER BY day`, linkID, from, to)
@@ -78,14 +108,20 @@ ORDER BY day`, linkID, from, to)
 
 	for rows.Next() {
 		var (
-			day    time.Time
-			clicks int64
+			day       time.Time
+			clicks    int64
+			botClicks int64
 		)
-		if err := rows.Scan(&day, &clicks); err != nil {
+		if err := rows.Scan(&day, &clicks, &botClicks); err != nil {
 			return fmt.Errorf("link stats daily clicks: %w", err)
 		}
-		stats.Clicks = append(stats.Clicks, link.DayClicks{Day: link.DayStart(day), Clicks: clicks})
+		stats.Clicks = append(stats.Clicks, link.DayClicks{
+			Day:       link.DayStart(day),
+			Clicks:    clicks,
+			BotClicks: botClicks,
+		})
 		stats.RangeClicks += clicks
+		stats.RangeBotClicks += botClicks
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("link stats daily clicks: %w", err)
@@ -93,23 +129,63 @@ ORDER BY day`, linkID, from, to)
 	return nil
 }
 
+func readHourlyClicks(ctx context.Context, tx *sql.Tx, linkID int64, from, to time.Time, stats *link.Stats) error {
+	rows, err := tx.QueryContext(ctx, `
+SELECT hour, clicks, bot_clicks
+FROM link_clicks_hourly
+WHERE link_id = $1 AND hour >= $2 AND hour <= $3
+ORDER BY hour`, linkID, from, to)
+	if err != nil {
+		return fmt.Errorf("link stats hourly clicks: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var (
+			hour      time.Time
+			clicks    int64
+			botClicks int64
+		)
+		if err := rows.Scan(&hour, &clicks, &botClicks); err != nil {
+			return fmt.Errorf("link stats hourly clicks: %w", err)
+		}
+		stats.HourlyClicks = append(stats.HourlyClicks, link.HourClicks{
+			Hour:      link.HourStart(hour),
+			Clicks:    clicks,
+			BotClicks: botClicks,
+		})
+		stats.RangeClicks += clicks
+		stats.RangeBotClicks += botClicks
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("link stats hourly clicks: %w", err)
+	}
+	return nil
+}
+
 /*
-readDimensionClicks 分两次读三类维度：
-参考来源只取点击数最多的 10 个：host 来自客户端，是唯一能被任意撑大的维度，
-不能先全部拉到 Go 再截断。设备、客户端类别固定，合并成一次查询取全部，减少一次 DB 往返（ADR 0022）。
+readDimensionClicks 分两类读取：
+高基数或长尾维度（referrer、country、browser）分别按 Top N 截断；
+固定小集合维度（device、os、trigger）合并为一次查询取全部，减少 DB 往返（ADR 0022、ADR 0038）。
 点击数相同时按取值升序，保证结果稳定。
-不合成 other 汇总行：other 是存下来的真实取值，和普通 host 一样参与排序。
 */
 func readDimensionClicks(ctx context.Context, tx *sql.Tx, linkID int64, from, to string, stats *link.Stats) error {
 	var err error
 	if stats.Referrers, err = readDimension(ctx, tx, linkID, from, to, pgredirect.DimensionReferrer, 10); err != nil {
 		return err
 	}
+	if stats.Countries, err = readDimension(ctx, tx, linkID, from, to, pgredirect.DimensionCountry, 10); err != nil {
+		return err
+	}
+	if stats.Browsers, err = readDimension(ctx, tx, linkID, from, to, pgredirect.DimensionBrowser, 12); err != nil {
+		return err
+	}
 	return readFixedDimensions(ctx, tx, linkID, from, to, stats)
 }
 
 func readFixedDimensions(ctx context.Context, tx *sql.Tx, linkID int64, from, to string, stats *link.Stats) error {
-	rows, err := tx.QueryContext(ctx, readFixedDimensionsSQL, linkID, from, to, pgredirect.DimensionDevice, pgredirect.DimensionClient)
+	rows, err := tx.QueryContext(ctx, readFixedDimensionsSQL, linkID, from, to,
+		pgredirect.DimensionDevice, pgredirect.DimensionOS, pgredirect.DimensionTrigger)
 	if err != nil {
 		return fmt.Errorf("link stats dimensions: %w", err)
 	}
@@ -126,8 +202,10 @@ func readFixedDimensions(ctx context.Context, tx *sql.Tx, linkID int64, from, to
 		switch dim {
 		case pgredirect.DimensionDevice:
 			stats.Devices = append(stats.Devices, count)
-		case pgredirect.DimensionClient:
-			stats.Clients = append(stats.Clients, count)
+		case pgredirect.DimensionOS:
+			stats.OS = append(stats.OS, count)
+		case pgredirect.DimensionTrigger:
+			stats.Triggers = append(stats.Triggers, count)
 		}
 	}
 	if err := rows.Err(); err != nil {

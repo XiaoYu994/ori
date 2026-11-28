@@ -179,6 +179,9 @@ func (s *Server) observe(mux *http.ServeMux) middleware {
 			if ip != "" {
 				ctx = withClientIP(ctx, ip)
 			}
+			if FromTrustedProxy(r, s.trustProxy, s.trustedProxies) {
+				ctx = withTrustedProxy(ctx, true)
+			}
 			r = r.WithContext(ctx)
 
 			route := routePattern(mux, r)

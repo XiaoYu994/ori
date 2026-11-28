@@ -74,24 +74,72 @@ describe('LinkStatsPage', () => {
           url: 'https://example.com/landing',
           status: 'active',
           created_at: '2026-11-25T08:00:00Z',
+          last_clicked_at: '2026-11-25T10:30:00Z',
           clicks: 18,
           clicks_today: 4,
         });
       }
       if (url.startsWith('/api/v1/links/AbC12345/stats')) {
+        const parsed = new URL(url, 'http://localhost');
+        if (parsed.searchParams.get('granularity') === 'hour') {
+          return jsonResponse({
+            code: 'AbC12345',
+            granularity: 'hour',
+            total_clicks: 18,
+            last_clicked_at: '2026-11-25T10:30:00Z',
+            range_clicks: 6,
+            range_bot_clicks: 1,
+            from: '2026-11-24T11:00:00Z',
+            to: '2026-11-25T10:00:00Z',
+            hourly_clicks: [
+              { hour: '2026-11-25T09:00:00Z', clicks: 4, bot_clicks: 1 },
+              { hour: '2026-11-25T10:00:00Z', clicks: 2, bot_clicks: 0 },
+            ],
+            referrers: [{ referrer: 'direct', clicks: 5 }],
+            countries: [{ country: 'US', clicks: 5 }],
+            devices: [
+              { device: 'desktop', clicks: 5 },
+              { device: 'bot', clicks: 1 },
+            ],
+            os: [{ os: 'macos', clicks: 5 }],
+            browsers: [{ browser: 'chrome', clicks: 5 }],
+            triggers: [{ trigger: 'click', clicks: 5 }],
+            daily_visitors: [{ day: '2026-11-25', visitors: 3 }],
+            unique_visitors: 3,
+          });
+        }
         return jsonResponse({
           code: 'AbC12345',
+          granularity: 'day',
           total_clicks: 18,
-          range_clicks: 12,
+          last_clicked_at: '2026-11-25T10:30:00Z',
+          range_clicks: 15,
+          range_bot_clicks: 2,
           from: '2026-11-18T00:00:00Z',
           to: '2026-11-25T00:00:00Z',
-          clicks: [{ day: '2026-11-25', clicks: 4 }],
-          referrers: [{ referrer: 'direct', clicks: 12 }],
+          clicks: [{ day: '2026-11-25', clicks: 4, bot_clicks: 2 }],
+          referrers: [{ referrer: 'direct', clicks: 10 }],
+          countries: [
+            { country: 'US', clicks: 7 },
+            { country: 'unknown', clicks: 3 },
+          ],
           devices: [
-            { device: 'desktop', clicks: 12 },
+            { device: 'desktop', clicks: 10 },
+            { device: 'bot', clicks: 2 },
             { device: 'mobile', clicks: 0 },
           ],
-          clients: [{ client: 'browser', clicks: 12 }],
+          os: [
+            { os: 'macos', clicks: 6 },
+            { os: 'ios', clicks: 4 },
+          ],
+          browsers: [
+            { browser: 'wechat', clicks: 5 },
+            { browser: 'chrome', clicks: 5 },
+          ],
+          triggers: [
+            { trigger: 'click', clicks: 7 },
+            { trigger: 'qr', clicks: 3 },
+          ],
           daily_visitors: [{ day: '2026-11-25', visitors: 3 }],
           unique_visitors: 9,
         });
@@ -107,15 +155,52 @@ describe('LinkStatsPage', () => {
     failCapabilities = false;
     await user.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('历史总点击')).toBeInTheDocument();
+    expect(screen.getByText(/最近访问/)).toBeInTheDocument();
     expect(screen.getByText('18')).toBeInTheDocument();
+    expect(screen.getByText('15')).toBeInTheDocument();
+    expect(screen.getByText('含 2 次机器人访问')).toBeInTheDocument();
     expect(screen.getByText('直接访问 (direct)')).toBeInTheDocument();
+    expect(screen.getByText('美国 (US)')).toBeInTheDocument();
+    expect(screen.getByText('未知地区')).toBeInTheDocument();
     expect(screen.getByText('桌面端')).toBeInTheDocument();
+    expect(screen.getByText('机器人 / 爬虫')).toBeInTheDocument();
     expect(screen.queryByText('移动端')).not.toBeInTheDocument();
+
+    // 切换“隐藏机器人”开关：实时扣除 bot_clicks 并隐藏机器人设备行。
+    const botSwitch = screen.getByRole('switch', { name: '隐藏机器人' });
+    await user.click(botSwitch);
+    expect(screen.getByText('13')).toBeInTheDocument();
+    expect(screen.getByText('已过滤 2 次机器人访问')).toBeInTheDocument();
+    expect(screen.queryByText('机器人 / 爬虫')).not.toBeInTheDocument();
+
+    // 切换访问环境 4 个维度 Tab：系统 / 浏览器 / 访问方式。
+    await user.click(screen.getByRole('button', { name: '系统' }));
+    expect(screen.getByText('macOS')).toBeInTheDocument();
+    expect(screen.getByText('iOS')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '浏览器' }));
+    expect(screen.getByText('微信内浏览')).toBeInTheDocument();
+    expect(screen.getByText('Chrome')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '访问方式' }));
+    expect(screen.getByText('直接访问')).toBeInTheDocument();
+    expect(screen.getByText('二维码扫码')).toBeInTheDocument();
+
+    // 切换到 24 小时视图：请求 granularity=hour，展示小时说明并隐藏 UV 切换。
+    await user.click(screen.getByRole('button', { name: '24 小时' }));
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(([input]) => String(input).includes('granularity=hour')),
+      ).toBe(true);
+    });
+    expect(await screen.findByText('按整点小时统计（本地时间）')).toBeInTheDocument();
+    expect(screen.getByText(/24 小时视图下趋势图按整点小时统计/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '双线对比' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '近 90 天' }));
     await waitFor(() => {
       const statsCalls = fetchSpy.mock.calls.filter(([input]) => String(input).includes('/stats'));
-      expect(statsCalls.length).toBeGreaterThanOrEqual(2);
+      expect(statsCalls.length).toBeGreaterThanOrEqual(3);
     });
 
     await user.click(screen.getByRole('button', { name: '停用' }));
@@ -194,14 +279,19 @@ describe('LinkStatsPage', () => {
       if (url.startsWith('/api/v1/links/AbC12345/stats')) {
         return jsonResponse({
           code: 'AbC12345',
+          granularity: 'day',
           total_clicks: 18,
           range_clicks: 12,
+          range_bot_clicks: 0,
           from: '2026-11-18T00:00:00Z',
           to: '2026-11-25T00:00:00Z',
-          clicks: [{ day: '2026-11-25', clicks: 4 }],
+          clicks: [{ day: '2026-11-25', clicks: 4, bot_clicks: 0 }],
           referrers: [],
+          countries: [],
           devices: [],
-          clients: [],
+          os: [],
+          browsers: [],
+          triggers: [],
           daily_visitors: [{ day: '2026-11-25', visitors: 3 }],
           unique_visitors: 9,
         });

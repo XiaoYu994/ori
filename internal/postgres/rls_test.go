@@ -233,7 +233,13 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		execExpectDenied(t, ctx, tx, "steal invitation tenant_id", `UPDATE invitations SET tenant_id = $1 WHERE id = $2`, tenantB, invAID)
 		execExpectDenied(t, ctx, tx, "steal webhook tenant_id", `UPDATE webhooks SET tenant_id = $1 WHERE id = $2`, tenantB, webhookAID)
 
-		// 4. 最小权限矩阵：audit_logs / webhook_deliveries 不可改删，sessions / user_identities 不可读。
+		// 4. 最小权限矩阵：audit_logs / webhook_deliveries 不可改删，sessions / user_identities 不可读，link_clicks_hourly 只读。
+		var hourlyCnt int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM link_clicks_hourly`).Scan(&hourlyCnt); err != nil {
+			t.Fatalf("select link_clicks_hourly as tenant role: %v", err)
+		}
+		execExpectDenied(t, ctx, tx, "insert link_clicks_hourly",
+			`INSERT INTO link_clicks_hourly (link_id, hour, clicks) VALUES ($1, '2026-11-28T00:00:00Z', 1)`, linkAID)
 		execExpectDenied(t, ctx, tx, "update audit_logs", `UPDATE audit_logs SET target_id = 'tamper'`)
 		execExpectDenied(t, ctx, tx, "delete webhook_deliveries", `DELETE FROM webhook_deliveries`)
 		queryExpectDenied(t, ctx, tx, "select sessions", `SELECT count(*) FROM sessions`)

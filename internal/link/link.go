@@ -185,8 +185,9 @@ AdminLink 是管理接口看到的链接：Link 加上累计和今日点击。
 */
 type AdminLink struct {
 	Link
-	Clicks      int64
-	ClicksToday int64
+	Clicks        int64
+	ClicksToday   int64
+	LastClickedAt *time.Time
 }
 
 // Sort 是管理列表的排序字段；列表固定降序。
@@ -256,10 +257,33 @@ func (u Update) Empty() bool {
 	return u.URL == nil && u.ExpiresAt == nil && !u.ClearExpiresAt && u.Disabled == nil
 }
 
-// DayClicks 是某一天（UTC）的点击总数。
+// StatsGranularity 表示统计查询的时间序列粒度。
+type StatsGranularity string
+
+const (
+	StatsGranularityDay  StatsGranularity = "day"
+	StatsGranularityHour StatsGranularity = "hour"
+)
+
+// StatsOptions 描述统计接口的查询窗口与时间粒度。
+type StatsOptions struct {
+	From        time.Time
+	To          time.Time
+	Granularity StatsGranularity
+}
+
+// DayClicks 是某一天（UTC）的点击总数与其中的机器人点击数。
 type DayClicks struct {
-	Day    time.Time
-	Clicks int64
+	Day       time.Time
+	Clicks    int64
+	BotClicks int64
+}
+
+// HourClicks 是某一个 UTC 整点小时的点击总数与其中的机器人点击数。
+type HourClicks struct {
+	Hour      time.Time
+	Clicks    int64
+	BotClicks int64
 }
 
 // DimensionCount 是某个维度取值的点击数，维度由查询决定。
@@ -275,19 +299,26 @@ type DayVisitors struct {
 }
 
 /*
-Stats 是统计接口的领域结果，日表里没有数据的日期不出现在切片里。
+Stats 是统计接口的领域结果，聚合表里没有数据的桶不出现在切片里。
 补零和固定类别顺序属于 API 表示，由 HTTP 层完成。
 */
 type Stats struct {
 	Code           string
-	TotalClicks    int64 // links.clicks，终身累计
-	RangeClicks    int64 // 时间范围内日表之和
+	Granularity    StatsGranularity
+	TotalClicks    int64      // links.clicks，终身累计
+	LastClickedAt  *time.Time // 最近一次点击时间（UTC），nil 表示尚未有记录
+	RangeClicks    int64      // 时间范围内趋势表之和
+	RangeBotClicks int64      // 时间范围内机器人点击之和
 	From           time.Time
 	To             time.Time
 	Clicks         []DayClicks
+	HourlyClicks   []HourClicks
 	Referrers      []DimensionCount // 最多 10 个，按点击数降序、取值升序
+	Countries      []DimensionCount // 最多 10 个，按点击数降序、取值升序
 	Devices        []DimensionCount
-	Clients        []DimensionCount
+	OS             []DimensionCount
+	Browsers       []DimensionCount // 最多 12 个，按点击数降序、取值升序
+	Triggers       []DimensionCount
 	DailyVisitors  []DayVisitors
 	UniqueVisitors int64 // 每日 UV 相加，不是跨天去重
 }
@@ -337,6 +368,12 @@ func DayStart(t time.Time) time.Time {
 // DayKey 返回 UTC 日期字符串，格式 2006-01-02，用作日聚合的键。
 func DayKey(t time.Time) string {
 	return t.UTC().Format("2006-01-02")
+}
+
+// HourStart 取时间所在 UTC 整点小时起点，用于小时趋势聚合与范围查询。
+func HourStart(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), u.Hour(), 0, 0, 0, time.UTC)
 }
 
 /*

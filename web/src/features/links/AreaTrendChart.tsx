@@ -3,10 +3,13 @@ import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { formatCompactNumber, formatNumber } from '@/lib/format';
+import type { StatsGranularity } from './api';
 
 interface AreaTrendChartProps {
   shortUrl: string;
-  clicks: Array<{ day: string; clicks: number }>;
+  granularity: StatsGranularity;
+  clicks?: Array<{ day: string; clicks: number }>;
+  hourlyClicks?: Array<{ hour: string; clicks: number }>;
   visitors: Array<{ day: string; visitors: number }>;
 }
 
@@ -16,9 +19,39 @@ interface ChartPoint {
   x: number;
   yClicks: number;
   yVisitors: number;
-  day: string;
+  key: string;
+  tooltipLabel: string;
   clicks: number;
   visitors: number;
+}
+
+function formatLocalHourTick(iso: string, prevIso?: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(11, 16) || iso;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  if (!prevIso) {
+    return `${mm}-${dd} ${hh}:00`;
+  }
+  const prev = new Date(prevIso);
+  if (
+    Number.isNaN(prev.getTime()) ||
+    prev.getDate() !== d.getDate() ||
+    prev.getMonth() !== d.getMonth()
+  ) {
+    return `${mm}-${dd} ${hh}:00`;
+  }
+  return `${hh}:00`;
+}
+
+function formatLocalHourFull(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:00`;
 }
 
 /*
@@ -55,7 +88,13 @@ function computeNiceAxis(maxVal: number): { ceiling: number; ticks: number[] } {
   };
 }
 
-export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartProps) {
+export function AreaTrendChart({
+  shortUrl,
+  granularity,
+  clicks,
+  hourlyClicks,
+  visitors,
+}: AreaTrendChartProps) {
   const hatchId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const [chartWidth, setChartWidth] = useState(760);
@@ -89,23 +128,35 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
   const plotH = height - padTop - padBottom;
   const baseY = padTop + plotH;
 
-  const series = clicks.map((item, idx) => ({
-    day: item.day,
-    clicks: item.clicks,
-    visitors: visitors[idx]?.visitors ?? 0,
-  }));
+  const isHourly = granularity === 'hour';
+  const effectiveMode: ChartMode = isHourly ? 'clicks' : mode;
+
+  const series = isHourly
+    ? (hourlyClicks ?? []).map((item) => ({
+        key: item.hour,
+        tooltipLabel: formatLocalHourFull(item.hour),
+        clicks: item.clicks,
+        visitors: 0,
+      }))
+    : (clicks ?? []).map((item, idx) => ({
+        key: item.day,
+        tooltipLabel: item.day,
+        clicks: item.clicks,
+        visitors: visitors[idx]?.visitors ?? 0,
+      }));
 
   const maxVal = Math.max(
     ...series.map((s) => {
-      if (mode === 'clicks') return s.clicks;
-      if (mode === 'visitors') return s.visitors;
+      if (effectiveMode === 'clicks') return s.clicks;
+      if (effectiveMode === 'visitors') return s.visitors;
       return Math.max(s.clicks, s.visitors);
     }),
     0,
   );
   const niceAxis = computeNiceAxis(maxVal);
   const yCeiling = niceAxis.ceiling;
-  const hasAnyTraffic = clicks.some((c) => c.clicks > 0) || visitors.some((v) => v.visitors > 0);
+  const hasAnyTraffic =
+    series.some((s) => s.clicks > 0) || (!isHourly && visitors.some((v) => v.visitors > 0));
 
   const points: ChartPoint[] = series.map((item, i) => {
     const x =
@@ -115,8 +166,8 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
     return { ...item, x, yClicks, yVisitors };
   });
 
-  const showClicks = mode === 'both' || mode === 'clicks';
-  const showVisitors = mode === 'both' || mode === 'visitors';
+  const showClicks = effectiveMode === 'both' || effectiveMode === 'clicks';
+  const showVisitors = !isHourly && (effectiveMode === 'both' || effectiveMode === 'visitors');
 
   const clicksLine = showClicks
     ? buildSmoothLinePath(points.map((p) => ({ x: p.x, y: p.yClicks })))
@@ -132,7 +183,7 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
       ? `${clicksLine} L ${lastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
       : '';
   const visitorsArea =
-    mode === 'visitors' && visitorsLine && firstPt && lastPt
+    effectiveMode === 'visitors' && visitorsLine && firstPt && lastPt
       ? `${visitorsLine} L ${lastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
       : '';
 
@@ -141,8 +192,9 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
     y: padTop + plotH * (1 - value / yCeiling),
   }));
 
-  // 防止末两个日期刻度重叠：当倒数刻度与最后一个刻度间距小于 56px 时跳过，优先保留首尾日期。
-  const maxXTickCount = width < 480 ? 5 : 7;
+  // 防止末两个时间刻度重叠：当倒数刻度与最后一个刻度间距过小时跳过，优先保留首尾时间标签。
+  const maxXTickCount = isHourly ? (width < 480 ? 4 : 6) : width < 480 ? 5 : 7;
+  const minTickGap = isHourly ? 56 : 48;
   const xStep = Math.max(1, Math.ceil(points.length / maxXTickCount));
   const xLabels: ChartPoint[] = [];
   for (let i = 0; i < points.length; i++) {
@@ -151,7 +203,7 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
     const isLast = i === points.length - 1;
     if (i % xStep === 0 || isLast) {
       const prev = xLabels[xLabels.length - 1];
-      if (isLast && prev && pt.x - prev.x < 48) {
+      if (isLast && prev && pt.x - prev.x < minTickGap) {
         xLabels.pop();
       }
       xLabels.push(pt);
@@ -160,7 +212,7 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
 
   const activePoint = activeIdx !== null ? (points[activeIdx] ?? null) : null;
   const activeAnchorY = activePoint
-    ? mode === 'visitors'
+    ? effectiveMode === 'visitors'
       ? activePoint.yVisitors
       : activePoint.yClicks
     : 0;
@@ -202,19 +254,23 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
               独立访客 (UV)
             </span>
           )}
-          <span className="text-muted-foreground">按每日零点（UTC）统计</span>
+          <span className="text-muted-foreground">
+            {isHourly ? '按整点小时统计（本地时间）' : '按每日零点（UTC）统计'}
+          </span>
         </div>
 
-        <SegmentedControl<ChartMode>
-          ariaLabel="切换趋势指标"
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: 'both', label: '双线对比' },
-            { value: 'clicks', label: '仅点击' },
-            { value: 'visitors', label: '仅访客' },
-          ]}
-        />
+        {!isHourly && (
+          <SegmentedControl<ChartMode>
+            ariaLabel="切换趋势指标"
+            value={effectiveMode}
+            onChange={setMode}
+            options={[
+              { value: 'both', label: '双线对比' },
+              { value: 'clicks', label: '仅点击' },
+              { value: 'visitors', label: '仅访客' },
+            ]}
+          />
+        )}
       </div>
 
       <div ref={containerRef} className="relative">
@@ -224,7 +280,11 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
           style={{ width: '100%', height: `${height}px` }}
           className="block overflow-visible rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink select-none"
           role="img"
-          aria-label="短链每日点击与访客趋势图，可用左右方向键查看每日详情"
+          aria-label={
+            isHourly
+              ? '短链每小时点击趋势图，可用左右方向键查看整点详情'
+              : '短链每日点击与访客趋势图，可用左右方向键查看每日详情'
+          }
           onMouseLeave={() => setActiveIdx(null)}
           onKeyDown={handleKeyDown}
         >
@@ -242,7 +302,7 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
                 y1="0"
                 x2="0"
                 y2="7"
-                stroke={mode === 'visitors' ? '#059669' : '#1F1E1B'}
+                stroke={effectiveMode === 'visitors' ? '#059669' : '#1F1E1B'}
                 strokeWidth="1.2"
                 strokeOpacity="0.14"
               />
@@ -299,16 +359,16 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
             />
           )}
 
-          {/* X 轴日期刻度 */}
-          {xLabels.map((pt) => (
+          {/* X 轴时间刻度 */}
+          {xLabels.map((pt, idx) => (
             <text
-              key={pt.day}
+              key={pt.key}
               x={pt.x}
               y={height - 8}
               textAnchor="middle"
               className="fill-muted-foreground font-mono text-[10px]"
             >
-              {pt.day.slice(5)}
+              {isHourly ? formatLocalHourTick(pt.key, xLabels[idx - 1]?.key) : pt.key.slice(5)}
             </text>
           ))}
 
@@ -354,7 +414,7 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
             const right = Math.min(width - padRight, pt.x + colW / 2);
             return (
               <rect
-                key={pt.day}
+                key={pt.key}
                 x={left}
                 y={padTop}
                 width={Math.max(6, right - left)}
@@ -382,12 +442,18 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
             className="pointer-events-none absolute z-10 whitespace-nowrap rounded-xl border-[1.5px] border-ink bg-card px-3 py-2 text-xs text-ink ink-shadow-sm"
           >
             <div className="font-mono text-[11px] font-semibold text-muted-foreground">
-              {activePoint.day}
+              {activePoint.tooltipLabel}
             </div>
             <div className="mt-1 flex items-center gap-2.5 whitespace-nowrap font-mono font-bold tabular-nums">
               <span className="hl-swipe-yellow px-1">{formatNumber(activePoint.clicks)} 点击</span>
-              <span className="text-ink/30">·</span>
-              <span className="hl-swipe-mint px-1">{formatNumber(activePoint.visitors)} UV</span>
+              {!isHourly && (
+                <>
+                  <span className="text-ink/30">·</span>
+                  <span className="hl-swipe-mint px-1">
+                    {formatNumber(activePoint.visitors)} UV
+                  </span>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -395,7 +461,9 @@ export function AreaTrendChart({ shortUrl, clicks, visitors }: AreaTrendChartPro
         {/* 无障碍屏幕阅读器实时播报 */}
         <div className="sr-only" aria-live="polite">
           {activePoint
-            ? `${activePoint.day}：${activePoint.clicks} 次点击，${activePoint.visitors} 独立访客`
+            ? isHourly
+              ? `${activePoint.tooltipLabel}：${activePoint.clicks} 次点击`
+              : `${activePoint.tooltipLabel}：${activePoint.clicks} 次点击，${activePoint.visitors} 独立访客`
             : ''}
         </div>
 

@@ -289,7 +289,7 @@ func TestAdminUpdate(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT updated_at FROM links WHERE id = $1`, l.ID).Scan(&beforeUpdated); err != nil {
 		t.Fatalf("read backdated updated_at: %v", err)
 	}
-	if err := store.RecordClicks(ctx, []click.Click{{LinkID: l.ID, At: time.Now().UTC(), Referrer: "direct", Device: click.DeviceDesktop, Client: click.ClientBrowser}}); err != nil {
+	if err := store.RecordClicks(ctx, []click.Click{{LinkID: l.ID, At: time.Now().UTC(), Referrer: "direct", Device: click.DeviceDesktop, Browser: click.BrowserChrome}}); err != nil {
 		t.Fatalf("RecordClicks: %v", err)
 	}
 	var afterClicks time.Time
@@ -339,7 +339,8 @@ func TestAdminDeleteRemovesStats(t *testing.T) {
 	l := createLink(t, store, tenantID, "https://example.com/delete")
 	day := time.Now().UTC()
 	if err := store.RecordClicks(ctx, []click.Click{{
-		LinkID: l.ID, At: day, Referrer: "example.com", Device: click.DeviceDesktop, Client: click.ClientBrowser,
+		LinkID: l.ID, At: day, Referrer: "example.com", Device: click.DeviceDesktop,
+		OS: click.OSWindows, Browser: click.BrowserChrome, Country: "US", Trigger: click.TriggerClick,
 		VisitorHash: []byte("0123456789abcdef"),
 	}}); err != nil {
 		t.Fatalf("RecordClicks: %v", err)
@@ -382,7 +383,7 @@ func TestAdminDeleteRemovesStats(t *testing.T) {
 			break
 		}
 	}
-	for _, table := range []string{"link_clicks_daily", "link_dimension_daily", "link_visitors_daily"} {
+	for _, table := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily"} {
 		var n int
 		if err := store.db.QueryRow(`SELECT count(*) FROM `+table+` WHERE link_id = $1`, l.ID).Scan(&n); err != nil {
 			t.Fatalf("count %s: %v", table, err)

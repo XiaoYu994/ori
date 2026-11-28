@@ -201,3 +201,62 @@ func TestClientIPFrom(t *testing.T) {
 		})
 	}
 }
+
+func TestFromTrustedProxy(t *testing.T) {
+	if FromTrustedProxyContext(context.Background()) {
+		t.Fatal("FromTrustedProxyContext(Background) = true, want false")
+	}
+
+	cidrs := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	tests := []struct {
+		name       string
+		remoteAddr string
+		trustProxy bool
+		cidrs      []netip.Prefix
+		want       bool
+	}{
+		{"trust false", "10.0.0.5:4567", false, cidrs, false},
+		{"single hop wildcard", "198.51.100.7:1234", true, nil, true},
+		{"cidr matched", "10.0.0.5:4567", true, cidrs, true},
+		{"ipv4 mapped cidr matched", "[::ffff:10.0.0.5]:4567", true, cidrs, true},
+		{"cidr unmatched", "198.51.100.7:1234", true, cidrs, false},
+		{"invalid remote addr with cidrs", "unix", true, cidrs, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = tt.remoteAddr
+			if got := FromTrustedProxy(r, tt.trustProxy, tt.cidrs); got != tt.want {
+				t.Errorf("FromTrustedProxy = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	srv := New(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), 5*time.Second, newTestRegistry())
+	srv.SetTrustedProxies(true, cidrs)
+
+	var gotTrusted bool
+	handler := srv.Handler(func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /check", func(w http.ResponseWriter, r *http.Request) {
+			gotTrusted = FromTrustedProxyContext(r.Context())
+			w.WriteHeader(http.StatusNoContent)
+		})
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/check", nil)
+	req.RemoteAddr = "10.0.0.5:4567"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if !gotTrusted {
+		t.Error("trusted peer did not populate trusted proxy context")
+	}
+
+	gotTrusted = true
+	req = httptest.NewRequest(http.MethodGet, "/check", nil)
+	req.RemoteAddr = "198.51.100.7:1234"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if gotTrusted {
+		t.Error("untrusted peer populated trusted proxy context")
+	}
+}

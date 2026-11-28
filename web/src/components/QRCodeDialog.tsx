@@ -1,4 +1,5 @@
 import { ExternalLink } from 'lucide-react';
+import { appendQRMarker } from '@/lib/short-url';
 import { CopyButton } from './CopyButton';
 import { QRCodeCard } from './QRCodeCard';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
@@ -23,7 +24,7 @@ export function QRCodeDialog({ open, onOpenChange, code, shortUrl, targetUrl }: 
         </DialogHeader>
 
         <div className="min-w-0 space-y-4">
-          <QRCodeCard url={shortUrl} code={code} />
+          <QRCodeCard url={appendQRMarker(shortUrl)} code={code} />
 
           <div className="min-w-0 space-y-1.5">
             <div className="flex min-w-0 items-center gap-2 rounded-lg border-[1.25px] border-ink/75 bg-paper-warm/60 px-3 py-2">

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 
 	"shortlink/internal/cache"
 	"shortlink/internal/config"
@@ -44,15 +47,37 @@ type RedirectorConfig struct {
 	AccessLogSampleRate float64
 	// AccessLogSlowThreshold 是判定慢请求并升为 Warn 全量保留的耗时门槛（默认 200ms）。
 	AccessLogSlowThreshold time.Duration
+	// GeoIP 控制可选国家码头部提取与离线 MMDB 解析（ADR 0038）。
+	GeoIP GeoIPConfig
+}
+
+// GeoIPConfig 配置跳转端零网络 I/O 国家/地区解析策略（ADR 0038）。
+type GeoIPConfig struct {
+	CountryHeader string
+	MMDBPath      string
+}
+
+// LogValue 输出脱敏后的 GeoIP 配置摘要。
+func (g GeoIPConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("country_header", g.CountryHeader),
+		slog.String("mmdb_path", g.MMDBPath),
+	)
 }
 
 type redirectorSection struct {
-	Addr                   string           `yaml:"addr"`
-	OpsAddr                string           `yaml:"ops_addr"`
-	PprofAddr              string           `yaml:"pprof_addr"`
-	CacheMissConcurrency   *int             `yaml:"cache_miss_concurrency"`
-	AccessLogSampleRate    *float64         `yaml:"access_log_sample_rate"`
-	AccessLogSlowThreshold *config.Duration `yaml:"access_log_slow_threshold"`
+	Addr                   string              `yaml:"addr"`
+	OpsAddr                string              `yaml:"ops_addr"`
+	PprofAddr              string              `yaml:"pprof_addr"`
+	CacheMissConcurrency   *int                `yaml:"cache_miss_concurrency"`
+	AccessLogSampleRate    *float64            `yaml:"access_log_sample_rate"`
+	AccessLogSlowThreshold *config.Duration    `yaml:"access_log_slow_threshold"`
+	GeoIP                  redirectorGeoIPYAML `yaml:"geoip"`
+}
+
+type redirectorGeoIPYAML struct {
+	CountryHeader string `yaml:"country_header"`
+	MMDBPath      string `yaml:"mmdb_path"`
 }
 
 // LogValue 掩码 VisitorSalt 与基础连接串。
@@ -66,6 +91,7 @@ func (cfg RedirectorConfig) LogValue() slog.Value {
 		slog.Int("cache_miss_concurrency", cfg.CacheMissConcurrency),
 		slog.Float64("access_log_sample_rate", cfg.AccessLogSampleRate),
 		slog.Duration("access_log_slow_threshold", cfg.AccessLogSlowThreshold),
+		slog.Any("geoip", cfg.GeoIP.LogValue()),
 	)
 }
 
@@ -125,6 +151,13 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		CacheMissConcurrency:   cache.DefaultMissConcurrency,
 		AccessLogSampleRate:    defaultAccessLogSampleRate,
 		AccessLogSlowThreshold: defaultAccessLogSlowThreshold,
+		GeoIP: GeoIPConfig{
+			CountryHeader: strings.TrimSpace(sec.GeoIP.CountryHeader),
+			MMDBPath:      strings.TrimSpace(sec.GeoIP.MMDBPath),
+		},
+	}
+	if cfg.GeoIP.CountryHeader != "" {
+		cfg.GeoIP.CountryHeader = http.CanonicalHeaderKey(cfg.GeoIP.CountryHeader)
 	}
 	if sec.CacheMissConcurrency != nil {
 		cfg.CacheMissConcurrency = *sec.CacheMissConcurrency
@@ -153,6 +186,14 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	}
 	if cfg.AccessLogSlowThreshold <= 0 {
 		return RedirectorConfig{}, errors.New("redirector.access_log_slow_threshold must be positive")
+	}
+	if cfg.GeoIP.CountryHeader != "" {
+		if !httpguts.ValidHeaderFieldName(cfg.GeoIP.CountryHeader) {
+			return RedirectorConfig{}, errors.New("redirector.geoip.country_header must be a valid HTTP header name")
+		}
+		if !cfg.Proxy.TrustHeaders {
+			return RedirectorConfig{}, errors.New("redirector.geoip.country_header requires trusted_proxies to be configured")
+		}
 	}
 	return cfg, nil
 }

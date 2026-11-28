@@ -118,6 +118,9 @@ redirector:
   cache_miss_concurrency: 4
   access_log_sample_rate: 0.1
   access_log_slow_threshold: 150ms
+  geoip:
+    country_header: "cf-ipcountry"
+    mmdb_path: "/var/lib/shortlink/GeoLite2-Country.mmdb"
 console:
   auth:
     oidc:
@@ -161,6 +164,10 @@ console:
 				CacheMissConcurrency:   4,
 				AccessLogSampleRate:    0.1,
 				AccessLogSlowThreshold: 150 * time.Millisecond,
+				GeoIP: GeoIPConfig{
+					CountryHeader: "Cf-Ipcountry",
+					MMDBPath:      "/var/lib/shortlink/GeoLite2-Country.mmdb",
+				},
 			},
 		},
 		{
@@ -207,6 +214,8 @@ console:
 		{name: "access log sample rate above 1", yaml: "redirector:\n  access_log_sample_rate: 1.5\n", wantErr: "redirector.access_log_sample_rate must be between 0 and 1"},
 		{name: "nan access log sample rate", yaml: "redirector:\n  access_log_sample_rate: .nan\n", wantErr: "redirector.access_log_sample_rate must be between 0 and 1"},
 		{name: "non-positive access log slow threshold", yaml: "redirector:\n  access_log_slow_threshold: 0s\n", wantErr: "redirector.access_log_slow_threshold must be positive"},
+		{name: "geoip country header requires trusted proxies", yaml: "redirector:\n  geoip:\n    country_header: CF-IPCountry\n", wantErr: "redirector.geoip.country_header requires trusted_proxies"},
+		{name: "geoip country header invalid name", yaml: "trusted_proxies: [\"*\"]\nredirector:\n  geoip:\n    country_header: \"bad header\"\n", wantErr: "redirector.geoip.country_header must be a valid HTTP header name"},
 	}
 
 	for _, tt := range tests {
@@ -270,7 +279,8 @@ func redirectorConfigEqual(a, b RedirectorConfig) bool {
 		a.PprofAddr == b.PprofAddr &&
 		a.CacheMissConcurrency == b.CacheMissConcurrency &&
 		a.AccessLogSampleRate == b.AccessLogSampleRate &&
-		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold
+		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold &&
+		a.GeoIP == b.GeoIP
 }
 
 func TestRedirectorConfigRedaction(t *testing.T) {

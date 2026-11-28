@@ -183,10 +183,11 @@ func runWorker(cliOpts workerCLIOptions) error {
 			logger:           logger,
 		},
 		analyticsWorkerModule{
-			enabled:         cfg.Features.Analytics,
-			store:           pgStore,
-			cleanupInterval: cfg.CleanupInterval,
-			retentionDays:   cfg.StatsRetentionDays,
+			enabled:             cfg.Features.Analytics,
+			store:               pgStore,
+			cleanupInterval:     cfg.CleanupInterval,
+			retentionDays:       cfg.StatsRetentionDays,
+			hourlyRetentionDays: cfg.HourlyStatsRetentionDays,
 		},
 	)
 	if err != nil {

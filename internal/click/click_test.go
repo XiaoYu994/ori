@@ -2,7 +2,6 @@ package click
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 	"time"
 )
@@ -34,45 +33,310 @@ func TestReferrerHost(t *testing.T) {
 	}
 }
 
-func TestDeviceAndClient(t *testing.T) {
-	const (
-		chromeWindows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-		safariIPhone  = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-		chromeAndroid = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
-		androidTablet = "Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-		iPad          = "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/604.1"
-		googlebot     = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
-		curl          = "curl/8.4.0"
-		goHTTP        = "Go-http-client/2.0"
-		empty         = ""
-	)
+func TestNewClickUserAgentClassification(t *testing.T) {
+	at := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	salt := []byte("test-salt")
+
 	tests := []struct {
-		name       string
-		ua         string
-		wantDevice string
-		wantClient string
+		name        string
+		ua          string
+		country     string
+		trigger     string
+		wantBot     bool
+		wantDevice  string
+		wantOS      string
+		wantBrowser string
+		wantCountry string
+		wantTrigger string
 	}{
-		{"chrome windows", chromeWindows, DeviceDesktop, ClientBrowser},
-		{"safari iphone", safariIPhone, DeviceMobile, ClientBrowser},
-		{"chrome android", chromeAndroid, DeviceMobile, ClientBrowser},
-		{"android tablet", androidTablet, DeviceTablet, ClientBrowser},
-		{"ipad", iPad, DeviceTablet, ClientBrowser},
-		{"googlebot", googlebot, DeviceBot, ClientBot},
-		{"curl", curl, DeviceOther, ClientCLI},
-		{"go http client", goHTTP, DeviceOther, ClientCLI},
-		{"empty", empty, DeviceOther, ClientOther},
+		{
+			name:        "chrome on windows",
+			ua:          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+			country:     "us",
+			wantDevice:  DeviceDesktop,
+			wantOS:      OSWindows,
+			wantBrowser: BrowserChrome,
+			wantCountry: "US",
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "edge on macos",
+			ua:          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0",
+			wantDevice:  DeviceDesktop,
+			wantOS:      OSMacOS,
+			wantBrowser: BrowserEdge,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "firefox on linux",
+			ua:          "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0",
+			wantDevice:  DeviceDesktop,
+			wantOS:      OSLinux,
+			wantBrowser: BrowserFirefox,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "chrome on chromeos",
+			ua:          "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+			wantDevice:  DeviceDesktop,
+			wantOS:      OSChromeOS,
+			wantBrowser: BrowserChrome,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "safari on iphone",
+			ua:          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+			trigger:     TriggerQR,
+			wantDevice:  DeviceMobile,
+			wantOS:      OSIOS,
+			wantBrowser: BrowserSafari,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerQR,
+		},
+		{
+			name:        "ipad tablet",
+			ua:          "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/604.1",
+			wantDevice:  DeviceTablet,
+			wantOS:      OSIOS,
+			wantBrowser: BrowserSafari,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "chrome on android mobile",
+			ua:          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSAndroid,
+			wantBrowser: BrowserChrome,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "android tablet",
+			ua:          "Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+			wantDevice:  DeviceTablet,
+			wantOS:      OSAndroid,
+			wantBrowser: BrowserChrome,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "samsung browser on android",
+			ua:          "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/23.0 Chrome/115.0.0.0 Mobile Safari/537.36",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSAndroid,
+			wantBrowser: BrowserSamsung,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "opera on windows",
+			ua:          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 OPR/106.0.0.0",
+			wantDevice:  DeviceDesktop,
+			wantOS:      OSWindows,
+			wantBrowser: BrowserOpera,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "wechat webview overrides chrome/safari tokens",
+			ua:          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.47(0x18002f2b) NetType/WIFI Language/zh_CN",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSIOS,
+			wantBrowser: BrowserWeChat,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "wecom takes precedence over micromessenger",
+			ua:          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 wxwork/4.1.20 MicroMessenger/7.0.1",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSAndroid,
+			wantBrowser: BrowserWeCom,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "dingtalk webview",
+			ua:          "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 DingTalk(7.5.0)",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSAndroid,
+			wantBrowser: BrowserDingTalk,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "lark webview",
+			ua:          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Lark/7.10.0",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSIOS,
+			wantBrowser: BrowserLark,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "qq webview",
+			ua:          "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 QQ/9.0.10",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSAndroid,
+			wantBrowser: BrowserQQ,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "weibo webview",
+			ua:          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Weibo (iPhone15,2__weibo__14.0.0)",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSIOS,
+			wantBrowser: BrowserWeibo,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "instagram webview not misclassified as bot",
+			ua:          "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21A329 Instagram 310.0.0.21.111",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSIOS,
+			wantBrowser: BrowserInstagram,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "curl cli not misclassified as bot",
+			ua:          "curl/8.4.0",
+			wantDevice:  DeviceOther,
+			wantOS:      OSOther,
+			wantBrowser: BrowserCLI,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "go http client cli not misclassified as bot",
+			ua:          "Go-http-client/2.0",
+			wantDevice:  DeviceOther,
+			wantOS:      OSOther,
+			wantBrowser: BrowserCLI,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "smoke custom client",
+			ua:          "smoke-client-a",
+			wantDevice:  DeviceOther,
+			wantOS:      OSOther,
+			wantBrowser: BrowserOther,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:       "googlebot",
+			ua:         "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+			country:    "US",
+			trigger:    TriggerQR,
+			wantBot:    true,
+			wantDevice: DeviceBot,
+		},
+		{
+			name:       "whatsapp preview crawler",
+			ua:         "WhatsApp/2.23.20.0 A",
+			wantBot:    true,
+			wantDevice: DeviceBot,
+		},
+		{
+			name:       "slack link preview crawler",
+			ua:         "Slack-ImgProxy (+https://api.slack.com/robots)",
+			wantBot:    true,
+			wantDevice: DeviceBot,
+		},
+		{
+			name:       "telegram bot crawler",
+			ua:         "TelegramBot (like TwitterBot)",
+			wantBot:    true,
+			wantDevice: DeviceBot,
+		},
+		{
+			name:       "gptbot crawler",
+			ua:         "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.0; +https://openai.com/gptbot",
+			wantBot:    true,
+			wantDevice: DeviceBot,
+		},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lower := strings.ToLower(tt.ua)
-			bot := isBot(lower)
-			if got := deviceOf(lower, bot); got != tt.wantDevice {
-				t.Errorf("deviceOf(%q) = %q, want %q", tt.ua, got, tt.wantDevice)
+			got := NewClick(Input{
+				LinkID:    42,
+				At:        at,
+				Referer:   "https://news.ycombinator.com/item?id=1",
+				UserAgent: tt.ua,
+				ClientIP:  "203.0.113.9",
+				Country:   tt.country,
+				Trigger:   tt.trigger,
+				Salt:      salt,
+			})
+			if got.IsBot != tt.wantBot {
+				t.Fatalf("IsBot = %v, want %v (click=%+v)", got.IsBot, tt.wantBot, got)
 			}
-			if got := clientOf(lower, bot); got != tt.wantClient {
-				t.Errorf("clientOf(%q) = %q, want %q", tt.ua, got, tt.wantClient)
+			if got.Device != tt.wantDevice {
+				t.Errorf("Device = %q, want %q", got.Device, tt.wantDevice)
+			}
+			if tt.wantBot {
+				if got.VisitorHash != nil {
+					t.Errorf("bot VisitorHash = %x, want nil", got.VisitorHash)
+				}
+				if got.Referrer != "" || got.OS != "" || got.Browser != "" || got.Country != "" || got.Trigger != "" {
+					t.Errorf("bot human dimensions populated: %+v", got)
+				}
+				return
+			}
+			if got.OS != tt.wantOS {
+				t.Errorf("OS = %q, want %q", got.OS, tt.wantOS)
+			}
+			if got.Browser != tt.wantBrowser {
+				t.Errorf("Browser = %q, want %q", got.Browser, tt.wantBrowser)
+			}
+			if got.Country != tt.wantCountry {
+				t.Errorf("Country = %q, want %q", got.Country, tt.wantCountry)
+			}
+			if got.Trigger != tt.wantTrigger {
+				t.Errorf("Trigger = %q, want %q", got.Trigger, tt.wantTrigger)
+			}
+			if len(got.VisitorHash) != VisitorHashBytes {
+				t.Errorf("VisitorHash len = %d, want %d", len(got.VisitorHash), VisitorHashBytes)
 			}
 		})
+	}
+}
+
+func TestNormalizeCountryAndTrigger(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"cn", "CN"},
+		{" us ", "US"},
+		{"XX", CountryUnknown},
+		{"T1", CountryUnknown},
+		{"", CountryUnknown},
+		{"USA", CountryUnknown},
+		{"12", CountryUnknown},
+	} {
+		if got := NormalizeCountry(tc.raw); got != tc.want {
+			t.Errorf("NormalizeCountry(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	if got := TriggerFromQuery("1"); got != TriggerQR {
+		t.Errorf("TriggerFromQuery(1) = %q, want %q", got, TriggerQR)
+	}
+	if got := TriggerFromQuery("0"); got != TriggerClick {
+		t.Errorf("TriggerFromQuery(0) = %q, want %q", got, TriggerClick)
+	}
+	if got := TriggerFromQuery(""); got != TriggerClick {
+		t.Errorf("TriggerFromQuery(\"\") = %q, want %q", got, TriggerClick)
 	}
 }
 
@@ -109,8 +373,8 @@ func TestVisitorHashChangesByDayAndMetadata(t *testing.T) {
 
 func TestNewClickTruncatesUserAgent(t *testing.T) {
 	longUA := string(bytes.Repeat([]byte("a"), maxUserAgentBytes+100))
-	base := NewClick(1, time.Now(), "", longUA, "203.0.113.7", []byte("salt"))
-	truncated := NewClick(1, time.Now(), "", longUA[:maxUserAgentBytes], "203.0.113.7", []byte("salt"))
+	base := NewClick(Input{LinkID: 1, At: time.Now(), UserAgent: longUA, ClientIP: "203.0.113.7", Salt: []byte("salt")})
+	truncated := NewClick(Input{LinkID: 1, At: time.Now(), UserAgent: longUA[:maxUserAgentBytes], ClientIP: "203.0.113.7", Salt: []byte("salt")})
 	if !bytes.Equal(base.VisitorHash, truncated.VisitorHash) {
 		t.Error("User-Agent was not truncated before hashing")
 	}

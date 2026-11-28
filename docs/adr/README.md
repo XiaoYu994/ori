@@ -54,6 +54,7 @@ ADR 用来记录“为什么这样设计”，避免以后只看到代码不知�
 | [0035](0035-layered-config-and-secret-separation.md) | 分层配置架构（YAML + 密钥走 Env）与配置精简 | Accepted |
 | [0036](0036-direct-invitation-links.md) | 全登录方式通用的邀请链接直兑闭环 | Accepted |
 | [0037](0037-email-otp-and-unified-otp-challenges.md) | 邮箱验证码登录（Email OTP）与统一验证码挑战模型 | Accepted |
+| [0038](0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md) | 点击分析详情升级：维度扩展、Bot 去噪、小时趋势与 UV 存储边界 | Accepted |
 
 ## 模板
 

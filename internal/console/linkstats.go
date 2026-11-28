@@ -23,15 +23,27 @@ func newStatsHandler(logger *slog.Logger, stats LinkStatsStore) *statsHandler {
 }
 
 const (
-	// defaultStatsDays 是默认范围：to - 7 天，两端所在整日都计入。
+	// defaultStatsDays 是日粒度默认范围：to - 7 天，两端所在整日都计入。
 	defaultStatsDays = 7
-	// maxStatsRange 是 from 到 to 的最大跨度，统计接口最多扫 90 天。
+	// maxStatsRange 是日粒度 from 到 to 的最大跨度，统计接口最多扫 90 天。
 	maxStatsRange = 90 * 24 * time.Hour
+
+	// defaultStatsHours 是小时粒度默认向前偏移：23 小时，加上 to 所在整点共 24 个小时桶。
+	defaultStatsHours = 23
+	// maxStatsHourlyRange 是小时粒度 from 到 to 的最大跨度（7 天 / 168 小时）。
+	maxStatsHourlyRange = 168 * time.Hour
 )
 
 type statsDayResponse struct {
-	Day    string `json:"day"`
-	Clicks int64  `json:"clicks"`
+	Day       string `json:"day"`
+	Clicks    int64  `json:"clicks"`
+	BotClicks int64  `json:"bot_clicks"`
+}
+
+type statsHourResponse struct {
+	Hour      string `json:"hour"`
+	Clicks    int64  `json:"clicks"`
+	BotClicks int64  `json:"bot_clicks"`
 }
 
 type statsVisitorsResponse struct {
@@ -44,39 +56,60 @@ type statsReferrerResponse struct {
 	Clicks   int64  `json:"clicks"`
 }
 
+type statsCountryResponse struct {
+	Country string `json:"country"`
+	Clicks  int64  `json:"clicks"`
+}
+
 type statsDeviceResponse struct {
 	Device string `json:"device"`
 	Clicks int64  `json:"clicks"`
 }
 
-type statsClientResponse struct {
-	Client string `json:"client"`
+type statsOSResponse struct {
+	OS     string `json:"os"`
 	Clicks int64  `json:"clicks"`
 }
 
+type statsBrowserResponse struct {
+	Browser string `json:"browser"`
+	Clicks  int64  `json:"clicks"`
+}
+
+type statsTriggerResponse struct {
+	Trigger string `json:"trigger"`
+	Clicks  int64  `json:"clicks"`
+}
+
 /*
-linkStatsResponse 是统计接口的表示。
-clicks 和 daily_visitors 按天补零；devices 固定五个类别、clients 固定四个类别，
-没有数据也返回 0，看板不需要自己对齐类别。
+linkStatsResponse 是统计接口的表示（ADR 0012、ADR 0038）。
+day 模式下 clicks 按天补零；hour 模式下 hourly_clicks 按整点补零；
+devices、os、triggers 固定类别顺序补零；referrers、countries、browsers 按点击降序返回 Top N。
 */
 type linkStatsResponse struct {
 	Code           string                  `json:"code"`
+	Granularity    link.StatsGranularity   `json:"granularity"`
 	TotalClicks    int64                   `json:"total_clicks"`
+	LastClickedAt  *time.Time              `json:"last_clicked_at,omitempty"`
 	RangeClicks    int64                   `json:"range_clicks"`
+	RangeBotClicks int64                   `json:"range_bot_clicks"`
 	From           string                  `json:"from"`
 	To             string                  `json:"to"`
-	Clicks         []statsDayResponse      `json:"clicks"`
+	Clicks         []statsDayResponse      `json:"clicks,omitempty"`
+	HourlyClicks   []statsHourResponse     `json:"hourly_clicks,omitempty"`
 	Referrers      []statsReferrerResponse `json:"referrers"`
+	Countries      []statsCountryResponse  `json:"countries"`
 	Devices        []statsDeviceResponse   `json:"devices"`
-	Clients        []statsClientResponse   `json:"clients"`
+	OS             []statsOSResponse       `json:"os"`
+	Browsers       []statsBrowserResponse  `json:"browsers"`
+	Triggers       []statsTriggerResponse  `json:"triggers"`
 	DailyVisitors  []statsVisitorsResponse `json:"daily_visitors"`
 	UniqueVisitors int64                   `json:"unique_visitors"`
 }
 
 /*
-handleStats 返回一条链接的日趋势、Top 来源、设备、客户端和每日访客。
-查询参数 from、to 是 RFC3339，转成 UTC 后按天取整；默认 to 为今天，
-from 为 to - 7 天。要求 from < to，跨度不超过 90 天。
+handleStats 返回一条链接的日/小时趋势、Bot 计数、Top 来源/国家/浏览器、固定维度分布和每日访客。
+查询参数 granularity 取 day（默认）或 hour；from、to 为 RFC3339。
 过期链接可以看，已删除或其他租户的链接返回 404。
 */
 func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -92,13 +125,13 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from, to, err := parseStatsRange(r, time.Now().UTC())
+	opts, err := parseStatsOptions(r, time.Now().UTC())
 	if err != nil {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	stats, err := h.stats.Stats(r.Context(), p.Tenant.ID, code, from, to)
+	stats, err := h.stats.Stats(r.Context(), p.Tenant.ID, code, opts)
 	if err != nil {
 		handleAdminStoreError(h.logger, w, r, "link stats", err, code)
 		return
@@ -106,18 +139,43 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newLinkStatsResponse(stats))
 }
 
-/*
-parseStatsRange 解析 from/to 并归一到 UTC 日期的零点。
-两个参数都不传时用默认范围；只传一个时另一个按默认规则补。
-*/
-func parseStatsRange(r *http.Request, now time.Time) (time.Time, time.Time, error) {
+func parseStatsOptions(r *http.Request, now time.Time) (link.StatsOptions, error) {
 	query := r.URL.Query()
+	granularity, err := parseStatsGranularity(query.Get("granularity"))
+	if err != nil {
+		return link.StatsOptions{}, err
+	}
+	if granularity == link.StatsGranularityHour {
+		from, to, err := parseHourlyStatsRange(query.Get("from"), query.Get("to"), now)
+		if err != nil {
+			return link.StatsOptions{}, err
+		}
+		return link.StatsOptions{From: from, To: to, Granularity: granularity}, nil
+	}
+	from, to, err := parseDailyStatsRange(query.Get("from"), query.Get("to"), now)
+	if err != nil {
+		return link.StatsOptions{}, err
+	}
+	return link.StatsOptions{From: from, To: to, Granularity: granularity}, nil
+}
 
-	to, hasTo, err := parseDayParam(query.Get("to"), "to")
+func parseStatsGranularity(raw string) (link.StatsGranularity, error) {
+	switch raw {
+	case "", string(link.StatsGranularityDay):
+		return link.StatsGranularityDay, nil
+	case string(link.StatsGranularityHour):
+		return link.StatsGranularityHour, nil
+	default:
+		return "", badRequestError("invalid granularity")
+	}
+}
+
+func parseDailyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, time.Time, error) {
+	to, hasTo, err := parseAlignedTimeParam(rawTo, "to", link.DayStart)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
-	from, hasFrom, err := parseDayParam(query.Get("from"), "from")
+	from, hasFrom, err := parseAlignedTimeParam(rawFrom, "from", link.DayStart)
 	if err != nil {
 		return time.Time{}, time.Time{}, err
 	}
@@ -137,11 +195,36 @@ func parseStatsRange(r *http.Request, now time.Time) (time.Time, time.Time, erro
 	return from, to, nil
 }
 
+func parseHourlyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, time.Time, error) {
+	to, hasTo, err := parseAlignedTimeParam(rawTo, "to", link.HourStart)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	from, hasFrom, err := parseAlignedTimeParam(rawFrom, "from", link.HourStart)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+
+	if !hasTo {
+		to = link.HourStart(now)
+	}
+	if !hasFrom {
+		from = to.Add(-defaultStatsHours * time.Hour)
+	}
+	if !from.Before(to) {
+		return time.Time{}, time.Time{}, badRequestError("from must be before to")
+	}
+	if to.Sub(from) > maxStatsHourlyRange {
+		return time.Time{}, time.Time{}, badRequestError("range must not exceed 168 hours")
+	}
+	return from, to, nil
+}
+
 /*
-parseDayParam 把 RFC3339 时间转成 UTC 日期零点。第二个返回值表示参数是否出现，
-不用零值判断，避免把合法的公元 1 年当成没传。
+parseAlignedTimeParam 把 RFC3339 时间按 align 归一到 UTC 天或小时起点。
+第二个返回值表示参数是否出现，不用零值判断。
 */
-func parseDayParam(raw, name string) (time.Time, bool, error) {
+func parseAlignedTimeParam(raw, name string, align func(time.Time) time.Time) (time.Time, bool, error) {
 	if raw == "" {
 		return time.Time{}, false, nil
 	}
@@ -149,63 +232,119 @@ func parseDayParam(raw, name string) (time.Time, bool, error) {
 	if err != nil {
 		return time.Time{}, false, badRequestError("invalid " + name)
 	}
-	return link.DayStart(at), true, nil
+	return align(at), true, nil
 }
 
 // newLinkStatsResponse 把领域结果补零成 API 表示。
 func newLinkStatsResponse(stats *link.Stats) linkStatsResponse {
+	granularity := stats.Granularity
+	if granularity == "" {
+		granularity = link.StatsGranularityDay
+	}
+
+	fromDay := link.DayStart(stats.From)
+	toDay := link.DayStart(stats.To)
+	dayCount := daysBetween(fromDay, toDay)
+
 	deviceCategories := click.DeviceCategories()
-	clientCategories := click.ClientCategories()
+	osCategories := click.OSCategories()
+	triggerCategories := click.TriggerCategories()
+
 	resp := linkStatsResponse{
 		Code:           stats.Code,
+		Granularity:    granularity,
 		TotalClicks:    stats.TotalClicks,
+		LastClickedAt:  stats.LastClickedAt,
 		RangeClicks:    stats.RangeClicks,
+		RangeBotClicks: stats.RangeBotClicks,
 		From:           stats.From.Format(time.RFC3339),
 		To:             stats.To.Format(time.RFC3339),
-		Clicks:         make([]statsDayResponse, 0, daysBetween(stats.From, stats.To)),
 		Referrers:      make([]statsReferrerResponse, 0, len(stats.Referrers)),
+		Countries:      make([]statsCountryResponse, 0, len(stats.Countries)),
 		Devices:        make([]statsDeviceResponse, 0, len(deviceCategories)),
-		Clients:        make([]statsClientResponse, 0, len(clientCategories)),
-		DailyVisitors:  make([]statsVisitorsResponse, 0, daysBetween(stats.From, stats.To)),
+		OS:             make([]statsOSResponse, 0, len(osCategories)),
+		Browsers:       make([]statsBrowserResponse, 0, len(stats.Browsers)),
+		Triggers:       make([]statsTriggerResponse, 0, len(triggerCategories)),
+		DailyVisitors:  make([]statsVisitorsResponse, 0, dayCount),
 		UniqueVisitors: stats.UniqueVisitors,
 	}
 
-	clicksByDay := make(map[string]int64, len(stats.Clicks))
-	for _, day := range stats.Clicks {
-		clicksByDay[day.Day.Format("2006-01-02")] = day.Clicks
+	if granularity == link.StatsGranularityHour {
+		fromHour := link.HourStart(stats.From)
+		toHour := link.HourStart(stats.To)
+		hourlyByHour := make(map[int64]link.HourClicks, len(stats.HourlyClicks))
+		for _, h := range stats.HourlyClicks {
+			hourlyByHour[link.HourStart(h.Hour).Unix()] = h
+		}
+		resp.HourlyClicks = make([]statsHourResponse, 0, hoursBetween(fromHour, toHour))
+		for h := fromHour; !h.After(toHour); h = h.Add(time.Hour) {
+			bucket := hourlyByHour[h.Unix()]
+			resp.HourlyClicks = append(resp.HourlyClicks, statsHourResponse{
+				Hour:      h.Format(time.RFC3339),
+				Clicks:    bucket.Clicks,
+				BotClicks: bucket.BotClicks,
+			})
+		}
+	} else {
+		clicksByDay := make(map[string]link.DayClicks, len(stats.Clicks))
+		for _, day := range stats.Clicks {
+			clicksByDay[day.Day.Format("2006-01-02")] = day
+		}
+		resp.Clicks = make([]statsDayResponse, 0, dayCount)
+		for day := fromDay; !day.After(toDay); day = day.AddDate(0, 0, 1) {
+			key := day.Format("2006-01-02")
+			bucket := clicksByDay[key]
+			resp.Clicks = append(resp.Clicks, statsDayResponse{
+				Day:       key,
+				Clicks:    bucket.Clicks,
+				BotClicks: bucket.BotClicks,
+			})
+		}
 	}
+
 	visitorsByDay := make(map[string]int64, len(stats.DailyVisitors))
 	for _, day := range stats.DailyVisitors {
 		visitorsByDay[day.Day.Format("2006-01-02")] = day.Visitors
 	}
-
-	for day := stats.From; !day.After(stats.To); day = day.AddDate(0, 0, 1) {
+	for day := fromDay; !day.After(toDay); day = day.AddDate(0, 0, 1) {
 		key := day.Format("2006-01-02")
-		resp.Clicks = append(resp.Clicks, statsDayResponse{Day: key, Clicks: clicksByDay[key]})
 		resp.DailyVisitors = append(resp.DailyVisitors, statsVisitorsResponse{Day: key, Visitors: visitorsByDay[key]})
 	}
 
 	for _, ref := range stats.Referrers {
 		resp.Referrers = append(resp.Referrers, statsReferrerResponse{Referrer: ref.Value, Clicks: ref.Clicks})
 	}
-
-	deviceCounts := make(map[string]int64, len(stats.Devices))
-	for _, d := range stats.Devices {
-		deviceCounts[d.Value] = d.Clicks
+	for _, c := range stats.Countries {
+		resp.Countries = append(resp.Countries, statsCountryResponse{Country: c.Value, Clicks: c.Clicks})
 	}
+	for _, b := range stats.Browsers {
+		resp.Browsers = append(resp.Browsers, statsBrowserResponse{Browser: b.Value, Clicks: b.Clicks})
+	}
+
+	deviceCounts := dimensionCountMap(stats.Devices)
 	for _, category := range deviceCategories {
 		resp.Devices = append(resp.Devices, statsDeviceResponse{Device: category, Clicks: deviceCounts[category]})
 	}
 
-	clientCounts := make(map[string]int64, len(stats.Clients))
-	for _, c := range stats.Clients {
-		clientCounts[c.Value] = c.Clicks
+	osCounts := dimensionCountMap(stats.OS)
+	for _, category := range osCategories {
+		resp.OS = append(resp.OS, statsOSResponse{OS: category, Clicks: osCounts[category]})
 	}
-	for _, category := range clientCategories {
-		resp.Clients = append(resp.Clients, statsClientResponse{Client: category, Clicks: clientCounts[category]})
+
+	triggerCounts := dimensionCountMap(stats.Triggers)
+	for _, category := range triggerCategories {
+		resp.Triggers = append(resp.Triggers, statsTriggerResponse{Trigger: category, Clicks: triggerCounts[category]})
 	}
 
 	return resp
+}
+
+func dimensionCountMap(items []link.DimensionCount) map[string]int64 {
+	m := make(map[string]int64, len(items))
+	for _, item := range items {
+		m[item.Value] = item.Clicks
+	}
+	return m
 }
 
 // daysBetween 返回闭区间 [from, to] 的天数，用来预分配切片。
@@ -214,4 +353,12 @@ func daysBetween(from, to time.Time) int {
 		return 0
 	}
 	return int(to.Sub(from)/(24*time.Hour)) + 1
+}
+
+// hoursBetween 返回闭区间 [from, to] 的小时桶数，用来预分配切片。
+func hoursBetween(from, to time.Time) int {
+	if to.Before(from) {
+		return 0
+	}
+	return int(to.Sub(from)/time.Hour) + 1
 }

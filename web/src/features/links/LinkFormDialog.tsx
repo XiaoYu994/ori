@@ -23,7 +23,7 @@ import {
 import { Input, Label } from '@/components/ui/input';
 import { usePublicBaseUrl } from '@/features/auth/api';
 import { getErrorMessage } from '@/lib/api-client';
-import { buildShortUrl } from '@/lib/short-url';
+import { appendQRMarker, buildShortUrl } from '@/lib/short-url';
 import { type AdminLink, useCreateLink, useUpdateLink } from './api';
 
 interface LinkFormDialogProps {
@@ -181,7 +181,7 @@ function LinkFormInner({
             />
           </div>
 
-          <QRCodeCard url={shortUrl} code={createdLink.code} />
+          <QRCodeCard url={appendQRMarker(shortUrl)} code={createdLink.code} />
         </div>
 
         <DialogFooter>

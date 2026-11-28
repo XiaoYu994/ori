@@ -10,11 +10,20 @@ import (
 
 type clientIPContextKey struct{}
 
+type trustedProxyContextKey struct{}
+
 func withClientIP(ctx context.Context, ip string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	return context.WithValue(ctx, clientIPContextKey{}, ip)
+}
+
+func withTrustedProxy(ctx context.Context, trusted bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, trustedProxyContextKey{}, trusted)
 }
 
 // ClientIPFrom 从请求 context 取出入口中间件解析好的客户端 IP；未经过 httpx 中间件或无法解析时返回空串。
@@ -24,6 +33,35 @@ func ClientIPFrom(ctx context.Context) string {
 	}
 	ip, _ := ctx.Value(clientIPContextKey{}).(string)
 	return ip
+}
+
+// FromTrustedProxyContext 报告当前请求直连对端是否通过了入口中间件的可信代理校验。
+func FromTrustedProxyContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	trusted, _ := ctx.Value(trustedProxyContextKey{}).(bool)
+	return trusted
+}
+
+/*
+FromTrustedProxy 判断当前 HTTP 请求是否来自可信代理（与 ClientIPWithTrustedProxies 共用判定规则）：
+  - trustProxy 为 false 时始终返回 false；
+  - trustedProxies 为空时表示单跳反向代理模式（trusted_proxies: ["*"]），返回 true；
+  - trustedProxies 非空时仅当直连对端 RemoteAddr 落入可信代理 CIDR 时返回 true。
+*/
+func FromTrustedProxy(r *http.Request, trustProxy bool, trustedProxies []netip.Prefix) bool {
+	if r == nil || !trustProxy {
+		return false
+	}
+	if len(trustedProxies) == 0 {
+		return true
+	}
+	peerIP, peerOK := parseRemoteIP(r.RemoteAddr)
+	if !peerOK {
+		return false
+	}
+	return isTrustedProxy(peerIP, trustedProxies)
 }
 
 /*

@@ -34,10 +34,13 @@ type partitionedTableSpec struct {
 }
 
 var (
-	statsPartitionSpecs = []partitionedTableSpec{
+	dailyStatsPartitionSpecs = []partitionedTableSpec{
 		newPartitionSpec("link_clicks_daily", partitionKeyDate),
 		newPartitionSpec("link_dimension_daily", partitionKeyDate),
 		newPartitionSpec("link_visitors_daily", partitionKeyDate),
+	}
+	hourlyStatsPartitionSpecs = []partitionedTableSpec{
+		newPartitionSpec("link_clicks_hourly", partitionKeyTimestamptz),
 	}
 	auditPartitionSpecs = []partitionedTableSpec{
 		newPartitionSpec("audit_logs", partitionKeyTimestamptz),
@@ -63,12 +66,17 @@ func utcDayStart(t time.Time) time.Time {
 }
 
 /*
-EnsureStatsPartitions 为三张点击统计按月范围分区表预创建从当月起到未来 monthsAhead 个月的月分区。
+EnsureStatsPartitions 为点击日统计表与小时统计表预创建从当月起到未来 monthsAhead 个月的月分区。
 每条 DDL 在独立事务内设置 SET LOCAL lock_timeout = '3s' 并使用 CREATE TABLE IF NOT EXISTS，
-避免长期等锁拖垮在线流量，且支持多副本并发幂等重跑（ADR 0026、ADR 0029）。
+避免长期等锁拖垮在线流量，且支持多副本并发幂等重跑（ADR 0026、ADR 0029、ADR 0038）。
 */
 func (s *Store) EnsureStatsPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error) {
-	return s.ensurePartitionsForSpecs(ctx, statsPartitionSpecs, now, monthsAhead)
+	dailyCreated, err := s.ensurePartitionsForSpecs(ctx, dailyStatsPartitionSpecs, now, monthsAhead)
+	if err != nil {
+		return dailyCreated, err
+	}
+	hourlyCreated, err := s.ensurePartitionsForSpecs(ctx, hourlyStatsPartitionSpecs, now, monthsAhead)
+	return dailyCreated + hourlyCreated, err
 }
 
 /*
@@ -145,11 +153,19 @@ func (s *Store) ensureSingleMonthPartition(ctx context.Context, spec partitioned
 }
 
 /*
-DropExpiredStatsPartitions 按天数保留期整月 DROP TABLE 过期统计分区（link_clicks_daily、link_dimension_daily、link_visitors_daily）。
+DropExpiredStatsPartitions 按天数保留期整月 DROP TABLE 过期日统计分区（link_clicks_daily、link_dimension_daily、link_visitors_daily）。
 只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除（ADR 0026）。
 */
 func (s *Store) DropExpiredStatsPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error) {
-	return s.dropExpiredPartitionsForSpecs(ctx, statsPartitionSpecs, now, retentionDays)
+	return s.dropExpiredPartitionsForSpecs(ctx, dailyStatsPartitionSpecs, now, retentionDays)
+}
+
+/*
+DropExpiredHourlyStatsPartitions 按独立保留期整月 DROP TABLE 过期小时统计分区（link_clicks_hourly）。
+只有整个分区上界 monthEnd <= cutoff 的历史 YYYY_MM 月分区才会被删除；_default 分区永不删除（ADR 0038）。
+*/
+func (s *Store) DropExpiredHourlyStatsPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error) {
+	return s.dropExpiredPartitionsForSpecs(ctx, hourlyStatsPartitionSpecs, now, retentionDays)
 }
 
 /*

@@ -27,7 +27,7 @@ type stubAdmin struct {
 	getFn   func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	updFn   func(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
 	delFn   func(ctx context.Context, tenantID int64, code string) error
-	statsFn func(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error)
+	statsFn func(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 func (s *stubAdmin) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
@@ -58,9 +58,9 @@ func (s *stubAdmin) Delete(ctx context.Context, tenantID int64, code string) err
 	return nil
 }
 
-func (s *stubAdmin) Stats(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error) {
+func (s *stubAdmin) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
 	if s.statsFn != nil {
-		return s.statsFn(ctx, tenantID, code, from, to)
+		return s.statsFn(ctx, tenantID, code, opts)
 	}
 	return nil, link.ErrNotFound
 }

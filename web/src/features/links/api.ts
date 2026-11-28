@@ -7,7 +7,8 @@ import { ENDPOINTS } from '@/lib/endpoints';
 export type LinkStatus = 'active' | 'disabled' | 'expired' | 'banned';
 export type LinkStatusFilter = '' | LinkStatus;
 export type LinkSort = 'id' | 'clicks' | 'clicks_today';
-export type StatsRangeDays = 7 | 30 | 90;
+export type StatsGranularity = 'day' | 'hour';
+export type StatsRange = '24h' | '7d' | '30d' | '90d';
 
 export interface AdminLink {
   code: string;
@@ -20,6 +21,7 @@ export interface AdminLink {
   created_at: string;
   clicks?: number;
   clicks_today?: number;
+  last_clicked_at?: string;
 }
 
 export interface ListLinksResponse {
@@ -29,14 +31,21 @@ export interface ListLinksResponse {
 
 export interface LinkStats {
   code: string;
+  granularity: StatsGranularity;
   total_clicks: number;
+  last_clicked_at?: string;
   range_clicks: number;
+  range_bot_clicks: number;
   from: string;
   to: string;
-  clicks: Array<{ day: string; clicks: number }>;
+  clicks?: Array<{ day: string; clicks: number; bot_clicks: number }>;
+  hourly_clicks?: Array<{ hour: string; clicks: number; bot_clicks: number }>;
   referrers: Array<{ referrer: string; clicks: number }>;
+  countries: Array<{ country: string; clicks: number }>;
   devices: Array<{ device: string; clicks: number }>;
-  clients: Array<{ client: string; clicks: number }>;
+  os: Array<{ os: string; clicks: number }>;
+  browsers: Array<{ browser: string; clicks: number }>;
+  triggers: Array<{ trigger: string; clicks: number }>;
   daily_visitors: Array<{ day: string; visitors: number }>;
   unique_visitors: number;
 }
@@ -46,8 +55,8 @@ export const linkKeys = {
   list: (orgId: number, sort: LinkSort, status: LinkStatusFilter, q: string) =>
     ['orgs', orgId, 'links', 'list', sort, status, q] as const,
   detail: (orgId: number, code: string) => ['orgs', orgId, 'links', 'detail', code] as const,
-  stats: (orgId: number, code: string, days: StatsRangeDays) =>
-    ['orgs', orgId, 'links', 'stats', code, days] as const,
+  stats: (orgId: number, code: string, range: StatsRange) =>
+    ['orgs', orgId, 'links', 'stats', code, range] as const,
 };
 
 export function fetchLinks(
@@ -79,15 +88,30 @@ export function fetchLinkDetail(
   return apiRequest<AdminLink>(ENDPOINTS.links.detail(code), { orgId, signal });
 }
 
+const RANGE_DAYS_MAP: Record<Exclude<StatsRange, '24h'>, number> = {
+  '7d': 7,
+  '30d': 30,
+  '90d': 90,
+};
+
 export function fetchLinkStats(
   orgId: number,
   code: string,
-  days: number,
+  range: StatsRange,
   signal?: AbortSignal,
 ): Promise<LinkStats> {
+  if (range === '24h') {
+    const q = new URLSearchParams({ granularity: 'hour' });
+    return apiRequest<LinkStats>(`${ENDPOINTS.links.stats(code)}?${q.toString()}`, {
+      orgId,
+      signal,
+    });
+  }
+  const days = RANGE_DAYS_MAP[range];
   const to = new Date();
   const from = new Date(to.getTime() - Math.max(days - 1, 0) * 24 * 60 * 60 * 1000);
   const q = new URLSearchParams({
+    granularity: 'day',
     from: from.toISOString(),
     to: to.toISOString(),
   });
@@ -134,10 +158,10 @@ export function useLinkDetail(orgId: number, code: string) {
   });
 }
 
-export function useLinkStats(orgId: number, code: string, days: StatsRangeDays, enabled = true) {
+export function useLinkStats(orgId: number, code: string, range: StatsRange, enabled = true) {
   return useQuery({
-    queryKey: linkKeys.stats(orgId, code, days),
-    queryFn: ({ signal }) => fetchLinkStats(orgId, code, days, signal),
+    queryKey: linkKeys.stats(orgId, code, range),
+    queryFn: ({ signal }) => fetchLinkStats(orgId, code, range, signal),
     enabled: Boolean(code) && enabled,
   });
 }

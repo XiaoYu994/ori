@@ -1,5 +1,5 @@
 /*
-Package click 异步累计短链点击，并负责来源、设备、客户端和访客的归类（第 10、11 课）。
+Package click 异步累计短链点击，并负责来源、设备、系统、浏览器、国家、触发方式和访客的归类（第 10、11 课，ADR 0038）。
 
 跳转请求构造一次 Click 后放进缓冲 channel。后台 goroutine 按批交给存储，
 进程退出前由 Close 把缓冲区排空。这条 goroutine 在 New 里启动，
@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/medama-io/go-useragent"
+	"github.com/medama-io/go-useragent/agents"
+
 	"shortlink/internal/link"
 )
 
@@ -25,11 +28,12 @@ Referer 超限直接归 other；User-Agent 截断后再参与分类和哈希。
 const (
 	maxRefererBytes   = 2048
 	maxUserAgentBytes = 512
+	maxBrowserBytes   = 64
 	// VisitorHashBytes 是按天访客哈希截断后的字节数，写入 link_visitors_daily 前由存储层核对。
 	VisitorHashBytes = 16
 )
 
-// 来源、设备和客户端的固定取值。设备、客户端的顺序也是统计接口补零的顺序。
+// 来源、设备、系统、浏览器、国家与触发方式的固定取值。固定维度的切片顺序也是统计接口补零的顺序。
 const (
 	ReferrerDirect = "direct"
 	ReferrerOther  = "other"
@@ -40,61 +44,188 @@ const (
 	DeviceBot     = "bot"
 	DeviceOther   = "other"
 
-	ClientBrowser = "browser"
-	ClientBot     = "bot"
-	ClientCLI     = "cli"
-	ClientOther   = "other"
+	OSIOS      = "ios"
+	OSAndroid  = "android"
+	OSWindows  = "windows"
+	OSMacOS    = "macos"
+	OSLinux    = "linux"
+	OSChromeOS = "chromeos"
+	OSOther    = "other"
+
+	TriggerClick = "click"
+	TriggerQR    = "qr"
+
+	CountryUnknown = "unknown"
+
+	BrowserWeChat         = "wechat"
+	BrowserWeCom          = "wecom"
+	BrowserDingTalk       = "dingtalk"
+	BrowserLark           = "lark"
+	BrowserQQ             = "qq"
+	BrowserWeibo          = "weibo"
+	BrowserFacebook       = "facebook"
+	BrowserInstagram      = "instagram"
+	BrowserTelegram       = "telegram"
+	BrowserCLI            = "cli"
+	BrowserChrome         = "chrome"
+	BrowserSafari         = "safari"
+	BrowserFirefox        = "firefox"
+	BrowserEdge           = "edge"
+	BrowserOpera          = "opera"
+	BrowserSamsung        = "samsung"
+	BrowserVivaldi        = "vivaldi"
+	BrowserIE             = "ie"
+	BrowserAndroidBrowser = "android_browser"
+	BrowserSilk           = "silk"
+	BrowserYandex         = "yandex"
+	BrowserHuawei         = "huawei"
+	BrowserFalkon         = "falkon"
+	BrowserNintendo       = "nintendo"
+	BrowserOther          = "other"
 )
+
+// uaParser 基于只读混合前缀树解析主流浏览器、OS、设备与爬虫；NewParser 内部通过 sync.Once 构造并可安全并发读取。
+var uaParser = useragent.NewParser()
 
 // DeviceCategories 返回统计接口固定返回的设备类别，顺序固定。
 func DeviceCategories() []string {
 	return []string{DeviceDesktop, DeviceMobile, DeviceTablet, DeviceBot, DeviceOther}
 }
 
-// ClientCategories 返回统计接口固定返回的客户端类别，顺序固定。
-func ClientCategories() []string {
-	return []string{ClientBrowser, ClientBot, ClientCLI, ClientOther}
+// OSCategories 返回统计接口固定返回的操作系统类别，顺序固定。
+func OSCategories() []string {
+	return []string{OSIOS, OSAndroid, OSWindows, OSMacOS, OSLinux, OSChromeOS, OSOther}
+}
+
+// TriggerCategories 返回统计接口固定返回的访问触发方式类别，顺序固定。
+func TriggerCategories() []string {
+	return []string{TriggerClick, TriggerQR}
 }
 
 /*
 Click 是一次跳转产生的点击。
 
-At 在进入 Recorder 时取，不等到批量写出；日期按 At.UTC() 计算，
-写库延迟不会把点击挪到第二天。
-VisitorHash 是 16 字节的按天伪匿名哈希，没有访客信息时为 nil。
+At 在进入 Recorder 时取，不等到批量写出；日期与整点小时按 At.UTC() 计算，
+写库延迟不会挪动时间桶。
+IsBot 为 true 时，点击计入总数与 bot_clicks 及 device=bot，不写入 link_visitors_daily
+和人类分析维度（referrer/country/os/browser/trigger）。
+VisitorHash 是 16 字节的按天伪匿名哈希，没有访客信息或为爬虫时为 nil。
 */
 type Click struct {
 	LinkID      int64
 	At          time.Time
+	IsBot       bool
 	Referrer    string
 	Device      string
-	Client      string
+	OS          string
+	Browser     string
+	Country     string
+	Trigger     string
 	VisitorHash []byte
 }
 
 /*
-NewClick 从请求元数据构造一次点击。referer 和 userAgent 是原始请求头，
-clientIP 是已经校验过的客户端地址；salt 为空或 clientIP 为空时不记访客。
-分类只是启发式，用来看看板，不是安全边界。
+Input 描述构造一次点击所需的请求元数据。
+Referer 和 UserAgent 为原始请求头，ClientIP 为已经校验过的客户端地址，
+Country 为代理头或离线 MMDB 解析出的国家代码，Trigger 为访问触发方式。
 */
-func NewClick(linkID int64, at time.Time, referer, userAgent, clientIP string, salt []byte) Click {
-	ua := truncate(userAgent, maxUserAgentBytes)
+type Input struct {
+	LinkID    int64
+	At        time.Time
+	Referer   string
+	UserAgent string
+	ClientIP  string
+	Country   string
+	Trigger   string
+	Salt      []byte
+}
+
+/*
+NewClick 从请求元数据构造一次点击。
+Bot 流量会被标记为 IsBot=true 且不生成 VisitorHash、不写入人类分析维度；
+命令行客户端（CLI）单独归为 Browser="cli"，不混入 Bot。
+分类仅用于看板统计，不能作为安全边界。
+*/
+func NewClick(in Input) Click {
+	ua := truncate(in.UserAgent, maxUserAgentBytes)
 	lower := strings.ToLower(ua)
-	bot := isBot(lower)
-	return Click{
-		LinkID:      linkID,
-		At:          at,
-		Referrer:    referrerHost(referer),
-		Device:      deviceOf(lower, bot),
-		Client:      clientOf(lower, bot),
-		VisitorHash: visitorHash(salt, at, clientIP, ua),
+
+	cli := isCLI(lower)
+	explicitBot := isBot(lower)
+	var inApp string
+	if !cli && !explicitBot {
+		inApp = inAppBrowser(lower)
 	}
+
+	var parsed useragent.UserAgent
+	if ua != "" {
+		// go-useragent 前缀树区分大小写，需传入截断后的原始 User-Agent。
+		parsed = uaParser.Parse(ua)
+	}
+
+	// CLI 工具与已识别的 App 内置浏览器（如 Instagram WebView）不交给库的 Bot 判定，避免误伤。
+	bot := explicitBot || (!cli && inApp == "" && parsed.IsBot())
+	if bot {
+		return Click{
+			LinkID: in.LinkID,
+			At:     in.At,
+			IsBot:  true,
+			Device: DeviceBot,
+		}
+	}
+
+	osName := resolveOS(lower, parsed, cli)
+	device := resolveDevice(lower, parsed, osName, cli)
+	browser := resolveBrowser(parsed, inApp, cli)
+	trigger := TriggerClick
+	if in.Trigger == TriggerQR {
+		trigger = TriggerQR
+	}
+
+	return Click{
+		LinkID:      in.LinkID,
+		At:          in.At,
+		IsBot:       false,
+		Referrer:    referrerHost(in.Referer),
+		Device:      device,
+		OS:          osName,
+		Browser:     browser,
+		Country:     NormalizeCountry(in.Country),
+		Trigger:     trigger,
+		VisitorHash: visitorHash(in.Salt, in.At, in.ClientIP, ua),
+	}
+}
+
+/*
+NormalizeCountry 校验并标准化两位 ISO 3166-1 alpha-2 国家/地区码。
+剔除代理常用占位符 "XX"（未知）与 "T1"（Tor），非法或空值统一返回 CountryUnknown。
+*/
+func NormalizeCountry(raw string) string {
+	code := strings.ToUpper(strings.TrimSpace(raw))
+	if len(code) != 2 {
+		return CountryUnknown
+	}
+	if code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		return CountryUnknown
+	}
+	if code == "XX" || code == "T1" {
+		return CountryUnknown
+	}
+	return code
+}
+
+// TriggerFromQuery 把跳转查询参数 qr 映射为触发方式；仅明确传入 "1" 视为二维码扫码。
+func TriggerFromQuery(qr string) string {
+	if qr == "1" {
+		return TriggerQR
+	}
+	return TriggerClick
 }
 
 /*
 referrerHost 只保留 Referer 的 host：转小写并去掉一个前导 www.。
 空值记 direct；非法、没有 hostname 或超过 255 字节记 other。
-不存完整 URL，活动归因（UTM）不在这一课。
+不存完整 URL，活动归因（UTM）不纳入维度统计。
 */
 func referrerHost(raw string) string {
 	if raw == "" {
@@ -115,75 +246,195 @@ func referrerHost(raw string) string {
 	return host
 }
 
-/*
-deviceOf 按屏幕形态分类。先判机器人：爬虫也会带桌面或移动 UA，
-但它不是人在看页面，应该单独统计。lower 已经由 NewClick 转成小写，
-bot 是同一个 UA 的机器人判定，避免重复扫描。
-*/
-func deviceOf(lower string, bot bool) string {
+func resolveOS(lower string, parsed useragent.UserAgent, cli bool) string {
+	if cli {
+		return OSOther
+	}
+	switch parsed.OS() {
+	case agents.OSIOS:
+		return OSIOS
+	case agents.OSAndroid:
+		return OSAndroid
+	case agents.OSWindows:
+		return OSWindows
+	case agents.OSMacOS:
+		return OSMacOS
+	case agents.OSChromeOS:
+		return OSChromeOS
+	case agents.OSLinux, agents.OSFreeBSD, agents.OSOpenBSD:
+		return OSLinux
+	}
 	switch {
-	case bot:
-		return DeviceBot
 	case strings.Contains(lower, "ipad"),
-		strings.Contains(lower, "tablet"),
-		strings.Contains(lower, "kindle"),
-		strings.Contains(lower, "silk/"),
-		strings.Contains(lower, "android") && !strings.Contains(lower, "mobile"):
-		return DeviceTablet
-	case strings.Contains(lower, "mobile"),
 		strings.Contains(lower, "iphone"),
 		strings.Contains(lower, "ipod"),
-		strings.Contains(lower, "android"),
-		strings.Contains(lower, "windows phone"),
-		strings.Contains(lower, "blackberry"):
-		return DeviceMobile
+		strings.Contains(lower, "cpu os "):
+		return OSIOS
+	case strings.Contains(lower, "android"):
+		return OSAndroid
 	case strings.Contains(lower, "windows nt"),
-		strings.Contains(lower, "macintosh"),
-		strings.Contains(lower, "mac os x"),
-		strings.Contains(lower, "x11"),
-		strings.Contains(lower, "linux"),
-		strings.Contains(lower, "cros"):
-		return DeviceDesktop
+		strings.Contains(lower, "windows"):
+		return OSWindows
+	case strings.Contains(lower, "macintosh"),
+		strings.Contains(lower, "mac os x"):
+		return OSMacOS
+	case strings.Contains(lower, "cros"):
+		return OSChromeOS
+	case strings.Contains(lower, "linux"),
+		strings.Contains(lower, "x11"):
+		return OSLinux
 	default:
-		return DeviceOther
+		return OSOther
 	}
 }
 
-/*
-clientOf 回答「是不是浏览器访问」：先判机器人，再判命令行客户端，
-再判常见浏览器，其余归 other。手机 App 的 WebView 常带 Safari/Chrome 的 UA，
-所以这是启发式，不能用来做访问控制。
-*/
-func clientOf(lower string, bot bool) string {
-	switch {
-	case bot:
-		return ClientBot
-	case isCLI(lower):
-		return ClientCLI
-	case isBrowser(lower):
-		return ClientBrowser
+func resolveDevice(lower string, parsed useragent.UserAgent, osName string, cli bool) string {
+	if cli {
+		return DeviceOther
+	}
+	// 先按平板启发式与库结果判定，防止无 "Mobile" 令牌的 Android 平板漏判为移动或未知设备。
+	if parsed.IsTablet() ||
+		strings.Contains(lower, "ipad") ||
+		strings.Contains(lower, "tablet") ||
+		strings.Contains(lower, "kindle") ||
+		strings.Contains(lower, "silk/") ||
+		(strings.Contains(lower, "android") && !strings.Contains(lower, "mobile")) {
+		return DeviceTablet
+	}
+	if parsed.IsMobile() ||
+		strings.Contains(lower, "mobile") ||
+		strings.Contains(lower, "iphone") ||
+		strings.Contains(lower, "ipod") ||
+		strings.Contains(lower, "android") ||
+		strings.Contains(lower, "windows phone") ||
+		strings.Contains(lower, "blackberry") {
+		return DeviceMobile
+	}
+	if parsed.IsDesktop() ||
+		osName == OSWindows ||
+		osName == OSMacOS ||
+		osName == OSLinux ||
+		osName == OSChromeOS {
+		return DeviceDesktop
+	}
+	return DeviceOther
+}
+
+func resolveBrowser(parsed useragent.UserAgent, inApp string, cli bool) string {
+	if inApp != "" {
+		return inApp
+	}
+	if cli {
+		return BrowserCLI
+	}
+	switch parsed.Browser() {
+	case agents.BrowserChrome:
+		return BrowserChrome
+	case agents.BrowserSafari:
+		return BrowserSafari
+	case agents.BrowserFirefox:
+		return BrowserFirefox
+	case agents.BrowserEdge:
+		return BrowserEdge
+	case agents.BrowserOpera, agents.BrowserOperaMini:
+		return BrowserOpera
+	case agents.BrowserSamsung:
+		return BrowserSamsung
+	case agents.BrowserVivaldi:
+		return BrowserVivaldi
+	case agents.BrowserIE:
+		return BrowserIE
+	case agents.BrowserAndroid:
+		return BrowserAndroidBrowser
+	case agents.BrowserSilk:
+		return BrowserSilk
+	case agents.BrowserYandex:
+		return BrowserYandex
+	case agents.BrowserHuawei:
+		return BrowserHuawei
+	case agents.BrowserFalkon:
+		return BrowserFalkon
+	case agents.BrowserNintendo:
+		return BrowserNintendo
 	default:
-		return ClientOther
+		return sanitizeBrowserSlug(parsed.Browser().String())
+	}
+}
+
+func sanitizeBrowserSlug(raw string) string {
+	if raw == "" {
+		return BrowserOther
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	lastUnderscore := false
+	for i := range len(raw) {
+		c := raw[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			b.WriteByte(c)
+			lastUnderscore = false
+			if b.Len() >= maxBrowserBytes {
+				break
+			}
+			continue
+		}
+		if b.Len() > 0 && !lastUnderscore && b.Len() < maxBrowserBytes {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	s := strings.TrimRight(b.String(), "_")
+	if s == "" {
+		return BrowserOther
+	}
+	return s
+}
+
+func inAppBrowser(lower string) string {
+	switch {
+	// 企业微信常同时带 wxwork 与 MicroMessenger，必须先判 wxwork。
+	case strings.Contains(lower, "wxwork"):
+		return BrowserWeCom
+	case strings.Contains(lower, "micromessenger"), strings.Contains(lower, "windowswechat"):
+		return BrowserWeChat
+	case strings.Contains(lower, "dingtalk"):
+		return BrowserDingTalk
+	case strings.Contains(lower, "lark"), strings.Contains(lower, "feishu"):
+		return BrowserLark
+	case strings.Contains(lower, "mqqbrowser"), strings.Contains(lower, "qq/"):
+		return BrowserQQ
+	case strings.Contains(lower, "weibo"):
+		return BrowserWeibo
+	case strings.Contains(lower, "fban"), strings.Contains(lower, "fbav"):
+		return BrowserFacebook
+	case strings.Contains(lower, "instagram"):
+		return BrowserInstagram
+	case strings.Contains(lower, "telegram"):
+		return BrowserTelegram
+	default:
+		return ""
 	}
 }
 
 // 关键词预先放在包级数组里，避免每次跳转重建切片。
 var (
 	botTokens = [...]string{
-		"bot", "crawler", "spider", "slurp", "facebookexternalhit",
+		"bot", "crawler", "spider", "slurp", "facebookexternalhit", "facebookcatalog",
 		"embedly", "pinterest", "headlesschrome", "lighthouse",
 		"pingdom", "uptime", "gtmetrix",
+		"whatsapp", "slack-imgproxy", "slackbot", "skypeuripreview",
+		"telegrambot", "discordbot", "linkedinbot", "bingpreview",
+		"applebot", "bytespider", "gptbot", "claudebot",
+		"ahrefsbot", "semrushbot", "mediapartners", "pagespeedinsights",
 	}
 	cliTokens = [...]string{
 		"curl/", "wget/", "httpie/", "go-http-client/",
 		"python-requests/", "python-urllib/", "aiohttp/",
 		"okhttp/", "java/", "apache-httpclient",
 		"libwww-perl", "axios/", "node-fetch/",
-	}
-	browserTokens = [...]string{
-		"edg/", "opr/", "opera", "samsungbrowser",
-		"firefox/", "fxios/", "crios/", "chrome/", "chromium/",
-		"safari/", "version/", "msie ", "trident/", "mozilla/",
 	}
 )
 
@@ -193,10 +444,6 @@ func isBot(lower string) bool {
 
 func isCLI(lower string) bool {
 	return containsAny(lower, cliTokens[:])
-}
-
-func isBrowser(lower string) bool {
-	return containsAny(lower, browserTokens[:])
 }
 
 func containsAny(s string, tokens []string) bool {

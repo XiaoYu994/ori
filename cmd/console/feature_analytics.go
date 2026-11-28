@@ -13,6 +13,7 @@ type statsMaintenanceStore interface {
 	PurgeLinkStatsBatch(ctx context.Context, linkID int64, limit int) (int64, error)
 	EnsureStatsPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error)
 	DropExpiredStatsPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error)
+	DropExpiredHourlyStatsPartitions(ctx context.Context, now time.Time, retentionDays int) (int64, error)
 }
 
 // analyticsConsoleModule 按 FEATURE_ANALYTICS 返回点击统计 HTTP 模块（关闭时返回 nil）。
@@ -29,10 +30,11 @@ analyticsWorkerModule 收口点击统计特性的后台生命周期（ADR 0029�
 关闭特性时仅注册 link.purge_stats 的 disabledSkipHandler。
 */
 type analyticsWorkerModule struct {
-	enabled         bool
-	store           statsMaintenanceStore
-	cleanupInterval time.Duration
-	retentionDays   int
+	enabled             bool
+	store               statsMaintenanceStore
+	cleanupInterval     time.Duration
+	retentionDays       int
+	hourlyRetentionDays int
 }
 
 func (m analyticsWorkerModule) Name() string { return "analytics" }
@@ -74,7 +76,12 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 			if _, err := m.store.EnsureStatsPartitions(ctx, now, partitionMonthsAhead); err != nil {
 				return 0, err
 			}
-			return m.store.DropExpiredStatsPartitions(ctx, now, m.retentionDays)
+			droppedDaily, err := m.store.DropExpiredStatsPartitions(ctx, now, m.retentionDays)
+			if err != nil {
+				return droppedDaily, err
+			}
+			droppedHourly, err := m.store.DropExpiredHourlyStatsPartitions(ctx, now, m.hourlyRetentionDays)
+			return droppedDaily + droppedHourly, err
 		},
 	})
 	return nil

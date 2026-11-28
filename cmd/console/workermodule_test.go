@@ -27,14 +27,15 @@ import (
 const testWebhookSecretHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 type stubWorkerStore struct {
-	purgeCalls int
-	statsCalls int
-	auditCalls int
-	whClean    int
-	otpClean   int
-	banCalls   int
-	whReads    int
-	emailReads int
+	purgeCalls      int
+	statsCalls      int
+	hourlyDropCalls int
+	auditCalls      int
+	whClean         int
+	otpClean        int
+	banCalls        int
+	whReads         int
+	emailReads      int
 }
 
 func (s *stubWorkerStore) CleanupExpiredSessionsByExpiry(context.Context, time.Duration, int) (int64, error) {
@@ -99,6 +100,10 @@ func (s *stubWorkerStore) EnsureStatsPartitions(context.Context, time.Time, int)
 func (s *stubWorkerStore) DropExpiredStatsPartitions(context.Context, time.Time, int) (int64, error) {
 	return 0, nil
 }
+func (s *stubWorkerStore) DropExpiredHourlyStatsPartitions(context.Context, time.Time, int) (int64, error) {
+	s.hourlyDropCalls++
+	return 0, nil
+}
 
 type stubOTPConsoleStore struct{}
 
@@ -158,10 +163,11 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 			store: store,
 		},
 		analyticsWorkerModule{
-			enabled:         true,
-			store:           store,
-			cleanupInterval: time.Hour,
-			retentionDays:   90,
+			enabled:             true,
+			store:               store,
+			cleanupInterval:     time.Hour,
+			retentionDays:       90,
+			hourlyRetentionDays: 30,
 		},
 	)
 	if err != nil {
@@ -199,14 +205,14 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	names := make([]string, 0, len(periodic))
 	for _, p := range periodic {
 		names = append(names, p.Name)
-		if p.Name == "otp.cleanup" {
+		if p.Name == "otp.cleanup" || p.Name == "stats_partitions.maintain" {
 			if _, err := p.Run(context.Background()); err != nil {
-				t.Fatalf("otp.cleanup: %v", err)
+				t.Fatalf("%s: %v", p.Name, err)
 			}
 		}
 	}
-	if store.otpClean != 1 {
-		t.Fatalf("otpClean = %d, want 1", store.otpClean)
+	if store.otpClean != 1 || store.hourlyDropCalls != 1 {
+		t.Fatalf("periodic calls = otp:%d hourlyDrop:%d, want 1/1", store.otpClean, store.hourlyDropCalls)
 	}
 	for _, want := range []string{
 		"sessions.cleanup_expired",

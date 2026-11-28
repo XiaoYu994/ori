@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	defaultWorkerCleanupInterval = time.Hour
-	defaultWorkerShortRetention  = 7 * 24 * time.Hour
-	defaultWorkerLongRetention   = 30 * 24 * time.Hour
-	defaultStatsRetentionDays    = 90
-	defaultAuditRetentionDays    = 180
+	defaultWorkerCleanupInterval    = time.Hour
+	defaultWorkerShortRetention     = 7 * 24 * time.Hour
+	defaultWorkerLongRetention      = 30 * 24 * time.Hour
+	defaultStatsRetentionDays       = 90
+	defaultHourlyStatsRetentionDays = 30
+	defaultAuditRetentionDays       = 180
 )
 
 // RiskGSBConfig 配置可选的 Google Safe Browsing v4 威胁情报源。APIKey 为空时关闭。
@@ -106,6 +107,7 @@ type WorkerConfig struct {
 	RetentionShort                time.Duration // sessions、done_jobs、webhook_deliveries 清理保留期
 	RetentionLong                 time.Duration // dead_jobs、invitations 清理保留期
 	StatsRetentionDays            int
+	HourlyStatsRetentionDays      int
 	AuditRetentionDays            int
 	RiskFetchTimeout              time.Duration
 	RiskHostRateLimit             int
@@ -150,6 +152,7 @@ func (cfg WorkerConfig) LogValue() slog.Value {
 		slog.Duration("retention_short", cfg.RetentionShort),
 		slog.Duration("retention_long", cfg.RetentionLong),
 		slog.Int("stats_retention_days", cfg.StatsRetentionDays),
+		slog.Int("hourly_stats_retention_days", cfg.HourlyStatsRetentionDays),
 		slog.Int("audit_retention_days", cfg.AuditRetentionDays),
 		slog.Duration("risk_fetch_timeout", cfg.RiskFetchTimeout),
 		slog.Int("risk_host_rate_limit", cfg.RiskHostRateLimit),
@@ -190,10 +193,11 @@ type workerSection struct {
 }
 
 type workerRetentionYAML struct {
-	Short     *config.Duration `yaml:"short"`
-	Long      *config.Duration `yaml:"long"`
-	StatsDays *int             `yaml:"stats_days"`
-	AuditDays *int             `yaml:"audit_days"`
+	Short           *config.Duration `yaml:"short"`
+	Long            *config.Duration `yaml:"long"`
+	StatsDays       *int             `yaml:"stats_days"`
+	HourlyStatsDays *int             `yaml:"hourly_stats_days"`
+	AuditDays       *int             `yaml:"audit_days"`
 }
 
 type workerRiskYAML struct {
@@ -285,25 +289,26 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 	}
 
 	cfg := WorkerConfig{
-		BaseConfig:           base,
-		Features:             features,
-		Concurrency:          job.DefaultConcurrency,
-		MaxPerTenant:         job.DefaultMaxPerTenant,
-		PollInterval:         job.DefaultPollInterval,
-		LeaseDuration:        job.DefaultLeaseDuration,
-		JobTimeout:           job.DefaultJobTimeout,
-		ReapInterval:         job.DefaultReapInterval,
-		CleanupInterval:      defaultWorkerCleanupInterval,
-		RetentionShort:       defaultWorkerShortRetention,
-		RetentionLong:        defaultWorkerLongRetention,
-		StatsRetentionDays:   defaultStatsRetentionDays,
-		AuditRetentionDays:   defaultAuditRetentionDays,
-		RiskFetchTimeout:     risk.DefaultFetchTimeout,
-		RiskHostRateLimit:    risk.DefaultHostRateLimit,
-		RiskAllowedHosts:     risk.NormalizeHostList(sec.Risk.AllowedHosts),
-		RiskBlockedHosts:     blockedHosts,
-		RiskBlockedKeywords:  blockedKeywords,
-		OutboundAllowedPorts: outboundPorts,
+		BaseConfig:               base,
+		Features:                 features,
+		Concurrency:              job.DefaultConcurrency,
+		MaxPerTenant:             job.DefaultMaxPerTenant,
+		PollInterval:             job.DefaultPollInterval,
+		LeaseDuration:            job.DefaultLeaseDuration,
+		JobTimeout:               job.DefaultJobTimeout,
+		ReapInterval:             job.DefaultReapInterval,
+		CleanupInterval:          defaultWorkerCleanupInterval,
+		RetentionShort:           defaultWorkerShortRetention,
+		RetentionLong:            defaultWorkerLongRetention,
+		StatsRetentionDays:       defaultStatsRetentionDays,
+		HourlyStatsRetentionDays: defaultHourlyStatsRetentionDays,
+		AuditRetentionDays:       defaultAuditRetentionDays,
+		RiskFetchTimeout:         risk.DefaultFetchTimeout,
+		RiskHostRateLimit:        risk.DefaultHostRateLimit,
+		RiskAllowedHosts:         risk.NormalizeHostList(sec.Risk.AllowedHosts),
+		RiskBlockedHosts:         blockedHosts,
+		RiskBlockedKeywords:      blockedKeywords,
+		OutboundAllowedPorts:     outboundPorts,
 		RiskGSB: RiskGSBConfig{
 			APIKey:  strings.TrimSpace(os.Getenv("RISK_GSB_API_KEY")),
 			BaseURL: risk.DefaultGSBBaseURL,
@@ -366,6 +371,9 @@ func applyWorkerYAML(cfg *WorkerConfig, sec workerSection) {
 	}
 	if sec.Retention.StatsDays != nil {
 		cfg.StatsRetentionDays = *sec.Retention.StatsDays
+	}
+	if sec.Retention.HourlyStatsDays != nil {
+		cfg.HourlyStatsRetentionDays = *sec.Retention.HourlyStatsDays
 	}
 	if sec.Retention.AuditDays != nil {
 		cfg.AuditRetentionDays = *sec.Retention.AuditDays
@@ -444,6 +452,9 @@ func validateWorker(cfg WorkerConfig) error {
 	}
 	if cfg.StatsRetentionDays <= 0 {
 		return errors.New("worker.retention.stats_days must be positive")
+	}
+	if cfg.HourlyStatsRetentionDays <= 0 {
+		return errors.New("worker.retention.hourly_stats_days must be positive")
 	}
 	if cfg.AuditRetentionDays <= 0 {
 		return errors.New("worker.retention.audit_days must be positive")

@@ -106,7 +106,10 @@ func TestRecordPreservesMetadata(t *testing.T) {
 		LinkID:      9,
 		Referrer:    "news.ycombinator.com",
 		Device:      DeviceDesktop,
-		Client:      ClientBrowser,
+		OS:          OSMacOS,
+		Browser:     BrowserChrome,
+		Country:     "US",
+		Trigger:     TriggerQR,
 		VisitorHash: hash,
 	})
 
@@ -119,7 +122,9 @@ func TestRecordPreservesMetadata(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("clicks = %d, want 1", len(got))
 	}
-	if got[0].Referrer != "news.ycombinator.com" || got[0].Device != DeviceDesktop || got[0].Client != ClientBrowser {
+	if got[0].Referrer != "news.ycombinator.com" || got[0].Device != DeviceDesktop ||
+		got[0].OS != OSMacOS || got[0].Browser != BrowserChrome ||
+		got[0].Country != "US" || got[0].Trigger != TriggerQR {
 		t.Errorf("metadata = %+v, want preserved", got[0])
 	}
 	if len(got[0].VisitorHash) != 16 || got[0].VisitorHash[0] != 1 {

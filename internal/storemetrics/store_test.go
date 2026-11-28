@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -55,7 +54,7 @@ func (s stubStore) Update(context.Context, int64, string, link.Update) (*link.Ad
 
 func (s stubStore) Delete(context.Context, int64, string) error { return s.err }
 
-func (s stubStore) Stats(context.Context, int64, string, time.Time, time.Time) (*link.Stats, error) {
+func (s stubStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -212,7 +211,7 @@ func TestAdminOperationsRecordResult(t *testing.T) {
 			return s.Delete(context.Background(), 1, "abc")
 		}},
 		{operationStats, func(t *testing.T, s *Store) error {
-			got, err := s.Stats(context.Background(), 1, "abc", time.Time{}, time.Time{})
+			got, err := s.Stats(context.Background(), 1, "abc", link.StatsOptions{})
 			if err == nil && (got == nil || got.TotalClicks != stats.TotalClicks) {
 				t.Errorf("Stats = %+v, want total %d", got, stats.TotalClicks)
 			}

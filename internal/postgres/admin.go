@@ -23,9 +23,10 @@ clicks_today 用左连接取 UTC 今天的行；没有点击时补 0。
 封禁的三个字段同有同无，由数据库 CHECK 保证。
 */
 const (
-	adminLinkColumns     = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, COALESCE(d.clicks, 0)`
-	zeroTodayLinkColumns = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint`
-	todayJoin            = ` LEFT JOIN link_clicks_daily d ON d.link_id = l.id AND d.day = (now() AT TIME ZONE 'UTC')::date`
+	adminLinkColumns          = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, COALESCE(d.clicks, 0), l.last_clicked_at`
+	unclickedTodayLinkColumns = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, l.last_clicked_at`
+	zeroTodayLinkColumns      = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, NULL::timestamptz`
+	todayJoin                 = ` LEFT JOIN link_clicks_daily d ON d.link_id = l.id AND d.day = (now() AT TIME ZONE 'UTC')::date`
 
 	/*
 		linkColumns 是 scanLink 读取的十列，顺序不能改。
@@ -60,7 +61,7 @@ WHERE d.tenant_id = $1
   AND d.day = (now() AT TIME ZONE 'UTC')::date
   AND l.tenant_id = $1`
 
-	listUnclickedTodayBaseSQL = `SELECT ` + zeroTodayLinkColumns + `
+	listUnclickedTodayBaseSQL = `SELECT ` + unclickedTodayLinkColumns + `
 FROM links l
 WHERE l.tenant_id = $1`
 
@@ -98,7 +99,7 @@ SET url = CASE WHEN $1 THEN $2::text ELSE url END,
                        ELSE NULL END,
     updated_at = now()
 WHERE id = $7
-RETURNING ` + linkColumns + `, clicks, updated_at`
+RETURNING ` + linkColumns + `, clicks, updated_at, last_clicked_at`
 
 	selectTodayLinkClicksSQL = `SELECT COALESCE((
     SELECT clicks
@@ -131,12 +132,20 @@ RETURNING ` + linkColumns + `, updated_at`
 
 	/*
 		按完整主键元组分批删除统计行，严禁使用 ctid：
-		三张日表转为范围分区表后 ctid 跨分区不唯一（ADR 0025、ADR 0026）。
+		四张统计表均为范围分区表，ctid 跨分区不唯一（ADR 0025、ADR 0026、ADR 0038）。
 	*/
 	purgeClicksDailyBatchSQL = `DELETE FROM link_clicks_daily
 WHERE (link_id, day) IN (
     SELECT link_id, day
     FROM link_clicks_daily
+    WHERE link_id = $1
+    LIMIT $2
+)`
+
+	purgeClicksHourlyBatchSQL = `DELETE FROM link_clicks_hourly
+WHERE (link_id, hour) IN (
+    SELECT link_id, hour
+    FROM link_clicks_hourly
     WHERE link_id = $1
     LIMIT $2
 )`
@@ -482,16 +491,20 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 			return link.ErrBanned
 		}
 
-		var updatedAt time.Time
+		var (
+			updatedAt     time.Time
+			lastClickedAt sql.NullTime
+		)
 		base, err := scanLink(tx.QueryRowContext(ctx, updateLinkRowSQL,
 			hasURL, newURL, hasExpires, newExpiry, hasDisabled, disabledValue, id,
-		), &got.Clicks, &updatedAt)
+		), &got.Clicks, &updatedAt, &lastClickedAt)
 		if err != nil {
 			return fmt.Errorf("update link: %w", err)
 		}
 		updatedAt = updatedAt.UTC()
 
 		if s.analyticsEnabled {
+			got.LastClickedAt = nullTimeUTC(lastClickedAt)
 			if err := tx.QueryRowContext(ctx, selectTodayLinkClicksSQL, id).Scan(&got.ClicksToday); err != nil {
 				return fmt.Errorf("update link: read today clicks: %w", err)
 			}
@@ -574,13 +587,13 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 	})
 }
 
-// PurgeLinkStatsBatch 按完整主键元组分批清理已删除链接的三张日统计表残留行。
+// PurgeLinkStatsBatch 按完整主键元组分批清理已删除链接的四张统计表（日表与小时表）残留行。
 func (s *Store) PurgeLinkStatsBatch(ctx context.Context, linkID int64, limit int) (int64, error) {
 	if linkID <= 0 || limit <= 0 {
 		return 0, nil
 	}
 	var deleted int64
-	for _, query := range []string{purgeClicksDailyBatchSQL, purgeDimensionDailyBatchSQL, purgeVisitorsDailyBatchSQL} {
+	for _, query := range []string{purgeClicksDailyBatchSQL, purgeClicksHourlyBatchSQL, purgeDimensionDailyBatchSQL, purgeVisitorsDailyBatchSQL} {
 		remaining := limit - int(deleted)
 		if remaining <= 0 {
 			break
@@ -783,13 +796,17 @@ func scanLink(scanner rowScanner, extra ...any) (*link.Link, error) {
 	return &got, nil
 }
 
-// scanAdminLink 读取链接和两个计数。列顺序和 adminLinkColumns 一致。
+// scanAdminLink 读取链接和统计计数与最后点击时间。列顺序和 adminLinkColumns 一致。
 func scanAdminLink(scanner rowScanner) (*link.AdminLink, error) {
-	var got link.AdminLink
-	base, err := scanLink(scanner, &got.Clicks, &got.ClicksToday)
+	var (
+		got           link.AdminLink
+		lastClickedAt sql.NullTime
+	)
+	base, err := scanLink(scanner, &got.Clicks, &got.ClicksToday, &lastClickedAt)
 	if err != nil {
 		return nil, err
 	}
 	got.Link = *base
+	got.LastClickedAt = nullTimeUTC(lastClickedAt)
 	return &got, nil
 }

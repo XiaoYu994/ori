@@ -136,7 +136,7 @@ func (*stubStore) Update(context.Context, int64, string, link.Update) (*link.Adm
 	return nil, link.ErrNotFound
 }
 func (*stubStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (*stubStore) Stats(context.Context, int64, string, time.Time, time.Time) (*link.Stats, error) {
+func (*stubStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {
 	return nil, link.ErrNotFound
 }
 

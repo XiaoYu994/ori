@@ -178,8 +178,18 @@ func run(configPath string) error {
 	var (
 		clicks      redirector.ClickRecorder
 		visitorSalt []byte
+		geoLookup   redirector.CountryLookup
 	)
 	if cfg.Features.Analytics {
+		if cfg.GeoIP.MMDBPath != "" {
+			resolver, err := redirector.OpenCountryMMDB(cfg.GeoIP.MMDBPath)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = resolver.Close() }()
+			geoLookup = resolver
+			logger.Info("geoip mmdb loaded", "path", cfg.GeoIP.MMDBPath)
+		}
 		rec := click.New(pgStore, logger, registry, click.Options{})
 		clicks = rec
 		visitorSalt = []byte(cfg.VisitorSalt)
@@ -218,6 +228,8 @@ func run(configPath string) error {
 		TrustedProxyCIDRs:      cfg.Proxy.TrustedCIDRs,
 		AccessLogSampleRate:    &sampleRate,
 		AccessLogSlowThreshold: cfg.AccessLogSlowThreshold,
+		GeoCountryHeader:       cfg.GeoIP.CountryHeader,
+		GeoLookup:              geoLookup,
 	})
 	/*
 		跳转进程的 /readyz 不探 PostgreSQL 和 Redis，走到这里（两边都连上了）就算就绪。

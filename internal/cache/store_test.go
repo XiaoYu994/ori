@@ -82,7 +82,7 @@ func (f *fakeStore) Delete(ctx context.Context, tenantID int64, code string) err
 	return nil
 }
 
-func (f *fakeStore) Stats(context.Context, int64, string, time.Time, time.Time) (*link.Stats, error) {
+func (f *fakeStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {
 	return nil, link.ErrNotFound
 }
 

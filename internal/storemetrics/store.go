@@ -82,7 +82,7 @@ type LinkAdmin interface {
 
 // LinkStats 是点击统计查询。
 type LinkStats interface {
-	Stats(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error)
+	Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 // LinkTakedown 是平台封禁和解封。
@@ -206,10 +206,10 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 	return err
 }
 
-func (s *Store) Stats(ctx context.Context, tenantID int64, code string, from, to time.Time) (*link.Stats, error) {
+func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
 	ctx, span := startSpan(ctx, operationStats)
 	start := time.Now()
-	got, err := s.next.Stats(ctx, tenantID, code, from, to)
+	got, err := s.next.Stats(ctx, tenantID, code, opts)
 	s.finish(span, operationStats, err, time.Since(start))
 	return got, err
 }
