@@ -27,7 +27,7 @@ BUILD_LDFLAGS := -X ori/internal/buildinfo.Version=$(VERSION) -X ori/internal/bu
 # 让 make lint 能找到 go install 安装到 GOPATH/bin 的工具。
 export PATH := $(shell go env GOPATH)/bin:$(PATH)
 
-.PHONY: help install-air check-air install-lint install-hooks run-redirector run-console run-worker build clean console migrate test test-unit cover vet lint fmt fmt-check mod-check docker-version-check shellcheck vulncheck check arch-check verify selfcheck \
+.PHONY: help install-air check-air install-lint install-hooks run-redirector run-console run-worker build clean console migrate test test-unit cover vet lint fmt fmt-check mod-check docker-version-check shellcheck doc-check vulncheck check arch-check verify selfcheck \
 	test-db test-integration smoke deps-up up stack tracing prometheus prometheus-config down psql redis-cli \
 	web-install web-gen-api web-dev web-build web-fmt web-fmt-check web-lint web-test web-check
 
@@ -138,14 +138,17 @@ docker-version-check: ## 校验 Dockerfile 与 go.mod 的 Go 主版本一致
 	fi
 
 shellcheck: ## 使用 shellcheck 检查 scripts/*.sh
-	shellcheck -S warning scripts/prepare-test-db.sh scripts/smoke.sh
+	shellcheck -S warning scripts/prepare-test-db.sh scripts/smoke.sh scripts/doc-check.sh
+
+doc-check: ## 检查 Markdown 链接、目录索引与 ADR 引用约束
+	./scripts/doc-check.sh
 
 vulncheck: ## 扫描 Go 依赖与标准库可达漏洞
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 check: fmt-check vet test-unit ## 快速检查：格式、vet、单测（不启动依赖）
 
-arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
+arch-check: ## 校验公开面与底座包的静态依赖边界
 	@set -eu; \
 	check_absent() { \
 		pkg=$$1; shift; \
@@ -187,7 +190,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		fi; \
 	}; \
 	check_absent ./cmd/redirector \
-		'^ori/internal/(console|identity|risk|job|audit|postgres|safehttp|webhook|mailer|sms)(/|$$)' \
+		'^ori/internal/(console|identity|risk|job|audit|postgres|safehttp|webhook|mailer|sms|events)(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/buildinfo; \
@@ -281,9 +284,15 @@ arch-check: ## 校验公开面与底座包的静态依赖边界（ADR 0024）
 		'^github\.com/redis/go-redis' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/events; \
+	check_absent ./internal/events \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2' \
+		'^go\.opentelemetry\.io/'; \
 	echo "arch-check: ok"
 
-verify: check arch-check mod-check docker-version-check lint build ## 完整代码检查：check + arch-check + mod-check + docker-version-check + golangci-lint + build
+verify: check arch-check doc-check mod-check docker-version-check lint build ## 完整代码检查：check + arch-check + doc-check + mod-check + docker-version-check + golangci-lint + build
 
 deps-up: ## 只启动 compose 的 PostgreSQL、Redis 和 Dex（本机已有依赖时不要执行）
 	docker compose up -d --wait postgres redis dex
