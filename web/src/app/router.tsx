@@ -1,40 +1,101 @@
+import { type ComponentType, lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
-import { AccountSettingsPage } from '@/features/account/AccountSettingsPage';
-import { APIKeysPage } from '@/features/api-keys/APIKeysPage';
-import { AuditLogsPage } from '@/features/audit/AuditLogsPage';
-import { LoginPage } from '@/features/auth/LoginPage';
-import { LinkStatsPage } from '@/features/links/LinkStatsPage';
-import { LinksPage } from '@/features/links/LinksPage';
-import { AcceptInvitationPage } from '@/features/members/AcceptInvitationPage';
-import { MembersPage } from '@/features/members/MembersPage';
-import { OnboardingPage } from '@/features/orgs/OnboardingPage';
-import { WebhooksPage } from '@/features/webhooks/WebhooksPage';
+import { Skeleton } from '@/components/ui/skeleton';
+import { isChunkLoadError, reloadOnceForChunkError } from '@/lib/chunk-reload';
 import { OrgRouteGuard, RootRedirect, UserRouteGuard } from './AuthGuard';
 import { ROUTE_PATTERNS, routes } from './routes';
 
+function lazyPage<TModule>(loader: () => Promise<TModule>, pick: (mod: TModule) => ComponentType) {
+  return lazy(async () => {
+    try {
+      const mod = await loader();
+      return { default: pick(mod) };
+    } catch (err) {
+      if (isChunkLoadError(err) && reloadOnceForChunkError()) {
+        // 触发单次整页刷新，保持 pending 以避免闪烁旧错误卡片。
+        return new Promise<{ default: ComponentType }>(() => {});
+      }
+      throw err;
+    }
+  });
+}
+
+const AccountSettingsPage = lazyPage(
+  () => import('@/features/account/AccountSettingsPage'),
+  (m) => m.AccountSettingsPage,
+);
+const APIKeysPage = lazyPage(
+  () => import('@/features/api-keys/APIKeysPage'),
+  (m) => m.APIKeysPage,
+);
+const AuditLogsPage = lazyPage(
+  () => import('@/features/audit/AuditLogsPage'),
+  (m) => m.AuditLogsPage,
+);
+const LoginPage = lazyPage(
+  () => import('@/features/auth/LoginPage'),
+  (m) => m.LoginPage,
+);
+const LinkStatsPage = lazyPage(
+  () => import('@/features/links/LinkStatsPage'),
+  (m) => m.LinkStatsPage,
+);
+const LinksPage = lazyPage(
+  () => import('@/features/links/LinksPage'),
+  (m) => m.LinksPage,
+);
+const AcceptInvitationPage = lazyPage(
+  () => import('@/features/members/AcceptInvitationPage'),
+  (m) => m.AcceptInvitationPage,
+);
+const MembersPage = lazyPage(
+  () => import('@/features/members/MembersPage'),
+  (m) => m.MembersPage,
+);
+const OnboardingPage = lazyPage(
+  () => import('@/features/orgs/OnboardingPage'),
+  (m) => m.OnboardingPage,
+);
+const WebhooksPage = lazyPage(
+  () => import('@/features/webhooks/WebhooksPage'),
+  (m) => m.WebhooksPage,
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="mx-auto flex min-h-[50vh] w-full max-w-4xl flex-col justify-center gap-3 p-6">
+      <Skeleton className="h-8 w-44 rounded-xl" />
+      <Skeleton className="h-24 w-full rounded-2xl" />
+      <Skeleton className="h-24 w-full rounded-2xl" />
+    </div>
+  );
+}
+
 export function AppRouter() {
   return (
-    <Routes>
-      <Route path={ROUTE_PATTERNS.root} element={<RootRedirect />} />
-      <Route path={ROUTE_PATTERNS.login} element={<LoginPage />} />
-      <Route path={ROUTE_PATTERNS.onboarding} element={<OnboardingPage />} />
-      <Route path={ROUTE_PATTERNS.invitationAccept} element={<AcceptInvitationPage />} />
+    <Suspense fallback={<RouteLoadingFallback />}>
+      <Routes>
+        <Route path={ROUTE_PATTERNS.root} element={<RootRedirect />} />
+        <Route path={ROUTE_PATTERNS.login} element={<LoginPage />} />
+        <Route path={ROUTE_PATTERNS.onboarding} element={<OnboardingPage />} />
+        <Route path={ROUTE_PATTERNS.invitationAccept} element={<AcceptInvitationPage />} />
 
-      <Route element={<UserRouteGuard />}>
-        <Route path={ROUTE_PATTERNS.accountSettings} element={<AccountSettingsPage />} />
-      </Route>
+        <Route element={<UserRouteGuard />}>
+          <Route path={ROUTE_PATTERNS.accountSettings} element={<AccountSettingsPage />} />
+        </Route>
 
-      <Route path={ROUTE_PATTERNS.orgRoot} element={<OrgRouteGuard />}>
-        <Route index element={<Navigate to="links" replace />} />
-        <Route path="links" element={<LinksPage />} />
-        <Route path="links/:code" element={<LinkStatsPage />} />
-        <Route path="members" element={<MembersPage />} />
-        <Route path="api-keys" element={<APIKeysPage />} />
-        <Route path="webhooks" element={<WebhooksPage />} />
-        <Route path="audit-logs" element={<AuditLogsPage />} />
-      </Route>
+        <Route path={ROUTE_PATTERNS.orgRoot} element={<OrgRouteGuard />}>
+          <Route index element={<Navigate to="links" replace />} />
+          <Route path="links" element={<LinksPage />} />
+          <Route path="links/:code" element={<LinkStatsPage />} />
+          <Route path="members" element={<MembersPage />} />
+          <Route path="api-keys" element={<APIKeysPage />} />
+          <Route path="webhooks" element={<WebhooksPage />} />
+          <Route path="audit-logs" element={<AuditLogsPage />} />
+        </Route>
 
-      <Route path="*" element={<Navigate to={routes.root()} replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to={routes.root()} replace />} />
+      </Routes>
+    </Suspense>
   );
 }

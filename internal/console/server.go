@@ -243,6 +243,8 @@ func handleAdminStoreError(logger *slog.Logger, w http.ResponseWriter, r *http.R
 		httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, link.ErrBanned.Error())
 	case errors.Is(err, link.ErrVersionConflict):
 		httpx.WriteError(logger, r.Context(), w, http.StatusConflict, link.ErrVersionConflict.Error())
+	case errors.Is(err, link.ErrInvalidTagIDs):
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, link.ErrInvalidTagIDs.Error())
 	default:
 		httpx.HandleStoreError(logger, w, r, op, err, "code", code)
 	}

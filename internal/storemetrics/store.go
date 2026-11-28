@@ -40,6 +40,7 @@ const (
 	resultBanned          = "banned"
 	resultURLChanged      = "url_changed"
 	resultVersionConflict = "version_conflict"
+	resultInvalidTags     = "invalid_tags"
 	resultCanceled        = "canceled"
 	resultTimeout         = "timeout"
 	resultError           = "error"
@@ -264,8 +265,8 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 
 /*
 classifyResult 把存储错误分成指标结果。
-context 错误、ErrNotFound、配额不足、封禁、URL 变更和版本冲突都是 non-nil，要排在通用错误前面。
-配额不足、封禁、URL 变更和版本冲突都是策略或并发冲突生效，不是存储故障，单独分类才能和真正的失败区分开。
+context 错误、ErrNotFound、配额不足、封禁、URL 变更、版本冲突和无效标签 ID 都是 non-nil，要排在通用错误前面。
+配额不足、封禁、URL 变更、版本冲突和无效标签 ID 都是策略、并发或输入校验生效，不是存储故障，单独分类才能和真正的失败区分开。
 */
 func classifyResult(err error) string {
 	switch {
@@ -281,6 +282,8 @@ func classifyResult(err error) string {
 		return resultURLChanged
 	case errors.Is(err, link.ErrVersionConflict):
 		return resultVersionConflict
+	case errors.Is(err, link.ErrInvalidTagIDs):
+		return resultInvalidTags
 	case errors.Is(err, context.Canceled):
 		return resultCanceled
 	case errors.Is(err, context.DeadlineExceeded):

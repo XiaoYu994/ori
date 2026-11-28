@@ -197,13 +197,15 @@ type Link struct {
 	DeletedAt *time.Time
 	// Ban 为 nil 表示没有封禁。数据库里三个封禁字段同有同无。
 	Ban *Ban
+	// TagIDs 与 Tags 不进入公开跳转 Redis 缓存载荷（ADR 0041）。
+	TagIDs []int64      `json:"-"`
+	Tags   []TagSummary `json:"-"`
 }
 
 /*
-AdminLink 是管理接口看到的链接：Link 加上创建者摘要、累计与今日点击。
+AdminLink 是管理接口看到的链接：Link 加上创建者摘要、标签列表、累计与今日点击。
 
-计数会随点击变化，也不该跟着正缓存活一小时，所以不放进 Link，
-缓存里仍然只存 Link。见 ADR 0011。
+计数和标签不会放进公开跳转缓存里，缓存里仍然只存精简 Link（ADR 0011、ADR 0041）。
 */
 type AdminLink struct {
 	Link
@@ -247,6 +249,8 @@ type ListOptions struct {
 	Status   Status
 	Query    string
 	Trashed  bool
+	TagIDs   []int64
+	TagMode  TagMatchMode
 }
 
 // NormalizeSearchQuery 去除首尾空白并校验搜索关键词长度与控制字符；允许空串。
@@ -269,6 +273,7 @@ ExpiresAt 为 nil 且 ClearExpiresAt 为 false 表示不修改；
 ClearExpiresAt 为 true 表示把 expires_at 清成 NULL（永不过期），
 它和 ExpiresAt 不能同时设置。
 Disabled 为 nil 表示不改；true 停用，false 启用。重复停用保留第一次的时间。
+TagIDs 为 nil 表示不修改标签关联；非 nil 时整体替换为规范化后的标签集合（空切片表示清空标签）。
 ExpectedVersion 非空时启用乐观锁 CAS 校验；仅传 ExpectedVersion 不视作有效修改。
 */
 type Update struct {
@@ -277,12 +282,13 @@ type Update struct {
 	ExpiresAt       *time.Time
 	ClearExpiresAt  bool
 	Disabled        *bool
+	TagIDs          *[]int64
 	ExpectedVersion *int
 }
 
 // Empty 报告 Update 有没有任何要修改的字段。
 func (u Update) Empty() bool {
-	return u.URL == nil && u.Title == nil && u.ExpiresAt == nil && !u.ClearExpiresAt && u.Disabled == nil
+	return u.URL == nil && u.Title == nil && u.ExpiresAt == nil && !u.ClearExpiresAt && u.Disabled == nil && u.TagIDs == nil
 }
 
 // StatsGranularity 表示统计查询的时间序列粒度。

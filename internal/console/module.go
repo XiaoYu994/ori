@@ -27,6 +27,8 @@ const (
 	ModuleAnalytics = "analytics"
 	// ModuleAccount 是个人账号资料、多身份与多设备会话治理模块名（ADR 0039）。
 	ModuleAccount = "account"
+	// ModuleTags 是短链多对多标签管理模块名（ADR 0041）。
+	ModuleTags = "tags"
 )
 
 /*
@@ -254,4 +256,26 @@ func (m *accountModule) RegisterRoutes(r RouteRegistrar) {
 	r.Mux.Handle("GET "+apiV1Prefix+"/account/sessions", readGuard(h.handleListSessions))
 	r.Mux.Handle("DELETE "+apiV1Prefix+"/account/sessions/{id}", writeGuard(h.handleRevokeSession))
 	r.Mux.Handle("DELETE "+apiV1Prefix+"/account/sessions", writeGuard(h.handleRevokeOtherSessions))
+}
+
+type tagsModule struct {
+	tags TagStore
+}
+
+// NewTagsModule 构造短链多对多标签管理模块（/api/v1/tags*，同时支持会话与 API Key 鉴权，ADR 0041）。
+func NewTagsModule(tags TagStore) Module {
+	if tags == nil {
+		return nil
+	}
+	return &tagsModule{tags: tags}
+}
+
+func (m *tagsModule) Name() string { return ModuleTags }
+
+func (m *tagsModule) RegisterRoutes(r RouteRegistrar) {
+	h := newTagHandler(r.Logger, m.tags)
+	r.Mux.Handle("GET "+apiV1Prefix+"/tags", r.Console(identity.PermLinksRead, h.handleList))
+	r.Mux.Handle("POST "+apiV1Prefix+"/tags", r.Console(identity.PermLinksWrite, h.handleCreate))
+	r.Mux.Handle("PATCH "+apiV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleUpdate))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/tags/{id}", r.Console(identity.PermLinksWrite, h.handleDelete))
 }

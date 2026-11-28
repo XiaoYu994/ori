@@ -32,6 +32,9 @@ describe('LinksPage', () => {
       if (url === '/api/v1/capabilities') {
         return jsonResponse(capabilitiesPayload({ public_base_url: 'https://s.example.com' }));
       }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
       if (url.startsWith('/api/v1/links')) {
         return jsonResponse({
           items: [
@@ -118,6 +121,9 @@ describe('LinksPage', () => {
       const url = String(input);
       if (url === '/api/v1/capabilities') {
         return jsonResponse(capabilitiesPayload({ public_base_url: 'http://127.0.0.1:8080' }));
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
       }
       if (url === '/api/v1/links' && init?.method === 'POST') {
         count += 1;
@@ -733,6 +739,179 @@ describe('LinksPage', () => {
         '/api/v1/links/Trsh2222/permanent',
         expect.objectContaining({ method: 'DELETE' }),
       );
+    });
+  });
+
+  it('manages tags, quick-creates tag while creating link, and filters by multiple tags (all/any)', async () => {
+    const user = userEvent.setup();
+    const tagsState = [
+      {
+        id: 1,
+        name: '促销',
+        color: 'peach',
+        link_count: 1,
+        created_at: '2026-11-28T08:00:00Z',
+        updated_at: '2026-11-28T08:00:00Z',
+      },
+      {
+        id: 2,
+        name: '官网',
+        color: 'mint',
+        link_count: 1,
+        created_at: '2026-11-28T08:00:00Z',
+        updated_at: '2026-11-28T08:00:00Z',
+      },
+    ];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags' && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ items: tagsState });
+      }
+      if (url === '/api/v1/tags' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { name: string; color?: string };
+        const created = {
+          id: tagsState.length + 1,
+          name: body.name,
+          color: body.color ?? 'slate',
+          link_count: 0,
+          created_at: '2026-11-28T08:10:00Z',
+          updated_at: '2026-11-28T08:10:00Z',
+        };
+        tagsState.push(created);
+        return jsonResponse(created, 201);
+      }
+      if (url === '/api/v1/tags/2' && init?.method === 'DELETE') {
+        const idx = tagsState.findIndex((t) => t.id === 2);
+        if (idx >= 0) tagsState.splice(idx, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (url === '/api/v1/links' && init?.method === 'POST') {
+        return jsonResponse(
+          {
+            code: 'Tagged11',
+            url: 'https://example.com/tagged',
+            version: 1,
+            status: 'active',
+            created_at: '2026-11-28T08:12:00Z',
+            tags: [
+              { id: 1, name: '促销', color: 'peach' },
+              { id: 3, name: '双十一', color: 'yellow' },
+            ],
+            clicks: 0,
+            clicks_today: 0,
+          },
+          201,
+        );
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'Home1111',
+              url: 'https://example.com/home',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T08:00:00Z',
+              tags: [
+                { id: 1, name: '促销', color: 'peach' },
+                { id: 2, name: '官网', color: 'mint' },
+              ],
+              clicks: 3,
+              clicks_today: 1,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 7, role: 'owner' });
+    expect(await screen.findByText('/r/Home1111')).toBeInTheDocument();
+
+    // 1. 多标签交集与并集筛选
+    const filterGroup = screen.getByText('标签筛选').parentElement!;
+    const saleChip = Array.from(filterGroup.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('#促销'),
+    )!;
+    const siteChip = Array.from(filterGroup.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('#官网'),
+    )!;
+
+    await user.click(saleChip);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links?limit=20&sort=id&tag_id=1',
+        expect.anything(),
+      );
+    });
+
+    await user.click(siteChip);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links?limit=20&sort=id&tag_id=1%2C2',
+        expect.anything(),
+      );
+    });
+
+    await user.click(screen.getByRole('button', { name: '任一匹配' }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links?limit=20&sort=id&tag_id=1%2C2&tag_mode=any',
+        expect.anything(),
+      );
+    });
+
+    await user.click(screen.getByRole('button', { name: '清空标签' }));
+
+    // 2. 创建短链弹窗内快捷新建标签并绑定现有 + 新建标签
+    await user.click(screen.getByRole('button', { name: /创建短链/ }));
+    await user.type(await screen.findByLabelText('目标网址'), 'https://example.com/tagged');
+    await user.click(screen.getByRole('button', { name: '新建标签' }));
+    await user.type(screen.getByLabelText('快捷新建标签名称'), '双十一');
+    await user.click(screen.getByRole('button', { name: '添加并选中' }));
+
+    const formTagGroup = screen.getByRole('group', { name: '选择短链标签' });
+    const formSaleBtn = Array.from(formTagGroup.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('#促销'),
+    )!;
+    await user.click(formSaleBtn);
+    await user.click(screen.getByRole('button', { name: '生成短链' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ url: 'https://example.com/tagged', tag_ids: [3, 1] }),
+        }),
+      );
+    });
+    expect(await screen.findByText('短链已生成')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '完成' }));
+
+    // 3. 选中 #官网 筛选后打开管理标签弹窗删除，URL 筛选应自动剔除已删标签
+    await user.click(siteChip);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links?limit=20&sort=id&tag_id=2',
+        expect.anything(),
+      );
+    });
+    fetchSpy.mockClear();
+
+    await user.click(screen.getByRole('button', { name: '管理标签' }));
+    expect(await screen.findByText('管理组织标签')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '删除标签 官网' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/tags/2',
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+      expect(fetchSpy).toHaveBeenCalledWith('/api/v1/links?limit=20&sort=id', expect.anything());
     });
   });
 });

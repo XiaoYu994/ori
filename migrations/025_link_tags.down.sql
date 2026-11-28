@@ -1,0 +1,9 @@
+SET lock_timeout = '3s';
+
+DROP POLICY IF EXISTS tenant_isolation ON link_tags;
+ALTER TABLE link_tags DISABLE ROW LEVEL SECURITY;
+DROP TABLE IF EXISTS link_tags;
+
+DROP POLICY IF EXISTS tenant_isolation ON tags;
+ALTER TABLE tags DISABLE ROW LEVEL SECURITY;
+DROP TABLE IF EXISTS tags;

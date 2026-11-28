@@ -7,6 +7,7 @@ package memorystore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -108,5 +109,7 @@ func copyLink(l link.Link) link.Link {
 		ban := *l.Ban
 		l.Ban = &ban
 	}
+	l.TagIDs = slices.Clone(l.TagIDs)
+	l.Tags = slices.Clone(l.Tags)
 	return l
 }

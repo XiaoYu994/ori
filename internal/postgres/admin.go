@@ -287,6 +287,11 @@ func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string) (
 		if scanErr != nil {
 			return fmt.Errorf("get link for tenant: %w", scanErr)
 		}
+		byLinkID, tagErr := loadLinkTagsBatchTx(ctx, tx, tenantID, []int64{scanned.ID})
+		if tagErr != nil {
+			return fmt.Errorf("get link for tenant: %w", tagErr)
+		}
+		scanned.Tags = byLinkID[scanned.ID]
 		got = scanned
 		return nil
 	})
@@ -298,7 +303,7 @@ func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string) (
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-func appendLinkFilters(b *strings.Builder, args *[]any, status link.Status, query string) error {
+func appendLinkFilters(b *strings.Builder, args *[]any, status link.Status, query string, tagIDs []int64, tagMode link.TagMatchMode) error {
 	if status != "" {
 		switch status {
 		case link.StatusBanned:
@@ -318,10 +323,21 @@ func appendLinkFilters(b *strings.Builder, args *[]any, status link.Status, quer
 		idx := len(*args)
 		fmt.Fprintf(b, ` AND (l.code ILIKE $%d ESCAPE '\' OR l.url ILIKE $%d ESCAPE '\' OR l.title ILIKE $%d ESCAPE '\')`, idx, idx, idx)
 	}
+	switch {
+	case len(tagIDs) == 1:
+		*args = append(*args, tagIDs[0])
+		fmt.Fprintf(b, ` AND EXISTS (SELECT 1 FROM link_tags lt WHERE lt.tenant_id = $1 AND lt.link_id = l.id AND lt.tag_id = $%d)`, len(*args))
+	case len(tagIDs) > 1 && tagMode == link.TagMatchAny:
+		*args = append(*args, tagIDs)
+		fmt.Fprintf(b, ` AND EXISTS (SELECT 1 FROM link_tags lt WHERE lt.tenant_id = $1 AND lt.link_id = l.id AND lt.tag_id = ANY($%d::bigint[]))`, len(*args))
+	case len(tagIDs) > 1:
+		*args = append(*args, tagIDs, len(tagIDs))
+		fmt.Fprintf(b, ` AND l.id IN (SELECT lt.link_id FROM link_tags lt WHERE lt.tenant_id = $1 AND lt.tag_id = ANY($%d::bigint[]) GROUP BY lt.link_id HAVING COUNT(*) = $%d)`, len(*args)-1, len(*args))
+	}
 	return nil
 }
 
-func buildListLinksQuery(sort link.Sort, cursor *link.ListCursor, tenantID int64, limit int, status link.Status, query string, includeAnalytics bool) (string, []any, error) {
+func buildListLinksQuery(sort link.Sort, cursor *link.ListCursor, tenantID int64, limit int, status link.Status, query string, tagIDs []int64, tagMode link.TagMatchMode, includeAnalytics bool) (string, []any, error) {
 	var b strings.Builder
 	var args []any
 	var orderBy string
@@ -352,7 +368,7 @@ func buildListLinksQuery(sort link.Sort, cursor *link.ListCursor, tenantID int64
 		return "", nil, fmt.Errorf("list links: unknown sort %q", sort)
 	}
 
-	if err := appendLinkFilters(&b, &args, status, query); err != nil {
+	if err := appendLinkFilters(&b, &args, status, query, tagIDs, tagMode); err != nil {
 		return "", nil, err
 	}
 	args = append(args, limit)
@@ -360,7 +376,7 @@ func buildListLinksQuery(sort link.Sort, cursor *link.ListCursor, tenantID int64
 	return b.String(), args, nil
 }
 
-func buildListTrashedLinksQuery(cursor *link.ListCursor, tenantID int64, limit int, query string, includeAnalytics bool) (string, []any, error) {
+func buildListTrashedLinksQuery(cursor *link.ListCursor, tenantID int64, limit int, query string, tagIDs []int64, tagMode link.TagMatchMode, includeAnalytics bool) (string, []any, error) {
 	var b strings.Builder
 	if includeAnalytics {
 		b.WriteString(listTrashedLinksBaseSQL)
@@ -375,7 +391,7 @@ func buildListTrashedLinksQuery(cursor *link.ListCursor, tenantID int64, limit i
 		args = append(args, cursor.DeletedAt.UTC(), cursor.ID)
 		fmt.Fprintf(&b, "\n  AND (l.deleted_at, l.id) < ($%d, $%d)", len(args)-1, len(args))
 	}
-	if err := appendLinkFilters(&b, &args, "", query); err != nil {
+	if err := appendLinkFilters(&b, &args, "", query, tagIDs, tagMode); err != nil {
 		return "", nil, err
 	}
 	args = append(args, limit)
@@ -383,7 +399,7 @@ func buildListTrashedLinksQuery(cursor *link.ListCursor, tenantID int64, limit i
 	return b.String(), args, nil
 }
 
-func buildClickedTodayQuery(cursor *link.ListCursor, tenantID int64, limit int, status link.Status, query string) (string, []any, error) {
+func buildClickedTodayQuery(cursor *link.ListCursor, tenantID int64, limit int, status link.Status, query string, tagIDs []int64, tagMode link.TagMatchMode) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString(listClickedTodayBaseSQL)
 	args := []any{tenantID}
@@ -391,7 +407,7 @@ func buildClickedTodayQuery(cursor *link.ListCursor, tenantID int64, limit int, 
 		args = append(args, cursor.ClicksToday, cursor.ID)
 		fmt.Fprintf(&b, "\n  AND (d.clicks, d.link_id) < ($%d, $%d)", len(args)-1, len(args))
 	}
-	if err := appendLinkFilters(&b, &args, status, query); err != nil {
+	if err := appendLinkFilters(&b, &args, status, query, tagIDs, tagMode); err != nil {
 		return "", nil, err
 	}
 	args = append(args, limit)
@@ -399,7 +415,7 @@ func buildClickedTodayQuery(cursor *link.ListCursor, tenantID int64, limit int, 
 	return b.String(), args, nil
 }
 
-func buildUnclickedTodayQuery(afterID *int64, tenantID int64, limit int, status link.Status, query string) (string, []any, error) {
+func buildUnclickedTodayQuery(afterID *int64, tenantID int64, limit int, status link.Status, query string, tagIDs []int64, tagMode link.TagMatchMode) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString(listUnclickedTodayBaseSQL)
 	args := []any{tenantID}
@@ -408,7 +424,7 @@ func buildUnclickedTodayQuery(afterID *int64, tenantID int64, limit int, status 
 		fmt.Fprintf(&b, "\n  AND l.id < $%d", len(args))
 	}
 	b.WriteString(notExistsClickedTodaySQL)
-	if err := appendLinkFilters(&b, &args, status, query); err != nil {
+	if err := appendLinkFilters(&b, &args, status, query, tagIDs, tagMode); err != nil {
 		return "", nil, err
 	}
 	args = append(args, limit)
@@ -417,12 +433,19 @@ func buildUnclickedTodayQuery(afterID *int64, tenantID int64, limit int, status 
 }
 
 /*
-List 返回租户的链接，包含已过期链接，按 opts.Sort 固定降序，并支持按状态和关键词筛选；
+List 返回租户的链接，包含已过期链接，按 opts.Sort 固定降序，并支持按状态、关键词与多标签交集/并集筛选；
 当 opts.Trashed 为 true 时独立扫描回收站（按 deleted_at DESC, id DESC 排序，不支持 status 与按点击排序）。
 */
 func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
 	if opts.Limit <= 0 {
 		return nil, fmt.Errorf("list links: limit must be positive")
+	}
+	normTagIDs, err := link.NormalizeTagIDs(opts.TagIDs, link.MaxTagFilterIDs)
+	if err != nil {
+		return nil, err
+	}
+	if opts.TagMode != "" && !opts.TagMode.Valid() {
+		return nil, fmt.Errorf("list links: invalid tag mode %q", opts.TagMode)
 	}
 	if opts.TenantID <= 0 {
 		return []link.AdminLink{}, nil
@@ -435,7 +458,7 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 		if opts.Sort != "" && opts.Sort != link.SortID {
 			return nil, fmt.Errorf("list links: sort %q is not supported for trashed links", opts.Sort)
 		}
-		query, args, err := buildListTrashedLinksQuery(opts.Cursor, opts.TenantID, opts.Limit, opts.Query, s.analyticsEnabled)
+		query, args, err := buildListTrashedLinksQuery(opts.Cursor, opts.TenantID, opts.Limit, opts.Query, normTagIDs, opts.TagMode, s.analyticsEnabled)
 		if err != nil {
 			return nil, err
 		}
@@ -444,6 +467,9 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 			items, qErr := queryAdminLinks(ctx, tx, opts.Limit, query, args...)
 			if qErr != nil {
 				return qErr
+			}
+			if err := hydrateAdminLinksTagsTx(ctx, tx, opts.TenantID, items); err != nil {
+				return fmt.Errorf("list trashed links: %w", err)
 			}
 			out = items
 			return nil
@@ -461,10 +487,10 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 		return nil, fmt.Errorf("list links: %w", link.ErrAnalyticsDisabled)
 	}
 	if opts.Sort == link.SortClicksToday {
-		return s.listByClicksToday(ctx, opts)
+		return s.listByClicksToday(ctx, opts, normTagIDs)
 	}
 
-	query, args, err := buildListLinksQuery(opts.Sort, opts.Cursor, opts.TenantID, opts.Limit, opts.Status, opts.Query, s.analyticsEnabled)
+	query, args, err := buildListLinksQuery(opts.Sort, opts.Cursor, opts.TenantID, opts.Limit, opts.Status, opts.Query, normTagIDs, opts.TagMode, s.analyticsEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -474,6 +500,9 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 		if qErr != nil {
 			return qErr
 		}
+		if err := hydrateAdminLinksTagsTx(ctx, tx, opts.TenantID, items); err != nil {
+			return fmt.Errorf("list links: %w", err)
+		}
 		out = items
 		return nil
 	}); err != nil {
@@ -482,11 +511,11 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 	return out, nil
 }
 
-func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
+func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions, tagIDs []int64) ([]link.AdminLink, error) {
 	// 游标已经落入今日 0 点击段时，跳过 link_clicks_daily 直接按 links (tenant_id, id DESC) 翻页。
 	if opts.Cursor != nil && opts.Cursor.ClicksToday <= 0 {
 		afterID := opts.Cursor.ID
-		query, args, err := buildUnclickedTodayQuery(&afterID, opts.TenantID, opts.Limit, opts.Status, opts.Query)
+		query, args, err := buildUnclickedTodayQuery(&afterID, opts.TenantID, opts.Limit, opts.Status, opts.Query, tagIDs, opts.TagMode)
 		if err != nil {
 			return nil, err
 		}
@@ -495,6 +524,9 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions) ([
 			items, qErr := queryAdminLinks(ctx, tx, opts.Limit, query, args...)
 			if qErr != nil {
 				return qErr
+			}
+			if err := hydrateAdminLinksTagsTx(ctx, tx, opts.TenantID, items); err != nil {
+				return fmt.Errorf("list links: %w", err)
 			}
 			out = items
 			return nil
@@ -509,7 +541,7 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions) ([
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
-		query, args, err := buildClickedTodayQuery(opts.Cursor, opts.TenantID, opts.Limit, opts.Status, opts.Query)
+		query, args, err := buildClickedTodayQuery(opts.Cursor, opts.TenantID, opts.Limit, opts.Status, opts.Query, tagIDs, opts.TagMode)
 		if err != nil {
 			return err
 		}
@@ -517,10 +549,9 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions) ([
 		if err != nil {
 			return err
 		}
-		result = items
 
-		if remaining := opts.Limit - len(result); remaining > 0 {
-			unclickedQuery, unclickedArgs, err := buildUnclickedTodayQuery(nil, opts.TenantID, remaining, opts.Status, opts.Query)
+		if remaining := opts.Limit - len(items); remaining > 0 {
+			unclickedQuery, unclickedArgs, err := buildUnclickedTodayQuery(nil, opts.TenantID, remaining, opts.Status, opts.Query, tagIDs, opts.TagMode)
 			if err != nil {
 				return err
 			}
@@ -528,8 +559,12 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions) ([
 			if err != nil {
 				return err
 			}
-			result = append(result, more...)
+			items = append(items, more...)
 		}
+		if err := hydrateAdminLinksTagsTx(ctx, tx, opts.TenantID, items); err != nil {
+			return fmt.Errorf("list links: %w", err)
+		}
+		result = items
 		return nil
 	})
 	if err != nil {
@@ -590,8 +625,10 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 		newExpiry     any
 		hasDisabled   bool
 		disabledValue bool
+		hasTags       bool
+		normTagIDs    []int64
 	)
-	metaFields := make([]string, 0, 4)
+	metaFields := make([]string, 0, 5)
 	auditMeta := map[string]any{}
 	if u.URL != nil {
 		hasURL = true
@@ -618,6 +655,16 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 		disabledValue = *u.Disabled
 		metaFields = append(metaFields, "disabled")
 		auditMeta["disabled"] = disabledValue
+	}
+	if u.TagIDs != nil {
+		hasTags = true
+		normalizedTags, err := link.NormalizeTagIDs(*u.TagIDs, link.MaxTagsPerLink)
+		if err != nil {
+			return nil, err
+		}
+		normTagIDs = normalizedTags
+		metaFields = append(metaFields, "tags")
+		auditMeta["tag_ids"] = normTagIDs
 	}
 	auditMeta["fields"] = metaFields
 	if _, _, _, err := requireAuditMeta(ctx); err != nil {
@@ -656,6 +703,19 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 		}
 		if err != nil {
 			return fmt.Errorf("update link: %w", err)
+		}
+		if hasTags {
+			tags, err := syncLinkTagsTx(ctx, tx, tenantID, id, normTagIDs, true)
+			if err != nil {
+				return err
+			}
+			scanned.Tags = tags
+		} else {
+			byLinkID, err := loadLinkTagsBatchTx(ctx, tx, tenantID, []int64{id})
+			if err != nil {
+				return fmt.Errorf("update link: %w", err)
+			}
+			scanned.Tags = byLinkID[id]
 		}
 		if !s.analyticsEnabled {
 			scanned.LastClickedAt = nil
@@ -782,6 +842,11 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link
 		if err != nil {
 			return fmt.Errorf("restore link: %w", err)
 		}
+		byLinkID, err := loadLinkTagsBatchTx(ctx, tx, tenantID, []int64{id})
+		if err != nil {
+			return fmt.Errorf("restore link: %w", err)
+		}
+		scanned.Tags = byLinkID[id]
 		if !s.analyticsEnabled {
 			scanned.LastClickedAt = nil
 		} else {
@@ -849,6 +914,9 @@ func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string
 			return fmt.Errorf("permanent delete link: %w", err)
 		}
 		purgedAt = purgedAt.UTC()
+		if _, err := tx.ExecContext(ctx, deleteLinkTagsByLinkSQL, tenantID, id); err != nil {
+			return fmt.Errorf("permanent delete link: delete link_tags: %w", err)
+		}
 
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, code, map[string]any{
 			"link_id": id,
@@ -886,6 +954,15 @@ func (s *Store) CleanupTrashedLinks(ctx context.Context, retention time.Duration
 		events, err := scanCleanupPurgedEvents(ctx, tx, retention, limit)
 		if err != nil {
 			return err
+		}
+		if len(events) > 0 {
+			linkIDs := make([]int64, len(events))
+			for i, ev := range events {
+				linkIDs[i] = ev.LinkID
+			}
+			if _, err := tx.ExecContext(ctx, deleteLinkTagsByLinkIDsSQL, linkIDs); err != nil {
+				return fmt.Errorf("cleanup trashed links: delete link_tags: %w", err)
+			}
 		}
 		for _, ev := range events {
 			if err := s.dispatchTxHooks(ctx, tx, ev); err != nil {

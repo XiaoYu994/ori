@@ -680,9 +680,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`)
 				err     error
 			)
 			if tc.trashed {
-				sqlText, args, err = buildListTrashedLinksQuery(nil, targetTenant, 21, tc.query, true)
+				sqlText, args, err = buildListTrashedLinksQuery(nil, targetTenant, 21, tc.query, nil, "", true)
 			} else {
-				sqlText, args, err = buildListLinksQuery(link.SortID, nil, targetTenant, 21, tc.status, tc.query, true)
+				sqlText, args, err = buildListLinksQuery(link.SortID, nil, targetTenant, 21, tc.status, tc.query, nil, "", true)
 			}
 			if err != nil {
 				t.Fatalf("build query: %v", err)

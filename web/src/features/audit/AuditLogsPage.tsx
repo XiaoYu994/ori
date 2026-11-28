@@ -46,6 +46,9 @@ const ACTION_META: Record<AuditAction, { label: string; variant: BadgeProps['var
   'link.purge': { label: '彻底删除短链', variant: 'destructive' },
   'link.ban': { label: '封禁短链', variant: 'destructive' },
   'link.unban': { label: '解封短链', variant: 'success' },
+  'tag.create': { label: '创建标签', variant: 'success' },
+  'tag.update': { label: '更新标签', variant: 'outline' },
+  'tag.delete': { label: '删除标签', variant: 'destructive' },
   'member.role_update': { label: '变更成员角色', variant: 'secondary' },
   'member.remove': { label: '移出成员', variant: 'destructive' },
   'invitation.create': { label: '发起邀请', variant: 'outline' },
@@ -72,6 +75,9 @@ const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[] }> = 
       'link.purge',
       'link.ban',
       'link.unban',
+      'tag.create',
+      'tag.update',
+      'tag.delete',
     ],
   },
   {
@@ -108,6 +114,7 @@ const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[] }> = 
 const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   org: '组织',
   link: '短链',
+  tag: '标签',
   member: '成员',
   invitation: '邀请',
   api_key: 'API Key',
@@ -116,6 +123,9 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
 
 const METADATA_KEY_LABELS: Record<string, string> = {
   name: '名称',
+  color: '标签配色',
+  tag_ids: '关联标签 ID',
+  tag_id: '标签编号',
   email: '邮箱',
   role: '角色',
   mode: '邀请方式',

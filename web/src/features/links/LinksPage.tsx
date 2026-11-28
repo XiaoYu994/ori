@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Tag as TagIcon,
   Trash2,
   X,
 } from 'lucide-react';
@@ -34,7 +35,7 @@ import { useAnalyticsEnabled, usePublicBaseUrl } from '@/features/auth/api';
 import { canWriteLinks } from '@/features/auth/permissions';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { MAX_LINK_SEARCH_BYTES } from '@/lib/constants';
+import { MAX_LINK_SEARCH_BYTES, MAX_TAG_FILTER_IDS } from '@/lib/constants';
 import { formatNumber } from '@/lib/format';
 import { buildShortUrl, isExactShortCode } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
@@ -42,16 +43,20 @@ import {
   type AdminLink,
   type LinkSort,
   type LinkStatusFilter,
+  type TagMatchMode,
   useCreateLink,
   useDeleteLink,
   useInfiniteLinks,
   usePermanentDeleteLink,
   usePrefetchLinkDetail,
   useRestoreLink,
+  useTags,
   useUpdateLink,
 } from './api';
 import { LinkCard, type LinksViewMode } from './LinkCard';
 import { LinkFormDialog } from './LinkFormDialog';
+import { TagBadge } from './TagBadge';
+import { TagManagerDialog } from './TagManagerDialog';
 
 const utf8Encoder = new TextEncoder();
 const VIEW_STORAGE_KEY = 'ori:links-view';
@@ -76,6 +81,26 @@ function parseStatusParam(raw: string | null): LinkStatusFilter {
 function parseSortParam(raw: string | null): LinkSort {
   if (raw === 'clicks' || raw === 'clicks_today') return raw;
   return 'id';
+}
+
+function parseTagIDsParam(raw: string | null): number[] {
+  if (!raw) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!/^[1-9]\d*$/.test(trimmed)) continue;
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n <= 0 || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+    if (out.length >= MAX_TAG_FILTER_IDS) break;
+  }
+  return out.sort((a, b) => a - b);
+}
+
+function parseTagModeParam(raw: string | null): TagMatchMode {
+  return raw === 'any' ? 'any' : 'all';
 }
 
 function readStoredView(): LinksViewMode {
@@ -113,6 +138,12 @@ export function LinksPage() {
   const rawSort = parseSortParam(searchParams.get('sort'));
   const effectiveSort: LinkSort = !trashed && analyticsEnabled ? rawSort : 'id';
   const urlQuery = searchParams.get('q') ?? '';
+  const selectedTagIdsParam = searchParams.get('tag') ?? '';
+  const selectedTagIds = useMemo(
+    () => parseTagIDsParam(selectedTagIdsParam),
+    [selectedTagIdsParam],
+  );
+  const tagMode = parseTagModeParam(searchParams.get('tag_mode'));
   const [prevUrlQuery, setPrevUrlQuery] = useState(urlQuery);
   const [search, setSearch] = useState(urlQuery);
   if (urlQuery !== prevUrlQuery) {
@@ -132,6 +163,7 @@ export function LinksPage() {
 
   // 弹窗与行级操作状态
   const [formOpen, setFormOpen] = useState(false);
+  const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [editingLink, setEditingLink] = useState<AdminLink | null>(null);
   const [qrLink, setQrLink] = useState<AdminLink | null>(null);
   const [deletingLink, setDeletingLink] = useState<AdminLink | null>(null);
@@ -143,6 +175,8 @@ export function LinksPage() {
     status?: LinkStatusFilter;
     sort?: LinkSort;
     q?: string;
+    tags?: number[];
+    tagMode?: TagMatchMode;
   }) {
     setSearchParams(
       (prev) => {
@@ -167,6 +201,18 @@ export function LinksPage() {
         if (updates.q !== undefined) {
           if (updates.q) next.set('q', updates.q);
           else next.delete('q');
+        }
+        if (updates.tags !== undefined) {
+          const normalized = [...new Set(updates.tags.filter((id) => id > 0))].sort(
+            (a, b) => a - b,
+          );
+          if (normalized.length > 0) next.set('tag', normalized.join(','));
+          else next.delete('tag');
+          if (normalized.length <= 1) next.delete('tag_mode');
+        }
+        if (updates.tagMode !== undefined) {
+          if (updates.tagMode === 'any') next.set('tag_mode', 'any');
+          else next.delete('tag_mode');
         }
         return next;
       },
@@ -197,7 +243,17 @@ export function LinksPage() {
     };
   }, [urlQuery]);
 
-  const linksQuery = useInfiniteLinks(org.id, effectiveSort, statusFilter, urlQuery, trashed);
+  const tagsQuery = useTags(org.id);
+  const orgTags = tagsQuery.data ?? [];
+  const linksQuery = useInfiniteLinks(
+    org.id,
+    effectiveSort,
+    statusFilter,
+    urlQuery,
+    trashed,
+    selectedTagIds,
+    tagMode,
+  );
   const prefetchDetail = usePrefetchLinkDetail(org.id);
   const createLink = useCreateLink(org.id);
   const updateLink = useUpdateLink(org.id);
@@ -230,6 +286,7 @@ export function LinksPage() {
         !quotaUnavailable &&
         e.key.toLowerCase() === 'c' &&
         !formOpen &&
+        !tagManagerOpen &&
         deletingLink === null &&
         purgingLink === null &&
         qrLink === null
@@ -241,7 +298,16 @@ export function LinksPage() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [writable, trashed, quotaUnavailable, formOpen, deletingLink, purgingLink, qrLink]);
+  }, [
+    writable,
+    trashed,
+    quotaUnavailable,
+    formOpen,
+    tagManagerOpen,
+    deletingLink,
+    purgingLink,
+    qrLink,
+  ]);
 
   const allLinks = useMemo(() => {
     const pages = linksQuery.data?.pages;
@@ -260,7 +326,8 @@ export function LinksPage() {
 
   const trimmedSearch = search.trim();
   const searchTooLong = utf8Encoder.encode(trimmedSearch).length > MAX_LINK_SEARCH_BYTES;
-  const hasActiveFilters = (!trashed && statusFilter !== '') || urlQuery !== '';
+  const hasActiveFilters =
+    (!trashed && statusFilter !== '') || urlQuery !== '' || selectedTagIds.length > 0;
 
   function handleClearFilters() {
     if (debounceTimerRef.current !== null) {
@@ -268,7 +335,18 @@ export function LinksPage() {
       debounceTimerRef.current = null;
     }
     setSearch('');
-    updateQueryParams({ status: '', q: '' });
+    updateQueryParams({ status: '', q: '', tags: [], tagMode: 'all' });
+  }
+
+  function handleToggleTagFilter(tagId: number) {
+    const next = selectedTagIds.includes(tagId)
+      ? selectedTagIds.filter((id) => id !== tagId)
+      : [...selectedTagIds, tagId];
+    if (next.length > MAX_TAG_FILTER_IDS) {
+      toast.info(`最多同时按 ${MAX_TAG_FILTER_IDS} 个标签筛选`);
+      return;
+    }
+    updateQueryParams({ tags: next });
   }
 
   function handleChangeView(nextView: LinksViewMode) {
@@ -746,6 +824,70 @@ export function LinksPage() {
         </div>
       </div>
 
+      {/* 标签筛选栏与组织标签管理入口 */}
+      {(orgTags.length > 0 || selectedTagIds.length > 0 || writable) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-paper-warm/45 px-3 py-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            {orgTags.length > 0 || selectedTagIds.length > 0 ? (
+              <>
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary">
+                  <TagIcon className="size-3.5" />
+                  标签筛选
+                </span>
+                {orgTags.map((tag) => (
+                  <TagBadge
+                    key={tag.id}
+                    tag={tag}
+                    active={selectedTagIds.includes(tag.id)}
+                    onClick={() => handleToggleTagFilter(tag.id)}
+                  />
+                ))}
+                {selectedTagIds.length >= 2 && (
+                  <SegmentedControl<TagMatchMode>
+                    ariaLabel="多标签匹配方式"
+                    size="sm"
+                    value={tagMode}
+                    onChange={(next) => updateQueryParams({ tagMode: next })}
+                    options={[
+                      { value: 'all', label: '全部匹配' },
+                      { value: 'any', label: '任一匹配' },
+                    ]}
+                  />
+                )}
+                {selectedTagIds.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => updateQueryParams({ tags: [], tagMode: 'all' })}
+                    className="h-6 px-2 text-xs text-ink-secondary"
+                  >
+                    清空标签
+                  </Button>
+                )}
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <TagIcon className="size-3.5" />
+                尚无标签，点击右侧管理或创建标签给短链分类
+              </span>
+            )}
+          </div>
+          {writable && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setTagManagerOpen(true)}
+              className="h-7 shrink-0 px-2.5 text-xs"
+            >
+              <TagIcon className="size-3" />
+              管理标签
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* 8 位短码精确直达提示条（无论列表是否已有结果均可直接跳转） */}
       {!trashed && analyticsEnabled && canDirectLookup && (
         <div className="flex items-center justify-between gap-3 rounded-xl border-[1.25px] border-ink/75 bg-hl-yellow/40 px-3.5 py-2 text-xs">
@@ -860,6 +1002,8 @@ export function LinksPage() {
                 writable={writable}
                 trashed={trashed}
                 mutating={mutatingCode === link.code}
+                selectedTagIds={selectedTagIds}
+                onTagClick={handleToggleTagFilter}
                 onEdit={(item) => {
                   setEditingLink(item);
                   setFormOpen(true);
@@ -894,6 +1038,18 @@ export function LinksPage() {
         open={formOpen}
         onOpenChange={setFormOpen}
         editingLink={editingLink}
+      />
+
+      <TagManagerDialog
+        orgId={org.id}
+        open={tagManagerOpen}
+        onOpenChange={setTagManagerOpen}
+        writable={writable}
+        onTagDeleted={(deletedId) => {
+          if (selectedTagIds.includes(deletedId)) {
+            updateQueryParams({ tags: selectedTagIds.filter((id) => id !== deletedId) });
+          }
+        }}
       />
 
       {qrLink && (

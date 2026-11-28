@@ -794,6 +794,92 @@ if grep -q "\"code\":\"$collab_code\"" "$TMP/body"; then
 	fail "彻底删除后不应仍出现在回收站: $(cat "$TMP/body")"
 fi
 
+echo 'smoke: tags and multi-tag filter'
+status=$(request "$CONSOLE_BASE" GET /api/v1/tags)
+assert_eq "$status" 200 '初始空标签列表状态码'
+grep -q '"items":\[\]' "$TMP/body" || fail "初始标签列表应为空: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/tags '{"name":"smoke-a","color":"peach"}')
+assert_eq "$status" 201 '创建标签 smoke-a 状态码'
+tag_a_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <"$TMP/body") \
+	|| fail "解析标签 smoke-a ID 失败: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/tags '{"name":"SMOKE-A","color":"mint"}')
+assert_eq "$status" 409 '大小写不敏感重名标签返回 409'
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/tags '{"name":"smoke-b","color":"mint"}')
+assert_eq "$status" 201 '创建标签 smoke-b 状态码'
+tag_b_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <"$TMP/body") \
+	|| fail "解析标签 smoke-b ID 失败: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/links '{"url":"https://example.com/smoke-bad-tag","tag_ids":[999999]}')
+assert_eq "$status" 400 '创建短链绑定不存在 tag_id 返回 400'
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"https://example.com/smoke-tag-ab\",\"tag_ids\":[$tag_a_id,$tag_b_id]}")
+assert_eq "$status" 201 '创建带双标签短链状态码'
+tag_ab_loc=$(header Location)
+tag_ab_code=${tag_ab_loc#/r/}
+grep -q '"name":"smoke-a"' "$TMP/body" || fail "双标签短链响应缺少 smoke-a: $(cat "$TMP/body")"
+grep -q '"name":"smoke-b"' "$TMP/body" || fail "双标签短链响应缺少 smoke-b: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"https://example.com/smoke-tag-b\",\"tag_ids\":[$tag_b_id]}")
+assert_eq "$status" 201 '创建带单标签短链状态码'
+tag_b_loc=$(header Location)
+tag_b_code=${tag_b_loc#/r/}
+
+status=$(request "$CONSOLE_BASE" GET "/api/v1/links?tag_id=$tag_a_id,$tag_b_id")
+assert_eq "$status" 200 '多标签交集筛选状态码'
+grep -q "\"code\":\"$tag_ab_code\"" "$TMP/body" || fail "交集筛选缺少双标签短链: $(cat "$TMP/body")"
+if grep -q "\"code\":\"$tag_b_code\"" "$TMP/body"; then
+	fail "交集筛选不应包含单标签短链: $(cat "$TMP/body")"
+fi
+
+status=$(request "$CONSOLE_BASE" GET "/api/v1/links?tag_id=$tag_a_id,$tag_b_id&tag_mode=any")
+assert_eq "$status" 200 '多标签并集筛选状态码'
+grep -q "\"code\":\"$tag_ab_code\"" "$TMP/body" || fail "并集筛选缺少双标签短链: $(cat "$TMP/body")"
+grep -q "\"code\":\"$tag_b_code\"" "$TMP/body" || fail "并集筛选缺少单标签短链: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" PATCH "/api/v1/links/$tag_b_code" "{\"tag_ids\":[$tag_a_id]}")
+assert_eq "$status" 200 'PATCH 更新短链标签状态码'
+grep -q '"name":"smoke-a"' "$TMP/body" || fail "更新后短链响应缺少 smoke-a: $(cat "$TMP/body")"
+if grep -q '"name":"smoke-b"' "$TMP/body"; then
+	fail "更新后短链响应不应再包含 smoke-b: $(cat "$TMP/body")"
+fi
+
+status=$(request "$CONSOLE_BASE" PATCH "/api/v1/links/$tag_b_code" '{"tag_ids":[]}')
+assert_eq "$status" 200 'PATCH 清空短链标签状态码'
+python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if not d.get("tags") else 1)' <"$TMP/body" \
+	|| fail "清空标签后 tags 应省略或为空: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" PATCH "/api/v1/tags/$tag_a_id" '{"name":"smoke-a-renamed","color":"sky"}')
+assert_eq "$status" 200 'PATCH 修改标签名称与颜色状态码'
+grep -q '"name":"smoke-a-renamed"' "$TMP/body" || fail "修改标签后缺少新名称: $(cat "$TMP/body")"
+grep -q '"color":"sky"' "$TMP/body" || fail "修改标签后缺少新颜色: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" DELETE "/api/v1/tags/$tag_a_id")
+assert_eq "$status" 204 '删除标签 smoke-a 状态码'
+status=$(curl -sS --max-time 10 -I -o /dev/null -w '%{http_code}' "$REDIRECTOR_BASE/r/$tag_ab_code")
+assert_eq "$status" 302 '删除标签后已关联短链仍正常跳转 302'
+
+status=$(request "$CONSOLE_BASE" DELETE "/api/v1/tags/$tag_b_id")
+assert_eq "$status" 204 '删除标签 smoke-b 状态码'
+
+tag_audit_actions=$(psql_cmd "$TEST_DATABASE_URL" -At -v ON_ERROR_STOP=1 -c \
+	"SELECT string_agg(DISTINCT action, ',') FROM audit_logs WHERE action LIKE 'tag.%'") \
+	|| fail '查询标签审计日志失败'
+case ",$tag_audit_actions," in
+*,tag.create,*) ;;
+*) fail "audit_logs 缺少 tag.create: $tag_audit_actions" ;;
+esac
+case ",$tag_audit_actions," in
+*,tag.update,*) ;;
+*) fail "audit_logs 缺少 tag.update: $tag_audit_actions" ;;
+esac
+case ",$tag_audit_actions," in
+*,tag.delete,*) ;;
+*) fail "audit_logs 缺少 tag.delete: $tag_audit_actions" ;;
+esac
+
 echo 'smoke: rate limit'
 # 速率 1/s、突发 1：第一次放行，紧接着的第二次应 429 并带 Retry-After。
 psql_cmd "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \

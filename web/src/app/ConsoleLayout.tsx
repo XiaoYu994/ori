@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import {
   Check,
   ChevronsUpDown,
@@ -20,6 +20,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { StampAvatar } from '@/components/StampAvatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -367,7 +368,17 @@ export function ConsoleLayout() {
           className="mx-auto w-full max-w-5xl flex-1 px-4 py-7 outline-none sm:px-8 lg:px-10"
         >
           <ErrorBoundary variant="section" resetKey={location.pathname}>
-            <Outlet key={org.id} />
+            <Suspense
+              fallback={
+                <div className="space-y-3 py-4" aria-label="正在加载页面内容">
+                  <Skeleton className="h-9 w-48 rounded-xl" />
+                  <Skeleton className="h-24 w-full rounded-2xl" />
+                  <Skeleton className="h-24 w-full rounded-2xl" />
+                </div>
+              }
+            >
+              <Outlet key={org.id} />
+            </Suspense>
           </ErrorBoundary>
         </main>
       </div>

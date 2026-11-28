@@ -14,6 +14,7 @@ type createLinkRequest struct {
 	URL       string     `json:"url"`
 	Title     string     `json:"title"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	TagIDs    []int64    `json:"tag_ids"`
 }
 
 /*
@@ -34,6 +35,10 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if isJSONFieldError(err, "title") {
 			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, "invalid title")
+			return
+		}
+		if isJSONFieldError(err, "tag_ids") {
+			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, "invalid tag_ids")
 			return
 		}
 		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, expiresAtDecodeMessage(err))
@@ -63,6 +68,18 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	l.Title = title
 
+	tagIDs, err := link.NormalizeTagIDs(req.TagIDs, link.MaxTagsPerLink)
+	if err != nil {
+		if verr, ok := errors.AsType[*link.ValidationError](err); ok {
+			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
+			return
+		}
+		s.logger.ErrorContext(r.Context(), "validate tag_ids", "err", err)
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	l.TagIDs = tagIDs
+
 	// 租户与创建者来自鉴权中间件，不能从请求体传入。
 	p, ok := principalOrInternalError(s.logger, w, r)
 	if !ok {
@@ -81,6 +98,10 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		*/
 		if errors.Is(err, link.ErrQuotaExceeded) {
 			httpx.WriteError(s.logger, r.Context(), w, http.StatusForbidden, link.ErrQuotaExceeded.Error())
+			return
+		}
+		if errors.Is(err, link.ErrInvalidTagIDs) {
+			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, link.ErrInvalidTagIDs.Error())
 			return
 		}
 		httpx.HandleStoreError(s.logger, w, r, "create link", err)

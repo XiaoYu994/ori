@@ -315,8 +315,8 @@ func TestUpdateLinkBadRequest(t *testing.T) {
 		errSub string
 	}{
 		{"empty body", "", "invalid JSON body"},
-		{"empty object", `{}`, "at least one of url, title, expires_at or disabled"},
-		{"only expected_version", `{"expected_version":1}`, "at least one of url, title, expires_at or disabled"},
+		{"empty object", `{}`, "at least one of url, title, expires_at, disabled or tag_ids"},
+		{"only expected_version", `{"expected_version":1}`, "at least one of url, title, expires_at, disabled or tag_ids"},
 		{"unknown field", `{"code":"AbC123xy"}`, "unknown field"},
 		{"url not a string", `{"url":1}`, "invalid url"},
 		{"url null", `{"url":null}`, "invalid url"},
@@ -324,6 +324,9 @@ func TestUpdateLinkBadRequest(t *testing.T) {
 		{"title null", `{"title":null}`, "invalid title"},
 		{"title number", `{"title":1}`, "invalid title"},
 		{"title too long", `{"title":"` + strings.Repeat("a", link.MaxTitleBytes+1) + `"}`, "longer than"},
+		{"tag_ids null", `{"tag_ids":null}`, "invalid tag_ids"},
+		{"tag_ids non array", `{"tag_ids":123}`, "invalid tag_ids"},
+		{"tag_ids zero element", `{"tag_ids":[0]}`, "must contain positive integers"},
 		{"expires_at number", `{"expires_at":1}`, "invalid expires_at"},
 		{"expires_at not a time", `{"expires_at":"tomorrow"}`, "invalid expires_at"},
 		{"expires_at in the past", `{"expires_at":"2000-01-01T00:00:00Z"}`, "must be in the future"},
@@ -834,4 +837,148 @@ func TestAdminTrashListRestoreAndPermanentDelete(t *testing.T) {
 			t.Errorf("permanent delete missing = %d, want 404", missPurge.Code)
 		}
 	})
+}
+
+func TestAdminLinkTagsCreateUpdateAndList(t *testing.T) {
+	t.Run("create link normalizes tag_ids and maps ErrInvalidTagIDs to 400", func(t *testing.T) {
+		var captured *link.Link
+		store := struct {
+			LinkCreator
+			*stubAdmin
+		}{
+			LinkCreator: createFnStore(func(_ context.Context, l *link.Link) error {
+				cp := *l
+				captured = &cp
+				for _, tid := range l.TagIDs {
+					if tid == 999 {
+						return link.ErrInvalidTagIDs
+					}
+				}
+				l.ID = 11
+				l.Code = "TagC1111"
+				l.Version = 1
+				l.CreatedAt = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+				l.Tags = []link.TagSummary{
+					{ID: 1, Name: "促销", Color: link.TagColorPeach},
+					{ID: 2, Name: "官网", Color: link.TagColorMint},
+				}
+				return nil
+			}),
+			stubAdmin: &stubAdmin{},
+		}
+		handler := newServer(serverDeps{
+			logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+			store:          store,
+			admin:          store,
+			requestTimeout: 5 * time.Second,
+			registry:       newTestRegistry(),
+			keys:           allowKey{},
+			authorizer:     identity.NewMapAuthorizer(),
+		}).Routes()
+
+		rec := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links",
+			`{"url":"https://example.com/tag","tag_ids":[2,1,2]}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201, body = %s", rec.Code, rec.Body.String())
+		}
+		if captured == nil || len(captured.TagIDs) != 2 || captured.TagIDs[0] != 1 || captured.TagIDs[1] != 2 {
+			t.Fatalf("captured.TagIDs = %+v, want [1, 2]", captured)
+		}
+		var resp linkResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Tags) != 2 || resp.Tags[0].Name != "促销" {
+			t.Errorf("resp.Tags = %+v", resp.Tags)
+		}
+
+		badRec := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links",
+			`{"url":"https://example.com/tag","tag_ids":[999]}`)
+		if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), link.ErrInvalidTagIDs.Error()) {
+			t.Errorf("invalid tag_ids store err = (%d, %s), want 400", badRec.Code, badRec.Body.String())
+		}
+
+		badType := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links",
+			`{"url":"https://example.com/tag","tag_ids":"oops"}`)
+		if badType.Code != http.StatusBadRequest || !strings.Contains(badType.Body.String(), "invalid tag_ids") {
+			t.Errorf("bad tag_ids type = (%d, %s), want 400 invalid tag_ids", badType.Code, badType.Body.String())
+		}
+	})
+
+	t.Run("PATCH tag_ids replace, clear and invalid mapping", func(t *testing.T) {
+		var captured link.Update
+		admin := &stubAdmin{
+			updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+				captured = u
+				if u.TagIDs != nil && len(*u.TagIDs) == 1 && (*u.TagIDs)[0] == 404 {
+					return nil, link.ErrInvalidTagIDs
+				}
+				return &link.AdminLink{
+					Link: link.Link{
+						ID:      7,
+						Code:    code,
+						URL:     "https://example.com/t",
+						Version: 2,
+						Tags:    []link.TagSummary{{ID: 3, Name: "VIP", Color: link.TagColorYellow}},
+					},
+				}, nil
+			},
+		}
+		handler := newAdminTestServer(admin).Routes()
+
+		rec := doAdminRequest(t, handler, http.MethodPatch, "/api/v1/links/AbC123xy", `{"tag_ids":[5,3]}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PATCH tag_ids status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if captured.TagIDs == nil || len(*captured.TagIDs) != 2 || (*captured.TagIDs)[0] != 3 || (*captured.TagIDs)[1] != 5 {
+			t.Fatalf("captured.TagIDs = %+v, want [3, 5]", captured.TagIDs)
+		}
+
+		clearRec := doAdminRequest(t, handler, http.MethodPatch, "/api/v1/links/AbC123xy", `{"tag_ids":[]}`)
+		if clearRec.Code != http.StatusOK || captured.TagIDs == nil || len(*captured.TagIDs) != 0 {
+			t.Fatalf("PATCH empty tag_ids = (%d, %v), want (200, empty non-nil slice)", clearRec.Code, captured.TagIDs)
+		}
+
+		badRec := doAdminRequest(t, handler, http.MethodPatch, "/api/v1/links/AbC123xy", `{"tag_ids":[404]}`)
+		if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), link.ErrInvalidTagIDs.Error()) {
+			t.Errorf("PATCH invalid tag_ids = (%d, %s), want 400", badRec.Code, badRec.Body.String())
+		}
+	})
+
+	t.Run("list tag_id and tag_mode query parsing", func(t *testing.T) {
+		var captured link.ListOptions
+		admin := &stubAdmin{
+			listFn: func(_ context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
+				captured = opts
+				return []link.AdminLink{}, nil
+			},
+		}
+		handler := newAdminTestServer(admin).Routes()
+
+		rec := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links?tag_id=5,2&tag_id=2,8&tag_mode=any", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET tag filter status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if len(captured.TagIDs) != 3 || captured.TagIDs[0] != 2 || captured.TagIDs[1] != 5 || captured.TagIDs[2] != 8 || captured.TagMode != link.TagMatchAny {
+			t.Fatalf("captured = %+v", captured)
+		}
+
+		for _, q := range []string{
+			"?tag_id=abc",
+			"?tag_id=0",
+			"?tag_id=1,,2",
+			"?tag_id=1&tag_mode=xor",
+		} {
+			bad := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links"+q, "")
+			if bad.Code != http.StatusBadRequest {
+				t.Errorf("GET /api/v1/links%s = %d, want 400 (body=%s)", q, bad.Code, bad.Body.String())
+			}
+		}
+	})
+}
+
+type createFnStore func(context.Context, *link.Link) error
+
+func (f createFnStore) Create(ctx context.Context, l *link.Link) error {
+	return f(ctx, l)
 }

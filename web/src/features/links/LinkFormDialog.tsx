@@ -1,6 +1,14 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, type KeyboardEvent, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ExternalLink, RefreshCw, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Tag as TagIcon,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
@@ -24,16 +32,22 @@ import {
 import { Input, Label } from '@/components/ui/input';
 import { usePublicBaseUrl } from '@/features/auth/api';
 import { APIError, getErrorMessage } from '@/lib/api-client';
-import { MAX_LINK_TITLE_BYTES } from '@/lib/constants';
+import { cn } from '@/lib/cn';
+import { MAX_LINK_TITLE_BYTES, MAX_TAG_NAME_BYTES, MAX_TAGS_PER_LINK } from '@/lib/constants';
 import { appendQRMarker, buildShortUrl } from '@/lib/short-url';
 import {
   type AdminLink,
   fetchLinkDetail,
   linkKeys,
+  type TagColor,
   type UpdateLinkInput,
   useCreateLink,
+  useCreateTag,
+  useTags,
   useUpdateLink,
 } from './api';
+import { TAG_COLOR_META, TAG_COLOR_OPTIONS } from './tag-colors';
+import { TagBadge } from './TagBadge';
 
 const utf8Encoder = new TextEncoder();
 
@@ -43,6 +57,13 @@ function hasControlChar(raw: string): boolean {
     if (code < 0x20 || code === 0x7f) return true;
   }
   return false;
+}
+
+function sameTagSelection(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort((x, y) => x - y);
+  const sb = [...b].sort((x, y) => x - y);
+  return sa.every((v, idx) => v === sb[idx]);
 }
 
 interface LinkFormDialogProps {
@@ -107,6 +128,7 @@ interface ConflictDraft {
   url: string;
   title: string;
   expiration: ExpirationSelection;
+  tagIds: number[];
 }
 
 function LinkFormInner({
@@ -121,18 +143,81 @@ function LinkFormInner({
   const isEdit = editingLink !== null;
   const publicBaseUrl = usePublicBaseUrl();
   const queryClient = useQueryClient();
+  const tagsQuery = useTags(orgId);
+  const createTag = useCreateTag(orgId);
+  const availableTags = tagsQuery.data ?? [];
 
   const [baseLink, setBaseLink] = useState<AdminLink | null>(editingLink);
   const [url, setUrl] = useState(editingLink?.url ?? '');
   const [title, setTitle] = useState(editingLink?.title ?? '');
+  const [selectedTagIds, setSelectedTagIds] = useState<number[]>(() =>
+    (editingLink?.tags ?? []).map((t) => t.id),
+  );
   const [expiration, setExpiration] = useState<ExpirationSelection>(() =>
     createInitialExpiration(isEdit ? 'edit' : 'create', editingLink?.expires_at),
   );
+  const [quickTagOpen, setQuickTagOpen] = useState(false);
+  const [quickTagName, setQuickTagName] = useState('');
+  const [quickTagColor, setQuickTagColor] = useState<TagColor>('yellow');
+  const [quickTagError, setQuickTagError] = useState<string | null>(null);
+
   const [formError, setFormError] = useState<string | null>(null);
   const [conflictDraft, setConflictDraft] = useState<ConflictDraft | null>(null);
   const [conflictRefreshed, setConflictRefreshed] = useState(false);
   const [pullingLatest, setPullingLatest] = useState(false);
   const [createdLink, setCreatedLink] = useState<AdminLink | null>(null);
+
+  function toggleTag(tagId: number) {
+    setFormError(null);
+    setSelectedTagIds((prev) => {
+      if (prev.includes(tagId)) {
+        return prev.filter((id) => id !== tagId);
+      }
+      if (prev.length >= MAX_TAGS_PER_LINK) {
+        setFormError(`单条短链最多关联 ${MAX_TAGS_PER_LINK} 个标签`);
+        return prev;
+      }
+      return [...prev, tagId];
+    });
+  }
+
+  async function handleQuickCreateTag() {
+    const trimmed = quickTagName.trim();
+    if (!trimmed) {
+      setQuickTagError('标签名称不能为空');
+      return;
+    }
+    if (hasControlChar(trimmed)) {
+      setQuickTagError('标签名称不能包含控制字符');
+      return;
+    }
+    if (utf8Encoder.encode(trimmed).length > MAX_TAG_NAME_BYTES) {
+      setQuickTagError(`标签名称长度不能超过 ${MAX_TAG_NAME_BYTES} 字节`);
+      return;
+    }
+    setQuickTagError(null);
+    try {
+      const created = await createTag.mutateAsync({ name: trimmed, color: quickTagColor });
+      setQuickTagName('');
+      setQuickTagOpen(false);
+      setSelectedTagIds((prev) =>
+        prev.includes(created.id) || prev.length >= MAX_TAGS_PER_LINK
+          ? prev
+          : [...prev, created.id],
+      );
+      toast.success(`已新建并选中标签 #${created.name}`);
+    } catch (err) {
+      setQuickTagError(getErrorMessage(err));
+    }
+  }
+
+  function handleQuickTagKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      void handleQuickCreateTag();
+    }
+  }
 
   function buildValidatedEditPayload(
     draft: ConflictDraft,
@@ -165,6 +250,10 @@ function LinkFormInner({
       payload.expires_at = null;
     } else if (expResult.action === 'set') {
       payload.expires_at = expResult.iso;
+    }
+    const referenceTagIds = (referenceLink.tags ?? []).map((t) => t.id);
+    if (!sameTagSelection(draft.tagIds, referenceTagIds)) {
+      payload.tag_ids = draft.tagIds;
     }
     if (typeof referenceLink.version === 'number' && referenceLink.version > 0) {
       payload.expected_version = referenceLink.version;
@@ -207,7 +296,12 @@ function LinkFormInner({
     }
 
     if (isEdit && baseLink) {
-      const draft: ConflictDraft = { url: trimmedUrl, title: trimmedTitle, expiration };
+      const draft: ConflictDraft = {
+        url: trimmedUrl,
+        title: trimmedTitle,
+        expiration,
+        tagIds: selectedTagIds,
+      };
       const payload = buildValidatedEditPayload(draft, baseLink);
       if (!payload) return;
       await submitUpdate(baseLink.code, payload, draft);
@@ -226,6 +320,7 @@ function LinkFormInner({
         url: trimmedUrl,
         ...(trimmedTitle ? { title: trimmedTitle } : {}),
         ...(expResult.action === 'set' ? { expires_at: expResult.iso } : {}),
+        ...(selectedTagIds.length > 0 ? { tag_ids: selectedTagIds } : {}),
       });
       toast.success(`已生成短链 /r/${created.code}`);
       setCreatedLink(created);
@@ -244,6 +339,7 @@ function LinkFormInner({
       setBaseLink(latest);
       setUrl(latest.url);
       setTitle(latest.title ?? '');
+      setSelectedTagIds((latest.tags ?? []).map((t) => t.id));
       setExpiration(createInitialExpiration('edit', latest.expires_at));
       setConflictRefreshed(true);
     } catch (err) {
@@ -274,6 +370,7 @@ function LinkFormInner({
     setCreatedLink(null);
     setUrl('');
     setTitle('');
+    setSelectedTagIds([]);
     setExpiration(createInitialExpiration('create'));
     setFormError(null);
   }
@@ -313,6 +410,14 @@ function LinkFormInner({
             />
           </div>
 
+          {createdLink.tags && createdLink.tags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {createdLink.tags.map((tag) => (
+                <TagBadge key={tag.id} tag={tag} size="sm" />
+              ))}
+            </div>
+          )}
+
           <QRCodeCard url={appendQRMarker(shortUrl)} code={createdLink.code} />
         </div>
 
@@ -329,7 +434,7 @@ function LinkFormInner({
   }
 
   const showHttpsHint = needsHttpsPrefix(url);
-  const busy = isPending || pullingLatest;
+  const busy = isPending || pullingLatest || createTag.isPending;
 
   return (
     <>
@@ -340,7 +445,7 @@ function LinkFormInner({
         <DialogDescription className={isEdit ? undefined : 'sr-only'}>
           {isEdit && baseLink
             ? `当前版本 v${baseLink.version ?? 1} · 保存后新网址立即生效，系统将自动复检安全性。`
-            : '填写目标网址、可选标题与有效期。'}
+            : '填写目标网址、可选标题、标签与有效期。'}
         </DialogDescription>
       </DialogHeader>
 
@@ -380,6 +485,108 @@ function LinkFormInner({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
           />
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Label className="inline-flex items-center gap-1.5">
+              <TagIcon className="size-3.5 text-ink-secondary" />
+              标签分类（可选，{selectedTagIds.length}/{MAX_TAGS_PER_LINK}）
+            </Label>
+            <button
+              type="button"
+              onClick={() => {
+                setQuickTagOpen((prev) => !prev);
+                setQuickTagError(null);
+              }}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-ink-secondary hover:bg-paper-warm hover:text-ink cursor-pointer"
+            >
+              <Plus className="size-3" />
+              {quickTagOpen ? '收起新建' : '新建标签'}
+            </button>
+          </div>
+
+          {availableTags.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="选择短链标签">
+              {availableTags.map((tag) => {
+                const selected = selectedTagIds.includes(tag.id);
+                const disabled = !selected && selectedTagIds.length >= MAX_TAGS_PER_LINK;
+                const meta = TAG_COLOR_META[tag.color] ?? TAG_COLOR_META.slate;
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={disabled}
+                    onClick={() => toggleTag(tag.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-all',
+                      meta.badgeClass,
+                      selected && 'border-ink ring-2 ring-ink font-bold',
+                      disabled
+                        ? 'opacity-45 cursor-not-allowed'
+                        : 'cursor-pointer hover:border-ink',
+                    )}
+                  >
+                    {selected && <Check className="size-3" />}
+                    <span>#{tag.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              暂无可用标签，可点击右侧「新建标签」快速创建。
+            </p>
+          )}
+
+          {quickTagOpen && (
+            <div className="space-y-2 rounded-xl border border-dashed border-ink/50 bg-paper-warm/60 p-2.5">
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="快捷新建标签名称"
+                  value={quickTagName}
+                  onChange={(e) => setQuickTagName(e.target.value)}
+                  onKeyDown={handleQuickTagKeyDown}
+                  placeholder="输入标签名，如：大促活动"
+                  className="h-7 flex-1 text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="highlight"
+                  disabled={createTag.isPending}
+                  onClick={() => void handleQuickCreateTag()}
+                  className="h-7 px-2.5 text-xs"
+                >
+                  添加并选中
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {TAG_COLOR_OPTIONS.map((color) => {
+                  const meta = TAG_COLOR_META[color];
+                  const selected = quickTagColor === color;
+                  return (
+                    <button
+                      key={color}
+                      type="button"
+                      aria-label={`快捷标签颜色 ${meta.label}`}
+                      aria-pressed={selected}
+                      onClick={() => setQuickTagColor(color)}
+                      className={cn(
+                        'inline-flex size-5 items-center justify-center rounded-full border cursor-pointer',
+                        meta.swatchClass,
+                        selected ? 'border-ink ring-2 ring-ink' : 'border-ink/40',
+                      )}
+                    >
+                      {selected && <Check className="size-2.5 text-ink" />}
+                    </button>
+                  );
+                })}
+              </div>
+              {quickTagError && <p className="text-xs text-stamp-red">{quickTagError}</p>}
+            </div>
+          )}
         </div>
 
         <ExpirationPicker

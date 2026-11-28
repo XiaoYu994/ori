@@ -22,6 +22,7 @@ type updateLinkRequest struct {
 	Title           json.RawMessage `json:"title"`
 	ExpiresAt       json.RawMessage `json:"expires_at"`
 	Disabled        json.RawMessage `json:"disabled"`
+	TagIDs          json.RawMessage `json:"tag_ids"`
 	ExpectedVersion json.RawMessage `json:"expected_version"`
 }
 
@@ -146,6 +147,24 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		update.Disabled = &raw
 	}
 
+	if req.TagIDs != nil {
+		if string(bytes.TrimSpace(req.TagIDs)) == "null" {
+			return link.Update{}, badRequestError("invalid tag_ids")
+		}
+		var raw []int64
+		if err := json.Unmarshal(req.TagIDs, &raw); err != nil {
+			return link.Update{}, badRequestError("invalid tag_ids")
+		}
+		norm, err := link.NormalizeTagIDs(raw, link.MaxTagsPerLink)
+		if err != nil {
+			return link.Update{}, err
+		}
+		if norm == nil {
+			norm = []int64{}
+		}
+		update.TagIDs = &norm
+	}
+
 	if req.ExpectedVersion != nil {
 		if string(bytes.TrimSpace(req.ExpectedVersion)) == "null" {
 			return link.Update{}, badRequestError("invalid expected_version")
@@ -158,7 +177,7 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	}
 
 	if update.Empty() {
-		return link.Update{}, badRequestError("at least one of url, title, expires_at or disabled is required")
+		return link.Update{}, badRequestError("at least one of url, title, expires_at, disabled or tag_ids is required")
 	}
 	return update, nil
 }

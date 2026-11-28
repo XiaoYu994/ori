@@ -54,6 +54,9 @@ const (
 	ActionLinkPurge           Action = "link.purge"
 	ActionLinkBan             Action = "link.ban"
 	ActionLinkUnban           Action = "link.unban"
+	ActionTagCreate           Action = "tag.create"
+	ActionTagUpdate           Action = "tag.update"
+	ActionTagDelete           Action = "tag.delete"
 	ActionMemberRoleUpdate    Action = "member.role_update"
 	ActionMemberRemove        Action = "member.remove"
 	ActionInvitationCreate    Action = "invitation.create"
@@ -81,6 +84,9 @@ func AllActions() []Action {
 		ActionLinkPurge,
 		ActionLinkBan,
 		ActionLinkUnban,
+		ActionTagCreate,
+		ActionTagUpdate,
+		ActionTagDelete,
 		ActionMemberRoleUpdate,
 		ActionMemberRemove,
 		ActionInvitationCreate,
@@ -109,6 +115,9 @@ func (a Action) Valid() bool {
 		ActionLinkPurge,
 		ActionLinkBan,
 		ActionLinkUnban,
+		ActionTagCreate,
+		ActionTagUpdate,
+		ActionTagDelete,
 		ActionMemberRoleUpdate,
 		ActionMemberRemove,
 		ActionInvitationCreate,
@@ -134,6 +143,7 @@ type TargetType string
 const (
 	TargetOrg        TargetType = "org"
 	TargetLink       TargetType = "link"
+	TargetTag        TargetType = "tag"
 	TargetMember     TargetType = "member"
 	TargetInvitation TargetType = "invitation"
 	TargetAPIKey     TargetType = "api_key"
@@ -143,7 +153,7 @@ const (
 // Valid 报告 t 是否属于已定义的审计目标资源类型。
 func (t TargetType) Valid() bool {
 	switch t {
-	case TargetOrg, TargetLink, TargetMember, TargetInvitation, TargetAPIKey, TargetWebhook:
+	case TargetOrg, TargetLink, TargetTag, TargetMember, TargetInvitation, TargetAPIKey, TargetWebhook:
 		return true
 	default:
 		return false

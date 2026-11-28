@@ -112,6 +112,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		tenantB                int64
 		userA, userB           int64
 		linkAID, linkBID       int64
+		tagAID, tagBID         int64
 		keyAID, keyBID         int64
 		invAID, invBID         int64
 		webhookAID, webhookBID int64
@@ -126,12 +127,24 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		t.Fatalf("insert userB: %v", err)
 	}
 
-	seedTenant := func(tid, uid int64, suffix string) (linkID, keyID, invID, whID int64) {
+	seedTenant := func(tid, uid int64, suffix string) (linkID, tagID, keyID, invID, whID int64) {
 		if err := store.db.QueryRowContext(ctx,
 			`INSERT INTO links (code, url, tenant_id) VALUES ($1, $2, $3) RETURNING id`,
 			"rls000"+suffix, "https://example.com/"+suffix, tid,
 		).Scan(&linkID); err != nil {
 			t.Fatalf("seed link %s: %v", suffix, err)
+		}
+		if err := store.db.QueryRowContext(ctx,
+			`INSERT INTO tags (tenant_id, name, color) VALUES ($1, $2, 'mint') RETURNING id`,
+			tid, "tag-"+suffix,
+		).Scan(&tagID); err != nil {
+			t.Fatalf("seed tag %s: %v", suffix, err)
+		}
+		if _, err := store.db.ExecContext(ctx,
+			`INSERT INTO link_tags (tenant_id, link_id, tag_id) VALUES ($1, $2, $3)`,
+			tid, linkID, tagID,
+		); err != nil {
+			t.Fatalf("seed link_tag %s: %v", suffix, err)
 		}
 		if _, err := store.db.ExecContext(ctx,
 			`INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 5)`,
@@ -175,18 +188,20 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		); err != nil {
 			t.Fatalf("seed delivery %s: %v", suffix, err)
 		}
-		return linkID, keyID, invID, whID
+		return linkID, tagID, keyID, invID, whID
 	}
 
-	linkAID, keyAID, invAID, webhookAID = seedTenant(tenantA, userA, "aa")
-	linkBID, keyBID, invBID, webhookBID = seedTenant(tenantB, userB, "bb")
+	linkAID, tagAID, keyAID, invAID, webhookAID = seedTenant(tenantA, userA, "aa")
+	linkBID, tagBID, keyBID, invBID, webhookBID = seedTenant(tenantB, userB, "bb")
 
 	err := store.withTenantTx(ctx, tenantA, nil, func(tx *sql.Tx) error {
-		// 1. 故意不写 WHERE tenant_id：9 张受保护表都只能读出 tenantA 自己的行。
+		// 1. 故意不写 WHERE tenant_id：11 张受保护表都只能读出 tenantA 自己的行。
 		expectedCounts := map[string]int{
 			"tenants":            1,
 			"links":              1,
 			"link_clicks_daily":  1,
+			"tags":               1,
+			"link_tags":          1,
 			"api_keys":           1,
 			"memberships":        1,
 			"invitations":        1,
@@ -209,6 +224,8 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		}{
 			{"update tenants B", `UPDATE tenants SET name = 'evil-tenant' WHERE id = $1`, []any{tenantB}},
 			{"update links B", `UPDATE links SET url = 'https://evil.example' WHERE id = $1`, []any{linkBID}},
+			{"update tags B", `UPDATE tags SET name = 'evil-tag' WHERE id = $1`, []any{tagBID}},
+			{"delete link_tags B", `DELETE FROM link_tags WHERE link_id = $1 AND tag_id = $2`, []any{linkBID, tagBID}},
 			{"delete api_keys B", `DELETE FROM api_keys WHERE id = $1`, []any{keyBID}},
 			{"delete memberships B", `DELETE FROM memberships WHERE user_id = $1`, []any{userB}},
 			{"delete invitations B", `DELETE FROM invitations WHERE id = $1`, []any{invBID}},
@@ -227,6 +244,10 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		// 3. 越权 INSERT tenantB 行与把 tenantA 行的 tenant_id 改成 tenantB 均须报 42501。
 		execExpectDenied(t, ctx, tx, "insert links B",
 			`INSERT INTO links (code, url, tenant_id) VALUES ('evilcode', 'https://evil.example', $1)`, tenantB)
+		execExpectDenied(t, ctx, tx, "insert tags B",
+			`INSERT INTO tags (tenant_id, name, color) VALUES ($1, 'eviltag', 'slate')`, tenantB)
+		execExpectDenied(t, ctx, tx, "insert link_tags B",
+			`INSERT INTO link_tags (tenant_id, link_id, tag_id) VALUES ($1, $2, $3)`, tenantB, linkAID, tagAID)
 		execExpectDenied(t, ctx, tx, "insert api_keys B",
 			`INSERT INTO api_keys (tenant_id, key_hash, scopes) VALUES ($1, decode(repeat('cc', 32), 'hex'), ARRAY['links:read'])`, tenantB)
 		execExpectDenied(t, ctx, tx, "insert memberships B",
@@ -241,6 +262,8 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			`INSERT INTO webhook_deliveries (tenant_id, webhook_id, job_id, delivery_id, event, attempt, status, duration_ms) VALUES ($1, $2, 999, 'dlv_evil', 'link.created', 1, 'success', 5)`, tenantB, webhookBID)
 
 		execExpectDenied(t, ctx, tx, "steal link tenant_id", `UPDATE links SET tenant_id = $1 WHERE id = $2`, tenantB, linkAID)
+		execExpectDenied(t, ctx, tx, "steal tag tenant_id", `UPDATE tags SET tenant_id = $1 WHERE id = $2`, tenantB, tagAID)
+		execExpectDenied(t, ctx, tx, "steal link_tag tenant_id", `UPDATE link_tags SET tenant_id = $1 WHERE link_id = $2 AND tag_id = $3`, tenantB, linkAID, tagAID)
 		execExpectDenied(t, ctx, tx, "steal api_key tenant_id", `UPDATE api_keys SET tenant_id = $1 WHERE id = $2`, tenantB, keyAID)
 		execExpectDenied(t, ctx, tx, "steal membership tenant_id", `UPDATE memberships SET tenant_id = $1 WHERE user_id = $2`, tenantB, userA)
 		execExpectDenied(t, ctx, tx, "steal invitation tenant_id", `UPDATE invitations SET tenant_id = $1 WHERE id = $2`, tenantB, invAID)
@@ -293,6 +316,8 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		args  []any
 		want  int
 	}{
+		{"tenantB tag intact", `SELECT count(*) FROM tags WHERE id = $1 AND tenant_id = $2`, []any{tagBID, tenantB}, 1},
+		{"tenantB link_tag intact", `SELECT count(*) FROM link_tags WHERE link_id = $1 AND tag_id = $2 AND tenant_id = $3`, []any{linkBID, tagBID, tenantB}, 1},
 		{"tenantB api_key intact", `SELECT count(*) FROM api_keys WHERE id = $1 AND tenant_id = $2`, []any{keyBID, tenantB}, 1},
 		{"tenantB membership intact", `SELECT count(*) FROM memberships WHERE user_id = $1 AND tenant_id = $2`, []any{userB, tenantB}, 1},
 		{"tenantB invitation intact", `SELECT count(*) FROM invitations WHERE id = $1 AND tenant_id = $2`, []any{invBID, tenantB}, 1},
@@ -314,9 +339,15 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 	store, tenantA := newTestStore(t)
 	ctx := context.Background()
 
-	var seededLinkID int64
+	var seededLinkID, seededTagID int64
 	if err := store.db.QueryRowContext(ctx, `INSERT INTO links (code, url, tenant_id) VALUES ('rlsfail1', 'https://example.com/1', $1) RETURNING id`, tenantA).Scan(&seededLinkID); err != nil {
 		t.Fatalf("seed link: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx, `INSERT INTO tags (tenant_id, name, color) VALUES ($1, 'rlsfailtag', 'slate') RETURNING id`, tenantA).Scan(&seededTagID); err != nil {
+		t.Fatalf("seed tag: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO link_tags (tenant_id, link_id, tag_id) VALUES ($1, $2, $3)`, tenantA, seededLinkID, seededTagID); err != nil {
+		t.Fatalf("seed link_tag: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 1)`, tenantA, seededLinkID); err != nil {
 		t.Fatalf("seed link_clicks_daily: %v", err)
@@ -341,7 +372,7 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 			}
 		}
 
-		for _, table := range []string{"tenants", "links", "link_clicks_daily", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
+		for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
 			total, _ := countTableRowsTx(t, ctx, tx, table)
 			if total != 0 {
 				_ = tx.Rollback()
@@ -516,7 +547,7 @@ ANALYZE webhook_deliveries;
 
 	targetTenant := tenantID + 6
 	err := store.withTenantReadTx(ctx, targetTenant, func(tx *sql.Tx) error {
-		linksQuery, linksArgs, err := buildListLinksQuery(link.SortID, nil, targetTenant, 20, "", "", true)
+		linksQuery, linksArgs, err := buildListLinksQuery(link.SortID, nil, targetTenant, 20, "", "", nil, "", true)
 		if err != nil {
 			return err
 		}
@@ -583,7 +614,7 @@ func TestWithTenantTxGuardrails(t *testing.T) {
 		t.Fatalf("withTenantTx(canceled) callback calls = %d, want 0", calls)
 	}
 
-	for _, table := range []string{"links", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
+	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
 		var rlsEnabled, rlsForced bool
 		if err := store.db.QueryRowContext(ctx,
 			`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)`,

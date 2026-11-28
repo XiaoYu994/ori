@@ -893,7 +893,7 @@ make console ARGS="tenant set --tenant 1 --rate-limit 0"
 
 ## 最小前端控制台（`web/`）
 
-阶段 13（[ADR 0021](adr/0021-tenant-self-service-and-web-console.md)）在独立的 `web/` 目录下提供基于 React 19 + TypeScript + Tailwind CSS v4 + Radix UI + React Router + TanStack Query 的前端控制台（详见 [web/README.md](../web/README.md)），Go 构建链路（`make verify`、`make build`）不依赖 Node.js。
+阶段 13（[ADR 0021](adr/0021-tenant-self-service-and-web-console.md)）在独立的 `web/` 目录下提供基于 React 19 + TypeScript + Tailwind CSS v4 + Radix UI + React Router + TanStack Query 的前端控制台（详见 [web/README.md](../web/README.md)），Go 构建链路（`make verify`、`make build`）不依赖 Node.js。路由级采用 `React.lazy` + `<Suspense>` 按需拆包，配合 `ErrorBoundary` 与 `vite:preloadError` 30 秒冷却自动刷新处理发布期 chunk 404（[ADR 0041](adr/0041-link-tags-and-lazy-routing.md)）。
 
 方式一：单端口同源运行（推荐本地联调与预览）
 
@@ -1033,6 +1033,12 @@ curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer
 curl -s 'localhost:8081/api/v1/links?trashed=1&limit=20' -H 'Authorization: Bearer slk_...'
 curl -i -X POST localhost:8081/api/v1/links/AbC123xy/restore -H 'Authorization: Bearer slk_...'
 curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy/permanent -H 'Authorization: Bearer slk_...'
+
+# 组织标签管理与多标签组合筛选（all 交集 / any 并集）
+curl -i -X POST localhost:8081/api/v1/tags \
+  -H 'Authorization: Bearer slk_...' -H 'Content-Type: application/json' \
+  -d '{"name":"促销","color":"peach"}'
+curl -s 'localhost:8081/api/v1/links?tag_id=1,2&tag_mode=all' -H 'Authorization: Bearer slk_...'
 ```
 
 软删除或修改之后 console 会维护 Redis 缓存；跳转进程不需要重启。列表和详情包含已过期链接，跳转仍然只认有效链接。`PATCH` 版本冲突时返回 `409 Conflict`（`link version conflict`）。游标是响应里的 `next_cursor`，原样传回即可；`console worker` 的 `links.cleanup_trashed` 周期任务会复用 `worker.retention.long`（默认 30 天）分批清理过期回收站短链并异步清零统计表。

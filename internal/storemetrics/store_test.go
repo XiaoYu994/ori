@@ -189,6 +189,8 @@ func TestAdminOperationsRecordResult(t *testing.T) {
 		{"url changed", link.ErrURLChanged, resultURLChanged},
 		{"version conflict", link.ErrVersionConflict, resultVersionConflict},
 		{"wrapped version conflict", fmt.Errorf("update link: %w", link.ErrVersionConflict), resultVersionConflict},
+		{"invalid tag ids", link.ErrInvalidTagIDs, resultInvalidTags},
+		{"wrapped invalid tag ids", fmt.Errorf("create link: %w", link.ErrInvalidTagIDs), resultInvalidTags},
 		{"canceled", context.Canceled, resultCanceled},
 		{"timeout", context.DeadlineExceeded, resultTimeout},
 		{"error", errors.New("db down"), resultError},

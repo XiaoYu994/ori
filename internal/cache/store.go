@@ -437,8 +437,7 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 	return nil
 }
 
-// Restore restores a soft-deleted link and refreshes its cache entry so active links
-// become immediately servable while expired/disabled links remain negative-cached.
+// Restore 将回收站短链恢复为可管理状态并刷新缓存：可跳转回填正缓存，过期/停用保持负缓存。
 func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
 	restored, err := s.next.Restore(ctx, tenantID, code)
 	if err != nil {
@@ -453,7 +452,7 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link
 	return restored, nil
 }
 
-// PermanentDelete permanently removes a trashed link and refreshes negative cache.
+// PermanentDelete 永久删除回收站短链并覆写负缓存，防止残留旧命中。
 func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
 	if err := s.next.PermanentDelete(ctx, tenantID, code); err != nil {
 		return err

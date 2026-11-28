@@ -40,6 +40,7 @@ import {
 import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
 import type { AdminLink } from './api';
 import { LinkStatusBadge } from './LinkStatusBadge';
+import { TagBadge } from './TagBadge';
 
 export type LinksViewMode = 'cards' | 'rows';
 
@@ -52,6 +53,8 @@ interface LinkCardProps {
   writable: boolean;
   trashed?: boolean;
   mutating?: boolean;
+  selectedTagIds?: number[];
+  onTagClick?: (tagId: number) => void;
   onEdit: (link: AdminLink) => void;
   onShowQRCode: (link: AdminLink) => void;
   onToggleDisable: (link: AdminLink) => void;
@@ -70,6 +73,8 @@ export function LinkCard({
   writable,
   trashed = false,
   mutating = false,
+  selectedTagIds = [],
+  onTagClick,
   onEdit,
   onShowQRCode,
   onToggleDisable,
@@ -231,6 +236,24 @@ export function LinkCard({
             >
               {link.title}
             </p>
+          )}
+
+          {link.tags && link.tags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {(compact ? link.tags.slice(0, 2) : link.tags).map((tag) => (
+                <TagBadge
+                  key={tag.id}
+                  tag={tag}
+                  active={selectedTagIds.includes(tag.id)}
+                  onClick={onTagClick ? () => onTagClick(tag.id) : undefined}
+                />
+              ))}
+              {compact && link.tags.length > 2 && (
+                <span className="rounded-md border border-border-soft bg-paper-warm px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  +{link.tags.length - 2}
+                </span>
+              )}
+            </div>
           )}
 
           <div

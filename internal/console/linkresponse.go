@@ -13,13 +13,19 @@ type linkCreatorResponse struct {
 	Email string `json:"email,omitempty"`
 }
 
+type linkTagResponse struct {
+	ID    int64         `json:"id"`
+	Name  string        `json:"name"`
+	Color link.TagColor `json:"color"`
+}
+
 /*
 linkResponse 是管理接口统一的链接表示：创建、详情、修改和列表项都用它。
-title、expires_at、disabled_at、deleted_at、banned_at、ban_reason、created_by 和 last_clicked_at 为空时省略；
+title、expires_at、disabled_at、deleted_at、banned_at、ban_reason、created_by、tags 和 last_clicked_at 为空时省略；
 version 总是有（默认 >= 1）；status 总是有，按 banned、disabled、expired、active 的优先级派生。
 ban_source 只给平台看，不对外。
 启用 analytics 模块时 clicks 和 clicks_today 总是输出（包括 0），last_clicked_at 有值时输出；
-关闭 analytics 模块时指针留空，JSON 省略这三个字段，不伪造 0（ADR 0029、ADR 0038、ADR 0040）。
+关闭 analytics 模块时指针留空，JSON 省略这三个字段，不伪造 0（ADR 0029、ADR 0038、ADR 0040、ADR 0041）。
 */
 type linkResponse struct {
 	Code          string               `json:"code"`
@@ -34,6 +40,7 @@ type linkResponse struct {
 	BanReason     string               `json:"ban_reason,omitempty"`
 	CreatedAt     time.Time            `json:"created_at"`
 	CreatedBy     *linkCreatorResponse `json:"created_by,omitempty"`
+	Tags          []linkTagResponse    `json:"tags,omitempty"`
 	Clicks        *int64               `json:"clicks,omitempty"`
 	ClicksToday   *int64               `json:"clicks_today,omitempty"`
 	LastClickedAt *time.Time           `json:"last_clicked_at,omitempty"`
@@ -64,6 +71,16 @@ func newLinkResponse(l link.AdminLink, includeAnalytics bool) linkResponse {
 		}
 	} else if l.CreatedBy != nil {
 		resp.CreatedBy = &linkCreatorResponse{ID: *l.CreatedBy}
+	}
+	if len(l.Tags) > 0 {
+		resp.Tags = make([]linkTagResponse, len(l.Tags))
+		for i, t := range l.Tags {
+			resp.Tags[i] = linkTagResponse{
+				ID:    t.ID,
+				Name:  t.Name,
+				Color: t.Color,
+			}
+		}
 	}
 	if includeAnalytics {
 		clicks := l.Clicks

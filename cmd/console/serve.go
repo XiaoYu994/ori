@@ -115,6 +115,9 @@ func runServe(cliOpts serveCLIOptions) error {
 	if m := analyticsConsoleModule(cfg.Features.Analytics, store); m != nil {
 		modules = append(modules, m)
 	}
+	if m := console.NewTagsModule(pgStore); m != nil {
+		modules = append(modules, m)
+	}
 	/*
 		以下均为仅限浏览器会话用户（ActorUser）调用的账号与组织自助治理模块（ADR 0018/0021/0023/0029/0039）：
 		API Key 的 scope 白名单仅含 links/stats，且各 handler 均做 ActorUser 纵深防御。

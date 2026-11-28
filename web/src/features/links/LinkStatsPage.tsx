@@ -62,6 +62,7 @@ import {
 } from './link-labels';
 import { LinkFormDialog } from './LinkFormDialog';
 import { LinkStatusBadge } from './LinkStatusBadge';
+import { TagBadge } from './TagBadge';
 
 type EnvDimTab = 'devices' | 'os' | 'browsers' | 'triggers';
 
@@ -281,6 +282,17 @@ export function LinkStatsPage() {
                     {link && <LinkStatusBadge status={link.status} banReason={link.ban_reason} />}
                   </div>
                   {link?.title && <p className="text-sm font-semibold text-ink">{link.title}</p>}
+                  {link?.tags && link.tags.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {link.tags.map((tag) => (
+                        <TagBadge
+                          key={tag.id}
+                          tag={tag}
+                          onClick={() => void navigate(`${routes.orgLinks(org.id)}?tag=${tag.id}`)}
+                        />
+                      ))}
+                    </div>
+                  )}
                   {detailQuery.isPending ? (
                     <div className="space-y-2 pt-1" aria-label="正在加载短链详情">
                       <Skeleton className="h-4 w-64" />

@@ -15,6 +15,9 @@ export type AuditAction =
   | 'link.purge'
   | 'link.ban'
   | 'link.unban'
+  | 'tag.create'
+  | 'tag.update'
+  | 'tag.delete'
   | 'member.role_update'
   | 'member.remove'
   | 'invitation.create'
@@ -29,7 +32,8 @@ export type AuditAction =
   | 'webhook.test'
   | 'webhook.auto_disable';
 
-export type AuditTargetType = 'org' | 'link' | 'member' | 'invitation' | 'api_key' | 'webhook';
+export type AuditTargetType =
+  'org' | 'link' | 'tag' | 'member' | 'invitation' | 'api_key' | 'webhook';
 
 export interface AuditEvent {
   id: number;

@@ -19,6 +19,16 @@ const EXACT_MESSAGES: Record<string, string> = {
   'link version conflict': '该短链刚刚已被其他成员更新，请先拉取最新内容再决定是否覆盖',
   'invalid title': '标题格式无效，不能包含控制字符且最多 200 字节',
   'invalid expected_version': '版本号参数无效，请刷新页面后重试',
+  'tag not found': '该标签不存在或已被删除',
+  'tag name already exists': '同组织下已存在同名标签（不区分大小写）',
+  'tag limit exceeded': '当前组织标签数量已达上限（最多 100 个）',
+  'one or more tags not found': '部分所选标签不存在或已失效，请刷新后重试',
+  'invalid tag id': '标签筛选条件无效，请刷新页面后重试',
+  'invalid tag_id': '标签筛选条件无效，请刷新页面后重试',
+  'invalid tag_ids': '所选标签无效或数量超过上限（最多 10 个）',
+  'invalid tag_mode': '多标签匹配模式无效',
+  'invalid name': '标签名称不能为空、包含控制字符或超过 50 字节',
+  'invalid color': '所选标签配色不受支持',
   'link quota exceeded': '本月短链创建配额已用完，将于下月 1 日自动重置',
   'rate limit exceeded': '操作过于频繁，请稍候片刻再试',
   'organization limit exceeded': '你作为所有者创建的组织数量已达上限（最多 10 个）',
@@ -79,6 +89,15 @@ export function translateAPIError(raw: string, status?: number): string {
   }
   if (key.includes('title:')) {
     return '标题格式无效，不能包含控制字符且最多 200 字节';
+  }
+  if (key.includes('invalid name:')) {
+    return '标签名称不能为空、包含控制字符或超过 50 字节';
+  }
+  if (key.includes('invalid color:')) {
+    return '所选标签配色不受支持';
+  }
+  if (key.includes('invalid tag_ids:')) {
+    return '所选标签无效或数量超过上限（最多 10 个）';
   }
   if (key === 'failed to fetch' || key.includes('networkerror') || key.includes('load failed')) {
     return '网络连接失败，请检查网络或服务状态后重试';

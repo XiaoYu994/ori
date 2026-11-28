@@ -57,6 +57,7 @@ ADR 用来记录“为什么这样设计”，避免以后只看到代码不知�
 | [0038](0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md) | 点击分析详情升级：维度扩展、Bot 去噪、小时趋势与 UV 存储边界 | Accepted |
 | [0039](0039-account-settings-multi-identity-and-sessions.md) | 个人账号设置、多身份绑定/解绑防锁死与多设备会话治理（闭环 A2） | Accepted |
 | [0040](0040-rls-hardening-and-link-collaboration.md) | RLS 全覆盖兜底与短链团队协作（标题、创建者、乐观锁与软删回收站 · 闭环 A3-1） | Accepted |
+| [0041](0041-link-tags-and-lazy-routing.md) | 多对多短链标签与路由级懒加载（闭环 A3-2） | Accepted |
 
 ## 模板
 

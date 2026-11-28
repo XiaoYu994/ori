@@ -15,6 +15,8 @@ import { ENDPOINTS } from '@/lib/endpoints';
 export type LinkStatus = 'active' | 'disabled' | 'expired' | 'banned';
 export type LinkStatusFilter = '' | LinkStatus;
 export type LinkSort = 'id' | 'clicks' | 'clicks_today';
+export type TagColor = 'slate' | 'yellow' | 'mint' | 'peach' | 'sky' | 'rose' | 'violet';
+export type TagMatchMode = 'all' | 'any';
 export type StatsGranularity = 'day' | 'hour';
 export type StatsRange = '24h' | '7d' | '30d' | '90d';
 
@@ -22,6 +24,21 @@ export interface LinkCreator {
   id: number;
   name?: string;
   email?: string;
+}
+
+export interface LinkTag {
+  id: number;
+  name: string;
+  color: TagColor;
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  color: TagColor;
+  link_count: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AdminLink {
@@ -37,6 +54,7 @@ export interface AdminLink {
   ban_reason?: string;
   created_at: string;
   created_by?: LinkCreator;
+  tags?: LinkTag[];
   clicks?: number;
   clicks_today?: number;
   last_clicked_at?: string;
@@ -51,6 +69,7 @@ export interface CreateLinkInput {
   url: string;
   title?: string;
   expires_at?: string | null;
+  tag_ids?: number[];
 }
 
 export interface UpdateLinkInput {
@@ -58,6 +77,7 @@ export interface UpdateLinkInput {
   title?: string;
   expires_at?: string | null;
   disabled?: boolean;
+  tag_ids?: number[];
   expected_version?: number;
 }
 
@@ -84,18 +104,106 @@ export interface LinkStats {
 
 type InfiniteLinksData = InfiniteData<ListLinksResponse, string | undefined>;
 
+export const tagKeys = {
+  all: (orgId: number) => ['orgs', orgId, 'tags'] as const,
+};
+
 export const linkKeys = {
   all: (orgId: number) => ['orgs', orgId, 'links'] as const,
   listRoot: (orgId: number, scope?: 'active' | 'trashed') =>
     scope
       ? (['orgs', orgId, 'links', 'list', scope] as const)
       : (['orgs', orgId, 'links', 'list'] as const),
-  list: (orgId: number, sort: LinkSort, status: LinkStatusFilter, q: string, trashed = false) =>
-    ['orgs', orgId, 'links', 'list', trashed ? 'trashed' : 'active', sort, status, q] as const,
+  list: (
+    orgId: number,
+    sort: LinkSort,
+    status: LinkStatusFilter,
+    q: string,
+    trashed = false,
+    tagIds: number[] = [],
+    tagMode: TagMatchMode = 'all',
+  ) =>
+    [
+      'orgs',
+      orgId,
+      'links',
+      'list',
+      trashed ? 'trashed' : 'active',
+      sort,
+      status,
+      q,
+      tagIds.join(','),
+      tagMode,
+    ] as const,
   detail: (orgId: number, code: string) => ['orgs', orgId, 'links', 'detail', code] as const,
   stats: (orgId: number, code: string, range: StatsRange) =>
     ['orgs', orgId, 'links', 'stats', code, range] as const,
 };
+
+export function fetchTags(orgId: number, signal?: AbortSignal): Promise<Tag[]> {
+  return apiRequest<{ items: Tag[] }>(ENDPOINTS.tags.listCreate, { orgId, signal }).then(
+    (res) => res.items,
+  );
+}
+
+export function useTags(orgId: number) {
+  return useQuery({
+    queryKey: tagKeys.all(orgId),
+    queryFn: ({ signal }) => fetchTags(orgId, signal),
+  });
+}
+
+export function useCreateTag(orgId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { name: string; color?: TagColor }) =>
+      apiRequest<Tag>(ENDPOINTS.tags.listCreate, {
+        method: 'POST',
+        orgId,
+        body: payload,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+    },
+  });
+}
+
+export function useUpdateTag(orgId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      tagId,
+      payload,
+    }: {
+      tagId: number;
+      payload: { name?: string; color?: TagColor };
+    }) =>
+      apiRequest<Tag>(ENDPOINTS.tags.detail(tagId), {
+        method: 'PATCH',
+        orgId,
+        body: payload,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+    },
+  });
+}
+
+export function useDeleteTag(orgId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (tagId: number) =>
+      apiRequest<void>(ENDPOINTS.tags.detail(tagId), {
+        method: 'DELETE',
+        orgId,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+    },
+  });
+}
 
 export function fetchLinks(
   orgId: number,
@@ -106,6 +214,8 @@ export function fetchLinks(
     q?: string;
     cursor?: string;
     trashed?: boolean;
+    tagIds?: number[];
+    tagMode?: TagMatchMode;
   },
   signal?: AbortSignal,
 ): Promise<ListLinksResponse> {
@@ -116,6 +226,12 @@ export function fetchLinks(
   } else {
     if (params.sort) q.set('sort', params.sort);
     if (params.status) q.set('status', params.status);
+  }
+  if (params.tagIds && params.tagIds.length > 0) {
+    q.set('tag_id', params.tagIds.join(','));
+    if (params.tagIds.length > 1 && params.tagMode && params.tagMode !== 'all') {
+      q.set('tag_mode', params.tagMode);
+    }
   }
   if (params.q) q.set('q', params.q);
   if (params.cursor) q.set('cursor', params.cursor);
@@ -188,9 +304,19 @@ export function useInfiniteLinks(
   status: LinkStatusFilter,
   q: string,
   trashed = false,
+  tagIds: number[] = [],
+  tagMode: TagMatchMode = 'all',
 ) {
   return useInfiniteQuery({
-    queryKey: linkKeys.list(orgId, trashed ? 'id' : sort, trashed ? '' : status, q, trashed),
+    queryKey: linkKeys.list(
+      orgId,
+      trashed ? 'id' : sort,
+      trashed ? '' : status,
+      q,
+      trashed,
+      tagIds,
+      tagMode,
+    ),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       fetchLinks(
@@ -202,6 +328,8 @@ export function useInfiniteLinks(
           q: q || undefined,
           cursor: pageParam,
           trashed,
+          tagIds,
+          tagMode,
         },
         signal,
       ),
@@ -252,6 +380,7 @@ export function useCreateLink(orgId: number) {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
       // 同步刷新 /me 让侧边栏与配额检测实时更新。
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
     },
@@ -365,6 +494,7 @@ export function useUpdateLink(orgId: number) {
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
     },
   });
 }
@@ -389,6 +519,7 @@ export function useDeleteLink(orgId: number) {
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
     },
   });
 }
@@ -409,6 +540,7 @@ export function useRestoreLink(orgId: number) {
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
     },
   });
 }
@@ -429,6 +561,7 @@ export function usePermanentDeleteLink(orgId: number) {
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
     },
   });
 }

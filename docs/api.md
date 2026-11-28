@@ -53,14 +53,18 @@
 | console | `POST` | `/api/v1/webhooks/{id}/test` | 异步入队一条 `webhook.ping` 测试任务（返回 `202 Accepted`，需要 `webhooks:write`） |
 | console | `GET` | `/api/v1/webhooks/{id}/deliveries` | 按 Keyset 游标分页查询指定 Webhook 的投递历史（需要 `webhooks:read`） |
 | console | `GET` | `/`（及前端路径） | 可选：配置 `WEB_DIST_DIR` 时托管最小前端控制台 SPA，`/api/*`、`/r/*`、运维路径严格保持隔离 |
-| console | `POST` | `/api/v1/links` | 创建短链（支持可选 `title`，返回 `ETag: "v1"`，需要 `links:write`） |
-| console | `GET` | `/api/v1/links` | 当前租户的链接列表，支持排序、状态、关键词搜索（`code`/`url`/`title`）、回收站（`trashed=true`）与游标分页（需要 `links:read`） |
-| console | `GET` | `/api/v1/links/{code}` | 单条详情（返回 `ETag: "v<N>"`、`version`、`title`、`created_by`），包含已过期、已停用和已封禁的链接（需要 `links:read`） |
-| console | `PATCH` | `/api/v1/links/{code}` | 修改 `url`、`title`、`expires_at` 和/或 `disabled`，支持可选乐观锁 `expected_version`（冲突返回 409；同时有 `links:read` 返回 200 及新 `ETag`，否则 204，需要 `links:write`） |
-| console | `DELETE` | `/api/v1/links/{code}` | 软删除移入 30 天回收站（返回 204，写负缓存且保留统计；封禁链接返回 403，需要 `links:write`） |
+| console | `POST` | `/api/v1/links` | 创建短链（支持可选 `title`、`tag_ids`，返回 `ETag: "v1"`，需要 `links:write`） |
+| console | `GET` | `/api/v1/links` | 当前租户的链接列表，支持排序、状态、关键词搜索（`code`/`url`/`title`）、多标签筛选（`tag_id`/`tag_mode`）、回收站（`trashed=true`）与游标分页（需要 `links:read`） |
+| console | `GET` | `/api/v1/links/{code}` | 单条详情（返回 `ETag: "v<N>"`、`version`、`title`、`created_by`、`tags`），包含已过期、已停用和已封禁的链接（需要 `links:read`） |
+| console | `PATCH` | `/api/v1/links/{code}` | 修改 `url`、`title`、`expires_at`、`disabled` 和/或 `tag_ids`，支持可选乐观锁 `expected_version`（冲突返回 409；同时有 `links:read` 返回 200 及新 `ETag`，否则 204，需要 `links:write`） |
+| console | `DELETE` | `/api/v1/links/{code}` | 软删除移入 30 天回收站（返回 204，写负缓存且保留统计与标签；封禁链接返回 403，需要 `links:write`） |
 | console | `POST` | `/api/v1/links/{code}/restore` | 将回收站短链恢复为主列表可管理状态并递增 `version`、重入队安全风控（有 `links:read` 返回 200 及新 `ETag`，否则 204，需要 `links:write`） |
-| console | `DELETE` | `/api/v1/links/{code}/permanent` | 永久物理删除已在回收站中的短链并异步清理统计表，返回 204（需要 `links:write`） |
+| console | `DELETE` | `/api/v1/links/{code}/permanent` | 永久物理删除已在回收站中的短链并清理 `link_tags`、异步清理统计表，返回 204（需要 `links:write`） |
 | console | `GET` | `/api/v1/links/{code}/stats` | 点击统计：日趋势、来源、设备、客户端、访客（需要 `stats:read`；`FEATURE_ANALYTICS=false` 时不注册返回 404） |
+| console | `GET` | `/api/v1/tags` | 列出当前租户全部标签及关联未软删短链数 `link_count`（需要 `links:read`） |
+| console | `POST` | `/api/v1/tags` | 创建组织标签（`name` 大小写不敏感唯一，`color` 7 色枚举，每租户上限 100；需要 `links:write`） |
+| console | `PATCH` | `/api/v1/tags/{id}` | 修改标签 `name` 和/或 `color`（至少传其一，需要 `links:write`） |
+| console | `DELETE` | `/api/v1/tags/{id}` | 删除标签并清理关联关系，不影响已有短链状态与跳转（返回 204，需要 `links:write`） |
 
 本地开发时 redirector 默认监听 `:8080`，console 默认监听 `:8081`；生产可分别配置 `OPS_ADDR`、`CONSOLE_OPS_ADDR` 将 `/healthz`、`/readyz`、`/metrics` 与业务端口彻底物理隔离（未设时共端口，由 `deploy/nginx.conf` / `deploy/nginx.stack.conf` 不转发运维路径）。管理面除按租户限流外，在 `authenticate` 之前还设有按客户端 IP 的鉴权前有界限流（超限返回 429）。
 
@@ -99,13 +103,14 @@ X-Request-ID: 6f1c0b5e9a2d47c8b3e1d4a607958f12
 - 请求体最多约 14KB。
 - `url` 必填，最多 2048 字节。
 - `title` 可选（团队协作标题/备注），去除首尾空白后最长 200 UTF-8 字节且禁止控制字符；超限或非法类型返回 400。
+- `tag_ids` 可选，正整数标签 ID 数组（每条短链最多绑定 `10` 个，服务端自动去重升序）；传入 `null`、非数组或非正整数返回 400，传入不存在或属于其他租户的标签 ID 返回 `400 {"error":"one or more tags not found"}` 并整事务回滚、不扣本月创建配额。
 - 只允许 `http` / `https` 绝对 URL。
 - URL 内部不能有空白；空格需要百分号编码。
 - 请求体必须恰好是一个 JSON 值，尾部多余内容返回 400。
 - `expires_at` 可选，用 RFC3339 时间，例如 `"2026-12-01T00:00:00Z"`。省略或 `null` 表示永不过期。必须是将来的时间，到期时刻本身算过期。格式不对时错误信息是 `invalid expires_at`。过期后短码仍被占着，跳转返回 404。响应里带上同一个时刻；没有设置时响应不包含这个字段。
 - 未知字段返回 400。`expires_at` 拼错时如果被静默忽略，会创建一条永不过期的链接。
 - 通过浏览器会话创建时，服务端自动记录 `created_by`（创建者用户 ID / 名称 / 邮箱摘要）；API Key 创建时不写入 `created_by`。
-- 响应包含 `version`（初始 `1`）与 `ETag: "v<N>"` 响应头，老客户端仍可忽略。
+- 响应包含 `version`（初始 `1`）、关联标签 `tags`（创建时写入的标签摘录为空则省略）与 `ETag: "v<N>"` 响应头，老客户端仍可忽略。
 
 配额和限流：
 
@@ -149,13 +154,16 @@ X-Request-ID: 6f1c0b5e9a2d47c8b3e1d4a607958f12
     "name": "Alice",
     "email": "alice@example.com"
   },
+  "tags": [
+    {"id": 3, "name": "促销", "color": "peach"}
+  ],
   "clicks": 42,
   "clicks_today": 3,
   "last_clicked_at": "2026-11-15T12:30:00Z"
 }
 ```
 
-`title`、`expires_at`、`disabled_at`、`deleted_at`、`banned_at`、`ban_reason`、`created_by` 和 `last_clicked_at` 为空时省略。启用统计（`FEATURE_ANALYTICS=true`）时 `clicks` 是终身累计、`clicks_today` 是 UTC 今天的点击数（包括 `0`），`last_clicked_at` 在有记录时返回最近一次点击 UTC 时间；关闭统计（`FEATURE_ANALYTICS=false`）时响应直接省略 `clicks`、`clicks_today` 与 `last_clicked_at` 字段，不输出假默认值（[ADR 0029](adr/0029-modular-feature-plugins.md)）。
+`title`、`expires_at`、`disabled_at`、`deleted_at`、`banned_at`、`ban_reason`、`created_by`、`tags` 和 `last_clicked_at` 为空时省略。启用统计（`FEATURE_ANALYTICS=true`）时 `clicks` 是终身累计、`clicks_today` 是 UTC 今天的点击数（包括 `0`），`last_clicked_at` 在有记录时返回最近一次点击 UTC 时间；关闭统计（`FEATURE_ANALYTICS=false`）时响应直接省略 `clicks`、`clicks_today` 与 `last_clicked_at` 字段，不输出假默认值（[ADR 0029](adr/0029-modular-feature-plugins.md)）。
 
 `status` 总是有，按优先级取第一个成立的值：
 
@@ -184,6 +192,8 @@ curl -s localhost:8081/api/v1/links?limit=20 \
 | `sort` | `id`（默认）、`clicks`（历史累计）、`clicks_today`（今日）；当 `FEATURE_ANALYTICS=false` 时传入 `clicks` 或 `clicks_today` 返回 `400 Bad Request`（`analytics is disabled`） |
 | `status` | 可选状态过滤：`active`、`disabled`、`expired`、`banned`（按 `banned > disabled > expired > active` 互斥分类）；非法值返回 400 |
 | `q` | 可选关键词搜索：在当前租户内对短码 `code`、目标 `url` 和 `title` 做大小写不敏感子串匹配（首尾空白忽略，最长 200 字节且不可含控制字符，超限返回 400） |
+| `tag_id` | 可选标签 ID 过滤，支持逗号分隔或重复参数（如 `?tag_id=1,2` 或 `?tag_id=1&tag_id=2`），最多 `10` 个正整数，去重后筛选；非法格式或超限返回 `400 invalid tag_id`；支持与 `status`、`q`、`sort`、`trashed` 组合 |
+| `tag_mode` | 多标签匹配模式：`all`（默认，交集：必须同时包含全部指定标签）或 `any`（并集：包含任一标签即可）；非法值返回 `400 invalid tag_mode` |
 | `cursor` | 上一页响应里的 `next_cursor`，原样传回；不透明 |
 
 列表固定降序，未传 `status` 时包含全部非删除状态的链接。列表只有当前租户的行。
@@ -197,7 +207,7 @@ curl -s localhost:8081/api/v1/links?limit=20 \
 }
 ```
 
-没有下一页时省略 `next_cursor`。不返回总数。`sort=id` 的游标稳定，适合翻完整列表；`clicks` 和 `clicks_today` 会随点击变化，翻页时可能出现重复或漏项，适合看板 Top N，不适合精确导出。非法 `limit`、`trashed`、`sort` 或游标返回 400。
+没有下一页时省略 `next_cursor`。不返回总数。`sort=id` 的游标稳定，适合翻完整列表；`clicks` 和 `clicks_today` 会随点击变化，翻页时可能出现重复或漏项，适合看板 Top N，不适合精确导出。非法 `limit`、`trashed`、`sort`、`tag_id`、`tag_mode` 或游标返回 400。
 
 ## 详情
 
@@ -214,16 +224,17 @@ curl -s localhost:8081/api/v1/links/AbC123xy \
 curl -i -X PATCH localhost:8081/api/v1/links/AbC123xy \
   -H 'Authorization: Bearer slk_...' \
   -H 'Content-Type: application/json' \
-  -d '{"url":"https://example.com/new","title":"新标题","expires_at":null,"expected_version":1}'
+  -d '{"url":"https://example.com/new","title":"新标题","expires_at":null,"tag_ids":[3],"expected_version":1}'
 ```
 
-只处理 `url`、`title`、`expires_at`、`disabled` 与可选乐观锁 `expected_version`：
+只处理 `url`、`title`、`expires_at`、`disabled`、`tag_ids` 与可选乐观锁 `expected_version`：
 
 - `url` 出现时按创建规则校验。
 - `title` 出现时必须是字符串，允许传入空串 `""` 清空标题，禁止 `null` 或非字符串。
 - `expires_at` 出现且为字符串时必须是将来时间。
 - `expires_at` 出现且为 `null` 时清除过期时间，改为永不过期。
 - `disabled` 出现且为 `true` 时停用，为 `false` 时启用；重复停用保留第一次的 `disabled_at`。`null` 和非布尔值返回 400。
+- `tag_ids` 出现时必须是正整数数组（全量替换当前短链关联标签，最多 `10` 个，传入 `[]` 清空全部标签；`null`、非数组、非正整数或超限返回 400，传入不存在或跨租户标签 ID 返回 `400 {"error":"one or more tags not found"}`；省略时保持原标签不变）。
 - `expected_version` 可选（前端控制台每次提交都会携带，外部 API Key 客户端省略时保持最后写入生效兼容）；传入时必须是正整数，服务端核对版本一致并递增 `version`，若版本已过期返回 `409 Conflict`（`{"error":"link version conflict"}`）。
 - 仅传 `expected_version` 而未修改任何实质字段、空对象、未知字段、尾部多余内容都返回 400。
 - 不能改 `code`、`tenant_id`、`created_by`、`created_at`、`clicks`、`clicks_today`。
@@ -247,13 +258,38 @@ curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy/permanent \
   -H 'Authorization: Bearer slk_...'
 ```
 
-- `DELETE /api/v1/links/{code}`：软删除移入 30 天回收站，成功返回 204（记 `link.delete` 审计、触发 `link.deleted` Webhook 并立即写 Redis 负缓存），**保留历史统计且不返还本月创建配额**。短链在回收站期间继续占位，跳转和主列表查不到，返回 404。
-- `POST /api/v1/links/{code}/restore`：从回收站恢复为主列表正常链接，递增 `version`、按 `Servable` 同步回填正/负缓存、写 `link.restore` 审计并重入队一次异步 URL 风控扫描（[ADR 0040](adr/0040-rls-hardening-and-link-collaboration.md)）。拥有 `links:read` 时返回 `200 OK`（带 `ETag`）与链接对象，否则返回 204。
-- `DELETE /api/v1/links/{code}/permanent`：仅允许彻底物理删除已在回收站内的链接，成功返回 204，写 `link.purge` 审计并异步入队 `link.purge_stats` 分批清理统计表。若链接尚在主列表（未先软删）或不存在，返回 404。
-- 回收站过期自动清理：后台 `worker` 周期任务 `links.cleanup_trashed` 复用 `worker.retention.long`（默认 `720h` / 30 天）分批物理删除超时记录并入队 `link.purge_stats`。
+- `DELETE /api/v1/links/{code}`：软删除移入 30 天回收站，成功返回 204（记 `link.delete` 审计、触发 `link.deleted` Webhook 并立即写 Redis 负缓存），**保留历史统计与标签关联且不返还本月创建配额**。短链在回收站期间继续占位，跳转和主列表查不到，返回 404。
+- `POST /api/v1/links/{code}/restore`：从回收站恢复为主列表正常链接，自动保留原关联标签、递增 `version`、按 `Servable` 同步回填正/负缓存、写 `link.restore` 审计并重入队一次异步 URL 风控扫描（[ADR 0040](adr/0040-rls-hardening-and-link-collaboration.md)）。拥有 `links:read` 时返回 `200 OK`（带 `ETag`）与链接对象，否则返回 204。
+- `DELETE /api/v1/links/{code}/permanent`：仅允许彻底物理删除已在回收站内的链接，同事务清理 `link_tags`、写 `link.purge` 审计并异步入队 `link.purge_stats` 分批清理统计表，成功返回 204。若链接尚在主列表（未先软删）或不存在，返回 404。
+- 回收站过期自动清理：后台 `worker` 周期任务 `links.cleanup_trashed` 复用 `worker.retention.long`（默认 `720h` / 30 天）分批物理删除超时记录并清理 `link_tags`、入队 `link.purge_stats`。
 - 被封禁的链接与回收站严格互斥：封禁链接调用 `DELETE`、`POST /restore` 或 `DELETE /permanent` 一律返回 `403 {"error":"link is banned"}`；若短链创建后先被软删进回收站再被风控/管理员封禁，后台会自动清零 `deleted_at` 将其拉回主列表只读封禁态留证。
 
 删除不是强撤销：已经在途的跳转仍可能返回 302；删除提交后 console 写负缓存，之后的新请求返回 404。Redis 写失败时旧值可能保留到缓存 TTL，下一次写路径会自愈。
+
+## 标签管理（Tags）
+
+```bash
+curl -s localhost:8081/api/v1/tags -H 'Authorization: Bearer slk_...'
+
+curl -i -X POST localhost:8081/api/v1/tags \
+  -H 'Authorization: Bearer slk_...' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"促销","color":"peach"}'
+
+curl -i -X PATCH localhost:8081/api/v1/tags/3 \
+  -H 'Authorization: Bearer slk_...' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"大促","color":"rose"}'
+
+curl -i -X DELETE localhost:8081/api/v1/tags/3 -H 'Authorization: Bearer slk_...'
+```
+
+- 标签接口通过管理通用鉴权链（同时支持会话 Cookie + `X-Org-ID` + CSRF 与 API Key）：`GET /api/v1/tags` 需要 `links:read`；`POST` / `PATCH` / `DELETE` 需要 `links:write`。
+- `name`：去除首尾空白后 `1..50` UTF-8 字节，禁止控制字符，同租户大小写不敏感唯一（重复返回 `409 {"error":"tag name already exists"}`）。
+- `color`：`create` 省略或传 `""` 默认为 `slate`；`update` 允许选 `slate`、`yellow`、`mint`、`peach`、`sky`、`rose`、`violet`（`PATCH` 传 `""` 或 `null` 返回 `400 invalid color`）。
+- 上限：每个组织最多 `100` 个标签（超出返回 `403 {"error":"tag limit exceeded"}`）；不存在或跨租户标签 ID 返回 `404 {"error":"tag not found"}`；路径 `{id}` 非正整数返回 `400 invalid tag id`。
+- `GET /api/v1/tags` 按名称忽略大小写升序返回列表 `{"items":[{"id":3,"name":"促销","color":"peach","link_count":5,"created_at":"...","updated_at":"..."}]}`，其中 `link_count` 仅统计未移入回收站（`deleted_at IS NULL`）的短链数量。
+- `DELETE /api/v1/tags/{id}` 在同一事务内删除 `link_tags` 关联并写 `tag.delete` 审计，不会删除或停用已关联短链，也不触发公开缓存变更。
 
 ## 统计
 
@@ -727,7 +763,7 @@ curl -i -b cookies.txt -H 'X-Org-ID: 1' \
 - 需要 `audit:read`（**仅授 `owner` 与 `admin` 会话**；`member`、`viewer` 与任何 API Key 一律返回 403），走管理 API 鉴权链并附带 `Cache-Control: no-store`（详见 [ADR 0023](adr/0023-audit-logs.md)）。
 - 查询参数：
   - `limit`：每页条数，默认 `20`，最大 `100`，非法值返回 400 `{"error":"invalid limit"}`。
-  - `action`：可选动作过滤，枚举值：`org.create`、`tenant.limits_update`、`link.create`、`link.update`、`link.delete`、`link.restore`、`link.purge`、`link.ban`、`link.unban`、`member.role_update`、`member.remove`、`invitation.create`、`invitation.revoke`、`invitation.redeem`、`apikey.issue`、`apikey.revoke`、`webhook.create`、`webhook.update`、`webhook.delete`、`webhook.rotate_secret`、`webhook.test`、`webhook.auto_disable`；非法值返回 400 `{"error":"invalid action"}`。
+  - `action`：可选动作过滤，枚举值：`org.create`、`tenant.limits_update`、`link.create`、`link.update`、`link.delete`、`link.restore`、`link.purge`、`link.ban`、`link.unban`、`tag.create`、`tag.update`、`tag.delete`、`member.role_update`、`member.remove`、`invitation.create`、`invitation.revoke`、`invitation.redeem`、`apikey.issue`、`apikey.revoke`、`webhook.create`、`webhook.update`、`webhook.delete`、`webhook.rotate_secret`、`webhook.test`、`webhook.auto_disable`；非法值返回 400 `{"error":"invalid action"}`。
   - `cursor`：可选游标（上一页返回的 `next_cursor`，即最后一条审计记录的正整数 `id`）；非法值返回 400 `{"error":"invalid cursor"}`。
 - 返回 `200 OK`：`{"items":[...],"next_cursor":"..."}`（无下一页时省略 `next_cursor`）。每项包含 `id`、`actor_kind`（`user` / `api_key` / `operator` / `system`）、可选 `actor_id` / `actor_email` / `actor_name`、`action`、`target_type`、`target_id`、可选 `request_id`（HTTP 请求 ID 或 worker `job:<id>`）、非敏感 `metadata` 对象与 `created_at`（UTC RFC3339）。
 - 审计事件与业务变更在同一数据库事务内原子提交，仅记录真实发生的状态变更（重复幂等 `ban`/`unban` 或校验失败的写操作不写入审计行）。

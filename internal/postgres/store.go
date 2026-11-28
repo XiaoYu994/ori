@@ -133,6 +133,10 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 		return err
 	}
 	l.Title = title
+	normTagIDs, err := link.NormalizeTagIDs(l.TagIDs, link.MaxTagsPerLink)
+	if err != nil {
+		return err
+	}
 	if l.CreatedBy != nil && *l.CreatedBy <= 0 {
 		return fmt.Errorf("create link: invalid created_by %d", *l.CreatedBy)
 	}
@@ -160,6 +164,7 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 			createdID      int64
 			createdVersion int
 			createdAt      time.Time
+			createdTags    []link.TagSummary
 		)
 		err = s.withTenantTx(ctx, l.TenantID, nil, func(tx *sql.Tx) error {
 			if err := claimLinkQuotaTx(ctx, tx, l.TenantID); err != nil {
@@ -168,6 +173,13 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 			id, version, at, err := insertLinkRowTx(ctx, tx, code, l, createdBy)
 			if err != nil {
 				return err
+			}
+			if len(normTagIDs) > 0 {
+				tags, err := syncLinkTagsTx(ctx, tx, l.TenantID, id, normTagIDs, false)
+				if err != nil {
+					return err
+				}
+				createdTags = tags
 			}
 			var expiresAtUTC *time.Time
 			if l.ExpiresAt != nil {
@@ -180,6 +192,9 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 			}
 			if l.Title != "" {
 				auditMeta["title"] = l.Title
+			}
+			if len(normTagIDs) > 0 {
+				auditMeta["tag_ids"] = normTagIDs
 			}
 			if expiresAtUTC != nil {
 				auditMeta["expires_at"] = expiresAtUTC.Format(time.RFC3339Nano)
@@ -197,6 +212,8 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 				TenantID:  l.TenantID,
 				CreatedBy: createdBy,
 				Version:   version,
+				TagIDs:    normTagIDs,
+				Tags:      createdTags,
 			}
 			if err := s.dispatchTxHooks(ctx, tx, LinkCreatedEvent{Link: createdLink}); err != nil {
 				return fmt.Errorf("insert link: %w", err)
@@ -212,6 +229,8 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 			l.CreatedBy = createdBy
 			l.CreatedAt = createdAt
 			l.Code = code
+			l.TagIDs = normTagIDs
+			l.Tags = createdTags
 			return nil
 		}
 		if errors.Is(err, errCreateCodeCollision) || errors.Is(err, errCreateQuotaRaced) {

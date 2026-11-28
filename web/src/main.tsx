@@ -9,8 +9,16 @@ import { AppRouter } from '@/app/router';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { authKeys } from '@/features/auth/api';
+import { reloadOnceForChunkError } from '@/lib/chunk-reload';
 import { createQueryClient } from '@/lib/query-client';
 import './index.css';
+
+// 静态资源分片预加载失败（如发版后旧页面跳转触发旧 hash 404）时配合冷却策略自动刷新恢复。
+window.addEventListener('vite:preloadError', (event) => {
+  if (reloadOnceForChunkError()) {
+    event.preventDefault();
+  }
+});
 
 const queryClient = createQueryClient({
   onOrgAccessDenied: () => {

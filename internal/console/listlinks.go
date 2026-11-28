@@ -131,6 +131,20 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		return link.ListOptions{}, badRequestError("invalid q")
 	}
 
+	tagIDs, err := parseListTagIDs(query["tag_id"])
+	if err != nil {
+		return link.ListOptions{}, err
+	}
+
+	var tagMode link.TagMatchMode
+	if raw := query.Get("tag_mode"); raw != "" {
+		m := link.TagMatchMode(raw)
+		if !m.Valid() {
+			return link.ListOptions{}, badRequestError("invalid tag_mode")
+		}
+		tagMode = m
+	}
+
 	cursor, err := decodeListCursor(query.Get("cursor"), trashed, sort)
 	if err != nil {
 		return link.ListOptions{}, err
@@ -144,7 +158,34 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		Status:   status,
 		Query:    q,
 		Trashed:  trashed,
+		TagIDs:   tagIDs,
+		TagMode:  tagMode,
 	}, nil
+}
+
+func parseListTagIDs(rawValues []string) ([]int64, error) {
+	if len(rawValues) == 0 {
+		return nil, nil
+	}
+	if len(rawValues) == 1 && rawValues[0] == "" {
+		return nil, nil
+	}
+	var ids []int64
+	for _, raw := range rawValues {
+		parts := strings.Split(raw, ",")
+		for _, part := range parts {
+			id, ok := parsePositiveInt64(part)
+			if !ok {
+				return nil, badRequestError("invalid tag_id")
+			}
+			ids = append(ids, id)
+		}
+	}
+	norm, err := link.NormalizeTagIDs(ids, link.MaxTagFilterIDs)
+	if err != nil {
+		return nil, badRequestError("invalid tag_id")
+	}
+	return norm, nil
 }
 
 /*
