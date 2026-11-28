@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"shortlink/internal/audit"
 	"shortlink/internal/click"
 	"shortlink/internal/job"
 	"shortlink/internal/link"
@@ -350,27 +351,36 @@ func TestAdminDeleteRemovesStats(t *testing.T) {
 		t.Fatalf("other tenant delete error = %v, want ErrNotFound", err)
 	}
 	if err := store.Delete(ctx, tenantID, l.Code); err != nil {
-		t.Fatalf("Delete: %v", err)
+		t.Fatalf("Delete (soft): %v", err)
 	}
 	if _, err := store.GetForTenant(ctx, tenantID, l.Code); !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetForTenant after delete error = %v, want ErrNotFound", err)
+		t.Errorf("GetForTenant after soft delete error = %v, want ErrNotFound", err)
 	}
-	var jobKinds []string
-	rows, err := store.db.QueryContext(ctx, `SELECT kind FROM jobs WHERE payload->>'code' = $1 OR (payload->>'link_id')::bigint = $2`, l.Code, l.ID)
+	if _, err := store.GetByCode(ctx, l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("GetByCode after soft delete error = %v, want ErrNotFound", err)
+	}
+	// 软删除保留历史统计表且不入队 link.purge_stats。
+	if got := countLinkJobKinds(t, ctx, store, l.Code, l.ID); len(got) != 1 || got[0] != job.KindLinkRiskScan {
+		t.Fatalf("jobs after soft delete = %v, want only %s", got, job.KindLinkRiskScan)
+	}
+	trashed, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Trashed: true})
 	if err != nil {
-		t.Fatalf("query delete jobs: %v", err)
+		t.Fatalf("List trashed: %v", err)
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var kind string
-		if err := rows.Scan(&kind); err != nil {
-			t.Fatalf("scan job kind: %v", err)
-		}
-		jobKinds = append(jobKinds, kind)
+	if len(trashed) != 1 || trashed[0].Code != l.Code || trashed[0].DeletedAt == nil {
+		t.Fatalf("trashed = %+v, want [%s with DeletedAt]", trashed, l.Code)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate delete jobs: %v", err)
+	if err := store.Delete(ctx, tenantID, l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("second soft delete error = %v, want ErrNotFound", err)
 	}
+	// 彻底删除后才入队 link.purge_stats 并清理统计表。
+	if err := store.PermanentDelete(ctx, otherTenant, l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("other tenant permanent delete error = %v, want ErrNotFound", err)
+	}
+	if err := store.PermanentDelete(ctx, tenantID, l.Code); err != nil {
+		t.Fatalf("PermanentDelete: %v", err)
+	}
+	jobKinds := countLinkJobKinds(t, ctx, store, l.Code, l.ID)
 	if len(jobKinds) != 2 || !slices.Contains(jobKinds, job.KindLinkRiskScan) || !slices.Contains(jobKinds, job.KindLinkPurgeStats) {
 		t.Fatalf("delete jobs = %v, want link.risk_scan and link.purge_stats only", jobKinds)
 	}
@@ -392,9 +402,30 @@ func TestAdminDeleteRemovesStats(t *testing.T) {
 			t.Errorf("%s rows = %d, want 0", table, n)
 		}
 	}
-	if err := store.Delete(ctx, tenantID, l.Code); !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("second delete error = %v, want ErrNotFound", err)
+	if err := store.PermanentDelete(ctx, tenantID, l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("second permanent delete error = %v, want ErrNotFound", err)
 	}
+}
+
+func countLinkJobKinds(t *testing.T, ctx context.Context, store *Store, code string, linkID int64) []string {
+	t.Helper()
+	var jobKinds []string
+	rows, err := store.db.QueryContext(ctx, `SELECT kind FROM jobs WHERE payload->>'code' = $1 OR (payload->>'link_id')::bigint = $2`, code, linkID)
+	if err != nil {
+		t.Fatalf("query delete jobs: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			t.Fatalf("scan job kind: %v", err)
+		}
+		jobKinds = append(jobKinds, kind)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate delete jobs: %v", err)
+	}
+	return jobKinds
 }
 
 func TestAdminListStatusAndSearchFilters(t *testing.T) {
@@ -578,8 +609,8 @@ func TestAdminListFilterExplainPlans(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO links (code, url, expires_at, tenant_id, disabled_at, banned_at, ban_reason, ban_source)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
+INSERT INTO links (code, url, expires_at, tenant_id, disabled_at, deleted_at, banned_at, ban_reason, ban_source)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`)
 	if err != nil {
 		t.Fatalf("prepare seed stmt: %v", err)
 	}
@@ -597,6 +628,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
 			var (
 				expiresAt  any
 				disabledAt any
+				deletedAt  any
 				bannedAt   any
 				banReason  any
 				banSource  any
@@ -610,8 +642,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
 				disabledAt = past
 			case i < 30:
 				expiresAt = past
+			case i < 36:
+				deletedAt = now.Add(-time.Duration(i) * time.Minute)
 			}
-			if _, err := stmt.ExecContext(ctx, code, url, expiresAt, tid, disabledAt, bannedAt, banReason, banSource); err != nil {
+			if _, err := stmt.ExecContext(ctx, code, url, expiresAt, tid, disabledAt, deletedAt, bannedAt, banReason, banSource); err != nil {
 				t.Fatalf("insert synthetic link (%d,%d): %v", tIdx, i, err)
 			}
 		}
@@ -627,6 +661,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
 		name         string
 		status       link.Status
 		query        string
+		trashed      bool
 		wantIndexSub string
 	}{
 		{name: "status=banned", status: link.StatusBanned, wantIndexSub: "idx_links_tenant_banned"},
@@ -634,13 +669,23 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
 		{name: "status=expired", status: link.StatusExpired, wantIndexSub: "idx_links_tenant_expiring"},
 		{name: "status=active", status: link.StatusActive, wantIndexSub: "idx_links_tenant_id"},
 		{name: "search q", query: "needle-target", wantIndexSub: "idx_links_tenant_"},
+		{name: "trashed=true", trashed: true, wantIndexSub: "idx_links_tenant_deleted"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sqlText, args, err := buildListLinksQuery(link.SortID, nil, targetTenant, 21, tc.status, tc.query, true)
+			var (
+				sqlText string
+				args    []any
+				err     error
+			)
+			if tc.trashed {
+				sqlText, args, err = buildListTrashedLinksQuery(nil, targetTenant, 21, tc.query, true)
+			} else {
+				sqlText, args, err = buildListLinksQuery(link.SortID, nil, targetTenant, 21, tc.status, tc.query, true)
+			}
 			if err != nil {
-				t.Fatalf("buildListLinksQuery: %v", err)
+				t.Fatalf("build query: %v", err)
 			}
 			plan := explainQuery(t, ctx, store, "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)\n"+sqlText, args...)
 			t.Logf("%s plan:\n%s", tc.name, plan)
@@ -651,5 +696,185 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
 				t.Errorf("%s expected index %s in plan:\n%s", tc.name, tc.wantIndexSub, plan)
 			}
 		})
+	}
+}
+
+func TestAdminCollaborationTitleCreatorAndVersionCAS(t *testing.T) {
+	store, tenantID := newTestStore(t)
+
+	var creatorID int64
+	if err := store.db.QueryRow(`INSERT INTO users (email, name) VALUES ('collab@example.com', 'Collab User') RETURNING id`).Scan(&creatorID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	userCtx := audit.WithMeta(context.Background(), audit.UserMeta(creatorID, "req-collab"))
+	sysCtx := testAuditCtx(context.Background())
+
+	// 1. Create 支持可选 Title 与 UserMeta 自动回填 CreatedBy；SystemMeta CreatedBy 为空。
+	l, err := link.NewLink("https://example.com/collab", nil)
+	if err != nil {
+		t.Fatalf("NewLink: %v", err)
+	}
+	l.TenantID = tenantID
+	l.Title = "  新品发布活动页  "
+	if err := store.Create(userCtx, l); err != nil {
+		t.Fatalf("Create with UserMeta: %v", err)
+	}
+	if l.Title != "新品发布活动页" || l.Version != 1 || l.CreatedBy == nil || *l.CreatedBy != creatorID {
+		t.Fatalf("created link = %+v, want trimmed title, version=1, created_by=%d", l, creatorID)
+	}
+
+	sysLink := createLink(t, store, tenantID, "https://example.com/system-created")
+	if sysLink.CreatedBy != nil || sysLink.Version != 1 {
+		t.Fatalf("system link = %+v, want nil created_by, version=1", sysLink)
+	}
+
+	got, err := store.GetForTenant(userCtx, tenantID, l.Code)
+	if err != nil {
+		t.Fatalf("GetForTenant: %v", err)
+	}
+	if got.Title != "新品发布活动页" || got.Creator == nil || got.Creator.Email != "collab@example.com" || got.Creator.Name != "Collab User" {
+		t.Errorf("GetForTenant creator/title = %+v", got)
+	}
+
+	searched, err := store.List(userCtx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: "新品发布"})
+	if err != nil {
+		t.Fatalf("List search title: %v", err)
+	}
+	if len(searched) != 1 || searched[0].Code != l.Code || searched[0].Creator == nil || searched[0].Creator.ID != creatorID {
+		t.Fatalf("List search title = %+v, want [%s with creator]", searched, l.Code)
+	}
+
+	// 2. 乐观锁更新：version=1 成功变为 version=2；旧 expected_version=1 冲突返回 ErrVersionConflict。
+	newTitle := "  更新后的活动标题  "
+	v1 := 1
+	updated, err := store.Update(userCtx, tenantID, l.Code, link.Update{Title: &newTitle, ExpectedVersion: &v1})
+	if err != nil {
+		t.Fatalf("Update with expected_version=1: %v", err)
+	}
+	if updated.Title != "更新后的活动标题" || updated.Version != 2 || updated.Creator == nil || updated.Creator.ID != creatorID {
+		t.Fatalf("updated = %+v, want updated title, version=2, creator preserved", updated)
+	}
+	newURL := "https://example.com/conflict"
+	if _, err := store.Update(sysCtx, tenantID, l.Code, link.Update{URL: &newURL, ExpectedVersion: &v1}); !errors.Is(err, link.ErrVersionConflict) {
+		t.Fatalf("stale Update err = %v, want ErrVersionConflict", err)
+	}
+
+	// 清空 title 且不传 expected_version（外部 API Key 兼容）照样递增到 version=3。
+	emptyTitle := ""
+	cleared, err := store.Update(sysCtx, tenantID, l.Code, link.Update{Title: &emptyTitle})
+	if err != nil {
+		t.Fatalf("Update clear title: %v", err)
+	}
+	if cleared.Title != "" || cleared.Version != 3 {
+		t.Fatalf("cleared = %+v, want empty title and version=3", cleared)
+	}
+
+	// 超长 title 与控制字符在进入事务前被拒绝。
+	tooLong := strings.Repeat("a", link.MaxTitleBytes+1)
+	if _, err := store.Update(userCtx, tenantID, l.Code, link.Update{Title: &tooLong}); err == nil {
+		t.Error("oversized title unexpectedly succeeded")
+	} else if verr, ok := errors.AsType[*link.ValidationError](err); !ok || verr.Field != "title" {
+		t.Errorf("oversized title error = %v, want *link.ValidationError for title", err)
+	}
+}
+
+func TestAdminTrashLifecycleAndCleanup(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	t1 := createLink(t, store, tenantID, "https://example.com/t1")
+	t2 := createLink(t, store, tenantID, "https://example.com/t2")
+	t3 := createLink(t, store, tenantID, "https://example.com/t3")
+	active := createLink(t, store, tenantID, "https://example.com/keep-active")
+	banned := createLink(t, store, tenantID, "https://example.com/keep-banned")
+	if _, err := store.Ban(ctx, banned.Code, link.BanReasonSpam, link.BanSourceOperator); err != nil {
+		t.Fatalf("Ban: %v", err)
+	}
+
+	// 未删除链接禁止直接 PermanentDelete。
+	if err := store.PermanentDelete(ctx, tenantID, active.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("PermanentDelete active err = %v, want ErrNotFound", err)
+	}
+
+	for _, item := range []*link.Link{t1, t2, t3} {
+		if err := store.Delete(ctx, tenantID, item.Code); err != nil {
+			t.Fatalf("Delete %s: %v", item.Code, err)
+		}
+	}
+	// 设置明确有序的 deleted_at 时间，验证回收站分页按 deleted_at DESC, id DESC 排序与游标推进。
+	baseDeleted := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := store.db.Exec(`UPDATE links SET deleted_at = $2 WHERE id = $1`, t1.ID, baseDeleted.Add(-40*24*time.Hour)); err != nil {
+		t.Fatalf("backdate t1: %v", err)
+	}
+	if _, err := store.db.Exec(`UPDATE links SET deleted_at = $2 WHERE id = $1`, t2.ID, baseDeleted.Add(-35*24*time.Hour)); err != nil {
+		t.Fatalf("backdate t2: %v", err)
+	}
+	if _, err := store.db.Exec(`UPDATE links SET deleted_at = $2 WHERE id = $1`, t3.ID, baseDeleted.Add(-time.Hour)); err != nil {
+		t.Fatalf("set t3 deleted_at: %v", err)
+	}
+
+	// 回收站不支持 status 过滤与非 id 排序。
+	if _, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Status: link.StatusActive, Trashed: true}); err == nil {
+		t.Error("expected error when Status is passed with Trashed=true")
+	}
+	if _, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortClicks, Trashed: true}); err == nil {
+		t.Error("expected error when SortClicks is passed with Trashed=true")
+	}
+
+	p1, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 2, Sort: link.SortID, Trashed: true})
+	if err != nil {
+		t.Fatalf("List trashed p1: %v", err)
+	}
+	if len(p1) != 2 || p1[0].Code != t3.Code || p1[1].Code != t2.Code {
+		t.Fatalf("trashed p1 = %+v, want [%s, %s]", p1, t3.Code, t2.Code)
+	}
+	p2, err := store.List(ctx, link.ListOptions{
+		TenantID: tenantID, Limit: 2, Sort: link.SortID, Trashed: true,
+		Cursor: &link.ListCursor{ID: p1[1].ID, DeletedAt: p1[1].DeletedAt},
+	})
+	if err != nil {
+		t.Fatalf("List trashed p2: %v", err)
+	}
+	if len(p2) != 1 || p2[0].Code != t1.Code {
+		t.Fatalf("trashed p2 = %+v, want [%s]", p2, t1.Code)
+	}
+
+	// Restore 将 t3 恢复并递增 version。
+	restored, err := store.Restore(ctx, tenantID, t3.Code)
+	if err != nil {
+		t.Fatalf("Restore t3: %v", err)
+	}
+	if restored.DeletedAt != nil || restored.Version != 2 {
+		t.Fatalf("restored t3 = %+v, want DeletedAt=nil, Version=2", restored)
+	}
+	if _, err := store.GetForTenant(ctx, tenantID, t3.Code); err != nil {
+		t.Errorf("GetForTenant after Restore: %v", err)
+	}
+
+	// CleanupTrashedLinks 仅清理超出 30 天保留期的 t1 和 t2，保留活跃与未满保留期行。
+	cleaned, err := store.CleanupTrashedLinks(ctx, 30*24*time.Hour, 10)
+	if err != nil {
+		t.Fatalf("CleanupTrashedLinks: %v", err)
+	}
+	if cleaned != 2 {
+		t.Fatalf("cleaned = %d, want 2", cleaned)
+	}
+	for _, purgedCode := range []string{t1.Code, t2.Code} {
+		var cnt int
+		if err := store.db.QueryRow(`SELECT count(*) FROM links WHERE code = $1`, purgedCode).Scan(&cnt); err != nil || cnt != 0 {
+			t.Errorf("code %s after cleanup: cnt=%d err=%v, want 0", purgedCode, cnt, err)
+		}
+	}
+	if got := countLinkJobKinds(t, ctx, store, t1.Code, t1.ID); !slices.Contains(got, job.KindLinkPurgeStats) {
+		t.Errorf("t1 jobs after CleanupTrashedLinks = %v, want link.purge_stats", got)
+	}
+	if got := countLinkJobKinds(t, ctx, store, t2.Code, t2.ID); !slices.Contains(got, job.KindLinkPurgeStats) {
+		t.Errorf("t2 jobs after CleanupTrashedLinks = %v, want link.purge_stats", got)
+	}
+	if _, err := store.GetForTenant(ctx, tenantID, active.Code); err != nil {
+		t.Errorf("active link lost during cleanup: %v", err)
+	}
+	if _, err := store.GetForTenant(ctx, tenantID, banned.Code); err != nil {
+		t.Errorf("banned link lost during cleanup: %v", err)
 	}
 }

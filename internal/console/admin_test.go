@@ -23,11 +23,13 @@ handler 测试只关心参数解析、租户传递和响应映射；排序和游
 在 postgres 集成测试里验证，这里按调用方给的 Limit 返回预设结果。
 */
 type stubAdmin struct {
-	listFn  func(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
-	getFn   func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	updFn   func(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	delFn   func(ctx context.Context, tenantID int64, code string) error
-	statsFn func(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
+	listFn    func(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
+	getFn     func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	updFn     func(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
+	delFn     func(ctx context.Context, tenantID int64, code string) error
+	restoreFn func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	purgeFn   func(ctx context.Context, tenantID int64, code string) error
+	statsFn   func(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error)
 }
 
 func (s *stubAdmin) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
@@ -56,6 +58,20 @@ func (s *stubAdmin) Delete(ctx context.Context, tenantID int64, code string) err
 		return s.delFn(ctx, tenantID, code)
 	}
 	return nil
+}
+
+func (s *stubAdmin) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+	if s.restoreFn != nil {
+		return s.restoreFn(ctx, tenantID, code)
+	}
+	return nil, link.ErrNotFound
+}
+
+func (s *stubAdmin) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+	if s.purgeFn != nil {
+		return s.purgeFn(ctx, tenantID, code)
+	}
+	return link.ErrNotFound
 }
 
 func (s *stubAdmin) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
@@ -299,17 +315,26 @@ func TestUpdateLinkBadRequest(t *testing.T) {
 		errSub string
 	}{
 		{"empty body", "", "invalid JSON body"},
-		{"empty object", `{}`, "at least one of url, expires_at or disabled"},
+		{"empty object", `{}`, "at least one of url, title, expires_at or disabled"},
+		{"only expected_version", `{"expected_version":1}`, "at least one of url, title, expires_at or disabled"},
 		{"unknown field", `{"code":"AbC123xy"}`, "unknown field"},
 		{"url not a string", `{"url":1}`, "invalid url"},
 		{"url null", `{"url":null}`, "invalid url"},
 		{"url invalid", `{"url":"ftp://example.com"}`, "only http and https"},
+		{"title null", `{"title":null}`, "invalid title"},
+		{"title number", `{"title":1}`, "invalid title"},
+		{"title too long", `{"title":"` + strings.Repeat("a", link.MaxTitleBytes+1) + `"}`, "longer than"},
 		{"expires_at number", `{"expires_at":1}`, "invalid expires_at"},
 		{"expires_at not a time", `{"expires_at":"tomorrow"}`, "invalid expires_at"},
 		{"expires_at in the past", `{"expires_at":"2000-01-01T00:00:00Z"}`, "must be in the future"},
 		{"disabled null", `{"disabled":null}`, "invalid disabled"},
 		{"disabled number", `{"disabled":1}`, "invalid disabled"},
 		{"disabled string", `{"disabled":"true"}`, "invalid disabled"},
+		{"expected_version null", `{"title":"x","expected_version":null}`, "invalid expected_version"},
+		{"expected_version zero", `{"title":"x","expected_version":0}`, "invalid expected_version"},
+		{"expected_version negative", `{"title":"x","expected_version":-1}`, "invalid expected_version"},
+		{"expected_version string", `{"title":"x","expected_version":"1"}`, "invalid expected_version"},
+		{"expected_version float", `{"title":"x","expected_version":1.5}`, "invalid expected_version"},
 		{"second value", `{"url":"https://example.com"}{"url":"https://example.com"}`, "invalid JSON body"},
 		{"too large", `{"url":"https://example.com","x":"` + strings.Repeat("a", maxBodyBytes) + `"}`, "request body too large"},
 	}
@@ -548,6 +573,8 @@ func TestAdminRoutesRequireAPIKey(t *testing.T) {
 		{http.MethodGet, "/api/v1/links/AbC123xy"},
 		{http.MethodPatch, "/api/v1/links/AbC123xy"},
 		{http.MethodDelete, "/api/v1/links/AbC123xy"},
+		{http.MethodPost, "/api/v1/links/AbC123xy/restore"},
+		{http.MethodDelete, "/api/v1/links/AbC123xy/permanent"},
 		{http.MethodGet, "/api/v1/links/AbC123xy/stats"},
 	}
 	for _, tt := range tests {
@@ -569,4 +596,242 @@ func TestAdminStoreErrorIs500(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", rec.Code)
 	}
+}
+
+type collabCreateStore struct {
+	*memorystore.Store
+	*stubAdmin
+}
+
+type writeOnlyKey struct{}
+
+func (writeOnlyKey) Authenticate(ctx context.Context, token string) (identity.Principal, error) {
+	p, err := (allowKey{}).Authenticate(ctx, token)
+	if err != nil {
+		return identity.Principal{}, err
+	}
+	p.Scopes = []identity.Perm{identity.PermLinksWrite}
+	return p, nil
+}
+
+func TestAdminCollaborationETagAndConflict(t *testing.T) {
+	t.Run("create sets trimmed title, session created_by and ETag", func(t *testing.T) {
+		sessionTok, _, err := identity.SessionToken.Generate()
+		if err != nil {
+			t.Fatalf("generate session token: %v", err)
+		}
+		store := collabCreateStore{Store: memorystore.New(), stubAdmin: &stubAdmin{}}
+		sess := &selfServiceSessionStore{userID: 42, role: identity.RoleOwner, orgID: 1}
+		h := New(slog.New(slog.NewTextHandler(io.Discard, nil)), store, 5*time.Second, newTestRegistry(), Options{
+			Sessions:   sess,
+			Authorizer: identity.NewMapAuthorizer(),
+		}).Routes()
+
+		newSessionCreateReq := func(body string) *http.Request {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(body))
+			req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: sessionTok})
+			req.Header.Set("X-Org-ID", "1")
+			return req
+		}
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newSessionCreateReq(`{"url":"https://example.com/collab","title":"  团队主页  "}`))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201, body = %s", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("ETag"); got != `"v1"` {
+			t.Errorf("ETag = %q, want %q", got, `"v1"`)
+		}
+		var resp linkResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.Title != "团队主页" || resp.Version != 1 || resp.CreatedBy == nil || resp.CreatedBy.ID != 42 {
+			t.Errorf("resp = %+v, want trimmed title, version=1, created_by=42", resp)
+		}
+
+		badRec := httptest.NewRecorder()
+		h.ServeHTTP(badRec, newSessionCreateReq(`{"url":"https://example.com/collab","title":123}`))
+		if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "invalid title") {
+			t.Errorf("bad title type = (%d, %s), want 400 invalid title", badRec.Code, badRec.Body.String())
+		}
+		longRec := httptest.NewRecorder()
+		h.ServeHTTP(longRec, newSessionCreateReq(`{"url":"https://example.com/collab","title":"`+strings.Repeat("a", link.MaxTitleBytes+1)+`"}`))
+		if longRec.Code != http.StatusBadRequest || !strings.Contains(longRec.Body.String(), "longer than") {
+			t.Errorf("oversized title = (%d, %s), want 400", longRec.Code, longRec.Body.String())
+		}
+	})
+
+	t.Run("GET ETag, PATCH title/expected_version and 409 Conflict", func(t *testing.T) {
+		uid := int64(42)
+		admin := &stubAdmin{
+			getFn: func(_ context.Context, _ int64, code string) (*link.AdminLink, error) {
+				return &link.AdminLink{
+					Link: link.Link{
+						ID:        9,
+						Code:      code,
+						URL:       "https://example.com/v2",
+						Title:     "发布页",
+						Version:   2,
+						CreatedBy: &uid,
+					},
+					Creator: &link.Creator{ID: 42, Name: "Alice", Email: "alice@example.com"},
+				}, nil
+			},
+			updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+				if u.ExpectedVersion == nil || *u.ExpectedVersion != 2 {
+					return nil, link.ErrVersionConflict
+				}
+				return &link.AdminLink{
+					Link: link.Link{
+						ID:      9,
+						Code:    code,
+						URL:     "https://example.com/v2",
+						Title:   *u.Title,
+						Version: 3,
+					},
+				}, nil
+			},
+		}
+		handler := newAdminTestServer(admin).Routes()
+
+		getRec := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links/AbC123xy", "")
+		if getRec.Code != http.StatusOK || getRec.Header().Get("ETag") != `"v2"` {
+			t.Fatalf("GET = (%d, ETag=%q), want (200, \"v2\")", getRec.Code, getRec.Header().Get("ETag"))
+		}
+		var getResp linkResponse
+		if err := json.Unmarshal(getRec.Body.Bytes(), &getResp); err != nil {
+			t.Fatalf("decode GET: %v", err)
+		}
+		if getResp.CreatedBy == nil || getResp.CreatedBy.Name != "Alice" || getResp.Version != 2 || getResp.Title != "发布页" {
+			t.Errorf("GET resp = %+v", getResp)
+		}
+
+		patchOK := doAdminRequest(t, handler, http.MethodPatch, "/api/v1/links/AbC123xy",
+			`{"title":"新标题","expected_version":2}`)
+		if patchOK.Code != http.StatusOK || patchOK.Header().Get("ETag") != `"v3"` {
+			t.Fatalf("PATCH OK = (%d, ETag=%q, body=%s), want (200, \"v3\")", patchOK.Code, patchOK.Header().Get("ETag"), patchOK.Body.String())
+		}
+
+		conflict := doAdminRequest(t, handler, http.MethodPatch, "/api/v1/links/AbC123xy",
+			`{"title":"旧版本覆盖","expected_version":1}`)
+		if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), link.ErrVersionConflict.Error()) {
+			t.Fatalf("PATCH conflict = (%d, %s), want 409 link version conflict", conflict.Code, conflict.Body.String())
+		}
+	})
+}
+
+func TestAdminTrashListRestoreAndPermanentDelete(t *testing.T) {
+	t.Run("trashed list bad queries", func(t *testing.T) {
+		handler := newAdminTestServer(&stubAdmin{}).Routes()
+		for _, q := range []string{
+			"?trashed=yes",
+			"?trashed=true&status=active",
+			"?trashed=true&sort=clicks",
+			"?trashed=true&cursor=123",
+			"?trashed=true&cursor=0:1",
+			"?trashed=true&cursor=100:0",
+		} {
+			rec := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links"+q, "")
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("GET /api/v1/links%s status = %d, want 400 (body=%s)", q, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("trashed cursor encode/decode", func(t *testing.T) {
+		delAt := time.Date(2026, 11, 28, 10, 0, 0, 123000, time.UTC)
+		var captured link.ListOptions
+		admin := &stubAdmin{listFn: func(_ context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
+			captured = opts
+			return []link.AdminLink{
+				{Link: link.Link{ID: 99, Code: "Trsh1111", URL: "https://example.com/1", DeletedAt: &delAt, Version: 1}},
+				{Link: link.Link{ID: 88, Code: "Trsh2222", URL: "https://example.com/2", DeletedAt: &delAt, Version: 1}},
+			}, nil
+		}}
+		handler := newAdminTestServer(admin).Routes()
+
+		rec := doAdminRequest(t, handler, http.MethodGet,
+			"/api/v1/links?trashed=1&limit=1&cursor=1795860000000000000:120", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		if !captured.Trashed || captured.Cursor == nil || captured.Cursor.ID != 120 || captured.Cursor.DeletedAt == nil {
+			t.Fatalf("captured = %+v", captured)
+		}
+		var resp listLinksResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Items) != 1 || resp.Items[0].DeletedAt == nil || resp.NextCursor != "1795860000000123000:99" {
+			t.Errorf("resp = %+v", resp)
+		}
+	})
+
+	t.Run("restore and permanent delete permissions and statuses", func(t *testing.T) {
+		admin := &stubAdmin{
+			restoreFn: func(_ context.Context, _ int64, code string) (*link.AdminLink, error) {
+				switch code {
+				case "Ban11111":
+					return nil, link.ErrBanned
+				case "Miss1111":
+					return nil, link.ErrNotFound
+				default:
+					return &link.AdminLink{Link: link.Link{ID: 7, Code: code, URL: "https://example.com/r", Version: 3}}, nil
+				}
+			},
+			purgeFn: func(_ context.Context, _ int64, code string) error {
+				switch code {
+				case "Ban11111":
+					return link.ErrBanned
+				case "Miss1111":
+					return link.ErrNotFound
+				default:
+					return nil
+				}
+			},
+		}
+
+		fullHandler := newAdminTestServer(admin).Routes()
+		okRestore := doAdminRequest(t, fullHandler, http.MethodPost, "/api/v1/links/Ok111111/restore", "")
+		if okRestore.Code != http.StatusOK || okRestore.Header().Get("ETag") != `"v3"` {
+			t.Fatalf("restore = (%d, ETag=%q), want (200, \"v3\")", okRestore.Code, okRestore.Header().Get("ETag"))
+		}
+		banRestore := doAdminRequest(t, fullHandler, http.MethodPost, "/api/v1/links/Ban11111/restore", "")
+		if banRestore.Code != http.StatusForbidden {
+			t.Errorf("restore banned status = %d, want 403", banRestore.Code)
+		}
+		missRestore := doAdminRequest(t, fullHandler, http.MethodPost, "/api/v1/links/Miss1111/restore", "")
+		if missRestore.Code != http.StatusNotFound {
+			t.Errorf("restore missing status = %d, want 404", missRestore.Code)
+		}
+
+		// 只持 links:write（无 links:read）时 restore 返回 204 不泄露链接体。
+		writeOnlySrv := newServer(serverDeps{
+			logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+			store:          memorystore.New(),
+			admin:          admin,
+			requestTimeout: 5 * time.Second,
+			registry:       newTestRegistry(),
+			keys:           writeOnlyKey{},
+			authorizer:     identity.NewMapAuthorizer(),
+		})
+		woRec := doAdminRequest(t, writeOnlySrv.Routes(), http.MethodPost, "/api/v1/links/Ok111111/restore", "")
+		if woRec.Code != http.StatusNoContent || woRec.Body.Len() != 0 {
+			t.Errorf("write-only restore = (%d, %q), want (204, empty)", woRec.Code, woRec.Body.String())
+		}
+
+		okPurge := doAdminRequest(t, fullHandler, http.MethodDelete, "/api/v1/links/Ok111111/permanent", "")
+		if okPurge.Code != http.StatusNoContent {
+			t.Errorf("permanent delete = %d, want 204", okPurge.Code)
+		}
+		banPurge := doAdminRequest(t, fullHandler, http.MethodDelete, "/api/v1/links/Ban11111/permanent", "")
+		if banPurge.Code != http.StatusForbidden {
+			t.Errorf("permanent delete banned = %d, want 403", banPurge.Code)
+		}
+		missPurge := doAdminRequest(t, fullHandler, http.MethodDelete, "/api/v1/links/Miss1111/permanent", "")
+		if missPurge.Code != http.StatusNotFound {
+			t.Errorf("permanent delete missing = %d, want 404", missPurge.Code)
+		}
+	})
 }

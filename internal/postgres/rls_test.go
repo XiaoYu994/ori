@@ -54,7 +54,11 @@ func queryExpectDenied(t *testing.T, ctx context.Context, tx *sql.Tx, label, que
 
 func countTableRowsTx(t *testing.T, ctx context.Context, tx *sql.Tx, table string) (total int, distinctTenants []int64) {
 	t.Helper()
-	rows, err := tx.QueryContext(ctx, `SELECT tenant_id FROM `+table)
+	col := "tenant_id"
+	if table == "tenants" {
+		col = "id"
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+col+` FROM `+table)
 	if err != nil {
 		t.Fatalf("SELECT %s: %v", table, err)
 	}
@@ -64,7 +68,7 @@ func countTableRowsTx(t *testing.T, ctx context.Context, tx *sql.Tx, table strin
 	for rows.Next() {
 		var tid int64
 		if err := rows.Scan(&tid); err != nil {
-			t.Fatalf("scan %s.tenant_id: %v", table, err)
+			t.Fatalf("scan %s.%s: %v", table, col, err)
 		}
 		total++
 		if !seen[tid] {
@@ -129,6 +133,12 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		).Scan(&linkID); err != nil {
 			t.Fatalf("seed link %s: %v", suffix, err)
 		}
+		if _, err := store.db.ExecContext(ctx,
+			`INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 5)`,
+			tid, linkID,
+		); err != nil {
+			t.Fatalf("seed link_clicks_daily %s: %v", suffix, err)
+		}
 		if err := store.db.QueryRowContext(ctx,
 			`INSERT INTO api_keys (tenant_id, key_hash, scopes) VALUES ($1, decode(repeat($2, 32), 'hex'), ARRAY['links:read']) RETURNING id`,
 			tid, suffix,
@@ -172,9 +182,11 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 	linkBID, keyBID, invBID, webhookBID = seedTenant(tenantB, userB, "bb")
 
 	err := store.withTenantTx(ctx, tenantA, nil, func(tx *sql.Tx) error {
-		// 1. 故意不写 WHERE tenant_id：7 张受保护表都只能读出 tenantA 自己的行。
+		// 1. 故意不写 WHERE tenant_id：9 张受保护表都只能读出 tenantA 自己的行。
 		expectedCounts := map[string]int{
+			"tenants":            1,
 			"links":              1,
+			"link_clicks_daily":  1,
 			"api_keys":           1,
 			"memberships":        1,
 			"invitations":        1,
@@ -195,6 +207,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			sql   string
 			args  []any
 		}{
+			{"update tenants B", `UPDATE tenants SET name = 'evil-tenant' WHERE id = $1`, []any{tenantB}},
 			{"update links B", `UPDATE links SET url = 'https://evil.example' WHERE id = $1`, []any{linkBID}},
 			{"delete api_keys B", `DELETE FROM api_keys WHERE id = $1`, []any{keyBID}},
 			{"delete memberships B", `DELETE FROM memberships WHERE user_id = $1`, []any{userB}},
@@ -233,13 +246,15 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		execExpectDenied(t, ctx, tx, "steal invitation tenant_id", `UPDATE invitations SET tenant_id = $1 WHERE id = $2`, tenantB, invAID)
 		execExpectDenied(t, ctx, tx, "steal webhook tenant_id", `UPDATE webhooks SET tenant_id = $1 WHERE id = $2`, tenantB, webhookAID)
 
-		// 4. 最小权限矩阵：audit_logs / webhook_deliveries 不可改删，sessions / user_identities 不可读，link_clicks_hourly 只读。
+		// 4. 最小权限矩阵：audit_logs / webhook_deliveries 不可改删，sessions / user_identities 不可读，link_clicks_hourly / link_clicks_daily 只读。
 		var hourlyCnt int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM link_clicks_hourly`).Scan(&hourlyCnt); err != nil {
 			t.Fatalf("select link_clicks_hourly as tenant role: %v", err)
 		}
 		execExpectDenied(t, ctx, tx, "insert link_clicks_hourly",
 			`INSERT INTO link_clicks_hourly (link_id, hour, clicks) VALUES ($1, '2026-11-28T00:00:00Z', 1)`, linkAID)
+		execExpectDenied(t, ctx, tx, "insert link_clicks_daily",
+			`INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 1)`, tenantA, linkAID)
 		execExpectDenied(t, ctx, tx, "update audit_logs", `UPDATE audit_logs SET target_id = 'tamper'`)
 		execExpectDenied(t, ctx, tx, "delete webhook_deliveries", `DELETE FROM webhook_deliveries`)
 		queryExpectDenied(t, ctx, tx, "select sessions", `SELECT count(*) FROM sessions`)
@@ -251,6 +266,13 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 	}
 
 	// 5. 事务外使用 store.db 复核：被拦截的跨租户写/改/删均未产生任何持久化副作用。
+	var gotTenantBName string
+	if err := store.db.QueryRowContext(ctx, `SELECT name FROM tenants WHERE id = $1`, tenantB).Scan(&gotTenantBName); err != nil {
+		t.Fatalf("verify tenantB name intact: %v", err)
+	}
+	if gotTenantBName != "tenant-b" {
+		t.Fatalf("tenantB name = %q, want %q", gotTenantBName, "tenant-b")
+	}
 	var gotLinkURL string
 	if err := store.db.QueryRowContext(ctx, `SELECT url FROM links WHERE id = $1`, linkBID).Scan(&gotLinkURL); err != nil {
 		t.Fatalf("verify tenantB link intact: %v", err)
@@ -292,8 +314,12 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 	store, tenantA := newTestStore(t)
 	ctx := context.Background()
 
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO links (code, url, tenant_id) VALUES ('rlsfail1', 'https://example.com/1', $1)`, tenantA); err != nil {
+	var seededLinkID int64
+	if err := store.db.QueryRowContext(ctx, `INSERT INTO links (code, url, tenant_id) VALUES ('rlsfail1', 'https://example.com/1', $1) RETURNING id`, tenantA).Scan(&seededLinkID); err != nil {
 		t.Fatalf("seed link: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 1)`, tenantA, seededLinkID); err != nil {
+		t.Fatalf("seed link_clicks_daily: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO audit_logs (tenant_id, actor_kind, action, target_type, target_id, request_id, metadata) VALUES ($1, 'system', 'link.create', 'link', 'rlsfail1', 'req-1', '{}'::jsonb)`, tenantA); err != nil {
 		t.Fatalf("seed audit: %v", err)
@@ -315,7 +341,7 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 			}
 		}
 
-		for _, table := range []string{"links", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
+		for _, table := range []string{"tenants", "links", "link_clicks_daily", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries"} {
 			total, _ := countTableRowsTx(t, ctx, tx, table)
 			if total != 0 {
 				_ = tx.Rollback()

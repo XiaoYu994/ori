@@ -52,9 +52,9 @@ SET link_usage = (` + effectiveUsageSQL + `) + 1,
 WHERE id = $1
   AND (` + effectiveUsageSQL + `) < link_quota`
 
-	insertLinkRowSQL = `INSERT INTO links (code, url, expires_at, tenant_id)
-VALUES ($1, $2, $3, $4)
-RETURNING id, created_at`
+	insertLinkRowSQL = `INSERT INTO links (code, url, title, expires_at, tenant_id, created_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, version, created_at`
 
 	// quotaExceededSQL 只在扣配额返回 0 行时执行，用同一有效已用量表达式区分配额不足与租户不存在。
 	quotaExceededSQL = `SELECT (` + effectiveUsageSQL + `) >= link_quota FROM tenants WHERE id = $1`
@@ -128,11 +128,25 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 	if l.TenantID <= 0 {
 		return ErrTenantNotFound
 	}
+	title, err := link.ValidateTitle(l.Title)
+	if err != nil {
+		return err
+	}
+	l.Title = title
+	if l.CreatedBy != nil && *l.CreatedBy <= 0 {
+		return fmt.Errorf("create link: invalid created_by %d", *l.CreatedBy)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, _, _, err := requireAuditMeta(ctx); err != nil {
+	actorKind, actorID, _, err := requireAuditMeta(ctx)
+	if err != nil {
 		return fmt.Errorf("create link: %w", err)
+	}
+	createdBy := l.CreatedBy
+	if createdBy == nil && actorKind == string(audit.ActorUser) && actorID.Valid && actorID.Int64 > 0 {
+		uid := actorID.Int64
+		createdBy = &uid
 	}
 
 	var lastRetryErr error
@@ -143,14 +157,15 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 		}
 
 		var (
-			createdID int64
-			createdAt time.Time
+			createdID      int64
+			createdVersion int
+			createdAt      time.Time
 		)
 		err = s.withTenantTx(ctx, l.TenantID, nil, func(tx *sql.Tx) error {
 			if err := claimLinkQuotaTx(ctx, tx, l.TenantID); err != nil {
 				return err
 			}
-			id, at, err := insertLinkRowTx(ctx, tx, code, l)
+			id, version, at, err := insertLinkRowTx(ctx, tx, code, l, createdBy)
 			if err != nil {
 				return err
 			}
@@ -163,6 +178,9 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 				"link_id": id,
 				"url":     l.URL,
 			}
+			if l.Title != "" {
+				auditMeta["title"] = l.Title
+			}
 			if expiresAtUTC != nil {
 				auditMeta["expires_at"] = expiresAtUTC.Format(time.RFC3339Nano)
 			}
@@ -173,19 +191,25 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 				ID:        id,
 				Code:      code,
 				URL:       l.URL,
+				Title:     l.Title,
 				ExpiresAt: expiresAtUTC,
 				CreatedAt: at,
 				TenantID:  l.TenantID,
+				CreatedBy: createdBy,
+				Version:   version,
 			}
 			if err := s.dispatchTxHooks(ctx, tx, LinkCreatedEvent{Link: createdLink}); err != nil {
 				return fmt.Errorf("insert link: %w", err)
 			}
 			createdID = id
+			createdVersion = version
 			createdAt = at
 			return nil
 		})
 		if err == nil {
 			l.ID = createdID
+			l.Version = createdVersion
+			l.CreatedBy = createdBy
 			l.CreatedAt = createdAt
 			l.Code = code
 			return nil
@@ -228,19 +252,25 @@ func claimLinkQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64) error {
 	return errCreateQuotaRaced
 }
 
-func insertLinkRowTx(ctx context.Context, tx *sql.Tx, code string, l *link.Link) (int64, time.Time, error) {
+func insertLinkRowTx(ctx context.Context, tx *sql.Tx, code string, l *link.Link, createdBy *int64) (int64, int, time.Time, error) {
 	var (
-		createdID int64
-		createdAt time.Time
+		createdID      int64
+		createdVersion int
+		createdAt      time.Time
+		createdByCol   sql.NullInt64
 	)
-	err := tx.QueryRowContext(ctx, insertLinkRowSQL, code, l.URL, l.ExpiresAt, l.TenantID).Scan(&createdID, &createdAt)
+	if createdBy != nil {
+		createdByCol = sql.NullInt64{Int64: *createdBy, Valid: true}
+	}
+	err := tx.QueryRowContext(ctx, insertLinkRowSQL, code, l.URL, l.Title, l.ExpiresAt, l.TenantID, createdByCol).
+		Scan(&createdID, &createdVersion, &createdAt)
 	if err != nil {
 		if isUniqueConstraintViolation(err, "links_code_key") {
-			return 0, time.Time{}, errCreateCodeCollision
+			return 0, 0, time.Time{}, errCreateCodeCollision
 		}
-		return 0, time.Time{}, fmt.Errorf("insert link: %w", err)
+		return 0, 0, time.Time{}, fmt.Errorf("insert link: %w", err)
 	}
-	return createdID, createdAt.UTC(), nil
+	return createdID, createdVersion, createdAt.UTC(), nil
 }
 
 /*

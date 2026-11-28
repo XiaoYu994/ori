@@ -675,6 +675,9 @@ func TestJobTraceparentPropagationAndConstraint(t *testing.T) {
 	if err := store.Delete(tracedCtx, tenantID, l.Code); err != nil {
 		t.Fatalf("Delete link: %v", err)
 	}
+	if err := store.PermanentDelete(tracedCtx, tenantID, l.Code); err != nil {
+		t.Fatalf("PermanentDelete link: %v", err)
+	}
 	if _, err := store.CreateInvitation(tracedCtx, CreateInvitationParams{
 		TenantID: tenantID,
 		Email:    "traced-invite@example.com",

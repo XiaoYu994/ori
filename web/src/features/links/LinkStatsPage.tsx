@@ -196,7 +196,12 @@ export function LinkStatsPage() {
     try {
       await updateLink.mutateAsync({
         code: link.code,
-        payload: { disabled: nextDisabled },
+        payload: {
+          disabled: nextDisabled,
+          ...(typeof link.version === 'number' && link.version > 0
+            ? { expected_version: link.version }
+            : {}),
+        },
       });
       toast.success(nextDisabled ? `已停用 /r/${link.code}` : `已启用 /r/${link.code}`);
     } catch (err) {
@@ -208,7 +213,7 @@ export function LinkStatsPage() {
     if (!link) return;
     try {
       await deleteLink.mutateAsync(link.code);
-      toast.success(`已永久删除 /r/${link.code}`);
+      toast.success(`已将 /r/${link.code} 移入回收站`);
       setDeleteOpen(false);
       void navigate(backTarget, { replace: true });
     } catch (err) {
@@ -275,6 +280,7 @@ export function LinkStatsPage() {
                     </h1>
                     {link && <LinkStatusBadge status={link.status} banReason={link.ban_reason} />}
                   </div>
+                  {link?.title && <p className="text-sm font-semibold text-ink">{link.title}</p>}
                   {detailQuery.isPending ? (
                     <div className="space-y-2 pt-1" aria-label="正在加载短链详情">
                       <Skeleton className="h-4 w-64" />
@@ -303,6 +309,9 @@ export function LinkStatsPage() {
                         <span className="shrink-0 whitespace-nowrap text-muted-foreground">
                           <span className="hidden sm:inline">· </span>
                           创建于 {formatDateTime(link.created_at)}
+                          {link.created_by
+                            ? ` · 创建者 ${link.created_by.name || link.created_by.email || `#${link.created_by.id}`}`
+                            : ''}
                           {lastClickedAt ? ` · 最近访问 ${formatDateTime(lastClickedAt)}` : ''}
                           {link.expires_at ? ` · 过期 ${formatDateTime(link.expires_at)}` : ''}
                         </span>
@@ -739,9 +748,9 @@ export function LinkStatsPage() {
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        title={`永久删除短链 /r/${code}？`}
-        description="删除后该短链及历史统计将一并清除且无法恢复，且不返还本月已使用的创建配额。"
-        confirmLabel="确认删除"
+        title={`移入回收站 /r/${code}？`}
+        description="移入回收站后该短链将立即停止跳转并保留 30 天，期间可随时恢复且历史统计不会丢失（不返还本月创建配额）。"
+        confirmLabel="移入回收站"
         pending={deleteLink.isPending}
         onConfirm={handleConfirmDelete}
       />

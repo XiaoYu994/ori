@@ -18,16 +18,18 @@ updateLinkRequest 用 RawMessage 保留「字段没传」和「传了 null」的
 解析放在 decodeUpdateRequest。
 */
 type updateLinkRequest struct {
-	URL       json.RawMessage `json:"url"`
-	ExpiresAt json.RawMessage `json:"expires_at"`
-	Disabled  json.RawMessage `json:"disabled"`
+	URL             json.RawMessage `json:"url"`
+	Title           json.RawMessage `json:"title"`
+	ExpiresAt       json.RawMessage `json:"expires_at"`
+	Disabled        json.RawMessage `json:"disabled"`
+	ExpectedVersion json.RawMessage `json:"expected_version"`
 }
 
 /*
-handleUpdate 修改 url、expires_at 和/或停用状态。
-具备 links:read 时返回 200 和修改后的链接；只有 links:write 时返回 204，
-不把 url、点击数和停用时间带回。不能改 code、tenant_id、created_at、clicks、clicks_today；
-未知字段、空对象和非法值返回 400。被封禁的链接返回 403，对租户只读。
+handleUpdate 修改 url、title、expires_at 和/或停用状态（可附带 optimistic lock expected_version）。
+具备 links:read 时返回 200（带 ETag）和修改后的链接；只有 links:write 时返回 204。
+不能改 code、tenant_id、created_at、clicks、clicks_today；
+未知字段、空对象和非法值返回 400；版本冲突返回 409；被封禁的链接返回 403。
 */
 func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
@@ -62,6 +64,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		没有读权限的密钥也能看到目标地址和点击数。
 	*/
 	if s.authz != nil && s.authz.Can(p, identity.PermLinksRead) {
+		w.Header().Set("ETag", formatLinkETag(updated.Version))
 		httpx.WriteJSON(s.logger, r.Context(), w, http.StatusOK, newLinkResponse(*updated, s.hasModule(ModuleAnalytics)))
 		return
 	}
@@ -71,10 +74,11 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {
 /*
 decodeUpdateRequest 解析 PATCH 语义：
   - url 出现时必须按创建规则校验；
-  - expires_at 出现且为字符串时必须是将来时间；
-  - expires_at 出现且为 null 时清除过期时间；
+  - title 出现时必须是字符串（允许空串清空，禁止 null）；
+  - expires_at 出现且为字符串时必须是将来时间，为 null 时清除过期时间；
   - disabled 出现时必须是布尔值：true 停用，false 启用；
-  - 三个字段都没出现、空对象和未知字段都返回 400。
+  - expected_version 可选，出现时必须是正整数；
+  - 未修改任何字段、空对象和未知字段都返回 400。
 */
 func decodeUpdateRequest(body []byte) (link.Update, error) {
 	var req updateLinkRequest
@@ -93,6 +97,21 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 			return link.Update{}, err
 		}
 		update.URL = &valid
+	}
+
+	if req.Title != nil {
+		if string(bytes.TrimSpace(req.Title)) == "null" {
+			return link.Update{}, badRequestError("invalid title")
+		}
+		var raw string
+		if err := json.Unmarshal(req.Title, &raw); err != nil {
+			return link.Update{}, badRequestError("invalid title")
+		}
+		valid, err := link.ValidateTitle(raw)
+		if err != nil {
+			return link.Update{}, err
+		}
+		update.Title = &valid
 	}
 
 	if req.ExpiresAt != nil {
@@ -127,8 +146,19 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		update.Disabled = &raw
 	}
 
+	if req.ExpectedVersion != nil {
+		if string(bytes.TrimSpace(req.ExpectedVersion)) == "null" {
+			return link.Update{}, badRequestError("invalid expected_version")
+		}
+		var ver int
+		if err := json.Unmarshal(req.ExpectedVersion, &ver); err != nil || ver <= 0 {
+			return link.Update{}, badRequestError("invalid expected_version")
+		}
+		update.ExpectedVersion = &ver
+	}
+
 	if update.Empty() {
-		return link.Update{}, badRequestError("at least one of url, expires_at or disabled is required")
+		return link.Update{}, badRequestError("at least one of url, title, expires_at or disabled is required")
 	}
 	return update, nil
 }

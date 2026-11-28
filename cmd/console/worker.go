@@ -132,13 +132,14 @@ func runWorker(cliOpts workerCLIOptions) error {
 	assembled, err := assembleWorkerModules(
 		logger,
 		coreWorkerModule{
-			store:               pgStore,
-			cleanupInterval:     cfg.CleanupInterval,
-			sessionRetention:    cfg.RetentionShort,
-			doneJobRetention:    cfg.RetentionShort,
-			deadJobRetention:    cfg.RetentionLong,
-			invitationRetention: cfg.RetentionLong,
-			auditRetentionDays:  cfg.AuditRetentionDays,
+			store:                pgStore,
+			cleanupInterval:      cfg.CleanupInterval,
+			sessionRetention:     cfg.RetentionShort,
+			doneJobRetention:     cfg.RetentionShort,
+			deadJobRetention:     cfg.RetentionLong,
+			trashedLinkRetention: cfg.RetentionLong,
+			invitationRetention:  cfg.RetentionLong,
+			auditRetentionDays:   cfg.AuditRetentionDays,
 		},
 		otpWorkerModule{
 			cleaner:         pgStore,

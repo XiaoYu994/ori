@@ -50,6 +50,9 @@ func (s *stubWorkerStore) CleanupDoneJobs(context.Context, time.Duration, int) (
 func (s *stubWorkerStore) CleanupDeadJobs(context.Context, time.Duration, int) (int64, error) {
 	return 0, nil
 }
+func (s *stubWorkerStore) CleanupTrashedLinks(context.Context, time.Duration, int) (int64, error) {
+	return 0, nil
+}
 func (s *stubWorkerStore) CleanupExpiredInvitationsByExpiry(context.Context, time.Duration, int) (int64, error) {
 	return 0, nil
 }
@@ -219,6 +222,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		"sessions.cleanup_revoked",
 		"jobs.cleanup_done",
 		"jobs.cleanup_dead",
+		"links.cleanup_trashed",
 		"invitations.cleanup",
 		"audit_partitions.maintain",
 		"otp.cleanup",

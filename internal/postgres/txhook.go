@@ -72,7 +72,7 @@ type LinkUpdatedEvent struct {
 
 func (LinkUpdatedEvent) isTxEvent() {}
 
-// LinkDeletedEvent 在短链主行成功删除后触发。
+// LinkDeletedEvent 在短链软删除移入回收站后触发。
 type LinkDeletedEvent struct {
 	TenantID  int64
 	LinkID    int64
@@ -82,6 +82,25 @@ type LinkDeletedEvent struct {
 }
 
 func (LinkDeletedEvent) isTxEvent() {}
+
+// LinkRestoredEvent 在短链从回收站恢复后触发。
+type LinkRestoredEvent struct {
+	Link       link.Link
+	RestoredAt time.Time
+}
+
+func (LinkRestoredEvent) isTxEvent() {}
+
+// LinkPurgedEvent 在回收站短链物理删除（手动彻底删除或 worker 过期清理）后触发。
+type LinkPurgedEvent struct {
+	TenantID int64
+	LinkID   int64
+	Code     string
+	URL      string
+	PurgedAt time.Time
+}
+
+func (LinkPurgedEvent) isTxEvent() {}
 
 // LinkBannedEvent 在平台封禁执行完成后触发。
 // 幂等重跑已封禁链接时 NewlyBanned 为 false，Webhook 只在首次封禁时扇出。
@@ -126,6 +145,7 @@ type linkCreatedWebhookData struct {
 	LinkID    int64      `json:"link_id"`
 	Code      string     `json:"code"`
 	URL       string     `json:"url"`
+	Title     string     `json:"title,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 }
@@ -134,6 +154,7 @@ type linkUpdatedWebhookData struct {
 	LinkID        int64      `json:"link_id"`
 	Code          string     `json:"code"`
 	URL           string     `json:"url"`
+	Title         string     `json:"title,omitempty"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	DisabledAt    *time.Time `json:"disabled_at,omitempty"`
 	ChangedFields []string   `json:"changed_fields"`
@@ -167,7 +188,7 @@ type linkUnbannedWebhookData struct {
 	UnbannedAt     time.Time      `json:"unbanned_at"`
 }
 
-// RiskScanHook 返回异步 URL 风控入队钩子：响应短链创建与修改目标 URL。
+// RiskScanHook 返回异步 URL 风控入队钩子：响应短链创建、修改目标 URL 与从回收站恢复。
 func RiskScanHook() TxHook {
 	return func(ctx context.Context, tx *sql.Tx, ev TxEvent) error {
 		switch e := ev.(type) {
@@ -181,6 +202,12 @@ func RiskScanHook() TxHook {
 			if !e.URLChanged {
 				return nil
 			}
+			return insertJobTx(ctx, tx, job.KindLinkRiskScan, e.Link.TenantID, linkRiskScanPayload{
+				LinkID: e.Link.ID,
+				Code:   e.Link.Code,
+				URL:    e.Link.URL,
+			})
+		case LinkRestoredEvent:
 			return insertJobTx(ctx, tx, job.KindLinkRiskScan, e.Link.TenantID, linkRiskScanPayload{
 				LinkID: e.Link.ID,
 				Code:   e.Link.Code,
@@ -201,6 +228,7 @@ func WebhookFanoutHook() TxHook {
 				LinkID:    e.Link.ID,
 				Code:      e.Link.Code,
 				URL:       e.Link.URL,
+				Title:     e.Link.Title,
 				ExpiresAt: e.Link.ExpiresAt,
 				CreatedAt: e.Link.CreatedAt,
 			})
@@ -209,6 +237,7 @@ func WebhookFanoutHook() TxHook {
 				LinkID:        e.Link.ID,
 				Code:          e.Link.Code,
 				URL:           e.Link.URL,
+				Title:         e.Link.Title,
 				ExpiresAt:     e.Link.ExpiresAt,
 				DisabledAt:    e.Link.DisabledAt,
 				ChangedFields: e.ChangedFields,
@@ -284,10 +313,10 @@ func InvitationEmailHook() TxHook {
 	}
 }
 
-// StatsPurgeHook 返回删除短链后异步分批回收日统计表残留行的钩子（ADR 0025）。
+// StatsPurgeHook 返回回收站短链物理删除后异步分批回收日统计表残留行的钩子（ADR 0025、ADR 0040）。
 func StatsPurgeHook() TxHook {
 	return func(ctx context.Context, tx *sql.Tx, ev TxEvent) error {
-		e, ok := ev.(LinkDeletedEvent)
+		e, ok := ev.(LinkPurgedEvent)
 		if !ok {
 			return nil
 		}

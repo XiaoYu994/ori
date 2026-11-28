@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 /*
@@ -27,6 +28,7 @@ MaxURLLength 限制原始 URL 的字节数，避免把超大输入存进数据�
 */
 const (
 	MaxURLLength        = 2048
+	MaxTitleBytes       = 200
 	MaxSearchQueryBytes = 200
 )
 
@@ -61,6 +63,12 @@ ErrAnalyticsDisabled 表示当前关闭了点击统计（FEATURE_ANALYTICS=false
 拒绝依赖统计表的查询或排序（ADR 0029）。
 */
 var ErrAnalyticsDisabled = errors.New("analytics is disabled")
+
+/*
+ErrVersionConflict 表示带 expected_version 乐观锁更新短链时版本已过期（CAS 失败）。
+HTTP 层用 errors.Is 映射成 409 Conflict（ADR 0040）。
+*/
+var ErrVersionConflict = errors.New("link version conflict")
 
 /*
 BanReason 是封禁原因的封闭类别集合，不是自由文本。
@@ -155,36 +163,51 @@ func (e *ValidationError) Error() string {
 	return fmt.Sprintf("link: invalid %s: %s", e.Field, e.Reason)
 }
 
+// Creator 描述通过控制台会话创建的成员身份摘要（不暴露敏感字段）。
+type Creator struct {
+	ID    int64
+	Name  string
+	Email string
+}
+
 /*
 Link 是一条短链。
 
 ID 和 Code 由 Store 在创建时分配，NewLink 负责校验 URL 和到期时间；
-CreatedAt 也由存储层设置，因为数据库和内存实现的时钟来源可能不同。
-TenantID 由鉴权中间件写入，不从创建请求的 JSON 读取。
+CreatedAt 和 Version 也由存储层设置，因为数据库和内存实现的时钟来源可能不同。
+TenantID 和 CreatedBy 由鉴权中间件写入，不从创建请求的 JSON 读取。
 */
 type Link struct {
-	ID   int64
-	Code string
-	URL  string
+	ID    int64
+	Code  string
+	URL   string
+	Title string
 	// ExpiresAt 为 nil 表示永不过期。time.Time 的零值是公元 1 年，不能拿来表示「没有」。
 	ExpiresAt *time.Time
 	CreatedAt time.Time
 	// TenantID 是这条链接所属的租户。
 	TenantID int64
+	// CreatedBy 是由会话用户创建时的 users.id；API Key 创建或历史行时为 nil。
+	CreatedBy *int64
+	// Version 是乐观锁版本号，每次变更单调递增。
+	Version int
 	// DisabledAt 是租户停用的时间，nil 表示没有停用。
 	DisabledAt *time.Time
+	// DeletedAt 是移入回收站时间；非空表示等待 30 天保留期物理清理，且与 Ban 互斥。
+	DeletedAt *time.Time
 	// Ban 为 nil 表示没有封禁。数据库里三个封禁字段同有同无。
 	Ban *Ban
 }
 
 /*
-AdminLink 是管理接口看到的链接：Link 加上累计和今日点击。
+AdminLink 是管理接口看到的链接：Link 加上创建者摘要、累计与今日点击。
 
 计数会随点击变化，也不该跟着正缓存活一小时，所以不放进 Link，
 缓存里仍然只存 Link。见 ADR 0011。
 */
 type AdminLink struct {
 	Link
+	Creator       *Creator
 	Clicks        int64
 	ClicksToday   int64
 	LastClickedAt *time.Time
@@ -201,19 +224,20 @@ const (
 
 /*
 ListCursor 是上一页最后一条记录的排序键，字段按 Sort 选用：
-SortID 只用 ID；SortClicks 用 Clicks 加 ID；SortClicksToday 用 ClicksToday 加 ID。
-ID 用来在排序值相同时消歧，避免翻页跳过或重复整组。
+SortID 只用 ID；SortClicks 用 Clicks 加 ID；SortClicksToday 用 ClicksToday 加 ID；
+Trashed 回收站列表固定使用 DeletedAt 加 ID。
 */
 type ListCursor struct {
 	ID          int64
 	Clicks      int64
 	ClicksToday int64
+	DeletedAt   *time.Time
 }
 
 /*
 ListOptions 是管理列表查询。
 Limit 是硬上限，调用方想判断有没有下一页时可以多要一条。
-Cursor 为 nil 表示第一页。
+Cursor 为 nil 表示第一页；Trashed 为 true 时仅查询回收站列表。
 */
 type ListOptions struct {
 	TenantID int64
@@ -222,6 +246,7 @@ type ListOptions struct {
 	Cursor   *ListCursor
 	Status   Status
 	Query    string
+	Trashed  bool
 }
 
 // NormalizeSearchQuery 去除首尾空白并校验搜索关键词长度与控制字符；允许空串。
@@ -239,22 +264,25 @@ func NormalizeSearchQuery(raw string) (string, error) {
 /*
 Update 描述 PATCH 要修改的字段。
 
-URL 为 nil 表示不修改。
+URL、Title 为 nil 表示不修改。
 ExpiresAt 为 nil 且 ClearExpiresAt 为 false 表示不修改；
 ClearExpiresAt 为 true 表示把 expires_at 清成 NULL（永不过期），
 它和 ExpiresAt 不能同时设置。
 Disabled 为 nil 表示不改；true 停用，false 启用。重复停用保留第一次的时间。
+ExpectedVersion 非空时启用乐观锁 CAS 校验；仅传 ExpectedVersion 不视作有效修改。
 */
 type Update struct {
-	URL            *string
-	ExpiresAt      *time.Time
-	ClearExpiresAt bool
-	Disabled       *bool
+	URL             *string
+	Title           *string
+	ExpiresAt       *time.Time
+	ClearExpiresAt  bool
+	Disabled        *bool
+	ExpectedVersion *int
 }
 
 // Empty 报告 Update 有没有任何要修改的字段。
 func (u Update) Empty() bool {
-	return u.URL == nil && u.ExpiresAt == nil && !u.ClearExpiresAt && u.Disabled == nil
+	return u.URL == nil && u.Title == nil && u.ExpiresAt == nil && !u.ClearExpiresAt && u.Disabled == nil
 }
 
 // StatsGranularity 表示统计查询的时间序列粒度。
@@ -349,11 +377,26 @@ func (l *Link) Status(now time.Time) Status {
 }
 
 /*
-Servable 报告链接在 now 是否可以跳转。只有 active 可以。
+Servable 报告链接在 now 是否可以跳转。只有未被移入回收站且状态为 active 才可以。
 SQL 跳转查询的过滤条件是它的等价写法，两者要对同一组用例保持一致。
 */
 func (l *Link) Servable(now time.Time) bool {
-	return l.Status(now) == StatusActive
+	return l.DeletedAt == nil && l.Status(now) == StatusActive
+}
+
+// ValidateTitle 规范化并校验可选的团队协作标题（允许空串，非空禁止控制字符且 UTF-8 <= 200 字节）。
+func ValidateTitle(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", &ValidationError{Field: "title", Reason: "must be valid UTF-8"}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) > MaxTitleBytes {
+		return "", &ValidationError{Field: "title", Reason: fmt.Sprintf("longer than %d bytes", MaxTitleBytes)}
+	}
+	if strings.ContainsFunc(trimmed, unicode.IsControl) {
+		return "", &ValidationError{Field: "title", Reason: "must not contain control characters"}
+	}
+	return trimmed, nil
 }
 
 /*

@@ -108,12 +108,18 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 		if err := store.Delete(ctx, tenantID, l.Code); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
-
 		if got := countJobsByKind(t, store, job.KindLinkRiskScan); got != 2 {
-			t.Fatalf("risk_scan jobs = %d, want 2", got)
+			t.Fatalf("risk_scan jobs after soft delete = %d, want 2", got)
 		}
-		if got := countJobsByKind(t, store, ""); got != 2 {
-			t.Fatalf("total jobs = %d, want 2 (no purge/webhook)", got)
+		if _, err := store.Restore(ctx, tenantID, l.Code); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+
+		if got := countJobsByKind(t, store, job.KindLinkRiskScan); got != 3 {
+			t.Fatalf("risk_scan jobs after restore = %d, want 3", got)
+		}
+		if got := countJobsByKind(t, store, ""); got != 3 {
+			t.Fatalf("total jobs = %d, want 3 (no purge/webhook)", got)
 		}
 	})
 
@@ -127,6 +133,12 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 		}
 		if err := store.Delete(ctx, tenantID, l.Code); err != nil {
 			t.Fatalf("Delete: %v", err)
+		}
+		if got := countJobsByKind(t, store, job.KindLinkPurgeStats); got != 0 {
+			t.Fatalf("link.purge_stats jobs after soft delete = %d, want 0", got)
+		}
+		if err := store.PermanentDelete(ctx, tenantID, l.Code); err != nil {
+			t.Fatalf("PermanentDelete: %v", err)
 		}
 		if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
 			TenantID: tenantID,

@@ -150,17 +150,17 @@ GET 模式同时匹配 HEAD。HEAD 记不记点击见 [ADR 0007](adr/0007-async-
 ```txt
 GET /api/v1/links
   -> authenticate -> rateLimit -> requirePerm -> principalFrom(context)
-  -> 解析 limit、sort、status、q、cursor（非法值 400）
-  -> admin.List（cache 透传 -> storemetrics -> postgres，多要一条判断下一页）
+  -> 解析 limit、trashed、sort、status、q（含 title 匹配）、cursor（非法值 400）
+  -> admin.List（cache 透传 -> storemetrics -> postgres，多要一条判断下一页；trashed=true 按 deleted_at DESC 独立扫 idx_links_tenant_deleted）
   -> 200 {"items":[...],"next_cursor":"..."}
 
-GET/PATCH/DELETE /api/v1/links/{code}
+GET/PATCH/DELETE /api/v1/links/{code}，POST /restore，DELETE /permanent
   -> authenticate -> rateLimit -> requirePerm -> 校验短码格式
-  -> GetForTenant / Update / Delete，全部带 tenant_id，找不到一律 404
-  -> PATCH：RawMessage 区分「没传」和「传了 null」，校验 URL、将来时间和 disabled 布尔值
-  -> 被封禁的链接 Update/Delete 返回 403 link is banned，其他租户仍然是 404
-  -> Update/Delete/Ban/Unban 提交后同步覆盖写缓存（失败按 5 分钟正缓存 TTL 自然收敛，ADR 0031）
-  -> Delete 在同一事务内删除 links 主行、写审计日志并入队 link.purge_stats；三张日统计表残余行由 worker 按 PK 元组异步分批清理，不返还本月配额（ADR 0025）
+  -> GetForTenant / Update / Delete / Restore / PermanentDelete，全部带 tenant_id，找不到一律 404
+  -> GET 返回 ETag: "v<N>"；PATCH：RawMessage 区分「没传」和「传了 null」，支持 title 与可选乐观锁 expected_version（冲突 409）
+  -> 被封禁的链接 Update/Delete/Restore/PermanentDelete 返回 403 link is banned（Ban/BanIfURL 命中回收站行会同步清 deleted_at 拉回留证）
+  -> Update/Delete/Restore/PermanentDelete/Ban/Unban 提交后同步覆盖写缓存（Restore 按 Servable 决定正/负缓存，ADR 0031、ADR 0040）
+  -> Delete 在同一事务内软删（设 deleted_at）并写审计与 link.deleted Webhook，保留统计且不返还配额；PermanentDelete 或 worker `links.cleanup_trashed` 才物理删并入队 link.purge_stats（ADR 0025、ADR 0040）
 
 GET /api/v1/links/{code}/stats
   -> authenticate -> rateLimit -> requirePerm -> 解析 from/to（默认 8 天，跨度不超过 90 天）
@@ -176,11 +176,11 @@ GET /api/v1/links/{code}/stats
 
 - `internal/memorystore`：map + `sync.RWMutex`，只用于测试和本地开发（[ADR 0004](adr/0004-storage-package-layout.md)）。
 - `internal/postgres`：`database/sql` + pgx，生产使用。连接池和迁移见 [ADR 0003](adr/0003-postgres-and-pool-config.md)。
-- `internal/storemetrics`：存储耗时装饰器。组装顺序和结果分类见 [ADR 0005](adr/0005-prometheus-before-tracing.md)、[ADR 0014](adr/0014-per-tenant-rate-limit-and-quota.md)、[ADR 0016](adr/0016-link-states-and-takedown.md)。操作有 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`stats`、`ban`、`unban`。
+- `internal/storemetrics`：存储耗时装饰器。组装顺序和结果分类见 [ADR 0005](adr/0005-prometheus-before-tracing.md)、[ADR 0014](adr/0014-per-tenant-rate-limit-and-quota.md)、[ADR 0016](adr/0016-link-states-and-takedown.md)、[ADR 0040](adr/0040-rls-hardening-and-link-collaboration.md)。操作有 `create`、`get`、`list`、`get_tenant`、`update`、`delete`、`restore`、`permanent_delete`、`stats`、`ban`、`unban`。
 - `internal/cache`：`GetByCode` 的 Redis 读缓存。值、TTL（正缓存 5 分钟 / 负缓存 1 分钟）、singleflight、故障降级和指标见 [ADR 0006](adr/0006-redis-cache-design.md)，冷缓存回源保护见 [ADR 0008](adr/0008-cold-cache-read-path.md)，管理写和回源的两种 `SET` 见 [ADR 0011](adr/0011-link-crud-api.md)，写路径减法与短 TTL 取舍见 [ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)。
 - `internal/click`：点击分类和异步批量写出。投递和关停见 [ADR 0007](adr/0007-async-click-recording.md)，日聚合、维度和访客哈希见 [ADR 0012](adr/0012-click-analytics.md)。
 - 进程指标和连接池指标见 [ADR 0005](adr/0005-prometheus-before-tracing.md)。
-- 表 `links`、`tenants`、`api_keys`、`users`、`user_identities`、`memberships`、`sessions`、`invitations`、`otp_challenges`、`jobs`、`webhooks`、`webhook_deliveries`、按月范围分区表 `link_clicks_daily` / `link_dimension_daily` / `link_visitors_daily` / `audit_logs` 的列与分区定义以 `migrations/` 为准。短码见 [ADR 0002](adr/0002-random-short-codes.md)，不建外键见 [ADR 0010](adr/0010-app-level-referential-integrity.md)，API Key 和运维命令见 [ADR 0009](adr/0009-process-split-and-credentials.md)，停用和封禁见 [ADR 0016](adr/0016-link-states-and-takedown.md)，用户、组织和权限见 [ADR 0018](adr/0018-users-orgs-and-rbac.md)，全登录方式通用直兑邀请链接（`sli_` 令牌、`token_hash` 存储、`/invitations/preview` 与 `/accept` 双态闭环、以及 `jobs` 终态令牌剔除）见 [ADR 0036](adr/0036-direct-invitation-links.md)，邮箱验证码登录、统一 `otp_challenges` 与已验证邮箱账号关联见 [ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)，个人账号设置、多身份防并户/防锁死、Link CSRF 拦截以及 `sessions` 扩展字段（`user_agent`/`last_ip`/`last_seen_at` 不建索引以保留 PostgreSQL HOT Update 并按 5 分钟节流尽力刷新）见 [ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)，可靠后台任务与异步 URL 风控见 [ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md) 及按 `kind` 抢占隔离见 [ADR 0033](adr/0033-job-claim-kind-filtering.md)，审计日志与 fail-closed 元数据约束见 [ADR 0023](adr/0023-audit-logs.md)、[ADR 0025](adr/0025-reconcile-cache-async-purge-and-audit-hardening.md)，时序按月分区与自动淘汰见 [ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)，Webhook 订阅投递与异步邀请邮件见 [ADR 0027](adr/0027-webhooks-and-async-invitation-email.md)，PostgreSQL 行级安全（RLS）第二道租户隔离防线（`shortlink_tenant` 角色与 `SET LOCAL` 事务上下文）见 [ADR 0028](adr/0028-postgres-rls-tenant-isolation.md)。
+- 表 `links`、`tenants`、`api_keys`、`users`、`user_identities`、`memberships`、`sessions`、`invitations`、`otp_challenges`、`jobs`、`webhooks`、`webhook_deliveries`、按月范围分区表 `link_clicks_daily` / `link_dimension_daily` / `link_visitors_daily` / `audit_logs` 的列与分区定义以 `migrations/` 为准。短码见 [ADR 0002](adr/0002-random-short-codes.md)，不建外键见 [ADR 0010](adr/0010-app-level-referential-integrity.md)，API Key 和运维命令见 [ADR 0009](adr/0009-process-split-and-credentials.md)，停用和封禁见 [ADR 0016](adr/0016-link-states-and-takedown.md)，用户、组织和权限见 [ADR 0018](adr/0018-users-orgs-and-rbac.md)，全登录方式通用直兑邀请链接（`sli_` 令牌、`token_hash` 存储、`/invitations/preview` 与 `/accept` 双态闭环、以及 `jobs` 终态令牌剔除）见 [ADR 0036](adr/0036-direct-invitation-links.md)，邮箱验证码登录、统一 `otp_challenges` 与已验证邮箱账号关联见 [ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)，个人账号设置、多身份防并户/防锁死、Link CSRF 拦截以及 `sessions` 扩展字段（`user_agent`/`last_ip`/`last_seen_at` 不建索引以保留 PostgreSQL HOT Update 并按 5 分钟节流尽力刷新）见 [ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)，团队协作属性（`title`/`created_by`）、乐观锁 `version`、软删除回收站（与封禁严格互斥、`Restore` 重扫风控、30 天批清理 `links.cleanup_trashed`）以及 `tenants`/`link_clicks_daily` 引擎级 RLS 全覆盖见 [ADR 0040](adr/0040-rls-hardening-and-link-collaboration.md)，可靠后台任务与异步 URL 风控见 [ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md) 及按 `kind` 抢占隔离见 [ADR 0033](adr/0033-job-claim-kind-filtering.md)，审计日志与 fail-closed 元数据约束见 [ADR 0023](adr/0023-audit-logs.md)、[ADR 0025](adr/0025-reconcile-cache-async-purge-and-audit-hardening.md)，时序按月分区与自动淘汰见 [ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)，Webhook 订阅投递与异步邀请邮件见 [ADR 0027](adr/0027-webhooks-and-async-invitation-email.md)，PostgreSQL 行级安全（RLS）第二道租户隔离防线（`shortlink_tenant` 角色与 `SET LOCAL` 事务上下文）见 [ADR 0028](adr/0028-postgres-rls-tenant-isolation.md)。
 - 租户配额和限流见 [ADR 0014](adr/0014-per-tenant-rate-limit-and-quota.md)、[ADR 0015](adr/0015-monthly-link-quota.md)。
 - 点击日聚合和统计查询见 [ADR 0012](adr/0012-click-analytics.md)。
 

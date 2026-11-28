@@ -1,4 +1,12 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
+import {
+  type InfiniteData,
+  type QueryKey,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { authKeys } from '@/features/auth/api';
 import { apiRequest } from '@/lib/api-client';
 import { DEFAULT_LINKS_PAGE_SIZE } from '@/lib/constants';
@@ -10,15 +18,25 @@ export type LinkSort = 'id' | 'clicks' | 'clicks_today';
 export type StatsGranularity = 'day' | 'hour';
 export type StatsRange = '24h' | '7d' | '30d' | '90d';
 
+export interface LinkCreator {
+  id: number;
+  name?: string;
+  email?: string;
+}
+
 export interface AdminLink {
   code: string;
   url: string;
+  title?: string;
+  version?: number;
   status: LinkStatus;
   expires_at?: string;
   disabled_at?: string;
+  deleted_at?: string;
   banned_at?: string;
   ban_reason?: string;
   created_at: string;
+  created_by?: LinkCreator;
   clicks?: number;
   clicks_today?: number;
   last_clicked_at?: string;
@@ -27,6 +45,20 @@ export interface AdminLink {
 export interface ListLinksResponse {
   items: AdminLink[];
   next_cursor?: string;
+}
+
+export interface CreateLinkInput {
+  url: string;
+  title?: string;
+  expires_at?: string | null;
+}
+
+export interface UpdateLinkInput {
+  url?: string;
+  title?: string;
+  expires_at?: string | null;
+  disabled?: boolean;
+  expected_version?: number;
 }
 
 export interface LinkStats {
@@ -50,10 +82,16 @@ export interface LinkStats {
   unique_visitors: number;
 }
 
+type InfiniteLinksData = InfiniteData<ListLinksResponse, string | undefined>;
+
 export const linkKeys = {
   all: (orgId: number) => ['orgs', orgId, 'links'] as const,
-  list: (orgId: number, sort: LinkSort, status: LinkStatusFilter, q: string) =>
-    ['orgs', orgId, 'links', 'list', sort, status, q] as const,
+  listRoot: (orgId: number, scope?: 'active' | 'trashed') =>
+    scope
+      ? (['orgs', orgId, 'links', 'list', scope] as const)
+      : (['orgs', orgId, 'links', 'list'] as const),
+  list: (orgId: number, sort: LinkSort, status: LinkStatusFilter, q: string, trashed = false) =>
+    ['orgs', orgId, 'links', 'list', trashed ? 'trashed' : 'active', sort, status, q] as const,
   detail: (orgId: number, code: string) => ['orgs', orgId, 'links', 'detail', code] as const,
   stats: (orgId: number, code: string, range: StatsRange) =>
     ['orgs', orgId, 'links', 'stats', code, range] as const,
@@ -67,13 +105,18 @@ export function fetchLinks(
     status?: LinkStatusFilter;
     q?: string;
     cursor?: string;
+    trashed?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<ListLinksResponse> {
   const q = new URLSearchParams();
   if (params.limit) q.set('limit', String(params.limit));
-  if (params.sort) q.set('sort', params.sort);
-  if (params.status) q.set('status', params.status);
+  if (params.trashed) {
+    q.set('trashed', '1');
+  } else {
+    if (params.sort) q.set('sort', params.sort);
+    if (params.status) q.set('status', params.status);
+  }
   if (params.q) q.set('q', params.q);
   if (params.cursor) q.set('cursor', params.cursor);
   const suffix = q.toString() ? `?${q.toString()}` : '';
@@ -86,6 +129,20 @@ export function fetchLinkDetail(
   signal?: AbortSignal,
 ): Promise<AdminLink> {
   return apiRequest<AdminLink>(ENDPOINTS.links.detail(code), { orgId, signal });
+}
+
+export function restoreLink(orgId: number, code: string): Promise<AdminLink | undefined> {
+  return apiRequest<AdminLink | undefined>(ENDPOINTS.links.restore(code), {
+    method: 'POST',
+    orgId,
+  });
+}
+
+export function permanentDeleteLink(orgId: number, code: string): Promise<void> {
+  return apiRequest<void>(ENDPOINTS.links.permanentDelete(code), {
+    method: 'DELETE',
+    orgId,
+  });
 }
 
 const RANGE_DAYS_MAP: Record<Exclude<StatsRange, '24h'>, number> = {
@@ -123,26 +180,28 @@ export function fetchLinkStats(
 
 /*
   useInfiniteQuery 是 TanStack Query 对游标分页（cursor pagination）的原生抽象：
-  每一页返回 next_cursor 作为下一页的 pageParam，切换 orgId、sort、status 或 q 时自动重置分页并取消旧请求。
+  每一页返回 next_cursor 作为下一页的 pageParam，切换 orgId、trashed、sort、status 或 q 时自动重置分页并取消旧请求。
 */
 export function useInfiniteLinks(
   orgId: number,
   sort: LinkSort,
   status: LinkStatusFilter,
   q: string,
+  trashed = false,
 ) {
   return useInfiniteQuery({
-    queryKey: linkKeys.list(orgId, sort, status, q),
+    queryKey: linkKeys.list(orgId, trashed ? 'id' : sort, trashed ? '' : status, q, trashed),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
       fetchLinks(
         orgId,
         {
           limit: DEFAULT_LINKS_PAGE_SIZE,
-          sort,
-          status: status || undefined,
+          sort: trashed ? 'id' : sort,
+          status: trashed ? undefined : status || undefined,
           q: q || undefined,
           cursor: pageParam,
+          trashed,
         },
         signal,
       ),
@@ -158,6 +217,22 @@ export function useLinkDetail(orgId: number, code: string) {
   });
 }
 
+// usePrefetchLinkDetail 在鼠标悬停或键盘聚焦统计入口时预热单链详情缓存。
+export function usePrefetchLinkDetail(orgId: number) {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (code: string) => {
+      if (!code) return;
+      void queryClient.prefetchQuery({
+        queryKey: linkKeys.detail(orgId, code),
+        queryFn: ({ signal }) => fetchLinkDetail(orgId, code, signal),
+        staleTime: 30_000,
+      });
+    },
+    [orgId, queryClient],
+  );
+}
+
 export function useLinkStats(orgId: number, code: string, range: StatsRange, enabled = true) {
   return useQuery({
     queryKey: linkKeys.stats(orgId, code, range),
@@ -169,7 +244,7 @@ export function useLinkStats(orgId: number, code: string, range: StatsRange, ena
 export function useCreateLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { url: string; expires_at?: string | null }) =>
+    mutationFn: (payload: CreateLinkInput) =>
       apiRequest<AdminLink>(ENDPOINTS.links.listCreate, {
         method: 'POST',
         orgId,
@@ -183,22 +258,112 @@ export function useCreateLink(orgId: number) {
   });
 }
 
+interface LinkMutationSnapshot {
+  lists: Array<[QueryKey, InfiniteLinksData | undefined]>;
+  detailKey: QueryKey;
+  detail: AdminLink | undefined;
+}
+
+async function snapshotLinkCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  orgId: number,
+  code: string,
+  scope?: 'active' | 'trashed',
+): Promise<LinkMutationSnapshot> {
+  await queryClient.cancelQueries({ queryKey: linkKeys.listRoot(orgId, scope) });
+  const detailKey = linkKeys.detail(orgId, code);
+  await queryClient.cancelQueries({ queryKey: detailKey });
+  return {
+    lists: queryClient.getQueriesData<InfiniteLinksData>({
+      queryKey: linkKeys.listRoot(orgId, scope),
+    }),
+    detailKey,
+    detail: queryClient.getQueryData<AdminLink>(detailKey),
+  };
+}
+
+function rollbackLinkCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  snapshot: LinkMutationSnapshot | undefined,
+) {
+  if (!snapshot) return;
+  for (const [key, data] of snapshot.lists) {
+    queryClient.setQueryData(key, data);
+  }
+  queryClient.setQueryData(snapshot.detailKey, snapshot.detail);
+}
+
+function mapInfiniteListItems(
+  queryClient: ReturnType<typeof useQueryClient>,
+  listRootKey: QueryKey,
+  transform: (items: AdminLink[]) => AdminLink[],
+) {
+  queryClient.setQueriesData<InfiniteLinksData>({ queryKey: listRootKey }, (old) => {
+    if (!old) return old;
+    return {
+      ...old,
+      pages: old.pages.map((page) => ({
+        ...page,
+        items: transform(page.items),
+      })),
+    };
+  });
+}
+
+function applyOptimisticUpdate(item: AdminLink, payload: UpdateLinkInput): AdminLink {
+  const nextExpires =
+    payload.expires_at === null ? undefined : (payload.expires_at ?? item.expires_at);
+  let nextStatus: LinkStatus = item.status;
+  let nextDisabledAt = item.disabled_at;
+  if (payload.disabled === true) {
+    nextStatus = 'disabled';
+    nextDisabledAt = item.disabled_at ?? new Date().toISOString();
+  } else if (payload.disabled === false) {
+    nextDisabledAt = undefined;
+    nextStatus =
+      nextExpires && new Date(nextExpires).getTime() <= Date.now() ? 'expired' : 'active';
+  }
+  return {
+    ...item,
+    url: payload.url ?? item.url,
+    title: payload.title !== undefined ? payload.title : item.title,
+    expires_at: nextExpires,
+    disabled_at: nextDisabledAt,
+    status: item.status === 'banned' ? 'banned' : nextStatus,
+  };
+}
+
 export function useUpdateLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({
-      code,
-      payload,
-    }: {
-      code: string;
-      payload: { url?: string; expires_at?: string | null; disabled?: boolean };
-    }) =>
+    mutationFn: ({ code, payload }: { code: string; payload: UpdateLinkInput }) =>
       apiRequest<AdminLink | undefined>(ENDPOINTS.links.detail(code), {
         method: 'PATCH',
         orgId,
         body: payload,
       }),
-    onSuccess: () => {
+    onMutate: async ({ code, payload }) => {
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active');
+      mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
+        items.map((item) => (item.code === code ? applyOptimisticUpdate(item, payload) : item)),
+      );
+      queryClient.setQueryData<AdminLink>(snapshot.detailKey, (old) =>
+        old ? applyOptimisticUpdate(old, payload) : old,
+      );
+      return snapshot;
+    },
+    onError: (_err, _vars, snapshot) => {
+      rollbackLinkCaches(queryClient, snapshot);
+    },
+    onSuccess: (updated, { code }) => {
+      if (updated) {
+        queryClient.setQueryData(linkKeys.detail(orgId, code), updated);
+        mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
+          items.map((item) => (item.code === code ? updated : item)),
+        );
+      }
+    },
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
     },
   });
@@ -212,7 +377,57 @@ export function useDeleteLink(orgId: number) {
         method: 'DELETE',
         orgId,
       }),
-    onSuccess: () => {
+    onMutate: async (code) => {
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active');
+      mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
+        items.filter((item) => item.code !== code),
+      );
+      return snapshot;
+    },
+    onError: (_err, _code, snapshot) => {
+      rollbackLinkCaches(queryClient, snapshot);
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+    },
+  });
+}
+
+export function useRestoreLink(orgId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (code: string) => restoreLink(orgId, code),
+    onMutate: async (code) => {
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed');
+      mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'trashed'), (items) =>
+        items.filter((item) => item.code !== code),
+      );
+      return snapshot;
+    },
+    onError: (_err, _code, snapshot) => {
+      rollbackLinkCaches(queryClient, snapshot);
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+    },
+  });
+}
+
+export function usePermanentDeleteLink(orgId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (code: string) => permanentDeleteLink(orgId, code),
+    onMutate: async (code) => {
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed');
+      mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'trashed'), (items) =>
+        items.filter((item) => item.code !== code),
+      );
+      return snapshot;
+    },
+    onError: (_err, _code, snapshot) => {
+      rollbackLinkCaches(queryClient, snapshot);
+    },
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
     },
   });

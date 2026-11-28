@@ -11,6 +11,8 @@ export type AuditAction =
   | 'link.create'
   | 'link.update'
   | 'link.delete'
+  | 'link.restore'
+  | 'link.purge'
   | 'link.ban'
   | 'link.unban'
   | 'member.role_update'

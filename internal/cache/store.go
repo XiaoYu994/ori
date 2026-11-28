@@ -141,12 +141,14 @@ type LinkBasics interface {
 	Create(ctx context.Context, l *link.Link) error
 }
 
-// LinkAdmin 是管理接口的列表、详情、修改和删除。
+// LinkAdmin 是管理接口的列表、详情、修改、软删、恢复与彻底删除。
 type LinkAdmin interface {
 	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
 	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
 	Delete(ctx context.Context, tenantID int64, code string) error
+	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string) error
 }
 
 // LinkStats 是点击统计查询。
@@ -429,6 +431,31 @@ Delete 先提交数据库，再无条件写负缓存，盖掉旧的正缓存。
 */
 func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 	if err := s.next.Delete(ctx, tenantID, code); err != nil {
+		return err
+	}
+	s.writeCommitted(ctx, keyPrefix+code, nil)
+	return nil
+}
+
+// Restore restores a soft-deleted link and refreshes its cache entry so active links
+// become immediately servable while expired/disabled links remain negative-cached.
+func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+	restored, err := s.next.Restore(ctx, tenantID, code)
+	if err != nil {
+		return nil, err
+	}
+	var cached *link.Link
+	if restored.Servable(time.Now()) {
+		l := restored.Link
+		cached = &l
+	}
+	s.writeCommitted(ctx, keyPrefix+code, cached)
+	return restored, nil
+}
+
+// PermanentDelete permanently removes a trashed link and refreshes negative cache.
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+	if err := s.next.PermanentDelete(ctx, tenantID, code); err != nil {
 		return err
 	}
 	s.writeCommitted(ctx, keyPrefix+code, nil)

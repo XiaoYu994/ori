@@ -50,6 +50,8 @@ const (
 	ActionLinkCreate          Action = "link.create"
 	ActionLinkUpdate          Action = "link.update"
 	ActionLinkDelete          Action = "link.delete"
+	ActionLinkRestore         Action = "link.restore"
+	ActionLinkPurge           Action = "link.purge"
 	ActionLinkBan             Action = "link.ban"
 	ActionLinkUnban           Action = "link.unban"
 	ActionMemberRoleUpdate    Action = "member.role_update"
@@ -75,6 +77,8 @@ func AllActions() []Action {
 		ActionLinkCreate,
 		ActionLinkUpdate,
 		ActionLinkDelete,
+		ActionLinkRestore,
+		ActionLinkPurge,
 		ActionLinkBan,
 		ActionLinkUnban,
 		ActionMemberRoleUpdate,
@@ -101,6 +105,8 @@ func (a Action) Valid() bool {
 		ActionLinkCreate,
 		ActionLinkUpdate,
 		ActionLinkDelete,
+		ActionLinkRestore,
+		ActionLinkPurge,
 		ActionLinkBan,
 		ActionLinkUnban,
 		ActionMemberRoleUpdate,

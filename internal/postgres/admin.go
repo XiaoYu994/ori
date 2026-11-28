@@ -23,20 +23,22 @@ clicks_today 用左连接取 UTC 今天的行；没有点击时补 0。
 封禁的三个字段同有同无，由数据库 CHECK 保证。
 */
 const (
-	adminLinkColumns          = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, COALESCE(d.clicks, 0), l.last_clicked_at`
-	unclickedTodayLinkColumns = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, l.last_clicked_at`
-	zeroTodayLinkColumns      = `l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id, l.disabled_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, NULL::timestamptz`
+	adminLinkColumns          = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, COALESCE(d.clicks, 0), l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
+	unclickedTodayLinkColumns = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
+	zeroTodayLinkColumns      = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, NULL::timestamptz, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
+	updAdminLinkColumns       = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, l.updated_at, l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
 	todayJoin                 = ` LEFT JOIN link_clicks_daily d ON d.link_id = l.id AND d.day = (now() AT TIME ZONE 'UTC')::date`
+	creatorJoin               = ` LEFT JOIN users u ON u.id = l.created_by`
 
 	/*
-		linkColumns 是 scanLink 读取的十列，顺序不能改。
+		linkColumns 是 scanLink 读取的基础列，顺序不能改。
 		管理写的 RETURNING 共用这一份，避免几处各写一遍后和扫描顺序漂移。
 	*/
-	linkColumns = `id, code, url, expires_at, created_at, tenant_id, disabled_at, banned_at, ban_reason, ban_source`
+	linkColumns = `id, code, url, title, expires_at, created_at, tenant_id, created_by, version, disabled_at, deleted_at, banned_at, ban_reason, ban_source`
 
 	/*
 		statusFilter* 与 link.Link.Status(now) 的优先级严格一致（banned > disabled > expired > active），
-		拆出独立条件避免用 OR 混合不同列破坏部分索引（迁移 014）与租户索引命中。
+		拆出独立条件避免用 OR 混合不同列破坏部分索引（迁移 014、024）与租户索引命中。
 		按今日点击排序拆成两段有序索引扫描，消除旧版 LEFT JOIN + COALESCE 导致的整租户全量排序（ADR 0022）：
 		1. 今日有点击段：以 link_clicks_daily 为驱动表，直接走 idx_link_clicks_daily_tenant_day_clicks；
 		2. 今日 0 点击段：仅在第一段不足 limit 或游标已落入 clicks_today = 0 时，沿 idx_links_tenant_id 逆序补齐。
@@ -47,23 +49,32 @@ const (
 	statusFilterActiveSQL   = ` AND l.banned_at IS NULL AND l.disabled_at IS NULL AND (l.expires_at IS NULL OR l.expires_at > now())`
 
 	listLinksBaseSQL = `SELECT ` + adminLinkColumns + `
-FROM links l` + todayJoin + `
-WHERE l.tenant_id = $1`
+FROM links l` + todayJoin + creatorJoin + `
+WHERE l.tenant_id = $1 AND l.deleted_at IS NULL`
 
 	listLinksNoAnalyticsBaseSQL = `SELECT ` + zeroTodayLinkColumns + `
-FROM links l
-WHERE l.tenant_id = $1`
+FROM links l` + creatorJoin + `
+WHERE l.tenant_id = $1 AND l.deleted_at IS NULL`
+
+	listTrashedLinksBaseSQL = `SELECT ` + adminLinkColumns + `
+FROM links l` + todayJoin + creatorJoin + `
+WHERE l.tenant_id = $1 AND l.deleted_at IS NOT NULL`
+
+	listTrashedLinksNoAnalyticsBaseSQL = `SELECT ` + zeroTodayLinkColumns + `
+FROM links l` + creatorJoin + `
+WHERE l.tenant_id = $1 AND l.deleted_at IS NOT NULL`
 
 	listClickedTodayBaseSQL = `SELECT ` + adminLinkColumns + `
 FROM link_clicks_daily d
-JOIN links l ON l.id = d.link_id
+JOIN links l ON l.id = d.link_id` + creatorJoin + `
 WHERE d.tenant_id = $1
   AND d.day = (now() AT TIME ZONE 'UTC')::date
-  AND l.tenant_id = $1`
+  AND l.tenant_id = $1
+  AND l.deleted_at IS NULL`
 
 	listUnclickedTodayBaseSQL = `SELECT ` + unclickedTodayLinkColumns + `
-FROM links l
-WHERE l.tenant_id = $1`
+FROM links l` + creatorJoin + `
+WHERE l.tenant_id = $1 AND l.deleted_at IS NULL`
 
 	notExistsClickedTodaySQL = `
   AND NOT EXISTS (
@@ -74,32 +85,76 @@ WHERE l.tenant_id = $1`
   )`
 
 	getForTenantSQL = `SELECT ` + adminLinkColumns + `
-FROM links l` + todayJoin + `
-WHERE l.code = $1 AND l.tenant_id = $2`
+FROM links l` + todayJoin + creatorJoin + `
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.deleted_at IS NULL`
 
 	getForTenantNoAnalyticsSQL = `SELECT ` + zeroTodayLinkColumns + `
-FROM links l
-WHERE l.code = $1 AND l.tenant_id = $2`
+FROM links l` + creatorJoin + `
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.deleted_at IS NULL`
 
 	/*
-		用 CASE 而不是读-改-写：没传的字段保持原值；$1/$3/$5 表示是否传了对应字段，$2/$4/$6 是新值。
+		用 COALESCE / CASE 而不是读-改-写：没传的字段保持原值（url / title 用 COALESCE，可空 expires_at 用 $3/$4）。
 		清空 expires_at 时 $4 为 NULL；重复停用保留第一次的时间，启用把 disabled_at 清成 NULL。
-		调用方先在事务内 FOR UPDATE 校验归属与封禁状态，再执行单表更新并依次入队任务、扇出 Webhook 与写审计。
+		调用方先在事务内 FOR UPDATE 校验归属、封禁与乐观锁版本号，再执行单表更新并递增 version。
 	*/
-	lockLinkForTenantUpdateSQL = `SELECT id, (banned_at IS NOT NULL)
+	lockLinkForTenantUpdateSQL = `SELECT id, (banned_at IS NOT NULL), version
+FROM links
+WHERE code = $1 AND tenant_id = $2 AND deleted_at IS NULL
+FOR UPDATE`
+
+	updateLinkRowSQL = `WITH upd AS (
+    UPDATE links
+    SET url = COALESCE($1::text, url),
+        title = COALESCE($2::text, title),
+        expires_at = CASE WHEN $3 THEN $4::timestamptz ELSE expires_at END,
+        disabled_at = CASE WHEN NOT $5 THEN disabled_at
+                           WHEN $6 THEN COALESCE(disabled_at, now())
+                           ELSE NULL END,
+        version = version + 1,
+        updated_at = now()
+    WHERE id = $7 AND deleted_at IS NULL AND version = $8
+    RETURNING ` + linkColumns + `, clicks, updated_at, last_clicked_at
+)
+SELECT ` + updAdminLinkColumns + `
+FROM upd l` + creatorJoin
+
+	lockLinkForTenantLifecycleSQL = `SELECT id, url, (banned_at IS NOT NULL), (deleted_at IS NOT NULL)
 FROM links
 WHERE code = $1 AND tenant_id = $2
 FOR UPDATE`
 
-	updateLinkRowSQL = `UPDATE links
-SET url = CASE WHEN $1 THEN $2::text ELSE url END,
-    expires_at = CASE WHEN $3 THEN $4::timestamptz ELSE expires_at END,
-    disabled_at = CASE WHEN NOT $5 THEN disabled_at
-                       WHEN $6 THEN COALESCE(disabled_at, now())
-                       ELSE NULL END,
+	softDeleteLinkRowSQL = `UPDATE links
+SET deleted_at = now(),
     updated_at = now()
-WHERE id = $7
-RETURNING ` + linkColumns + `, clicks, updated_at, last_clicked_at`
+WHERE id = $1 AND deleted_at IS NULL AND banned_at IS NULL
+RETURNING deleted_at`
+
+	restoreLinkRowSQL = `WITH upd AS (
+    UPDATE links
+    SET deleted_at = NULL,
+        version = version + 1,
+        updated_at = now()
+    WHERE id = $1 AND deleted_at IS NOT NULL AND banned_at IS NULL
+    RETURNING ` + linkColumns + `, clicks, updated_at, last_clicked_at
+)
+SELECT ` + updAdminLinkColumns + `
+FROM upd l` + creatorJoin
+
+	permanentDeleteLinkRowSQL = `DELETE FROM links
+WHERE id = $1 AND deleted_at IS NOT NULL AND banned_at IS NULL
+RETURNING now()`
+
+	cleanupTrashedLinksSQL = `DELETE FROM links
+WHERE id IN (
+    SELECT id
+    FROM links
+    WHERE deleted_at IS NOT NULL
+      AND deleted_at < now() - ($1::bigint * interval '1 microsecond')
+    ORDER BY deleted_at, id
+    LIMIT $2
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING tenant_id, id, code, url, now()`
 
 	selectTodayLinkClicksSQL = `SELECT COALESCE((
     SELECT clicks
@@ -118,6 +173,8 @@ FOR UPDATE`
 SET banned_at = now(),
     ban_reason = $1,
     ban_source = $2,
+    deleted_at = NULL,
+    version = version + 1,
     updated_at = now()
 WHERE id = $3
 RETURNING ` + linkColumns
@@ -126,6 +183,7 @@ RETURNING ` + linkColumns
 SET banned_at = NULL,
     ban_reason = NULL,
     ban_source = NULL,
+    version = version + 1,
     updated_at = now()
 WHERE id = $1
 RETURNING ` + linkColumns + `, updated_at`
@@ -170,9 +228,46 @@ WHERE (link_id, day, visitor_hash) IN (
 // rowScanner 让 QueryRow 和 Rows 共用一段扫描逻辑。
 type rowScanner = pgdb.RowScanner
 
+func nullableTextParam(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func scanCreator(creatorID sql.NullInt64, name, email string) *link.Creator {
+	if !creatorID.Valid {
+		return nil
+	}
+	return &link.Creator{
+		ID:    creatorID.Int64,
+		Name:  name,
+		Email: email,
+	}
+}
+
+func scanUpdatedAdminLink(scanner rowScanner) (*link.AdminLink, time.Time, error) {
+	var (
+		got           link.AdminLink
+		updatedAt     time.Time
+		lastClickedAt sql.NullTime
+		creatorID     sql.NullInt64
+		creatorName   string
+		creatorEmail  string
+	)
+	base, err := scanLink(scanner, &got.Clicks, &updatedAt, &lastClickedAt, &creatorID, &creatorName, &creatorEmail)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	got.Link = *base
+	got.LastClickedAt = nullTimeUTC(lastClickedAt)
+	got.Creator = scanCreator(creatorID, creatorName, creatorEmail)
+	return &got, updatedAt.UTC(), nil
+}
+
 /*
-GetForTenant 按短码和租户查一条链接，包含已过期链接。
-不存在和其他租户的链接都返回 link.ErrNotFound，不透露链接是否存在。
+GetForTenant 按短码和租户查一条未删除链接，包含已过期链接。
+已软删除、不存在和其他租户的链接都返回 link.ErrNotFound，不透露链接是否存在。
 */
 func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
 	if tenantID <= 0 {
@@ -221,7 +316,7 @@ func appendLinkFilters(b *strings.Builder, args *[]any, status link.Status, quer
 	if query != "" {
 		*args = append(*args, "%"+likeEscaper.Replace(query)+"%")
 		idx := len(*args)
-		fmt.Fprintf(b, ` AND (l.code ILIKE $%d ESCAPE '\' OR l.url ILIKE $%d ESCAPE '\')`, idx, idx)
+		fmt.Fprintf(b, ` AND (l.code ILIKE $%d ESCAPE '\' OR l.url ILIKE $%d ESCAPE '\' OR l.title ILIKE $%d ESCAPE '\')`, idx, idx, idx)
 	}
 	return nil
 }
@@ -265,6 +360,29 @@ func buildListLinksQuery(sort link.Sort, cursor *link.ListCursor, tenantID int64
 	return b.String(), args, nil
 }
 
+func buildListTrashedLinksQuery(cursor *link.ListCursor, tenantID int64, limit int, query string, includeAnalytics bool) (string, []any, error) {
+	var b strings.Builder
+	if includeAnalytics {
+		b.WriteString(listTrashedLinksBaseSQL)
+	} else {
+		b.WriteString(listTrashedLinksNoAnalyticsBaseSQL)
+	}
+	args := []any{tenantID}
+	if cursor != nil {
+		if cursor.DeletedAt == nil || cursor.DeletedAt.IsZero() || cursor.ID <= 0 {
+			return "", nil, fmt.Errorf("list trashed links: invalid cursor")
+		}
+		args = append(args, cursor.DeletedAt.UTC(), cursor.ID)
+		fmt.Fprintf(&b, "\n  AND (l.deleted_at, l.id) < ($%d, $%d)", len(args)-1, len(args))
+	}
+	if err := appendLinkFilters(&b, &args, "", query); err != nil {
+		return "", nil, err
+	}
+	args = append(args, limit)
+	fmt.Fprintf(&b, "\nORDER BY l.deleted_at DESC, l.id DESC\nLIMIT $%d", len(args))
+	return b.String(), args, nil
+}
+
 func buildClickedTodayQuery(cursor *link.ListCursor, tenantID int64, limit int, status link.Status, query string) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString(listClickedTodayBaseSQL)
@@ -299,20 +417,44 @@ func buildUnclickedTodayQuery(afterID *int64, tenantID int64, limit int, status 
 }
 
 /*
-List 返回租户的链接，包含已过期链接，按 opts.Sort 固定降序，并支持按状态和关键词筛选。
-调用方要判断有没有下一页时把 Limit 多要一条；这里不额外查询总数。
-排序字段会随点击变化，sort=clicks / clicks_today 的翻页可能重复或漏项，
-默认 sort=id 保持稳定。见 ADR 0011。
+List 返回租户的链接，包含已过期链接，按 opts.Sort 固定降序，并支持按状态和关键词筛选；
+当 opts.Trashed 为 true 时独立扫描回收站（按 deleted_at DESC, id DESC 排序，不支持 status 与按点击排序）。
 */
 func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
 	if opts.Limit <= 0 {
 		return nil, fmt.Errorf("list links: limit must be positive")
 	}
-	if opts.Status != "" && !opts.Status.Valid() {
-		return nil, fmt.Errorf("list links: invalid status %q", opts.Status)
-	}
 	if opts.TenantID <= 0 {
 		return []link.AdminLink{}, nil
+	}
+
+	if opts.Trashed {
+		if opts.Status != "" {
+			return nil, fmt.Errorf("list links: status filter is not supported for trashed links")
+		}
+		if opts.Sort != "" && opts.Sort != link.SortID {
+			return nil, fmt.Errorf("list links: sort %q is not supported for trashed links", opts.Sort)
+		}
+		query, args, err := buildListTrashedLinksQuery(opts.Cursor, opts.TenantID, opts.Limit, opts.Query, s.analyticsEnabled)
+		if err != nil {
+			return nil, err
+		}
+		var out []link.AdminLink
+		if err := s.withTenantReadTx(ctx, opts.TenantID, func(tx *sql.Tx) error {
+			items, qErr := queryAdminLinks(ctx, tx, opts.Limit, query, args...)
+			if qErr != nil {
+				return qErr
+			}
+			out = items
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+
+	if opts.Status != "" && !opts.Status.Valid() {
+		return nil, fmt.Errorf("list links: invalid status %q", opts.Status)
 	}
 
 	if !s.analyticsEnabled && (opts.Sort == link.SortClicks || opts.Sort == link.SortClicksToday) {
@@ -423,31 +565,42 @@ func scanAdminLinks(rows *sql.Rows, capHint int) ([]link.AdminLink, error) {
 }
 
 /*
-Update 修改 URL、expires_at 和/或停用状态，返回修改后的链接。
-链接不存在、已删除或属于其他租户都返回 link.ErrNotFound；已封禁返回 link.ErrBanned，
-不落任何修改。停用的链接仍然可以改 URL 和过期时间。
-把 expires_at 改到将来可以让过期链接重新生效；只改 URL 时过期状态不变。
+Update 修改 URL、标题、expires_at 和/或停用状态，并递增乐观锁 version。
+链接不存在、已软删除或属于其他租户都返回 link.ErrNotFound；已封禁返回 link.ErrBanned；
+传入 expected_version 且与当前版本不一致返回 link.ErrVersionConflict。
 */
 func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
 	if u.Empty() {
 		return nil, fmt.Errorf("update link: no fields to update")
 	}
+	if u.Title != nil {
+		normalized, err := link.ValidateTitle(*u.Title)
+		if err != nil {
+			return nil, err
+		}
+		u.Title = &normalized
+	}
+	if u.ExpectedVersion != nil && *u.ExpectedVersion <= 0 {
+		return nil, fmt.Errorf("update link: expected_version must be positive")
+	}
 
 	var (
 		hasURL        bool
-		newURL        any
 		hasExpires    bool
 		newExpiry     any
 		hasDisabled   bool
 		disabledValue bool
 	)
-	metaFields := make([]string, 0, 3)
+	metaFields := make([]string, 0, 4)
 	auditMeta := map[string]any{}
 	if u.URL != nil {
 		hasURL = true
-		newURL = *u.URL
 		metaFields = append(metaFields, "url")
 		auditMeta["url"] = *u.URL
+	}
+	if u.Title != nil {
+		metaFields = append(metaFields, "title")
+		auditMeta["title"] = *u.Title
 	}
 	if u.ClearExpiresAt {
 		hasExpires = true
@@ -474,13 +627,14 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 		return nil, link.ErrNotFound
 	}
 
-	var got link.AdminLink
+	var got *link.AdminLink
 	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
 		var (
-			id       int64
-			isBanned bool
+			id         int64
+			isBanned   bool
+			curVersion int
 		)
-		err := tx.QueryRowContext(ctx, lockLinkForTenantUpdateSQL, code, tenantID).Scan(&id, &isBanned)
+		err := tx.QueryRowContext(ctx, lockLinkForTenantUpdateSQL, code, tenantID).Scan(&id, &isBanned, &curVersion)
 		if errors.Is(err, sql.ErrNoRows) {
 			return link.ErrNotFound
 		}
@@ -490,51 +644,50 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 		if isBanned {
 			return link.ErrBanned
 		}
+		if u.ExpectedVersion != nil && curVersion != *u.ExpectedVersion {
+			return link.ErrVersionConflict
+		}
 
-		var (
-			updatedAt     time.Time
-			lastClickedAt sql.NullTime
-		)
-		base, err := scanLink(tx.QueryRowContext(ctx, updateLinkRowSQL,
-			hasURL, newURL, hasExpires, newExpiry, hasDisabled, disabledValue, id,
-		), &got.Clicks, &updatedAt, &lastClickedAt)
+		scanned, updatedAt, err := scanUpdatedAdminLink(tx.QueryRowContext(ctx, updateLinkRowSQL,
+			nullableTextParam(u.URL), nullableTextParam(u.Title), hasExpires, newExpiry, hasDisabled, disabledValue, id, curVersion,
+		))
+		if errors.Is(err, sql.ErrNoRows) {
+			return link.ErrVersionConflict
+		}
 		if err != nil {
 			return fmt.Errorf("update link: %w", err)
 		}
-		updatedAt = updatedAt.UTC()
-
-		if s.analyticsEnabled {
-			got.LastClickedAt = nullTimeUTC(lastClickedAt)
-			if err := tx.QueryRowContext(ctx, selectTodayLinkClicksSQL, id).Scan(&got.ClicksToday); err != nil {
+		if !s.analyticsEnabled {
+			scanned.LastClickedAt = nil
+		} else {
+			if err := tx.QueryRowContext(ctx, selectTodayLinkClicksSQL, id).Scan(&scanned.ClicksToday); err != nil {
 				return fmt.Errorf("update link: read today clicks: %w", err)
 			}
 		}
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, base.Code, auditMeta); err != nil {
+		auditMeta["version"] = scanned.Version
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, scanned.Code, auditMeta); err != nil {
 			return fmt.Errorf("update link: %w", err)
 		}
 		if err := s.dispatchTxHooks(ctx, tx, LinkUpdatedEvent{
-			Link:          *base,
+			Link:          scanned.Link,
 			URLChanged:    hasURL,
 			ChangedFields: metaFields,
 			UpdatedAt:     updatedAt,
 		}); err != nil {
 			return fmt.Errorf("update link: %w", err)
 		}
-		got.Link = *base
+		got = scanned
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &got, nil
+	return got, nil
 }
 
 /*
-Delete 在事务内先锁并删除 links 主行、写必选审计日志，再经 TxHook 分发 LinkDeletedEvent
-（按已启用特性同事务入队 link.purge_stats 或扇出 Webhook，ADR 0025、ADR 0029、ADR 0031）。
-三张日统计表的残留行由 worker 分批异步回收，避免热点短链删表拉长数据库行锁。
-已封禁的链接返回 link.ErrBanned，不删任何东西：链接这一行就是封禁记录，
-删掉之后违规 URL、原因和归属租户都没有依据。其他租户的链接仍是 link.ErrNotFound。
+Delete 将短链软删除移入回收站（设置 deleted_at），写必选审计日志并经 TxHook 分发 LinkDeletedEvent
+（触发 Webhook，但不清理统计也不返还配额）。已封禁返回 link.ErrBanned；已删除或其他租户返回 link.ErrNotFound。
 */
 func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 	if _, _, _, err := requireAuditMeta(ctx); err != nil {
@@ -545,13 +698,13 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 	}
 	return s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
 		var (
-			id     int64
-			urlStr string
-			banned bool
+			id        int64
+			urlStr    string
+			banned    bool
+			isDeleted bool
 		)
-		err := tx.QueryRowContext(ctx,
-			`SELECT id, url, banned_at IS NOT NULL FROM links WHERE code = $1 AND tenant_id = $2 FOR UPDATE`,
-			code, tenantID).Scan(&id, &urlStr, &banned)
+		err := tx.QueryRowContext(ctx, lockLinkForTenantLifecycleSQL, code, tenantID).
+			Scan(&id, &urlStr, &banned, &isDeleted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return link.ErrNotFound
 		}
@@ -561,9 +714,12 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 		if banned {
 			return link.ErrBanned
 		}
+		if isDeleted {
+			return link.ErrNotFound
+		}
 
 		var deletedAt time.Time
-		if err := tx.QueryRowContext(ctx, `DELETE FROM links WHERE id = $1 RETURNING now()`, id).Scan(&deletedAt); err != nil {
+		if err := tx.QueryRowContext(ctx, softDeleteLinkRowSQL, id).Scan(&deletedAt); err != nil {
 			return fmt.Errorf("delete link: %w", err)
 		}
 		deletedAt = deletedAt.UTC()
@@ -571,6 +727,7 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkDelete, audit.TargetLink, code, map[string]any{
 			"link_id": id,
 			"url":     urlStr,
+			"soft":    true,
 		}); err != nil {
 			return fmt.Errorf("delete link: %w", err)
 		}
@@ -585,6 +742,185 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 		}
 		return nil
 	})
+}
+
+/*
+Restore 将回收站中的短链恢复为主列表可管理状态，清空 deleted_at 并递增 version，
+写 audit.ActionLinkRestore，并经 LinkRestoredEvent 重新触发异步 URL 风控扫描。
+*/
+func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+	if _, _, _, err := requireAuditMeta(ctx); err != nil {
+		return nil, fmt.Errorf("restore link: %w", err)
+	}
+	if tenantID <= 0 {
+		return nil, link.ErrNotFound
+	}
+	var got *link.AdminLink
+	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+		var (
+			id        int64
+			urlStr    string
+			banned    bool
+			isDeleted bool
+		)
+		err := tx.QueryRowContext(ctx, lockLinkForTenantLifecycleSQL, code, tenantID).
+			Scan(&id, &urlStr, &banned, &isDeleted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return link.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("restore link: %w", err)
+		}
+		if banned {
+			return link.ErrBanned
+		}
+		if !isDeleted {
+			return link.ErrNotFound
+		}
+
+		scanned, updatedAt, err := scanUpdatedAdminLink(tx.QueryRowContext(ctx, restoreLinkRowSQL, id))
+		if err != nil {
+			return fmt.Errorf("restore link: %w", err)
+		}
+		if !s.analyticsEnabled {
+			scanned.LastClickedAt = nil
+		} else {
+			if err := tx.QueryRowContext(ctx, selectTodayLinkClicksSQL, id).Scan(&scanned.ClicksToday); err != nil {
+				return fmt.Errorf("restore link: read today clicks: %w", err)
+			}
+		}
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkRestore, audit.TargetLink, scanned.Code, map[string]any{
+			"link_id": scanned.ID,
+			"url":     scanned.URL,
+			"version": scanned.Version,
+		}); err != nil {
+			return fmt.Errorf("restore link: %w", err)
+		}
+		if err := s.dispatchTxHooks(ctx, tx, LinkRestoredEvent{
+			Link:       scanned.Link,
+			RestoredAt: updatedAt,
+		}); err != nil {
+			return fmt.Errorf("restore link: %w", err)
+		}
+		got = scanned
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return got, nil
+}
+
+/*
+PermanentDelete 永久物理删除已在回收站中的短链，写 audit.ActionLinkPurge 并经 LinkPurgedEvent 异步分批清理统计表。
+未入回收站的活跃链接或不属于该租户的链接返回 link.ErrNotFound；已封禁返回 link.ErrBanned。
+*/
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+	if _, _, _, err := requireAuditMeta(ctx); err != nil {
+		return fmt.Errorf("permanent delete link: %w", err)
+	}
+	if tenantID <= 0 {
+		return link.ErrNotFound
+	}
+	return s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+		var (
+			id        int64
+			urlStr    string
+			banned    bool
+			isDeleted bool
+		)
+		err := tx.QueryRowContext(ctx, lockLinkForTenantLifecycleSQL, code, tenantID).
+			Scan(&id, &urlStr, &banned, &isDeleted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return link.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("permanent delete link: %w", err)
+		}
+		if banned {
+			return link.ErrBanned
+		}
+		if !isDeleted {
+			return link.ErrNotFound
+		}
+
+		var purgedAt time.Time
+		if err := tx.QueryRowContext(ctx, permanentDeleteLinkRowSQL, id).Scan(&purgedAt); err != nil {
+			return fmt.Errorf("permanent delete link: %w", err)
+		}
+		purgedAt = purgedAt.UTC()
+
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, code, map[string]any{
+			"link_id": id,
+			"url":     urlStr,
+			"trigger": "manual",
+		}); err != nil {
+			return fmt.Errorf("permanent delete link: %w", err)
+		}
+		if err := s.dispatchTxHooks(ctx, tx, LinkPurgedEvent{
+			TenantID: tenantID,
+			LinkID:   id,
+			Code:     code,
+			URL:      urlStr,
+			PurgedAt: purgedAt,
+		}); err != nil {
+			return fmt.Errorf("permanent delete link: %w", err)
+		}
+		return nil
+	})
+}
+
+/*
+CleanupTrashedLinks 由 worker 按保留期（如 30 天）分批物理清理过期回收站短链，
+使用 FOR UPDATE SKIP LOCKED 避免阻塞活跃请求，并在关闭结果集后同事务触发 LinkPurgedEvent 入队统计清理。
+*/
+func (s *Store) CleanupTrashedLinks(ctx context.Context, retention time.Duration, limit int) (int64, error) {
+	if retention < 0 {
+		return 0, fmt.Errorf("cleanup trashed links: retention must not be negative")
+	}
+	if limit <= 0 {
+		return 0, fmt.Errorf("cleanup trashed links: limit must be positive")
+	}
+	var count int64
+	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
+		events, err := scanCleanupPurgedEvents(ctx, tx, retention, limit)
+		if err != nil {
+			return err
+		}
+		for _, ev := range events {
+			if err := s.dispatchTxHooks(ctx, tx, ev); err != nil {
+				return fmt.Errorf("cleanup trashed links: %w", err)
+			}
+		}
+		count = int64(len(events))
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func scanCleanupPurgedEvents(ctx context.Context, tx *sql.Tx, retention time.Duration, limit int) ([]LinkPurgedEvent, error) {
+	rows, err := tx.QueryContext(ctx, cleanupTrashedLinksSQL, retention.Microseconds(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("cleanup trashed links: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var events []LinkPurgedEvent
+	for rows.Next() {
+		var ev LinkPurgedEvent
+		if err := rows.Scan(&ev.TenantID, &ev.LinkID, &ev.Code, &ev.URL, &ev.PurgedAt); err != nil {
+			return nil, fmt.Errorf("cleanup trashed links: %w", err)
+		}
+		ev.PurgedAt = ev.PurgedAt.UTC()
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("cleanup trashed links: %w", err)
+	}
+	return events, nil
 }
 
 // PurgeLinkStatsBatch 按完整主键元组分批清理已删除链接的四张统计表（日表与小时表）残留行。
@@ -613,11 +949,7 @@ func (s *Store) PurgeLinkStatsBatch(ctx context.Context, linkID int64, limit int
 
 /*
 Ban 按短码封禁一条链接，不要求租户 ID：平台封禁的是短码指向的内容。
-reason 和 source 先在 Go 里校验，非法值不落库；数据库 CHECK 兜底。
-已封禁的链接再封一次，保留第一次的时间、原因和来源，照样返回这一行。
-短码不存在返回 link.ErrNotFound。
-返回的 Link 带完整状态（ExpiresAt、DisabledAt、Ban），
-缓存层据此决定解封后写正缓存还是负缓存。
+若链接此时正处于回收站，banLinkRowSQL 会同步清空 deleted_at 并递增 version 将其拉回只读封禁态留证。
 */
 func (s *Store) Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	return s.ban(ctx, code, "", reason, source)
@@ -625,7 +957,7 @@ func (s *Store) Ban(ctx context.Context, code string, reason link.BanReason, sou
 
 /*
 BanIfURL 仅当链接当前 URL 仍等于 expectedURL 时封禁，用于异步风控防并发改写误封（ADR 0020）。
-链接已删除返回 link.ErrNotFound；链接仍在但 URL 已变更返回 link.ErrURLChanged。
+链接已物理删除返回 link.ErrNotFound；链接在回收站仍会被拉回封禁态；URL 已变更返回 link.ErrURLChanged。
 */
 func (s *Store) BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	if expectedURL == "" {
@@ -661,16 +993,21 @@ func (s *Store) ban(ctx context.Context, code, expectedURL string, reason link.B
 		cur := existing
 		newlyBanned := existing.Ban == nil
 		if newlyBanned {
+			wasTrashed := existing.DeletedAt != nil
 			cur, err = scanLink(tx.QueryRowContext(ctx, banLinkRowSQL, string(reason), string(source), existing.ID))
 			if err != nil {
 				return fmt.Errorf("ban link: %w", err)
 			}
-			if err := insertAuditLogTx(ctx, tx, cur.TenantID, 0, audit.ActionLinkBan, audit.TargetLink, cur.Code, map[string]any{
+			auditMeta := map[string]any{
 				"link_id": cur.ID,
 				"url":     cur.URL,
 				"reason":  string(cur.Ban.Reason),
 				"source":  string(cur.Ban.Source),
-			}); err != nil {
+			}
+			if wasTrashed {
+				auditMeta["restored_from_trash"] = true
+			}
+			if err := insertAuditLogTx(ctx, tx, cur.TenantID, 0, audit.ActionLinkBan, audit.TargetLink, cur.Code, auditMeta); err != nil {
 				return fmt.Errorf("ban link: %w", err)
 			}
 		}
@@ -690,7 +1027,7 @@ func (s *Store) ban(ctx context.Context, code, expectedURL string, reason link.B
 }
 
 /*
-Unban 按短码解封，把三个封禁字段一起清空，不要求租户 ID。
+Unban 按短码解封，把三个封禁字段一起清空并递增 version，不要求租户 ID。
 没被封禁的链接解封是空操作，仍然返回这一行；短码不存在返回 link.ErrNotFound。
 解封后链接可能仍然停用或过期，能不能跳转由调用方看 Servable。
 */
@@ -761,30 +1098,35 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 }
 
 /*
-scanLink 读取链接的十列：id、code、url、expires_at、created_at、tenant_id、
-disabled_at、banned_at、ban_reason、ban_source。返回的 Link 带完整状态：
-时间统一转成 UTC，封禁字段同有同无，以 banned_at 是否为空判断有没有封禁。
-extra 是调用方追加在后面的列，例如管理列表的两个计数。
+scanLink 读取链接的基础列（顺序与 linkColumns 严格一致）：
+id、code、url、title、expires_at、created_at、tenant_id、created_by、version、disabled_at、deleted_at、banned_at、ban_reason、ban_source。
 */
 func scanLink(scanner rowScanner, extra ...any) (*link.Link, error) {
 	var (
 		got        link.Link
 		expiresAt  sql.NullTime
+		createdBy  sql.NullInt64
 		disabledAt sql.NullTime
+		deletedAt  sql.NullTime
 		bannedAt   sql.NullTime
 		banReason  sql.NullString
 		banSource  sql.NullString
 	)
 	dest := []any{
-		&got.ID, &got.Code, &got.URL, &expiresAt, &got.CreatedAt, &got.TenantID,
-		&disabledAt, &bannedAt, &banReason, &banSource,
+		&got.ID, &got.Code, &got.URL, &got.Title, &expiresAt, &got.CreatedAt, &got.TenantID,
+		&createdBy, &got.Version, &disabledAt, &deletedAt, &bannedAt, &banReason, &banSource,
 	}
 	dest = append(dest, extra...)
 	if err := scanner.Scan(dest...); err != nil {
 		return nil, err
 	}
 	got.ExpiresAt = nullTimeUTC(expiresAt)
+	if createdBy.Valid {
+		uid := createdBy.Int64
+		got.CreatedBy = &uid
+	}
 	got.DisabledAt = nullTimeUTC(disabledAt)
+	got.DeletedAt = nullTimeUTC(deletedAt)
 	if bannedAt.Valid {
 		got.Ban = &link.Ban{
 			At:     bannedAt.Time.UTC(),
@@ -796,17 +1138,21 @@ func scanLink(scanner rowScanner, extra ...any) (*link.Link, error) {
 	return &got, nil
 }
 
-// scanAdminLink 读取链接和统计计数与最后点击时间。列顺序和 adminLinkColumns 一致。
+// scanAdminLink 读取链接、统计计数、最后点击时间与创建者摘要。列顺序和 adminLinkColumns 一致。
 func scanAdminLink(scanner rowScanner) (*link.AdminLink, error) {
 	var (
 		got           link.AdminLink
 		lastClickedAt sql.NullTime
+		creatorID     sql.NullInt64
+		creatorName   string
+		creatorEmail  string
 	)
-	base, err := scanLink(scanner, &got.Clicks, &got.ClicksToday, &lastClickedAt)
+	base, err := scanLink(scanner, &got.Clicks, &got.ClicksToday, &lastClickedAt, &creatorID, &creatorName, &creatorEmail)
 	if err != nil {
 		return nil, err
 	}
 	got.Link = *base
 	got.LastClickedAt = nullTimeUTC(lastClickedAt)
+	got.Creator = scanCreator(creatorID, creatorName, creatorEmail)
 	return &got, nil
 }

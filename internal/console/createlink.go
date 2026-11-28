@@ -6,16 +6,18 @@ import (
 	"time"
 
 	"shortlink/internal/httpx"
+	"shortlink/internal/identity"
 	"shortlink/internal/link"
 )
 
 type createLinkRequest struct {
 	URL       string     `json:"url"`
+	Title     string     `json:"title"`
 	ExpiresAt *time.Time `json:"expires_at"`
 }
 
 /*
-handleCreate 解析并校验 JSON 请求体，创建短链后返回 201 和 Location。
+handleCreate 解析并校验 JSON 请求体，创建短链后返回 201、Location 与 ETag。
 请求体先限制大小并整体解码，避免只读到第一个 JSON 值就放过尾部内容。
 */
 func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -30,6 +32,10 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 	req, err := decodeCreateRequest(body)
 	if err != nil {
+		if isJSONFieldError(err, "title") {
+			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, "invalid title")
+			return
+		}
 		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, expiresAtDecodeMessage(err))
 		return
 	}
@@ -45,12 +51,28 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 租户来自鉴权中间件。请求 JSON 里没有这个字段，客户端传了会被当成未知字段拒绝。
+	title, err := link.ValidateTitle(req.Title)
+	if err != nil {
+		if verr, ok := errors.AsType[*link.ValidationError](err); ok {
+			httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, verr.Error())
+			return
+		}
+		s.logger.ErrorContext(r.Context(), "validate title", "err", err)
+		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	l.Title = title
+
+	// 租户与创建者来自鉴权中间件，不能从请求体传入。
 	p, ok := principalOrInternalError(s.logger, w, r)
 	if !ok {
 		return
 	}
 	l.TenantID = p.Tenant.ID
+	if p.ActorKind == identity.ActorUser && p.ActorID > 0 {
+		uid := p.ActorID
+		l.CreatedBy = &uid
+	}
 
 	if err := s.store.Create(r.Context(), l); err != nil {
 		/*
@@ -66,7 +88,8 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Location", redirectPrefix+l.Code)
-	httpx.WriteJSON(s.logger, r.Context(), w, http.StatusCreated, newCreatedLinkResponse(l, s.hasModule(ModuleAnalytics)))
+	w.Header().Set("ETag", formatLinkETag(l.Version))
+	httpx.WriteJSON(s.logger, r.Context(), w, http.StatusCreated, newCreatedLinkResponse(l, nil, s.hasModule(ModuleAnalytics)))
 }
 
 // decodeCreateRequest 按严格模式解码创建短链请求，未知字段（例如拼错的 expire_at）会被拒绝。

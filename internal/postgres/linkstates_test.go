@@ -193,6 +193,12 @@ func TestUpdateAndDeleteBanned(t *testing.T) {
 	if err := store.Delete(ctx, tenantID, l.Code); !errors.Is(err, link.ErrBanned) {
 		t.Errorf("Delete banned error = %v, want ErrBanned", err)
 	}
+	if _, err := store.Restore(ctx, tenantID, l.Code); !errors.Is(err, link.ErrBanned) {
+		t.Errorf("Restore banned error = %v, want ErrBanned", err)
+	}
+	if err := store.PermanentDelete(ctx, tenantID, l.Code); !errors.Is(err, link.ErrBanned) {
+		t.Errorf("PermanentDelete banned error = %v, want ErrBanned", err)
+	}
 
 	admin, err := store.GetForTenant(ctx, tenantID, l.Code)
 	if err != nil {
@@ -340,21 +346,23 @@ func TestBanCheckConstraints(t *testing.T) {
 		bannedAt   any
 		reason     any
 		source     any
+		deletedAt  any
 		constraint string
 	}{
-		{"banned_at only", now, nil, nil, "ck_links_ban_fields"},
-		{"reason without source", now, "phishing", nil, "ck_links_ban_fields"},
-		{"reason and source without banned_at", nil, "phishing", "operator", "ck_links_ban_fields"},
-		{"unknown reason", now, "phishing2", "operator", "ck_links_ban_reason"},
-		{"empty reason", now, "", "operator", "ck_links_ban_reason"},
-		{"unknown source", now, "phishing", "admin", "ck_links_ban_source"},
-		{"empty source", now, "phishing", "", "ck_links_ban_source"},
+		{"banned_at only", now, nil, nil, nil, "ck_links_ban_fields"},
+		{"reason without source", now, "phishing", nil, nil, "ck_links_ban_fields"},
+		{"reason and source without banned_at", nil, "phishing", "operator", nil, "ck_links_ban_fields"},
+		{"unknown reason", now, "phishing2", "operator", nil, "ck_links_ban_reason"},
+		{"empty reason", now, "", "operator", nil, "ck_links_ban_reason"},
+		{"unknown source", now, "phishing", "admin", nil, "ck_links_ban_source"},
+		{"empty source", now, "phishing", "", nil, "ck_links_ban_source"},
+		{"banned and trashed together", now, "phishing", "operator", now, "ck_links_not_both_banned_and_deleted"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := store.db.ExecContext(ctx, `
-UPDATE links SET banned_at = $2, ban_reason = $3, ban_source = $4 WHERE id = $1`,
-				l.ID, tt.bannedAt, tt.reason, tt.source)
+UPDATE links SET banned_at = $2, ban_reason = $3, ban_source = $4, deleted_at = $5 WHERE id = $1`,
+				l.ID, tt.bannedAt, tt.reason, tt.source, tt.deletedAt)
 			pgErr, ok := errors.AsType[*pgconn.PgError](err)
 			if !ok {
 				t.Fatalf("error = %v, want *pgconn.PgError", err)
@@ -374,5 +382,55 @@ UPDATE links SET banned_at = $2, ban_reason = $3, ban_source = $4 WHERE id = $1`
 				t.Errorf("Ban = %+v after rejected update, want nil", admin.Ban)
 			}
 		})
+	}
+}
+
+/*
+TestBanPullsTrashedLinkOutOfTrash 验证软删回收站中的短链被平台 Ban 或风控 BanIfURL 命中时，
+会清空 deleted_at、递增 version 并拉回只读封禁态留证（ADR 0040）。
+*/
+func TestBanPullsTrashedLinkOutOfTrash(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	l1 := createLink(t, store, tenantID, "https://evil.example/trashed-ban")
+	if err := store.Delete(ctx, tenantID, l1.Code); err != nil {
+		t.Fatalf("Delete l1: %v", err)
+	}
+	banned1, err := store.Ban(ctx, l1.Code, link.BanReasonPhishing, link.BanSourceOperator)
+	if err != nil {
+		t.Fatalf("Ban trashed link: %v", err)
+	}
+	if banned1.DeletedAt != nil || banned1.Ban == nil || banned1.Version != 2 {
+		t.Fatalf("banned1 = %+v, want DeletedAt=nil, Ban!=nil, Version=2", banned1)
+	}
+
+	l2 := createLink(t, store, tenantID, "https://evil.example/trashed-risk")
+	if err := store.Delete(ctx, tenantID, l2.Code); err != nil {
+		t.Fatalf("Delete l2: %v", err)
+	}
+	banned2, err := store.BanIfURL(ctx, l2.Code, l2.URL, link.BanReasonMalware, link.BanSourceRisk)
+	if err != nil {
+		t.Fatalf("BanIfURL trashed link: %v", err)
+	}
+	if banned2.DeletedAt != nil || banned2.Ban == nil || banned2.Version != 2 {
+		t.Fatalf("banned2 = %+v, want DeletedAt=nil, Ban!=nil, Version=2", banned2)
+	}
+
+	trashed, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Trashed: true})
+	if err != nil {
+		t.Fatalf("List trashed: %v", err)
+	}
+	if len(trashed) != 0 {
+		t.Errorf("trashed = %+v, want 0 after ban pulled rows out of trash", trashed)
+	}
+	for _, code := range []string{l1.Code, l2.Code} {
+		got, err := store.GetForTenant(ctx, tenantID, code)
+		if err != nil {
+			t.Fatalf("GetForTenant(%s): %v", code, err)
+		}
+		if got.Status(time.Now()) != link.StatusBanned || got.Version != 2 {
+			t.Errorf("%s status/version = (%s, %d), want (banned, 2)", code, got.Status(time.Now()), got.Version)
+		}
 	}
 }

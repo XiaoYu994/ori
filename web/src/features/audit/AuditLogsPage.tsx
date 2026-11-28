@@ -42,6 +42,8 @@ const ACTION_META: Record<AuditAction, { label: string; variant: BadgeProps['var
   'link.create': { label: '创建短链', variant: 'success' },
   'link.update': { label: '修改短链', variant: 'outline' },
   'link.delete': { label: '删除短链', variant: 'destructive' },
+  'link.restore': { label: '恢复短链', variant: 'success' },
+  'link.purge': { label: '彻底删除短链', variant: 'destructive' },
   'link.ban': { label: '封禁短链', variant: 'destructive' },
   'link.unban': { label: '解封短链', variant: 'success' },
   'member.role_update': { label: '变更成员角色', variant: 'secondary' },
@@ -62,7 +64,15 @@ const ACTION_META: Record<AuditAction, { label: string; variant: BadgeProps['var
 const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[] }> = [
   {
     label: '短链管理',
-    actions: ['link.create', 'link.update', 'link.delete', 'link.ban', 'link.unban'],
+    actions: [
+      'link.create',
+      'link.update',
+      'link.delete',
+      'link.restore',
+      'link.purge',
+      'link.ban',
+      'link.unban',
+    ],
   },
   {
     label: '成员与邀请',
@@ -116,6 +126,11 @@ const METADATA_KEY_LABELS: Record<string, string> = {
   previous_reason: '原封禁原因',
   previous_source: '原封禁来源',
   url: '目标地址',
+  title: '标题备注',
+  version: '版本号',
+  soft: '移入回收站',
+  trigger: '清理触发方式',
+  restored_from_trash: '从回收站拉回封禁',
   disabled: '已停用',
   enabled: '已启用',
   scopes: '权限范围',

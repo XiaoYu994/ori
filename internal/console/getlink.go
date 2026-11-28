@@ -30,6 +30,7 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		s.handleAdminStoreError(w, r, "get link", err, code)
 		return
 	}
+	w.Header().Set("ETag", formatLinkETag(got.Version))
 	httpx.WriteJSON(s.logger, r.Context(), w, http.StatusOK, newLinkResponse(*got, s.hasModule(ModuleAnalytics)))
 }
 

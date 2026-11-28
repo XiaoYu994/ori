@@ -41,6 +41,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("GET "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksRead, s.handleGet))
 	mux.Handle("PATCH "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleUpdate))
 	mux.Handle("DELETE "+apiV1Prefix+"/links/{code}", s.consoleRoute(identity.PermLinksWrite, s.handleDelete))
+	mux.Handle("POST "+apiV1Prefix+"/links/{code}/restore", s.consoleRoute(identity.PermLinksWrite, s.handleRestore))
+	mux.Handle("DELETE "+apiV1Prefix+"/links/{code}/permanent", s.consoleRoute(identity.PermLinksWrite, s.handlePermanentDelete))
 	if s.web != nil {
 		mux.Handle("/", s.web)
 	}

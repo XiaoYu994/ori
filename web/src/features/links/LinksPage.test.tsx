@@ -75,7 +75,7 @@ describe('LinksPage', () => {
     await user.click(screen.getByRole('button', { name: '操作 Bann9999' }));
     expect(await screen.findByText('封禁链接不可修改或删除')).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: /编辑目标网址/ })).toHaveAttribute('data-disabled');
-    expect(screen.getByRole('menuitem', { name: /永久删除/ })).toHaveAttribute('data-disabled');
+    expect(screen.getByRole('menuitem', { name: /移入回收站/ })).toHaveAttribute('data-disabled');
   });
 
   it('shows read-only banner and hides write controls and quick-shorten bar for viewer role', async () => {
@@ -446,5 +446,293 @@ describe('LinksPage', () => {
 
     expect(screen.getByLabelText('搜索短链')).toHaveValue('');
     expect(screen.queryByRole('button', { name: /直达 \/r\/AbC12345/ })).not.toBeInTheDocument();
+  });
+
+  it('displays title, created_by, prefetches detail on hover/focus, and rolls back optimistic disable on failure', async () => {
+    const user = userEvent.setup();
+    let rejectPatch!: (reason?: unknown) => void;
+    const patchPromise = new Promise<Response>((_resolve, reject) => {
+      rejectPatch = reject;
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/links/Opt11111' && init?.method === 'PATCH') {
+        return patchPromise;
+      }
+      if (url === '/api/v1/links/Opt11111') {
+        return jsonResponse({
+          code: 'Opt11111',
+          url: 'https://example.com/opt',
+          title: '春招官网',
+          version: 2,
+          status: 'active',
+          created_by: { id: 7, name: 'Alice', email: 'alice@example.com' },
+          created_at: '2026-11-28T08:00:00Z',
+          clicks: 5,
+          clicks_today: 1,
+        });
+      }
+      return jsonResponse({
+        items: [
+          {
+            code: 'Opt11111',
+            url: 'https://example.com/opt',
+            title: '春招官网',
+            version: 2,
+            status: 'active',
+            created_by: { id: 7, name: 'Alice', email: 'alice@example.com' },
+            created_at: '2026-11-28T08:00:00Z',
+            clicks: 5,
+            clicks_today: 1,
+          },
+        ],
+      });
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 4, role: 'owner' });
+
+    expect(await screen.findByText('春招官网')).toBeInTheDocument();
+    expect(screen.getByText('Alice')).toBeInTheDocument();
+
+    await user.hover(screen.getByRole('link', { name: /5.*次点击/ }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/Opt11111',
+        expect.objectContaining({ credentials: 'same-origin' }),
+      );
+    });
+
+    await user.click(screen.getByRole('button', { name: '操作 Opt11111' }));
+    await user.click(await screen.findByRole('menuitem', { name: /停用短链/ }));
+
+    // 乐观更新立即把状态切成已停用（筛选标签 1 个 + 状态徽章 1 个 = 2 个）
+    expect(screen.getAllByText('已停用')).toHaveLength(2);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/Opt11111',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ disabled: true, expected_version: 2 }),
+        }),
+      );
+    });
+
+    // 请求失败后自动回滚回活跃态（状态徽章消失，只剩筛选标签）
+    rejectPatch(new TypeError('Failed to fetch'));
+    await waitFor(() => {
+      expect(screen.getAllByText('已停用')).toHaveLength(1);
+    });
+  });
+
+  it('handles 409 edit conflict by pulling latest and overwriting with latest version', async () => {
+    const user = userEvent.setup();
+    let serverVersion = 1;
+    let serverUrl = 'https://example.com/v1';
+    let serverTitle = '初始标题';
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/links/Con12345' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as {
+          url?: string;
+          title?: string;
+          expected_version?: number;
+        };
+        if (body.expected_version === 1) {
+          serverVersion = 2;
+          serverUrl = 'https://example.com/teammate';
+          serverTitle = '队友已改';
+          return jsonResponse({ error: 'link version conflict' }, 409);
+        }
+        serverUrl = body.url ?? serverUrl;
+        serverTitle = body.title ?? serverTitle;
+        serverVersion += 1;
+        return jsonResponse({
+          code: 'Con12345',
+          url: serverUrl,
+          title: serverTitle,
+          version: serverVersion,
+          status: 'active',
+          created_at: '2026-11-28T08:00:00Z',
+          clicks: 0,
+          clicks_today: 0,
+        });
+      }
+      if (url === '/api/v1/links/Con12345') {
+        return jsonResponse({
+          code: 'Con12345',
+          url: 'https://example.com/teammate',
+          title: '队友已改',
+          version: 2,
+          status: 'active',
+          created_at: '2026-11-28T08:00:00Z',
+          clicks: 0,
+          clicks_today: 0,
+        });
+      }
+      return jsonResponse({
+        items: [
+          {
+            code: 'Con12345',
+            url: serverUrl,
+            title: serverTitle,
+            version: serverVersion,
+            status: 'active',
+            created_at: '2026-11-28T08:00:00Z',
+            clicks: 0,
+            clicks_today: 0,
+          },
+        ],
+      });
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 6, role: 'member' });
+    await screen.findByText('/r/Con12345');
+
+    await user.click(screen.getByRole('button', { name: '操作 Con12345' }));
+    await user.click(await screen.findByRole('menuitem', { name: /编辑目标网址/ }));
+
+    const urlInput = await screen.findByLabelText('目标网址');
+    const titleInput = screen.getByLabelText('标题 / 备注（可选）');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'https://example.com/mine');
+    await user.clear(titleInput);
+    await user.type(titleInput, '我的修改');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    expect(await screen.findByText('检测到并发修改冲突（版本已过期）')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '拉取最新内容' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('目标网址')).toHaveValue('https://example.com/teammate');
+      expect(screen.getByLabelText('标题 / 备注（可选）')).toHaveValue('队友已改');
+    });
+
+    await user.click(screen.getByRole('button', { name: '用我的修改覆盖' }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/Con12345',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({
+            url: 'https://example.com/mine',
+            title: '我的修改',
+            expected_version: 2,
+          }),
+        }),
+      );
+    });
+  });
+
+  it('switches to ?trashed=1 recycle bin, restores and permanently deletes links', async () => {
+    const user = userEvent.setup();
+    let restored = false;
+    let purged = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/links/Trsh1111/restore' && init?.method === 'POST') {
+        restored = true;
+        return jsonResponse({
+          code: 'Trsh1111',
+          url: 'https://example.com/restore',
+          version: 2,
+          status: 'active',
+          created_at: '2026-11-28T08:00:00Z',
+        });
+      }
+      if (url === '/api/v1/links/Trsh2222/permanent' && init?.method === 'DELETE') {
+        purged = true;
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('trashed=1')) {
+        const trashedItems = [
+          ...(!restored
+            ? [
+                {
+                  code: 'Trsh1111',
+                  url: 'https://example.com/restore',
+                  title: '待恢复链接',
+                  version: 1,
+                  status: 'active',
+                  deleted_at: '2026-11-28T09:00:00Z',
+                  created_at: '2026-11-28T08:00:00Z',
+                  clicks: 8,
+                  clicks_today: 0,
+                },
+              ]
+            : []),
+          ...(!purged
+            ? [
+                {
+                  code: 'Trsh2222',
+                  url: 'https://example.com/purge',
+                  version: 1,
+                  status: 'active',
+                  deleted_at: '2026-11-27T09:00:00Z',
+                  created_at: '2026-11-27T08:00:00Z',
+                  clicks: 1,
+                  clicks_today: 0,
+                },
+              ]
+            : []),
+        ];
+        return jsonResponse({ items: trashedItems });
+      }
+      return jsonResponse({
+        items: [
+          {
+            code: 'Live1111',
+            url: 'https://example.com/live',
+            version: 1,
+            status: 'active',
+            created_at: '2026-11-28T08:00:00Z',
+            clicks: 2,
+            clicks_today: 0,
+          },
+        ],
+      });
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 5, role: 'owner' });
+    await screen.findByText('/r/Live1111');
+
+    await user.click(screen.getByRole('button', { name: '回收站' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith('/api/v1/links?limit=20&trashed=1', expect.anything());
+    });
+    expect(await screen.findByText('待恢复链接')).toBeInTheDocument();
+    expect(screen.queryByLabelText('极速缩短长链接')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('排序方式')).not.toBeInTheDocument();
+
+    const restoreBtns = screen.getAllByRole('button', { name: '恢复' });
+    await user.click(restoreBtns[0]!);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/Trsh1111/restore',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByText('待恢复链接')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '彻底删除' }));
+    await user.click(await screen.findByRole('button', { name: '确认彻底删除' }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/Trsh2222/permanent',
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+    });
   });
 });

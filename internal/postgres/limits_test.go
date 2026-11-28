@@ -60,7 +60,7 @@ func monthAtOffset(t *testing.T, store *Store, offset int) string {
 
 func countTenantLinks(t *testing.T, store *Store, tenantID int64) (links, usage int64) {
 	t.Helper()
-	if err := store.db.QueryRow(`SELECT count(*) FROM links WHERE tenant_id = $1`, tenantID).Scan(&links); err != nil {
+	if err := store.db.QueryRow(`SELECT count(*) FROM links WHERE tenant_id = $1 AND deleted_at IS NULL`, tenantID).Scan(&links); err != nil {
 		t.Fatalf("count links: %v", err)
 	}
 	if err := store.db.QueryRow(`SELECT link_usage FROM tenants WHERE id = $1`, tenantID).Scan(&usage); err != nil {

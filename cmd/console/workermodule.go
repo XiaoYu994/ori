@@ -153,6 +153,7 @@ type coreCleanupStore interface {
 	CleanupRevokedSessions(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupDoneJobs(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupDeadJobs(ctx context.Context, retention time.Duration, limit int) (int64, error)
+	CleanupTrashedLinks(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupExpiredInvitationsByExpiry(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupRevokedInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupSupersededInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
@@ -161,13 +162,14 @@ type coreCleanupStore interface {
 }
 
 type coreWorkerModule struct {
-	store               coreCleanupStore
-	cleanupInterval     time.Duration
-	sessionRetention    time.Duration
-	doneJobRetention    time.Duration
-	deadJobRetention    time.Duration
-	invitationRetention time.Duration
-	auditRetentionDays  int
+	store                coreCleanupStore
+	cleanupInterval      time.Duration
+	sessionRetention     time.Duration
+	doneJobRetention     time.Duration
+	deadJobRetention     time.Duration
+	trashedLinkRetention time.Duration
+	invitationRetention  time.Duration
+	auditRetentionDays   int
 }
 
 func (m coreWorkerModule) Name() string { return "core" }
@@ -184,6 +186,7 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	r.Periodic(cleanupBatchTask("sessions.cleanup_revoked", m.cleanupInterval, m.sessionRetention, m.store.CleanupRevokedSessions))
 	r.Periodic(cleanupBatchTask("jobs.cleanup_done", m.cleanupInterval, m.doneJobRetention, m.store.CleanupDoneJobs))
 	r.Periodic(cleanupBatchTask("jobs.cleanup_dead", m.cleanupInterval, m.deadJobRetention, m.store.CleanupDeadJobs))
+	r.Periodic(cleanupBatchTask("links.cleanup_trashed", m.cleanupInterval, m.trashedLinkRetention, m.store.CleanupTrashedLinks))
 	r.Periodic(job.PeriodicTask{
 		Name:     "invitations.cleanup",
 		Interval: m.cleanupInterval,

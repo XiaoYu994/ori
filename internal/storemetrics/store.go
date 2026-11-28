@@ -21,25 +21,28 @@ const (
 	operationsMetricName = "shortlink_store_operations_total"
 	durationMetricName   = "shortlink_store_operation_duration_seconds"
 
-	operationCreate    = "create"
-	operationGet       = "get"
-	operationList      = "list"
-	operationGetTenant = "get_tenant"
-	operationUpdate    = "update"
-	operationDelete    = "delete"
-	operationStats     = "stats"
-	operationBan       = "ban"
-	operationBanIfURL  = "ban_if_url"
-	operationUnban     = "unban"
+	operationCreate          = "create"
+	operationGet             = "get"
+	operationList            = "list"
+	operationGetTenant       = "get_tenant"
+	operationUpdate          = "update"
+	operationDelete          = "delete"
+	operationRestore         = "restore"
+	operationPermanentDelete = "permanent_delete"
+	operationStats           = "stats"
+	operationBan             = "ban"
+	operationBanIfURL        = "ban_if_url"
+	operationUnban           = "unban"
 
-	resultSuccess       = "success"
-	resultNotFound      = "not_found"
-	resultQuotaExceeded = "quota_exceeded"
-	resultBanned        = "banned"
-	resultURLChanged    = "url_changed"
-	resultCanceled      = "canceled"
-	resultTimeout       = "timeout"
-	resultError         = "error"
+	resultSuccess         = "success"
+	resultNotFound        = "not_found"
+	resultQuotaExceeded   = "quota_exceeded"
+	resultBanned          = "banned"
+	resultURLChanged      = "url_changed"
+	resultVersionConflict = "version_conflict"
+	resultCanceled        = "canceled"
+	resultTimeout         = "timeout"
+	resultError           = "error"
 )
 
 /*
@@ -78,6 +81,8 @@ type LinkAdmin interface {
 	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
 	Delete(ctx context.Context, tenantID int64, code string) error
+	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string) error
 }
 
 // LinkStats 是点击统计查询。
@@ -206,6 +211,24 @@ func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
 	return err
 }
 
+// Restore 统计并记录恢复软删除链接的耗时与结果。
+func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+	ctx, span := startSpan(ctx, operationRestore)
+	start := time.Now()
+	got, err := s.next.Restore(ctx, tenantID, code)
+	s.finish(span, operationRestore, err, time.Since(start))
+	return got, err
+}
+
+// PermanentDelete 统计并记录永久删除链接的耗时与结果。
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+	ctx, span := startSpan(ctx, operationPermanentDelete)
+	start := time.Now()
+	err := s.next.PermanentDelete(ctx, tenantID, code)
+	s.finish(span, operationPermanentDelete, err, time.Since(start))
+	return err
+}
+
 func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts link.StatsOptions) (*link.Stats, error) {
 	ctx, span := startSpan(ctx, operationStats)
 	start := time.Now()
@@ -241,8 +264,8 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 
 /*
 classifyResult 把存储错误分成指标结果。
-context 错误、ErrNotFound、配额不足、封禁和 URL 变更都是 non-nil，要排在通用错误前面。
-配额不足、封禁和 URL 变更都是策略生效，不是存储故障，单独分类才能和真正的失败区分开。
+context 错误、ErrNotFound、配额不足、封禁、URL 变更和版本冲突都是 non-nil，要排在通用错误前面。
+配额不足、封禁、URL 变更和版本冲突都是策略或并发冲突生效，不是存储故障，单独分类才能和真正的失败区分开。
 */
 func classifyResult(err error) string {
 	switch {
@@ -256,6 +279,8 @@ func classifyResult(err error) string {
 		return resultBanned
 	case errors.Is(err, link.ErrURLChanged):
 		return resultURLChanged
+	case errors.Is(err, link.ErrVersionConflict):
+		return resultVersionConflict
 	case errors.Is(err, context.Canceled):
 		return resultCanceled
 	case errors.Is(err, context.DeadlineExceeded):

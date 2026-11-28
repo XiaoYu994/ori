@@ -54,6 +54,15 @@ func (s stubStore) Update(context.Context, int64, string, link.Update) (*link.Ad
 
 func (s stubStore) Delete(context.Context, int64, string) error { return s.err }
 
+func (s stubStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.admin, nil
+}
+
+func (s stubStore) PermanentDelete(context.Context, int64, string) error { return s.err }
+
 func (s stubStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {
 	if s.err != nil {
 		return nil, s.err
@@ -178,6 +187,8 @@ func TestAdminOperationsRecordResult(t *testing.T) {
 		{"banned", link.ErrBanned, resultBanned},
 		{"wrapped banned", fmt.Errorf("update link: %w", link.ErrBanned), resultBanned},
 		{"url changed", link.ErrURLChanged, resultURLChanged},
+		{"version conflict", link.ErrVersionConflict, resultVersionConflict},
+		{"wrapped version conflict", fmt.Errorf("update link: %w", link.ErrVersionConflict), resultVersionConflict},
 		{"canceled", context.Canceled, resultCanceled},
 		{"timeout", context.DeadlineExceeded, resultTimeout},
 		{"error", errors.New("db down"), resultError},
@@ -209,6 +220,16 @@ func TestAdminOperationsRecordResult(t *testing.T) {
 		}},
 		{operationDelete, func(_ *testing.T, s *Store) error {
 			return s.Delete(context.Background(), 1, "abc")
+		}},
+		{operationRestore, func(t *testing.T, s *Store) error {
+			got, err := s.Restore(context.Background(), 1, "abc")
+			if err == nil && (got == nil || got.Code != admin.Code) {
+				t.Errorf("Restore = %+v, want %s", got, admin.Code)
+			}
+			return err
+		}},
+		{operationPermanentDelete, func(_ *testing.T, s *Store) error {
+			return s.PermanentDelete(context.Background(), 1, "abc")
 		}},
 		{operationStats, func(t *testing.T, s *Store) error {
 			got, err := s.Stats(context.Background(), 1, "abc", link.StatsOptions{})

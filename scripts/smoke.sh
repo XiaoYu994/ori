@@ -735,6 +735,65 @@ psql_cmd "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
 	"UPDATE tenants SET link_quota = 1000 WHERE id = (SELECT min(id) FROM tenants WHERE name = 'smoke')" \
 	|| fail '恢复冒烟租户配额失败'
 
+echo 'smoke: collaboration, optimistic lock, and recycle bin'
+collab_url="https://example.com/smoke-collab"
+status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"$collab_url\",\"title\":\"  A3Collab-v1  \"}")
+assert_eq "$status" 201 '创建带标题短链状态码'
+assert_eq "$(header ETag)" '"v1"' '创建响应 ETag'
+grep -q '"title":"A3Collab-v1"' "$TMP/body" || fail "创建响应缺少规范化 title: $(cat "$TMP/body")"
+grep -q '"version":1' "$TMP/body" || fail "创建响应缺少 version=1: $(cat "$TMP/body")"
+collab_loc=$(header Location)
+collab_code=${collab_loc#/r/}
+
+status=$(request "$CONSOLE_BASE" GET "/api/v1/links/$collab_code")
+assert_eq "$status" 200 'GET 详情状态码'
+assert_eq "$(header ETag)" '"v1"' 'GET 详情 ETag'
+
+status=$(request "$CONSOLE_BASE" PATCH "/api/v1/links/$collab_code" '{"title":"A3Collab-v2","expected_version":1}')
+assert_eq "$status" 200 '携带正确 expected_version PATCH 状态码'
+assert_eq "$(header ETag)" '"v2"' 'PATCH 后 ETag 递增'
+grep -q '"version":2' "$TMP/body" || fail "PATCH 后 version 不是 2: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" PATCH "/api/v1/links/$collab_code" '{"url":"https://example.com/stale","expected_version":1}')
+assert_eq "$status" 409 '过期 expected_version 返回 409 Conflict'
+grep -q '"link version conflict"' "$TMP/body" || fail "409 响应体不对: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" GET '/api/v1/links?q=A3Collab-v2')
+assert_eq "$status" 200 '按标题搜索列表状态码'
+grep -q "\"code\":\"$collab_code\"" "$TMP/body" || fail "标题搜索未命中 $collab_code: $(cat "$TMP/body")"
+
+# 未入回收站禁止直接彻底删除。
+status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$collab_code/permanent")
+assert_eq "$status" 404 '活跃短链禁止直接彻底删除'
+
+# 软删除进入回收站：立即停跳，主详情 404，回收站可见，保留 30 天内可恢复。
+status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$collab_code")
+assert_eq "$status" 204 '软删除移入回收站状态码'
+status=$(request "$REDIRECTOR_BASE" GET "/r/$collab_code")
+assert_eq "$status" 404 '软删除后跳转应 404'
+status=$(request "$CONSOLE_BASE" GET '/api/v1/links?trashed=1&status=active')
+assert_eq "$status" 400 '回收站传 status 应返回 400'
+status=$(request "$CONSOLE_BASE" GET '/api/v1/links?trashed=1&q=A3Collab-v2')
+assert_eq "$status" 200 '回收站列表状态码'
+grep -q "\"code\":\"$collab_code\"" "$TMP/body" || fail "回收站中缺少 $collab_code: $(cat "$TMP/body")"
+grep -q '"deleted_at"' "$TMP/body" || fail "回收站项缺少 deleted_at: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" POST "/api/v1/links/$collab_code/restore")
+assert_eq "$status" 200 '回收站恢复状态码'
+assert_eq "$(header ETag)" '"v3"' '恢复后 ETag 递增到 v3'
+status=$(curl -sS --max-time 10 -I -o /dev/null -w '%{http_code}' "$REDIRECTOR_BASE/r/$collab_code")
+assert_eq "$status" 302 '从回收站恢复后跳转恢复 302'
+
+status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$collab_code")
+assert_eq "$status" 204 '二次软删除状态码'
+status=$(request "$CONSOLE_BASE" DELETE "/api/v1/links/$collab_code/permanent")
+assert_eq "$status" 204 '彻底删除状态码'
+status=$(request "$CONSOLE_BASE" GET '/api/v1/links?trashed=1&q=A3Collab-v2')
+assert_eq "$status" 200 '彻底删除后查询回收站状态码'
+if grep -q "\"code\":\"$collab_code\"" "$TMP/body"; then
+	fail "彻底删除后不应仍出现在回收站: $(cat "$TMP/body")"
+fi
+
 echo 'smoke: rate limit'
 # 速率 1/s、突发 1：第一次放行，紧接着的第二次应 429 并带 Retry-After。
 psql_cmd "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \

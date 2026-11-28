@@ -26,7 +26,8 @@ const (
 WHERE code = $1
   AND (expires_at IS NULL OR expires_at > now())
   AND disabled_at IS NULL
-  AND banned_at IS NULL`
+  AND banned_at IS NULL
+  AND deleted_at IS NULL`
 )
 
 // Store 实现公开短链跳转的 GetByCode 与点击批次写出 RecordClicks。

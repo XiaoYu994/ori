@@ -158,6 +158,77 @@ func TestDeleteWritesCacheWhenRequestAlreadyCanceled(t *testing.T) {
 	}
 }
 
+func TestStoreRestoreRefreshesCacheByServability(t *testing.T) {
+	rdb := newTestRedis(t)
+	ctx := context.Background()
+
+	t.Run("active restored link populates positive cache", func(t *testing.T) {
+		code := newTestCode(t)
+		cleanupTestKey(t, rdb, code)
+
+		next := &fakeStore{restore: func(_ context.Context, tenantID int64, gotCode string) (*link.AdminLink, error) {
+			if tenantID != 1 || gotCode != code {
+				t.Errorf("Restore(%d, %q), want (1, %q)", tenantID, gotCode, code)
+			}
+			return &link.AdminLink{Link: link.Link{ID: 11, Code: code, URL: "https://example.com/restored", Version: 2}}, nil
+		}}
+		s := newTestStore(t, next, rdb)
+		_ = s.writeCache(ctx, keyPrefix+code, nil, writeOverwrite)
+
+		got, err := s.Restore(ctx, 1, code)
+		if err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if got.Version != 2 {
+			t.Errorf("Version = %d, want 2", got.Version)
+		}
+		raw := rdb.Get(ctx, keyPrefix+code).Val()
+		if raw == "" || raw == "null" {
+			t.Fatalf("cached value = %q, want positive link JSON", raw)
+		}
+	})
+
+	t.Run("disabled restored link keeps negative cache", func(t *testing.T) {
+		code := newTestCode(t)
+		cleanupTestKey(t, rdb, code)
+
+		disabledAt := time.Now().Add(-time.Minute)
+		next := &fakeStore{restore: func(context.Context, int64, string) (*link.AdminLink, error) {
+			return &link.AdminLink{Link: link.Link{ID: 12, Code: code, URL: "https://example.com/off", DisabledAt: &disabledAt, Version: 2}}, nil
+		}}
+		s := newTestStore(t, next, rdb)
+		if _, err := s.Restore(ctx, 1, code); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if raw := rdb.Get(ctx, keyPrefix+code).Val(); raw != "null" {
+			t.Errorf("cached value = %q, want null", raw)
+		}
+	})
+}
+
+func TestStorePermanentDeleteWritesNegative(t *testing.T) {
+	rdb := newTestRedis(t)
+	code := newTestCode(t)
+	cleanupTestKey(t, rdb, code)
+
+	next := &fakeStore{permanentDelete: func(_ context.Context, tenantID int64, gotCode string) error {
+		if tenantID != 1 || gotCode != code {
+			t.Errorf("PermanentDelete(%d, %q), want (1, %q)", tenantID, gotCode, code)
+		}
+		return nil
+	}}
+	s := newTestStore(t, next, rdb)
+	ctx := context.Background()
+	_ = s.writeCache(ctx, keyPrefix+code, &link.Link{ID: 13, Code: code, URL: "https://example.com/purge"}, writeOverwrite)
+
+	if err := s.PermanentDelete(ctx, 1, code); err != nil {
+		t.Fatalf("PermanentDelete: %v", err)
+	}
+	if got := rdb.Get(ctx, keyPrefix+code).Val(); got != "null" {
+		t.Errorf("cached value = %q, want null", got)
+	}
+}
+
 /*
 TestStoreOriginWriteDoesNotOverwriteNewValue 固定 ADR 0011 的交错语义：
 在途回源读到旧值，修改提交后已经无条件覆盖缓存，旧回源的 SET NX 必须失败，

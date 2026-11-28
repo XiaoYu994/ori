@@ -53,17 +53,20 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 		break
 	}
 	l.CreatedAt = time.Now().UTC()
+	if l.Version <= 0 {
+		l.Version = 1
+	}
 
 	/*
-		map 的值是 Link 而不是指针。ExpiresAt 还要再复制一份时间，
-		否则调用方改指针会改到存储里的到期时间。
+		map 的值是 Link 而不是指针。ExpiresAt 等指针字段还要再复制一份，
+		否则调用方改指针会改到存储里的数据。
 	*/
 	s.links[l.Code] = copyLink(*l)
 	return nil
 }
 
 /*
-GetByCode 按短码查找链接。找不到、已过期、已停用或已封禁都返回 link.ErrNotFound，
+GetByCode 按短码查找链接。找不到、已过期、已停用、已封禁或已移入回收站都返回 link.ErrNotFound，
 这些行仍留在 map 里，短码继续占着。
 返回的 Link 是副本，调用方修改它不会影响存储里的数据。
 */
@@ -85,6 +88,10 @@ func (s *Store) GetByCode(ctx context.Context, code string) (*link.Link, error) 
 
 // copyLink 复制链接，并让指针字段各指向一块新的内存。
 func copyLink(l link.Link) link.Link {
+	if l.CreatedBy != nil {
+		uid := *l.CreatedBy
+		l.CreatedBy = &uid
+	}
 	if l.ExpiresAt != nil {
 		t := *l.ExpiresAt
 		l.ExpiresAt = &t
@@ -92,6 +99,10 @@ func copyLink(l link.Link) link.Link {
 	if l.DisabledAt != nil {
 		t := *l.DisabledAt
 		l.DisabledAt = &t
+	}
+	if l.DeletedAt != nil {
+		t := *l.DeletedAt
+		l.DeletedAt = &t
 	}
 	if l.Ban != nil {
 		ban := *l.Ban

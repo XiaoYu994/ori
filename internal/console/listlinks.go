@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"shortlink/internal/httpx"
 	"shortlink/internal/link"
@@ -25,10 +26,8 @@ type listLinksResponse struct {
 }
 
 /*
-handleList 返回当前租户的链接，未传 status 时包含已过期、已停用和已封禁的链接，固定降序。
-
-limit 默认 20、最大 100；非法 limit、sort、status、q 或游标返回 400。
-不返回总数：COUNT(*) 每次都要扫租户的行，当前没有需求。
+handleList 返回当前租户的链接，未传 status 时包含已过期、已停用和已封禁的链接，固定降序；
+当 trashed=true 时独立列出回收站（按 deleted_at DESC, id DESC 排序，不支持 status 与按点击排序）。
 */
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(s.logger, r) {
@@ -67,12 +66,12 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		resp.Items = append(resp.Items, newLinkResponse(item, analyticsEnabled))
 	}
 	if hasNext {
-		resp.NextCursor = encodeListCursor(opts.Sort, items[len(items)-1])
+		resp.NextCursor = encodeListCursor(opts.Trashed, opts.Sort, items[len(items)-1])
 	}
 	httpx.WriteJSON(s.logger, r.Context(), w, http.StatusOK, resp)
 }
 
-// parseListOptions 解析 limit、sort、status、q 和 cursor；Limit 已经加一，用来判断有没有下一页。
+// parseListOptions 解析 limit、trashed、sort、status、q 和 cursor；Limit 已经加一，用来判断有没有下一页。
 func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (link.ListOptions, error) {
 	query := r.URL.Query()
 
@@ -85,12 +84,27 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		pageLimit = n
 	}
 
+	var trashed bool
+	if raw := query.Get("trashed"); raw != "" {
+		switch raw {
+		case "true", "1":
+			trashed = true
+		case "false", "0":
+			trashed = false
+		default:
+			return link.ListOptions{}, badRequestError("invalid trashed")
+		}
+	}
+
 	sort := link.SortID
 	if raw := query.Get("sort"); raw != "" {
 		switch link.Sort(raw) {
 		case link.SortID:
 			sort = link.SortID
 		case link.SortClicks, link.SortClicksToday:
+			if trashed {
+				return link.ListOptions{}, badRequestError("sort is not supported for trashed links")
+			}
 			if !analyticsEnabled {
 				return link.ListOptions{}, badRequestError(link.ErrAnalyticsDisabled.Error())
 			}
@@ -102,6 +116,9 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 
 	var status link.Status
 	if raw := query.Get("status"); raw != "" {
+		if trashed {
+			return link.ListOptions{}, badRequestError("status is not supported for trashed links")
+		}
 		s := link.Status(raw)
 		if !s.Valid() {
 			return link.ListOptions{}, badRequestError("invalid status")
@@ -114,7 +131,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		return link.ListOptions{}, badRequestError("invalid q")
 	}
 
-	cursor, err := decodeListCursor(query.Get("cursor"), sort)
+	cursor, err := decodeListCursor(query.Get("cursor"), trashed, sort)
 	if err != nil {
 		return link.ListOptions{}, err
 	}
@@ -126,14 +143,18 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		Cursor:   cursor,
 		Status:   status,
 		Query:    q,
+		Trashed:  trashed,
 	}, nil
 }
 
 /*
 encodeListCursor 把上一页最后一条的排序键编成字符串。
-sort=id 时就是 id；其他两种排序是 "<排序值>:<id>"。
+trashed=true 时是 "<deleted_at_unix_nano>:<id>"；sort=id 时是 id；其他排序是 "<排序值>:<id>"。
 */
-func encodeListCursor(sort link.Sort, last link.AdminLink) string {
+func encodeListCursor(trashed bool, sort link.Sort, last link.AdminLink) string {
+	if trashed && last.DeletedAt != nil {
+		return strconv.FormatInt(last.DeletedAt.UTC().UnixNano(), 10) + ":" + strconv.FormatInt(last.ID, 10)
+	}
 	switch sort {
 	case link.SortClicks:
 		return strconv.FormatInt(last.Clicks, 10) + ":" + strconv.FormatInt(last.ID, 10)
@@ -145,12 +166,28 @@ func encodeListCursor(sort link.Sort, last link.AdminLink) string {
 }
 
 /*
-decodeListCursor 按 sort 解析游标，空字符串表示第一页。
-非法游标返回 400；游标格式必须和 sort 对应，不能拿 clicks 的游标去查 id 排序。
+decodeListCursor 按 sort 或 trashed 解析游标，空字符串表示第一页。
+非法游标返回 400；游标格式必须与当前列表模式对应。
 */
-func decodeListCursor(raw string, sort link.Sort) (*link.ListCursor, error) {
+func decodeListCursor(raw string, trashed bool, sort link.Sort) (*link.ListCursor, error) {
 	if raw == "" {
 		return nil, nil
+	}
+	if trashed {
+		tsPart, idPart, ok := strings.Cut(raw, ":")
+		if !ok {
+			return nil, badRequestError("invalid cursor")
+		}
+		tsNano, ok := parseNonNegative(tsPart)
+		if !ok || tsNano <= 0 {
+			return nil, badRequestError("invalid cursor")
+		}
+		id, ok := parseNonNegative(idPart)
+		if !ok || id <= 0 {
+			return nil, badRequestError("invalid cursor")
+		}
+		deletedAt := time.Unix(0, tsNano).UTC()
+		return &link.ListCursor{ID: id, DeletedAt: &deletedAt}, nil
 	}
 
 	switch sort {

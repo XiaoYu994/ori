@@ -24,7 +24,7 @@ JSON 可以把每个字符写成 \uXXXX，最坏情况下 URL 的一个字节占
 */
 const (
 	maxExpiresAtJSON = len("2006-01-02T15:04:05.999999999-07:00")
-	maxBodyBytes     = link.MaxURLLength*6 + len(`{"url":"","expires_at":""}`) + maxExpiresAtJSON + 64
+	maxBodyBytes     = link.MaxURLLength*6 + link.MaxTitleBytes*6 + len(`{"url":"","title":"","expires_at":"","expected_version":2147483647}`) + maxExpiresAtJSON + 64
 )
 
 /*

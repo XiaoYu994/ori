@@ -174,6 +174,7 @@ func TestLinkServable(t *testing.T) {
 		{"expired", Link{ExpiresAt: &past}, false},
 		{"disabled", Link{DisabledAt: &past}, false},
 		{"banned", Link{Ban: ban}, false},
+		{"trashed", Link{DeletedAt: &past}, false},
 		{"expired, disabled and banned", Link{ExpiresAt: &past, DisabledAt: &past, Ban: ban}, false},
 	}
 	for _, tt := range tests {
@@ -188,13 +189,17 @@ func TestLinkServable(t *testing.T) {
 func TestUpdateEmpty(t *testing.T) {
 	disabled := true
 	url := "https://example.com"
+	title := "Team launch"
+	ver := 2
 	tests := []struct {
 		name string
 		u    Update
 		want bool
 	}{
 		{"zero", Update{}, true},
+		{"expected version only", Update{ExpectedVersion: &ver}, true},
 		{"url", Update{URL: &url}, false},
+		{"title", Update{Title: &title}, false},
 		{"disabled", Update{Disabled: &disabled}, false},
 		{"clear expires", Update{ClearExpiresAt: true}, false},
 	}
@@ -202,6 +207,45 @@ func TestUpdateEmpty(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.u.Empty(); got != tt.want {
 				t.Errorf("Empty = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateTitle(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    string
+		wantErr string
+	}{
+		{name: "empty", raw: "", want: ""},
+		{name: "spaces trimmed to empty", raw: "   \t  ", want: ""},
+		{name: "trimmed text", raw: "  产品发布页 \n", want: "产品发布页"},
+		{name: "exact 200 utf8 bytes", raw: strings.Repeat("a", MaxTitleBytes), want: strings.Repeat("a", MaxTitleBytes)},
+		{name: "multibyte within 200 bytes", raw: strings.Repeat("短", 66), want: strings.Repeat("短", 66)},
+		{name: "multibyte over 200 bytes", raw: strings.Repeat("短", 67), wantErr: "longer than"},
+		{name: "control character", raw: "abc\ndef", wantErr: "control characters"},
+		{name: "invalid utf8", raw: "abc\xffdef", wantErr: "valid UTF-8"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ValidateTitle(tt.raw)
+			if tt.wantErr != "" {
+				verr, ok := errors.AsType[*ValidationError](err)
+				if !ok {
+					t.Fatalf("ValidateTitle(%q) err = %v, want *ValidationError", tt.raw, err)
+				}
+				if verr.Field != "title" || !strings.Contains(verr.Reason, tt.wantErr) {
+					t.Fatalf("ValidationError = %+v, want field title containing %q", verr, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ValidateTitle(%q) err = %v", tt.raw, err)
+			}
+			if got != tt.want {
+				t.Errorf("ValidateTitle(%q) = %q, want %q", tt.raw, got, tt.want)
 			}
 		})
 	}

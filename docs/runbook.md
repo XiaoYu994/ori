@@ -929,10 +929,10 @@ make web-dev
 WORKER_ADDR=127.0.0.1:8082 make run-worker
 ```
 
-- 写库路径通过 `postgres.TxHook`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)）在核心租户事务内按已启用特性分发异步任务：`features.risk_scan=true` 时创建短链与改 URL 入队 `link.risk_scan`；`features.analytics=true` 时 `Delete` 入队 `link.purge_stats` 异步按 PK 元组分批清空日统计残留行；配置 `WEBHOOK_SECRET_KEY` 时扇出 `webhook.deliver`；配置 `smtp.host` 时邀请入队 `invitation.email`。
-- `console worker` 按 `WorkerModule` 装配各特性消费者与周期维护任务，仅按已注册 `kind` 白名单通过 `FOR UPDATE SKIP LOCKED` 抢占任务并做单租户并发软上限（默认 `worker.max_per_tenant=4`，滚动发布新任务类型时旧 worker 不会误抢并标 `dead`，[ADR 0033](adr/0033-job-claim-kind-filtering.md)）；已关闭特性的历史残留任务由 `disabledSkipHandler` 自动按 `job.Skip` 归档，不污染 `dead` 队列。风控扫描按 [ADR 0034](adr/0034-layered-risk-scan-and-ai-judge.md) 分层执行：L0 先判 `worker.risk.{blocked_hosts, allowed_hosts, blocked_keywords}`；L1 可选查 Google Safe Browsing v4（`RISK_GSB_API_KEY`）；L2 在 `DialContext`、`CheckRedirect` 与重定向跨域名处做防 SSRF（私网/回环/云元数据/NAT64/6to4 与 `outbound.allowed_ports`）与按 host 限速，跳过二进制 `Content-Type` 并从 HTML 流式剥离脚本样式提取 `4 KiB` 可见净文本；L3 可选接 OpenAI 兼容 LLM（`worker.risk.llm.{base_url, model}` + `RISK_LLM_API_KEY`，支持 `mode: ban|shadow` 与每分钟预算限流），显式处理 `429 Retry-After` 与上游内容审核拦截（`outcome=filtered`）。命中风险后调用 `BanIfURL` 以 `ban_source=risk` 下架；SSRF/端口拦截/超跳数或重试耗尽仍不可达的外部 URL 记入 `shortlink_risk_scans_total` 后按 `job.Skip` 收尾，不污染 `dead` 队列告警。
+- 写库路径通过 `postgres.TxHook`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)）在核心租户事务内按已启用特性分发异步任务：`features.risk_scan=true` 时创建短链、改 URL 与从回收站 `Restore` 入队 `link.risk_scan`；`features.analytics=true` 时手动彻底删除 `PermanentDelete` 与回收站到期清理入队 `link.purge_stats` 异步按 PK 元组分批清空统计残留行（`Delete` 软删入回收站期间保留统计）；配置 `WEBHOOK_SECRET_KEY` 时扇出 `webhook.deliver`；配置 `smtp.host` 时邀请入队 `invitation.email`。
+- `console worker` 按 `WorkerModule` 装配各特性消费者与周期维护任务，仅按已注册 `kind` 白名单通过 `FOR UPDATE SKIP LOCKED` 抢占任务并做单租户并发软上限（默认 `worker.max_per_tenant=4`，滚动发布新任务类型时旧 worker 不会误抢并标 `dead`，[ADR 0033](adr/0033-job-claim-kind-filtering.md)）；已关闭特性的历史残留任务由 `disabledSkipHandler` 自动按 `job.Skip` 归档，不污染 `dead` 队列。风控扫描按 [ADR 0034](adr/0034-layered-risk-scan-and-ai-judge.md) 分层执行：L0 先判 `worker.risk.{blocked_hosts, allowed_hosts, blocked_keywords}`；L1 可选查 Google Safe Browsing v4（`RISK_GSB_API_KEY`）；L2 在 `DialContext`、`CheckRedirect` 与重定向跨域名处做防 SSRF（私网/回环/云元数据/NAT64/6to4 与 `outbound.allowed_ports`）与按 host 限速，跳过二进制 `Content-Type` 并从 HTML 流式剥离脚本样式提取 `4 KiB` 可见净文本；L3 可选接 OpenAI 兼容 LLM（`worker.risk.llm.{base_url, model}` + `RISK_LLM_API_KEY`，支持 `mode: ban|shadow` 与每分钟预算限流），显式处理 `429 Retry-After` 与上游内容审核拦截（`outcome=filtered`）。命中风险后调用 `BanIfURL` 以 `ban_source=risk` 下架（若行在回收站则同步清零 `deleted_at` 拉回封禁态留证）；SSRF/端口拦截/超跳数或重试耗尽仍不可达的外部 URL 记入 `shortlink_risk_scans_total` 后按 `job.Skip` 收尾，不污染 `dead` 队列告警。
 - Redis 可选：配置 `REDIS_URL` 时 `VerdictCache` 按 `ComputeRuleVersion` 规则指纹分版本存扫描结果（fail-open，4xx、降级与 `shadow`/低置信度/审核拦截结果不写入安全缓存），不承载任务队列；封禁遇 `cache.ErrNotUpdated` 记 Warn 日志返回，不重抓外网 URL，旧正缓存按 5 分钟 TTL 自然失效（[ADR 0031](adr/0031-cache-and-worker-assembly-simplification.md)）；未配置 `REDIS_URL` 时直接跳过缓存。
-- worker 启动时始终调用 `EnsureAuditPartitions` 预建 `audit_logs` 未来 2 个月分区，仅在 `features.analytics=true` 时调用 `EnsureStatsPartitions` 预建三张统计表未来分区；后台按 `worker.cleanup_interval`（默认 1 小时）分批清理过期 `sessions` / `done_jobs` / `webhook_deliveries`（`worker.retention.short` 默认 `168h`）、`dead_jobs` / `invitations`（`worker.retention.long` 默认 `720h`）、过期 OTP 挑战（默认 `24h`），运行 `audit_partitions.maintain`（`worker.retention.audit_days=180`），并按开关运行 `stats_partitions.maintain`（`worker.retention.stats_days=90`）（永不删除 `*_default` 兜底分区，[ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)）。
+- worker 启动时始终调用 `EnsureAuditPartitions` 预建 `audit_logs` 未来 2 个月分区，仅在 `features.analytics=true` 时调用 `EnsureStatsPartitions` 预建三张统计表未来分区；后台按 `worker.cleanup_interval`（默认 1 小时）分批清理过期 `sessions` / `done_jobs` / `webhook_deliveries`（`worker.retention.short` 默认 `168h`）、`dead_jobs` / `invitations` / 超期回收站短链 `links.cleanup_trashed`（`worker.retention.long` 默认 `720h`）、过期 OTP 挑战（默认 `24h`），运行 `audit_partitions.maintain`（`worker.retention.audit_days=180`），并按开关运行 `stats_partitions.maintain`（`worker.retention.stats_days=90`）（永不删除 `*_default` 兜底分区，[ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)）。
 - 仅本地联调或冒烟测试可用 `--allow-test-host 127.0.0.1:<port>` 精确放行单个回环测试站（命令行严格限制仅放行 `localhost` 或回环 IP），不提供关闭 SSRF 检查的全局环境变量。
 
 ## 后台任务与异步风控基准测试（2026-11-23）
@@ -1022,15 +1022,20 @@ curl -i localhost:8080/r/AbC123xy
 curl -s 'localhost:8081/api/v1/links?limit=20&sort=clicks_today' \
   -H 'Authorization: Bearer slk_...'
 
-# 详情、修改、删除
-curl -s localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer slk_...'
+# 详情（响应头含 ETag: "v<N>"）、修改（推荐携带 expected_version 乐观锁）、软删移入回收站
+curl -i localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer slk_...'
 curl -i -X PATCH localhost:8081/api/v1/links/AbC123xy \
   -H 'Authorization: Bearer slk_...' -H 'Content-Type: application/json' \
-  -d '{"url":"https://example.com/new","expires_at":null}'
+  -d '{"url":"https://example.com/new","title":"新落地页","expires_at":null,"expected_version":1}'
 curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy -H 'Authorization: Bearer slk_...'
+
+# 回收站查询（30 天保留期）、恢复与彻底删除
+curl -s 'localhost:8081/api/v1/links?trashed=1&limit=20' -H 'Authorization: Bearer slk_...'
+curl -i -X POST localhost:8081/api/v1/links/AbC123xy/restore -H 'Authorization: Bearer slk_...'
+curl -i -X DELETE localhost:8081/api/v1/links/AbC123xy/permanent -H 'Authorization: Bearer slk_...'
 ```
 
-修改和删除之后 console 会维护 Redis 缓存；跳转进程不需要重启。列表和详情包含已过期链接，跳转仍然只认有效链接。游标是响应里的 `next_cursor`，原样传回即可。
+软删除或修改之后 console 会维护 Redis 缓存；跳转进程不需要重启。列表和详情包含已过期链接，跳转仍然只认有效链接。`PATCH` 版本冲突时返回 `409 Conflict`（`link version conflict`）。游标是响应里的 `next_cursor`，原样传回即可；`console worker` 的 `links.cleanup_trashed` 周期任务会复用 `worker.retention.long`（默认 30 天）分批清理过期回收站短链并异步清零统计表。
 
 ## 点击统计
 

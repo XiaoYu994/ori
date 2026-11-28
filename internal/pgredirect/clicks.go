@@ -27,7 +27,7 @@ const (
 SELECT l.tenant_id, d.link_id, d.day::date, d.clicks, d.bot_clicks
 FROM unnest($1::bigint[], $2::text[], $3::bigint[], $4::bigint[])
     AS d(link_id, day, clicks, bot_clicks)
-JOIN links l ON l.id = d.link_id
+JOIN links l ON l.id = d.link_id AND l.deleted_at IS NULL
 ON CONFLICT (link_id, day) DO UPDATE
 SET clicks = link_clicks_daily.clicks + EXCLUDED.clicks,
     bot_clicks = link_clicks_daily.bot_clicks + EXCLUDED.bot_clicks`
@@ -36,7 +36,7 @@ SET clicks = link_clicks_daily.clicks + EXCLUDED.clicks,
 SELECT h.link_id, h.hour, h.clicks, h.bot_clicks
 FROM unnest($1::bigint[], $2::timestamptz[], $3::bigint[], $4::bigint[])
     AS h(link_id, hour, clicks, bot_clicks)
-JOIN links l ON l.id = h.link_id
+JOIN links l ON l.id = h.link_id AND l.deleted_at IS NULL
 ON CONFLICT (link_id, hour) DO UPDATE
 SET clicks = link_clicks_hourly.clicks + EXCLUDED.clicks,
     bot_clicks = link_clicks_hourly.bot_clicks + EXCLUDED.bot_clicks`
@@ -45,7 +45,7 @@ SET clicks = link_clicks_hourly.clicks + EXCLUDED.clicks,
 SELECT d.link_id, d.day::date, d.dimension, d.value, d.clicks
 FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::bigint[])
     AS d(link_id, day, dimension, value, clicks)
-JOIN links l ON l.id = d.link_id
+JOIN links l ON l.id = d.link_id AND l.deleted_at IS NULL
 ON CONFLICT (link_id, day, dimension, value) DO UPDATE
 SET clicks = link_dimension_daily.clicks + EXCLUDED.clicks`
 
@@ -56,7 +56,7 @@ SET clicks = link_dimension_daily.clicks + EXCLUDED.clicks`
 	recordClicksVisitorsSQL = `INSERT INTO link_visitors_daily (link_id, day, visitor_hash)
 SELECT v.link_id, v.day::date, decode(v.hash, 'hex')
 FROM unnest($1::bigint[], $2::text[], $3::text[]) AS v(link_id, day, hash)
-JOIN links l ON l.id = v.link_id
+JOIN links l ON l.id = v.link_id AND l.deleted_at IS NULL
 ON CONFLICT DO NOTHING`
 
 	// 同一行在 data 里只出现一次，调用方已经按 id 加总。
@@ -64,7 +64,7 @@ ON CONFLICT DO NOTHING`
 SET clicks = l.clicks + data.n,
     last_clicked_at = GREATEST(l.last_clicked_at, data.last_at)
 FROM unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) AS data(id, n, last_at)
-WHERE l.id = data.id`
+WHERE l.id = data.id AND l.deleted_at IS NULL`
 )
 
 /*
@@ -246,7 +246,7 @@ func validDimensionValue(v string) bool {
 func lockLinks(ctx context.Context, tx *sql.Tx, totals map[int64]linkTotalUpdate) error {
 	ids := slices.Collect(maps.Keys(totals))
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id FROM links WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE`, ids)
+		`SELECT id FROM links WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE`, ids)
 	if err != nil {
 		return fmt.Errorf("lock links: %w", err)
 	}

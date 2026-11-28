@@ -27,19 +27,23 @@ fakeStore 是下一层存储的替身。get 每次调用都计数，
 测试用它断言请求有没有被缓存挡住。
 */
 type fakeStore struct {
-	calls    atomic.Int32
-	creates  atomic.Int32
-	updates  atomic.Int32
-	deletes  atomic.Int32
-	bans     atomic.Int32
-	unbans   atomic.Int32
-	get      func(ctx context.Context, code string) (*link.Link, error)
-	create   func(l *link.Link) error
-	update   func(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	deleteFn func(ctx context.Context, tenantID int64, code string) error
-	ban      func(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	banIfURL func(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	unban    func(ctx context.Context, code string) (*link.Link, error)
+	calls           atomic.Int32
+	creates         atomic.Int32
+	updates         atomic.Int32
+	deletes         atomic.Int32
+	restores        atomic.Int32
+	permDeletes     atomic.Int32
+	bans            atomic.Int32
+	unbans          atomic.Int32
+	get             func(ctx context.Context, code string) (*link.Link, error)
+	create          func(l *link.Link) error
+	update          func(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
+	deleteFn        func(ctx context.Context, tenantID int64, code string) error
+	restore         func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	permanentDelete func(ctx context.Context, tenantID int64, code string) error
+	ban             func(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	banIfURL        func(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	unban           func(ctx context.Context, code string) (*link.Link, error)
 }
 
 func (f *fakeStore) Create(ctx context.Context, l *link.Link) error {
@@ -80,6 +84,22 @@ func (f *fakeStore) Delete(ctx context.Context, tenantID int64, code string) err
 		return f.deleteFn(ctx, tenantID, code)
 	}
 	return nil
+}
+
+func (f *fakeStore) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+	f.restores.Add(1)
+	if f.restore != nil {
+		return f.restore(ctx, tenantID, code)
+	}
+	return nil, link.ErrNotFound
+}
+
+func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+	f.permDeletes.Add(1)
+	if f.permanentDelete != nil {
+		return f.permanentDelete(ctx, tenantID, code)
+	}
+	return link.ErrNotFound
 }
 
 func (f *fakeStore) Stats(context.Context, int64, string, link.StatsOptions) (*link.Stats, error) {

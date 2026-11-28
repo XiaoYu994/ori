@@ -16,6 +16,9 @@ const EXACT_MESSAGES: Record<string, string> = {
   'invalid webhook description': 'Webhook 备注不能超过 200 字节且不能包含控制字符',
   'invalid webhook events': '请至少选择一个有效的订阅事件',
   'link is banned': '该短链因触发安全风控已被平台封禁，无法修改或删除',
+  'link version conflict': '该短链刚刚已被其他成员更新，请先拉取最新内容再决定是否覆盖',
+  'invalid title': '标题格式无效，不能包含控制字符且最多 200 字节',
+  'invalid expected_version': '版本号参数无效，请刷新页面后重试',
   'link quota exceeded': '本月短链创建配额已用完，将于下月 1 日自动重置',
   'rate limit exceeded': '操作过于频繁，请稍候片刻再试',
   'organization limit exceeded': '你作为所有者创建的组织数量已达上限（最多 10 个）',
@@ -74,6 +77,9 @@ export function translateAPIError(raw: string, status?: number): string {
   if (key.includes('invalid url') || key.includes('url is required')) {
     return '请输入有效的 http 或 https 链接地址';
   }
+  if (key.includes('title:')) {
+    return '标题格式无效，不能包含控制字符且最多 200 字节';
+  }
   if (key === 'failed to fetch' || key.includes('networkerror') || key.includes('load failed')) {
     return '网络连接失败，请检查网络或服务状态后重试';
   }
@@ -81,6 +87,7 @@ export function translateAPIError(raw: string, status?: number): string {
   if (status === 401) return '登录状态已失效，请重新登录';
   if (status === 403) return '你当前的角色没有执行此操作的权限';
   if (status === 404) return '请求的资源不存在或已被移除';
+  if (status === 409) return '数据版本已更新，请刷新最新内容后重试';
   if (status === 429) return '操作过于频繁，请稍候片刻再试';
   if (status !== undefined && status >= 500) return '服务暂时不可用，请稍后重试';
   return '请求失败，请稍后重试';

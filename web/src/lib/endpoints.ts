@@ -29,6 +29,8 @@ export const ENDPOINTS = {
   links: {
     listCreate: v1('/links'),
     detail: (code: string) => v1(`/links/${encodeURIComponent(code)}`),
+    restore: (code: string) => v1(`/links/${encodeURIComponent(code)}/restore`),
+    permanentDelete: (code: string) => v1(`/links/${encodeURIComponent(code)}/permanent`),
     stats: (code: string) => v1(`/links/${encodeURIComponent(code)}/stats`),
   },
   members: {

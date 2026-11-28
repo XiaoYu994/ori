@@ -80,6 +80,14 @@ func (s *middlewareSpyStore) Update(context.Context, int64, string, link.Update)
 	return nil, link.ErrNotFound
 }
 func (s *middlewareSpyStore) Delete(context.Context, int64, string) error { s.calls++; return nil }
+func (s *middlewareSpyStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+	s.calls++
+	return nil, link.ErrNotFound
+}
+func (s *middlewareSpyStore) PermanentDelete(context.Context, int64, string) error {
+	s.calls++
+	return link.ErrNotFound
+}
 
 func (s *middlewareSpyStore) ListMembers(context.Context, int64) ([]identity.Member, error) {
 	s.calls++

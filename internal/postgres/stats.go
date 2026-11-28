@@ -63,7 +63,7 @@ func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts lin
 			lastClickedAt sql.NullTime
 		)
 		err := tx.QueryRowContext(ctx,
-			`SELECT id, clicks, last_clicked_at FROM links WHERE code = $1 AND tenant_id = $2`,
+			`SELECT id, clicks, last_clicked_at FROM links WHERE code = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
 			code, tenantID).Scan(&linkID, &stats.TotalClicks, &lastClickedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return link.ErrNotFound

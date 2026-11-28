@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -44,6 +45,9 @@ import {
   useCreateLink,
   useDeleteLink,
   useInfiniteLinks,
+  usePermanentDeleteLink,
+  usePrefetchLinkDetail,
+  useRestoreLink,
   useUpdateLink,
 } from './api';
 import { LinkCard, type LinksViewMode } from './LinkCard';
@@ -104,9 +108,10 @@ export function LinksPage() {
 
   useDocumentTitle(`短链管理 · ${org.name}`);
 
+  const trashed = searchParams.get('trashed') === '1' || searchParams.get('trashed') === 'true';
   const statusFilter = parseStatusParam(searchParams.get('status'));
   const rawSort = parseSortParam(searchParams.get('sort'));
-  const effectiveSort: LinkSort = analyticsEnabled ? rawSort : 'id';
+  const effectiveSort: LinkSort = !trashed && analyticsEnabled ? rawSort : 'id';
   const urlQuery = searchParams.get('q') ?? '';
   const [prevUrlQuery, setPrevUrlQuery] = useState(urlQuery);
   const [search, setSearch] = useState(urlQuery);
@@ -130,12 +135,27 @@ export function LinksPage() {
   const [editingLink, setEditingLink] = useState<AdminLink | null>(null);
   const [qrLink, setQrLink] = useState<AdminLink | null>(null);
   const [deletingLink, setDeletingLink] = useState<AdminLink | null>(null);
+  const [purgingLink, setPurgingLink] = useState<AdminLink | null>(null);
   const [mutatingCode, setMutatingCode] = useState<string | null>(null);
 
-  function updateQueryParams(updates: { status?: LinkStatusFilter; sort?: LinkSort; q?: string }) {
+  function updateQueryParams(updates: {
+    trashed?: boolean;
+    status?: LinkStatusFilter;
+    sort?: LinkSort;
+    q?: string;
+  }) {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
+        if (updates.trashed !== undefined) {
+          if (updates.trashed) {
+            next.set('trashed', '1');
+            next.delete('status');
+            next.delete('sort');
+          } else {
+            next.delete('trashed');
+          }
+        }
         if (updates.status !== undefined) {
           if (updates.status) next.set('status', updates.status);
           else next.delete('status');
@@ -177,10 +197,13 @@ export function LinksPage() {
     };
   }, [urlQuery]);
 
-  const linksQuery = useInfiniteLinks(org.id, effectiveSort, statusFilter, urlQuery);
+  const linksQuery = useInfiniteLinks(org.id, effectiveSort, statusFilter, urlQuery, trashed);
+  const prefetchDetail = usePrefetchLinkDetail(org.id);
   const createLink = useCreateLink(org.id);
   const updateLink = useUpdateLink(org.id);
   const deleteLink = useDeleteLink(org.id);
+  const restoreLink = useRestoreLink(org.id);
+  const permanentDeleteLink = usePermanentDeleteLink(org.id);
 
   // 非输入态下按 C 快速打开「创建短链」弹窗，按 / 聚焦搜索框。
   useEffect(() => {
@@ -203,10 +226,12 @@ export function LinksPage() {
       }
       if (
         writable &&
+        !trashed &&
         !quotaUnavailable &&
         e.key.toLowerCase() === 'c' &&
         !formOpen &&
         deletingLink === null &&
+        purgingLink === null &&
         qrLink === null
       ) {
         e.preventDefault();
@@ -216,7 +241,7 @@ export function LinksPage() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [writable, quotaUnavailable, formOpen, deletingLink, qrLink]);
+  }, [writable, trashed, quotaUnavailable, formOpen, deletingLink, purgingLink, qrLink]);
 
   const allLinks = useMemo(() => {
     const pages = linksQuery.data?.pages;
@@ -235,7 +260,7 @@ export function LinksPage() {
 
   const trimmedSearch = search.trim();
   const searchTooLong = utf8Encoder.encode(trimmedSearch).length > MAX_LINK_SEARCH_BYTES;
-  const hasActiveFilters = statusFilter !== '' || urlQuery !== '';
+  const hasActiveFilters = (!trashed && statusFilter !== '') || urlQuery !== '';
 
   function handleClearFilters() {
     if (debounceTimerRef.current !== null) {
@@ -298,7 +323,12 @@ export function LinksPage() {
     try {
       await updateLink.mutateAsync({
         code: link.code,
-        payload: { disabled: nextDisabled },
+        payload: {
+          disabled: nextDisabled,
+          ...(typeof link.version === 'number' && link.version > 0
+            ? { expected_version: link.version }
+            : {}),
+        },
       });
       toast.success(nextDisabled ? `已停用 /r/${link.code}` : `已启用 /r/${link.code}`);
     } catch (err) {
@@ -312,8 +342,31 @@ export function LinksPage() {
     if (!deletingLink) return;
     try {
       await deleteLink.mutateAsync(deletingLink.code);
-      toast.success(`已永久删除 /r/${deletingLink.code}`);
+      toast.success(`已将 /r/${deletingLink.code} 移入回收站`);
       setDeletingLink(null);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  }
+
+  async function handleRestore(link: AdminLink) {
+    setMutatingCode(link.code);
+    try {
+      await restoreLink.mutateAsync(link.code);
+      toast.success(`已恢复短链 /r/${link.code}`);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setMutatingCode(null);
+    }
+  }
+
+  async function handleConfirmPermanentDelete() {
+    if (!purgingLink) return;
+    try {
+      await permanentDeleteLink.mutateAsync(purgingLink.code);
+      toast.success(`已彻底删除 /r/${purgingLink.code}`);
+      setPurgingLink(null);
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -325,40 +378,41 @@ export function LinksPage() {
     !/^https?:\/\//i.test(quickUrl.trim()) &&
     /^[^\s/]+\.[^\s]+/.test(quickUrl.trim());
 
-  const createBtn = writable ? (
-    quotaUnavailable ? (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex">
-            <Button size="sm" variant="highlight" disabled>
-              <Plus className="size-4" />
-              创建短链
-            </Button>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>
-          {org.link_quota === 0
-            ? '当前组织未开放创建额度'
-            : '本月创建配额已用完，下月 1 日自动重置'}
-        </TooltipContent>
-      </Tooltip>
-    ) : (
-      <Button
-        size="sm"
-        variant="highlight"
-        onClick={() => {
-          setEditingLink(null);
-          setFormOpen(true);
-        }}
-      >
-        <Plus className="size-4" />
-        创建短链
-        <kbd className="ml-0.5 hidden rounded border border-ink/40 bg-card/70 px-1.5 py-0.5 font-mono text-[10px] text-ink sm:inline">
-          C
-        </kbd>
-      </Button>
-    )
-  ) : null;
+  const createBtn =
+    writable && !trashed ? (
+      quotaUnavailable ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="inline-flex">
+              <Button size="sm" variant="highlight" disabled>
+                <Plus className="size-4" />
+                创建短链
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            {org.link_quota === 0
+              ? '当前组织未开放创建额度'
+              : '本月创建配额已用完，下月 1 日自动重置'}
+          </TooltipContent>
+        </Tooltip>
+      ) : (
+        <Button
+          size="sm"
+          variant="highlight"
+          onClick={() => {
+            setEditingLink(null);
+            setFormOpen(true);
+          }}
+        >
+          <Plus className="size-4" />
+          创建短链
+          <kbd className="ml-0.5 hidden rounded border border-ink/40 bg-card/70 px-1.5 py-0.5 font-mono text-[10px] text-ink sm:inline">
+            C
+          </kbd>
+        </Button>
+      )
+    ) : null;
 
   return (
     <div className="space-y-5">
@@ -366,7 +420,7 @@ export function LinksPage() {
         title="短链管理"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {allLinks.length > 0 && (
+            {!trashed && allLinks.length > 0 && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <div className="hidden items-center gap-1.5 rounded-xl border border-dashed border-ink/45 bg-card/80 px-2.5 py-1 text-xs text-ink-secondary md:inline-flex">
@@ -403,6 +457,26 @@ export function LinksPage() {
               </Tooltip>
             )}
 
+            <SegmentedControl<'active' | 'trashed'>
+              ariaLabel="短链范围"
+              value={trashed ? 'trashed' : 'active'}
+              onChange={(next) => updateQueryParams({ trashed: next === 'trashed' })}
+              className="h-9"
+              options={[
+                { value: 'active', label: '短链列表' },
+                {
+                  value: 'trashed',
+                  label: (
+                    <span className="inline-flex items-center gap-1">
+                      <Trash2 className="size-3.5" />
+                      回收站
+                    </span>
+                  ),
+                  ariaLabel: '回收站',
+                },
+              ]}
+            />
+
             <Button
               variant="outline"
               size="sm"
@@ -426,7 +500,7 @@ export function LinksPage() {
       )}
 
       {/* 顶部一体化「极速缩短路由框」 */}
-      {writable && (
+      {writable && !trashed && (
         <div className="space-y-2">
           <form
             onSubmit={handleQuickShorten}
@@ -560,29 +634,36 @@ export function LinksPage() {
         </div>
       )}
 
-      {/* 工具栏：状态荧光胶囊 + 搜索（支持 / 聚焦）+ 排序 + 视图切换 */}
+      {/* 工具栏：状态荧光胶囊（或回收站提示）+ 搜索（支持 / 聚焦）+ 排序 + 视图切换 */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div role="group" aria-label="状态筛选" className="flex flex-wrap items-center gap-1">
-          {STATUS_TABS.map((tab) => {
-            const active = statusFilter === tab.value;
-            return (
-              <button
-                key={tab.value || 'all'}
-                type="button"
-                aria-pressed={active}
-                onClick={() => updateQueryParams({ status: tab.value })}
-                className={cn(
-                  'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer',
-                  active
-                    ? 'hl-swipe-mint font-bold text-ink'
-                    : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
-                )}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
+        {trashed ? (
+          <p className="text-xs text-ink-secondary">
+            回收站保留 30 天内软删除的短链：恢复后保留历史统计并重新复检 URL 安全，超过 30
+            天将由后台自动物理清理。
+          </p>
+        ) : (
+          <div role="group" aria-label="状态筛选" className="flex flex-wrap items-center gap-1">
+            {STATUS_TABS.map((tab) => {
+              const active = statusFilter === tab.value;
+              return (
+                <button
+                  key={tab.value || 'all'}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => updateQueryParams({ status: tab.value })}
+                  className={cn(
+                    'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer',
+                    active
+                      ? 'hl-swipe-mint font-bold text-ink'
+                      : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
+                  )}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-full sm:w-64">
@@ -592,7 +673,7 @@ export function LinksPage() {
               id="links-search"
               name="q"
               aria-label="搜索短链"
-              placeholder="搜索短码或网址…"
+              placeholder={trashed ? '搜索回收站短码、标题或网址…' : '搜索短码、标题或网址…'}
               className="pl-9 pr-9"
               value={search}
               onChange={(e) => handleSearchChange(e.target.value)}
@@ -628,17 +709,19 @@ export function LinksPage() {
             )}
           </div>
 
-          <Select
-            id="links-sort"
-            name="sort"
-            aria-label="排序方式"
-            value={effectiveSort}
-            onChange={(e) => updateQueryParams({ sort: e.target.value as LinkSort })}
-          >
-            <option value="id">按最新创建</option>
-            {analyticsEnabled && <option value="clicks">按累计点击</option>}
-            {analyticsEnabled && <option value="clicks_today">按今日点击</option>}
-          </Select>
+          {!trashed && (
+            <Select
+              id="links-sort"
+              name="sort"
+              aria-label="排序方式"
+              value={effectiveSort}
+              onChange={(e) => updateQueryParams({ sort: e.target.value as LinkSort })}
+            >
+              <option value="id">按最新创建</option>
+              {analyticsEnabled && <option value="clicks">按累计点击</option>}
+              {analyticsEnabled && <option value="clicks_today">按今日点击</option>}
+            </Select>
+          )}
 
           <SegmentedControl<LinksViewMode>
             ariaLabel="切换列表视图"
@@ -664,7 +747,7 @@ export function LinksPage() {
       </div>
 
       {/* 8 位短码精确直达提示条（无论列表是否已有结果均可直接跳转） */}
-      {analyticsEnabled && canDirectLookup && (
+      {!trashed && analyticsEnabled && canDirectLookup && (
         <div className="flex items-center justify-between gap-3 rounded-xl border-[1.25px] border-ink/75 bg-hl-yellow/40 px-3.5 py-2 text-xs">
           <span className="text-ink">
             检测到 8 位完整短码 <code className="font-mono font-bold">/r/{trimmedSearch}</code>
@@ -704,16 +787,18 @@ export function LinksPage() {
         </div>
       ) : allLinks.length === 0 && !hasActiveFilters ? (
         <EmptyState
-          icon={Link2}
+          icon={trashed ? Trash2 : Link2}
           illustration={<CourierCat pose="empty" />}
-          title="当前组织还没有短链"
+          title={trashed ? '回收站为空' : '当前组织还没有短链'}
           description={
-            writable
-              ? '在上方粘贴长链接即可折叠生成短链，也可点击下方按钮创建并获取分享二维码。'
-              : '组织成员创建短链后，你可以在这里浏览状态与访问统计。'
+            trashed
+              ? '软删除后的短链会在这里保留 30 天，期间可随时恢复，到期后由后台自动物理清理。'
+              : writable
+                ? '在上方粘贴长链接即可折叠生成短链，也可点击下方按钮创建并获取分享二维码。'
+                : '组织成员创建短链后，你可以在这里浏览状态与访问统计。'
           }
           action={
-            writable && !quotaUnavailable ? (
+            !trashed && writable && !quotaUnavailable ? (
               <Button
                 variant="highlight"
                 onClick={() => {
@@ -739,7 +824,7 @@ export function LinksPage() {
           }
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {analyticsEnabled && canDirectLookup && (
+              {!trashed && analyticsEnabled && canDirectLookup && (
                 <Button
                   size="sm"
                   variant="highlight"
@@ -773,6 +858,7 @@ export function LinksPage() {
                 analyticsEnabled={analyticsEnabled}
                 view={view}
                 writable={writable}
+                trashed={trashed}
                 mutating={mutatingCode === link.code}
                 onEdit={(item) => {
                   setEditingLink(item);
@@ -781,6 +867,9 @@ export function LinksPage() {
                 onShowQRCode={(item) => setQrLink(item)}
                 onToggleDisable={(item) => void handleToggleDisable(item)}
                 onDelete={(item) => setDeletingLink(item)}
+                onRestore={(item) => void handleRestore(item)}
+                onPermanentDelete={(item) => setPurgingLink(item)}
+                onPrefetch={prefetchDetail}
               />
             ))}
           </div>
@@ -824,11 +913,23 @@ export function LinksPage() {
         onOpenChange={(open) => {
           if (!open) setDeletingLink(null);
         }}
-        title={`永久删除短链 /r/${deletingLink?.code ?? ''}？`}
-        description="删除后该短链及历史统计将一并清除且无法恢复，且不返还本月已使用的创建配额。"
-        confirmLabel="确认删除"
+        title={`移入回收站 /r/${deletingLink?.code ?? ''}？`}
+        description="移入回收站后该短链将立即停止跳转并保留 30 天，期间可随时恢复且历史统计不会丢失（不返还本月创建配额）。"
+        confirmLabel="移入回收站"
         pending={deleteLink.isPending}
         onConfirm={handleConfirmDelete}
+      />
+
+      <ConfirmDialog
+        open={purgingLink !== null}
+        onOpenChange={(open) => {
+          if (!open) setPurgingLink(null);
+        }}
+        title={`彻底删除短链 /r/${purgingLink?.code ?? ''}？`}
+        description="彻底删除后将永久销毁主记录并异步清除历史统计数据，无法恢复。"
+        confirmLabel="确认彻底删除"
+        pending={permanentDeleteLink.isPending}
+        onConfirm={handleConfirmPermanentDelete}
       />
     </div>
   );

@@ -33,6 +33,8 @@ type LinkAdminStore interface {
 	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
 	Delete(ctx context.Context, tenantID int64, code string) error
+	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string) error
 }
 
 // LinkStatsStore 提供统计查询，不经过 Redis 缓存。
@@ -239,6 +241,8 @@ func handleAdminStoreError(logger *slog.Logger, w http.ResponseWriter, r *http.R
 		writeLinkNotFound(logger, r, w)
 	case errors.Is(err, link.ErrBanned):
 		httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, link.ErrBanned.Error())
+	case errors.Is(err, link.ErrVersionConflict):
+		httpx.WriteError(logger, r.Context(), w, http.StatusConflict, link.ErrVersionConflict.Error())
 	default:
 		httpx.HandleStoreError(logger, w, r, op, err, "code", code)
 	}
