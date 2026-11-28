@@ -32,7 +32,7 @@ type WebhookTester interface {
 	EnqueueWebhookTest(ctx context.Context, tenantID, webhookID int64) (webhook.TestEnqueueResult, error)
 }
 
-// WebhookStore 汇总 Webhook 管理接口所需全部存储能力，由 postgres.Store 实现（ADR 0027）。
+// WebhookStore 汇总 Webhook 管理接口所需全部存储能力，由 postgres.Store 实现。
 type WebhookStore interface {
 	WebhookReader
 	WebhookWriter

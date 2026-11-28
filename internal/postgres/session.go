@@ -22,7 +22,7 @@ const (
 VALUES ($1, $2, now() + ($3::bigint * interval '1 microsecond'), $4, $5)
 RETURNING id, created_at, expires_at, now()`
 
-	// 5 分钟节流窗口 + 无索引更新，保留 PostgreSQL HOT Update；与 api_keys.last_used_at 同构（ADR 0039）。
+	// 5 分钟节流窗口 + 无索引更新，保留 PostgreSQL HOT Update；与 api_keys.last_used_at 同构。
 	touchSessionSQL = `UPDATE sessions
 SET last_seen_at = now(),
     last_ip = CASE WHEN $2 <> '' THEN $2 ELSE last_ip END,
@@ -54,7 +54,7 @@ RETURNING id, email, name, created_at`
 	insertUserIdentitySQL = `INSERT INTO user_identities (user_id, issuer, subject, email, email_verified)
 VALUES ($1, $2, $3, $4, $5)`
 
-	// 沿 idx_user_identities_verified_email 按 user_id, id 确定性定位最早建档的已验证邮箱用户（ADR 0037）。
+	// 沿 idx_user_identities_verified_email 按 user_id, id 确定性定位最早建档的已验证邮箱用户。
 	findVerifiedUserByEmailSQL = `SELECT ui.user_id
 FROM user_identities ui
 JOIN users u ON u.id = ui.user_id
@@ -128,7 +128,7 @@ WHERE token_hash = $1
   AND revoked_at IS NULL`
 
 	/*
-		过期会话与已吊销会话拆成两条独立清理语句（ADR 0022）：
+		过期会话与已吊销会话拆成两条独立清理语句：
 		旧版用 OR 混合 expires_at 与无索引的 revoked_at，导致 PostgreSQL 放弃 idx_sessions_expires_at 全表扫描。
 		拆分后分别走 idx_sessions_expires_at 与部分索引 idx_sessions_revoked_at，单批耗时恒为 O(limit)。
 	*/
@@ -155,7 +155,7 @@ WHERE id IN (
 var errIdentityConflict = errors.New("external identity unique conflict")
 
 /*
-CreateSessionForIdentity 按 (issuer, subject) 找到或创建用户，并在同一事务里签发一条新的服务端会话（阶段 11、ADR 0018、ADR 0037）。
+CreateSessionForIdentity 按 (issuer, subject) 找到或创建用户，并在同一事务里签发一条新的服务端会话。
 支持 OIDC ID Token、GitHub OAuth 2.0、手机号 OTP 以及邮箱 OTP：
   - 默认不跨外部 IdP（如 OIDC 与 GitHub）按邮箱合并账号；
   - 当 id.LinkByVerifiedEmail 为 true（如 Email OTP 强证实收件箱所有权）且该身份首次登录时，
@@ -373,7 +373,7 @@ func redeemInvitationsTx(ctx context.Context, tx *sql.Tx, userID int64, email st
 AuthenticateSessionForOrg 校验会话令牌并确认该用户在目标组织中的成员身份与角色。
 令牌格式非法、未命中、已吊销或已过期统一返回 identity.ErrUnauthenticated（401）；
 会话有效但用户不是 orgID 成员或组织不存在返回 identity.ErrOrgNotFound（404，不暴露组织是否存在）。
-每次请求实时查库，确保登出、改角色、移出组织与调整限流后下一次请求立即生效（ADR 0018）。
+每次请求实时查库，确保登出、改角色、移出组织与调整限流后下一次请求立即生效。
 */
 func (s *Store) AuthenticateSessionForOrg(ctx context.Context, token string, orgID int64) (identity.Principal, error) {
 	if err := ctx.Err(); err != nil {

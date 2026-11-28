@@ -1,0 +1,49 @@
+# 后台任务、异步风控、Webhook、邮件与审计日志域
+
+本域覆盖 PostgreSQL Outbox `jobs` 引擎、4 类异步任务消费者（风控漏斗 / Webhook / 邀请邮件 / 统计清理）、出站防 SSRF 底座，以及不可变审计日志与分区裁剪检索。契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。
+
+- 关联核心 ADR：[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)（Outbox 与按 Kind 抢占）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（分区与保留期）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`TxHook` 与 `WorkerModule`）、[ADR 0034](../adr/0034-layered-risk-scan-and-ai-judge.md)（分层风控漏斗）
+
+## 1. PostgreSQL Outbox 与 `job` 调度底座
+
+- **事务内入队（`TxHook`）**：存储核心写操作提交主表与必选审计后，通过 `internal/postgres/txhook.go` 分发事件，在**同一数据库事务**内原子插入 `jobs`（附带当前 `traceparent` 供 OTel Span Link 关联源请求）：
+  - `link.risk_scan`：创建短链、修改 `url`、回收站 `Restore` 时入队（受 `FEATURE_RISK_SCAN` 控制）；
+  - `webhook.deliver`：短链 5 类状态跃迁（`created`/`updated`/`deleted`/`banned`/`unbanned`）或测试 `webhook.ping` 时入队（受 `WEBHOOK_SECRET_KEY` 控制）；
+  - `invitation.email`：指定邮箱邀请创建时入队（按 `invitation:<id>` 去重，受 `smtp.host` 控制）；
+  - `link.purge_stats`：彻底删除或回收站过期清理时入队（受 `FEATURE_ANALYTICS` 控制）。
+- **并发抢占、隔离与 Fencing Token**：
+  - **两段式短事务**：`FOR UPDATE SKIP LOCKED` 抢占后立即提交释放 DB 连接，外部 I/O 绝不持连接池锁。
+  - **按已注册 `kind` 白名单抢占**：`Store.Claim` 沿 3 个 `kind` 前导部分索引只抢占当前 `Runner` 声明的 `Kinds`，彻底防止滚动发布期间旧 `worker` 把新任务误判为未知类型打入 `dead`；已关闭内置特性的存量任务由 `disabledSkipHandler` 注册 `job.Skip` 消化。
+  - **单租户公平软上限**（`worker.max_per_tenant` 默认 `4`）：基于递归松散索引扫描 + `LATERAL`（`ordered_candidates AS MATERIALIZED`）防单租户大批量积压饿死他人。
+  - **Fencing Token（`jobs.lock_version`）**：所有 `Complete` / `Retry` / `Dead` / `Defer` 校验 `lock_version`，防止超租约恢复后同进程旧协程的 ABA 覆盖；`Lease Reaper` 带 `LIMIT` 分批回收超时租约；`done`（默认 `7d`）与 `dead`（默认 `30d`）任务周期分批清理。
+
+## 2. 分层 URL 风控漏斗（`risk` + `safehttp`）
+
+- **L0 -> L1 -> L2 -> L3 责任链**：
+  - **L0 本地规则短路**：统一剥离 FQDN 尾点，依次检查 `blocked_hosts`（黑名单优先，支持 IPv6）→ `allowed_hosts` → 入口 URL `blocked_keywords`。
+  - **L1 可选威胁情报（Google Safe Browsing v4）**：配置 `RISK_GSB_API_KEY` 时检查入口 URL 与 3xx 重定向最终落地 URL；错误与追踪均剥离 `?key=`；429/5xx 时 fail-open 降级继续走 L2 并标结果 `Uncacheable`。
+  - **L2 防 SSRF 安全抓取 + HTML 净文本提取**：复用零业务依赖包 `internal/safehttp`（禁止先查 DNS 再拨号，解析全 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 以外端口后直连已验 IP；跨域名重定向补做 `HostLimiter` 限速）；跳过二进制流，流式剥离 `<script>`/`<style>` 等标签提取 `<title>`、`<meta description>` 与最多 `4 KiB` 净文本。正式编译无关闭 SSRF 开关（测试放行严格隔离在 `//go:build devtest` 的 `--allow-test-host`）。
+  - **L3 可选 LLM 语义研判**：通过 `PolicyProvider`（嵌入 `prompts/risk_policy.txt` + 哈希版本）、防注入 `PromptAssembler`（`<untrusted_page_data>` 转义）与 `ChatModel`（OpenAI 兼容接口）实现；支持 `ban`/`shadow` 模式、每分钟预算限流（默认 `30/min`）、429 按 `Retry-After` 退避及厂商内容审核拦截（`outcome=filtered`，不重试、不误封、不写安全缓存）。
+- **防误封与缓存治理**：
+  - `VerdictCache`（`ori:risk:url:<sha256>`，fail-open）将启用层规则指纹（含策略哈希、不含密钥）编入缓存键，重启改配置自动失效；4xx/降级/`shadow`/低置信度不写安全缓存。
+  - 封禁调用 `BanIfURL` 核对 `links.url` 未改写才生效（遇竞态改 URL 或已删除直接 `job.Skip`）；命中软删行会同步拉出回收站留证；封禁写 Redis 负缓存失败仅记 Warn 不重抓外网。
+  - 目标属于外部不可扫描（私网/禁端口/超跳/重试耗尽不可达）记录 `ori_risk_scans_total` 后走 `job.Skip`，避免无效污染 `OriJobsDead` 告警。
+
+## 3. Webhook 订阅、投递熔断与异步邀请邮件
+
+- **订阅管理与密钥加密**：受 `WEBHOOK_SECRET_KEY`（64 位 hex）保护，仅 `owner`/`admin` 会话可管理（API Key 与 `member`/`viewer` 禁用），每租户最多 `5` 个订阅（创建前锁 `tenants` 行）。签名密钥 `whsec_` + 64 hex 经 AES-256-GCM 绑定 `ori:webhook-secret:v1:tenant:<id>` AAD 密文入库，明文仅创建/轮换当次返回。
+- **出站投递（`webhook.deliver`）**：
+  - `jobs.payload` 不冗余目标 URL 与密文；worker 二次查库生效最新配置并按 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包；**强制 `DisableRedirects: true` 禁跟 3xx**；
+  - `2xx` 清零 `consecutive_failures`；`408`/`429`/`5xx`/网络超时按订阅独立退避（默认最多 `6` 次）；`3xx`/其余 `4xx`/SSRF 拦截立即终态失败；连续终态失败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 系统审计；
+  - `webhook.ping` 仅异步触发 `max_attempts = 1` 测试，不影响失败计数与熔断；`webhook_deliveries` 明细默认保留 `7d`（`webhooks.cleanup_deliveries`）。
+- **异步邀请邮件（`internal/mailer`）**：零第三方依赖标准库 SMTP（支持 `starttls`/`smtps`/`none` 与 `\r\n` 注入防护，驱动 `ctx` 超时）；5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
+
+## 4. 不可变组织审计日志（`audit`）
+
+- **fail-closed 与全链路追溯**：全部 25 类租户写操作（组织、限额、短链 7 态、标签 3 态、成员 2 态、邀请 3 态、API Key 2 态、Webhook 6 态）在同事务写入 `audit_logs`，严禁写凭证明文或哈希；`requireAuditMeta` 缺有效主体直接返回 `audit.ErrMissingMeta` 拒绝提交；`audit_logs` 对 `ori_tenant` 仅授权 `SELECT, INSERT`（不可篡改）。
+- **月分区裁剪与受控检索**：按 `created_at` 月分区（默认保留 `180d`），列表游标为 `<created_at_unix_nano>:<id>`（排序 `(created_at DESC, id DESC)`，默认 `30d` 窗口、上限 `366d`，SQL 显式加 `a.created_at <= $upper` 触发分区裁剪）。支持 `target_type`+`target_id`、`request_id` 与受控 8 键白名单（`url`/`previous_url`/`reason`/`source`/`email`/`role`/`delivery_id`/`disabled_reason`）JSONB `@>` 查询；针对 PG 17 RLS 下 `@>` 非 `LEAKPROOF` 阻断 `jsonb_path_ops` GIN，迁移 `027` 提供窄只读探针 `ori_search_audit_log_ids`（最多 `1000` 条候选键回表，超限回退）。
+
+## 5. 关键源码
+
+- 任务与风控：[internal/job/](../../internal/job)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)
+- Webhook、邮件与审计：[internal/webhook/](../../internal/webhook)、[internal/mailer/](../../internal/mailer)、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/postgres/audit.go](../../internal/postgres/audit.go)、[internal/postgres/job.go](../../internal/postgres/job.go)、[internal/postgres/webhook.go](../../internal/postgres/webhook.go)

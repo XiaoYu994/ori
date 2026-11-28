@@ -109,7 +109,7 @@ func (c GitHubConfig) String() string {
 	return c.LogValue().String()
 }
 
-// PhoneOTPConfig 存放手机号短信验证码登录的通道与防刷参数（ADR 0030）。Provider 为空时关闭该登录方式。
+// PhoneOTPConfig 存放手机号短信验证码登录的通道与防刷参数。Provider 为空时关闭该登录方式。
 type PhoneOTPConfig struct {
 	Provider      string
 	WebhookURL    string
@@ -149,7 +149,7 @@ func (c PhoneOTPConfig) String() string {
 	return c.LogValue().String()
 }
 
-// EmailOTPConfig 存放邮箱一次性验证码登录的通道与防刷参数（ADR 0037）。Provider 为空时关闭该登录方式。
+// EmailOTPConfig 存放邮箱一次性验证码登录的通道与防刷参数。Provider 为空时关闭该登录方式。
 type EmailOTPConfig struct {
 	Provider      string
 	TTL           time.Duration

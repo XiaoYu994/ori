@@ -66,7 +66,7 @@ var ErrAnalyticsDisabled = errors.New("analytics is disabled")
 
 /*
 ErrVersionConflict 表示带 expected_version 乐观锁更新短链时版本已过期（CAS 失败）。
-HTTP 层用 errors.Is 映射成 409 Conflict（ADR 0040）。
+HTTP 层用 errors.Is 映射成 409 Conflict。
 */
 var ErrVersionConflict = errors.New("link version conflict")
 
@@ -197,7 +197,7 @@ type Link struct {
 	DeletedAt *time.Time
 	// Ban 为 nil 表示没有封禁。数据库里三个封禁字段同有同无。
 	Ban *Ban
-	// TagIDs 与 Tags 不进入公开跳转 Redis 缓存载荷（ADR 0041）。
+	// TagIDs 与 Tags 不进入公开跳转 Redis 缓存载荷。
 	TagIDs []int64      `json:"-"`
 	Tags   []TagSummary `json:"-"`
 }
@@ -205,7 +205,7 @@ type Link struct {
 /*
 AdminLink 是管理接口看到的链接：Link 加上创建者摘要、标签列表、累计与今日点击。
 
-计数和标签不会放进公开跳转缓存里，缓存里仍然只存精简 Link（ADR 0011、ADR 0041）。
+计数和标签不会放进公开跳转缓存里，缓存里仍然只存精简 Link（ADR 0006）。
 */
 type AdminLink struct {
 	Link

@@ -32,7 +32,7 @@ func auditMetaTuple(m audit.Meta) (string, sql.NullInt64, string) {
 	return string(m.ActorKind), actorID, audit.SanitizeRequestID(m.RequestID)
 }
 
-// requireAuditMeta 强制校验 ctx 携带合法审计元数据（fail-closed，见 ADR 0025）。
+// requireAuditMeta 强制校验 ctx 携带合法审计元数据（fail-closed）。
 func requireAuditMeta(ctx context.Context) (string, sql.NullInt64, string, error) {
 	m, ok := audit.MetaFrom(ctx)
 	if !ok {

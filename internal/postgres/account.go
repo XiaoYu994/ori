@@ -39,7 +39,7 @@ WHERE id = $2 AND email = ''`
 	deleteUserIdentityByIDSQL = `DELETE FROM user_identities
 WHERE id = $1 AND user_id = $2`
 
-	// 沿 idx_sessions_user_id (user_id, id) 反向索引扫描并设上限，绝不给 last_seen_at 建索引（ADR 0039）。
+	// 沿 idx_sessions_user_id (user_id, id) 反向索引扫描并设上限，绝不给 last_seen_at 建索引。
 	listUserSessionsSQL = `SELECT id, user_agent, last_ip, created_at, last_seen_at, expires_at
 FROM sessions
 WHERE user_id = $1
@@ -111,7 +111,7 @@ func (s *Store) ListUserIdentities(ctx context.Context, userID int64) ([]identit
 }
 
 /*
-BindIdentityToUser 在已登录态下将外部或验证码凭据绑定到当前用户 userID（ADR 0039）：
+BindIdentityToUser 在已登录态下将外部或验证码凭据绑定到当前用户 userID：
   - 事务内先锁定父行 users FOR UPDATE；
   - 若 (issuer, subject) 已被他人占用返回 identity.ErrIdentityAlreadyBound，绝不自动合并账号；
   - 若已绑定在当前用户下则幂等返回 AlreadyBound=true；
@@ -185,7 +185,7 @@ func (s *Store) bindIdentityToUserTx(ctx context.Context, userID int64, id ident
 }
 
 /*
-UnlinkUserIdentity 在事务内锁定 users 父行并解绑指定登录方式（ADR 0039）。
+UnlinkUserIdentity 在事务内锁定 users 父行并解绑指定登录方式。
 强制校验目标凭据归属当前 userID 且用户解绑后至少仍保留 1 种登录方式，彻底消除并发解绑自我锁死竞态。
 */
 func (s *Store) UnlinkUserIdentity(ctx context.Context, userID, identityID int64) (identity.UserIdentity, error) {

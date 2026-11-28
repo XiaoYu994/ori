@@ -293,7 +293,7 @@ func TestHTTPOIDCLoginRedeemsVerifiedInvitationOnly(t *testing.T) {
 }
 
 /*
-TestHTTPMemberManagementImmediateEffect 端到端验证 Step 6（ADR 0018）：
+TestHTTPMemberManagementImmediateEffect 端到端验证成员角色修改与移除的即时生效语义：
 1. API Key 访问成员管理返回 403；viewer 可读列表但写操作与建链返回 403；
 2. 最后一名 owner 不能自我降级或移出（409）；admin 不能改/删 owner 或提拔 owner（403）；
 3. 修改角色（升级/降级）或移出组织后，受影响成员的现有会话下一次请求立刻生效，跨站写被拒绝；
@@ -750,7 +750,7 @@ func (s *stubSeamSMSSender) SendOTP(_ context.Context, msg sms.Message) error {
 }
 
 /*
-TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo 端到端验证闭环 A1（ADR 0036）：
+TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo 端到端验证直兑邀请、手机号 OTP 与 OIDC return_to 流程：
 1. Phone OTP 用户凭无邮箱直兑链接加入组织并创建短链，重复接受幂等，他人不可再预览或抢兑；
 2. Phone OTP 用户接受指定邮箱链接被拒（403）；
 3. OIDC 用户经 ?return_to=/invitations/accept?token=... 登录后自动被动兑现并回跳，随后的预览返回 already_accepted_by_me=true；
@@ -981,7 +981,7 @@ func (s *stubSeamMailer) Send(_ context.Context, msg mailer.Message) error {
 }
 
 /*
-TestHTTPEmailOTPLinkingAndInvitationFlow 端到端验证 Email OTP 与现有账号合并规则（ADR 0037）：
+TestHTTPEmailOTPLinkingAndInvitationFlow 端到端验证 Email OTP 与现有账号合并规则：
 1. 已验证 OIDC 用户使用同一邮箱验证码登录，合并到同一个 user.id、保留原昵称并共享全部组织；
 2. 未验证 OIDC 用户绝不被 Email OTP 关联抢占，Email OTP 新建独立 user.id；
 3. 受邀新用户通过 Email OTP 登录后自动兑现指定邮箱邀请，回看直兑邀请返回 already_accepted_by_me=true。
@@ -1129,7 +1129,7 @@ func TestHTTPEmailOTPLinkingAndInvitationFlow(t *testing.T) {
 }
 
 /*
-TestHTTPAccountSettingsMultiIdentityAndSessions 端到端验证闭环 A2（ADR 0039）：
+TestHTTPAccountSettingsMultiIdentityAndSessions 端到端验证个人账号资料、多身份绑定与活跃多设备会话管理：
 1. Fake OIDC 登录 + GitHub OAuth Link + Email OTP 绑定多身份；
 2. 他人尝试绑定已被占用的凭据返回 409（拒绝合并）；
 3. 连续解绑至剩 1 个登录方式后禁止再解绑（409）；

@@ -12,7 +12,7 @@ import (
 
 /*
 MemberStore 定义成员管理接口需要的存储能力。
-接口放在使用方（3 个方法以内），生产由 postgres.Store 实现（ADR 0018）。
+接口放在使用方（3 个方法以内），生产由 postgres.Store 实现。
 */
 type MemberStore interface {
 	ListMembers(ctx context.Context, tenantID int64) ([]identity.Member, error)
@@ -21,7 +21,7 @@ type MemberStore interface {
 }
 
 /*
-memberHandler 独立承接组织成员列表、改角色与移出成员（ADR 0019：不往 Server 堆成员字段）。
+memberHandler 独立承接组织成员列表、改角色与移出成员（不往 Server 堆成员字段）。
 只持有日志和 MemberStore，不接触短链存储或 OIDC 客户端。
 */
 type memberHandler struct {

@@ -8,7 +8,7 @@
 
 2. **事务编排与外围副作用边界**：
    - 禁止把主业务表与无关业务域硬塞进同一条多表修改 CTE，也禁止通过“跳号插参”往旧 SQL 叠加新需求；多步写在事务闭包内编排单职责 `xxxTx` 小函数（仅在单表并发抢占/分批回收保留 `FOR UPDATE SKIP LOCKED` CTE）。
-   - 必选审计写入复用 `insertAuditLogTx`；可选外围副作用（风控扫描入队、Webhook 扇出、缓存对账、邀请邮件、异步统计清理）一律通过 `TxHook`（`txhook.go`）挂载到事务内执行，Hook 内禁止执行外网 I/O。
+   - 必选审计写入复用 `insertAuditLogTx`；可选外围副作用（风控扫描入队、Webhook 扇出、邀请邮件、异步统计清理）一律通过 `TxHook`（`txhook.go`）挂载到事务内执行，Hook 内禁止执行外网 I/O。
    - 非租户/跨租户事务统一通过 `s.withTx`（底层 `pgdb.WithTx`）管理 `BeginTx`/`Rollback`/`Commit`；若需“记录状态变更并提交事务，同时对外返回领域错误”（如 `VerifyOTPChallenge` 累加错误次数或作废过期挑战后返回 `identity.ErrOTPInvalid`），应在闭包内给外层 `error` 赋值并返回 `nil` 显式提交。简单只读列表扫描统一复用 `pgdb.QueryAll`，自动收口 `rows.Close()` 与 `rows.Err()`（0 行按 Go 惯例返回 `nil` 切片，若调用方需非 `nil` 空切片再显式兜底）。
 
 3. **SQL 结构与查询性能**：

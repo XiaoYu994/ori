@@ -32,7 +32,7 @@ var (
 	ErrInvalidTagIDs = errors.New("one or more tags not found")
 )
 
-// TagColor 是受支持的标签配色枚举，与数据库 ck_tags_color 一一对应（ADR 0041）。
+// TagColor 是受支持的标签配色枚举，与数据库 ck_tags_color 一一对应。
 type TagColor string
 
 const (

@@ -66,7 +66,7 @@ func TestLinkCreateAndUpdateEnqueueRiskScanAtomically(t *testing.T) {
 		t.Fatalf("Complete: %v", err)
 	}
 
-	// 只修改 disabled 或 expires_at 不应入队任何后台任务（ADR 0031）。
+	// 只修改 disabled 或 expires_at 不应入队任何后台任务（ADR 0006）。
 	disabled := true
 	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: &disabled}); err != nil {
 		t.Fatalf("Update disabled: %v", err)

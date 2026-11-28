@@ -25,7 +25,7 @@ title、expires_at、disabled_at、deleted_at、banned_at、ban_reason、created
 version 总是有（默认 >= 1）；status 总是有，按 banned、disabled、expired、active 的优先级派生。
 ban_source 只给平台看，不对外。
 启用 analytics 模块时 clicks 和 clicks_today 总是输出（包括 0），last_clicked_at 有值时输出；
-关闭 analytics 模块时指针留空，JSON 省略这三个字段，不伪造 0（ADR 0029、ADR 0038、ADR 0040、ADR 0041）。
+关闭 analytics 模块时指针留空，JSON 省略这三个字段，不伪造 0（ADR 0029、ADR 0038）。
 */
 type linkResponse struct {
 	Code          string               `json:"code"`

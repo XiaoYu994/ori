@@ -21,7 +21,7 @@ type webhookWorkerStore interface {
 }
 
 /*
-initWebhooksConsoleModule 按配置装配管理进程 Webhook HTTP 模块（ADR 0029、ADR 0030）。
+initWebhooksConsoleModule 按配置装配管理进程 Webhook HTTP 模块（ADR 0029）。
 需同时配置 WEBHOOK_SECRET_KEY 与至少一种用户登录方式才会挂载管理 API。
 */
 func initWebhooksConsoleModule(
@@ -69,7 +69,7 @@ func newWebhookCipherFromHex(hexKey string) (*webhook.SecretCipher, error) {
 }
 
 /*
-webhookWorkerModule 自包含 Webhook 后台投递处理器与历史投递清理的构造与注册（ADR 0030）。
+webhookWorkerModule 自包含 Webhook 后台投递处理器与历史投递清理的构造与注册（ADR 0029）。
 未配置 WEBHOOK_SECRET_KEY 时仅注册 webhook.deliver 的 disabledSkipHandler。
 */
 type webhookWorkerModule struct {

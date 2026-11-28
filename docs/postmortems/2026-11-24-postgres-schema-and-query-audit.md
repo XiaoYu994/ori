@@ -2,7 +2,7 @@
 
 - 日期：2026-11-24
 - 来源：架构审查 + PostgreSQL 17 `EXPLAIN (ANALYZE, BUFFERS)` 实测
-- 关联：[ADR 0022](../adr/0022-postgres-query-and-lease-hardening.md)、迁移 `010`、[ADR 0012](../adr/0012-click-analytics.md)、[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)
+- 关联：迁移 `010`、[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)、[analytics.md](../domains/analytics.md)、[jobs-integrations.md](../domains/jobs-integrations.md)
 
 ## 现象与影响
 
@@ -75,7 +75,7 @@ t3: 协程 A 恢复并执行 Complete(1, 'W1')
 
 ## 修复方案
 
-具体表结构迁移与代码改动见 [ADR 0022](../adr/0022-postgres-query-and-lease-hardening.md) 与迁移 `010`：
+具体表结构迁移见迁移 `010`（代码与索引细节已沉淀入 [analytics.md](../domains/analytics.md) 与 [jobs-integrations.md](../domains/jobs-integrations.md)）：
 
 - `sort=clicks_today` 改为只读 `REPEATABLE READ` 事务内的两段式有序索引查询；
 - `CleanupExpiredSessions` 拆为两条独立清理 SQL，并补 `idx_sessions_revoked_at` 部分索引；

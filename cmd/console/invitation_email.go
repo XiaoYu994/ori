@@ -24,7 +24,7 @@ type invitationEmailPayload struct {
 }
 
 /*
-newInvitationEmailHandler 返回消费 invitation.email 任务的 job.Handler（ADR 0027）：
+newInvitationEmailHandler 返回消费 invitation.email 任务的 job.Handler：
 1. 未配置 SMTP（sender == nil）时返回 job.Skip("smtp not configured")，不阻断无邮件环境；
 2. 回表读取邀请最新状态、组织名与邀请人信息；已不存在、已兑现、已撤销、被替代或已过期一律 job.Skip；
 3. 构造纯文本邀请邮件通过 SMTP 发送；5xx/配置错误转成 job.Permanent，4xx/网络超时按退避重试。

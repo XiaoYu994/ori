@@ -38,10 +38,10 @@ type RedirectorConfig struct {
 	Proxy config.ProxyConfig
 	/*
 		PprofAddr 是剖析端点的监听地址，为空时不开（默认）。
-		只接受回环地址：剖析数据里有堆内容，端点没有鉴权。见 ADR 0013。
+		只接受回环地址：剖析数据里有堆内容，端点没有鉴权。
 	*/
 	PprofAddr string
-	// CacheMissConcurrency 是跳转读路径普通缓存未命中的进程内回源并发上限（ADR 0008）。
+	// CacheMissConcurrency 是跳转读路径普通缓存未命中的进程内回源并发上限（ADR 0006）。
 	CacheMissConcurrency int
 	// AccessLogSampleRate 是 redirector 正常 INFO 访问日志的采样率（[0, 1]，默认 1 全量；5xx 与慢请求全保）。
 	AccessLogSampleRate float64

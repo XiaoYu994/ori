@@ -125,7 +125,7 @@ func TestCreateSessionForIdentityFirstAndRepeatLogin(t *testing.T) {
 		t.Fatalf("blankThird Name = %q, want preserved Backfilled Name", blankThird.User.Name)
 	}
 
-	// 不同提供方即使邮箱相同，也不能按邮箱自动合并成同一个用户（ADR 0018）。
+	// 不同提供方即使邮箱相同，也不能按邮箱自动合并成同一个用户。
 	otherProvider, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer:        "https://other-idp.example.com",
 		Subject:       "sub-alice",

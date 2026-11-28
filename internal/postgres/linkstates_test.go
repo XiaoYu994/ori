@@ -387,7 +387,7 @@ UPDATE links SET banned_at = $2, ban_reason = $3, ban_source = $4, deleted_at = 
 
 /*
 TestBanPullsTrashedLinkOutOfTrash 验证软删回收站中的短链被平台 Ban 或风控 BanIfURL 命中时，
-会清空 deleted_at、递增 version 并拉回只读封禁态留证（ADR 0040）。
+会清空 deleted_at、递增 version 并拉回只读封禁态留证。
 */
 func TestBanPullsTrashedLinkOutOfTrash(t *testing.T) {
 	store, tenantID := newTestStore(t)

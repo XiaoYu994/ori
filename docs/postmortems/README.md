@@ -1,11 +1,12 @@
 # 问题复盘与调优记录（Postmortems）
 
-本目录记录“向后看的真相”——深度排查、架构复审、性能剖析与并发故障复盘：出了什么问题、怎么用数据复现、根因是什么、修前修后对比，以及沉淀了什么防再犯护栏。
+本目录记录“向后看的真相”——深度排查、架构复审、性能压测基线、剖析对比与混沌演练：出了什么问题、怎么用数据复现、根因是什么、修前修后对比，以及沉淀了什么防再犯护栏。
 
-与 [ADR](../adr/README.md) 的分工：
+与 [ADR](../adr/README.md) 及 [领域活文档](../domains/links.md) 的分工：
 
-- `docs/adr/` 记录**向前看的架构决定**（为什么选方案 A 而不是方案 B）。
-- `docs/postmortems/` 记录**向后看的问题排查与验证证据**（现象、复现、`EXPLAIN`/`pprof` 数据、根因与护栏）。
+- `docs/adr/` 记录**向前看的架构取舍与“不做什么”**（为什么选方案 A 而不是方案 B）。
+- `docs/domains/` 记录**当前各业务域的实现全貌与日常约束**。
+- `docs/postmortems/` 记录**向后看的问题排查、压测基线与验证证据**（现象、复现、`EXPLAIN`/`pprof` 数据、根因与护栏）。
 - 不涉及架构变更或深层排障的普通小 bug，只写清晰的 Git Commit 正文和回归测试，不单独建文档。
 
 ## 命名
@@ -16,11 +17,12 @@
 
 | 日期 | 标题 | 来源 | 关联 |
 | --- | --- | --- | --- |
-| 2026-11-24 | [PostgreSQL 索引失效、队列积压雪崩与租约 ABA 覆盖审查](2026-11-24-postgres-schema-and-query-audit.md) | 架构审查 | [ADR 0022](../adr/0022-postgres-query-and-lease-hardening.md) |
-| 2026-11-24 | [日志体系与可观测性架构审查](2026-11-24-logging-system-audit.md) | 架构审查 | [ADR 0005](../adr/0005-prometheus-before-tracing.md)、[ADR 0023](../adr/0023-audit-logs.md) |
-| 2026-11-24 | [全量架构深度审查与四批次系统加固复盘](2026-11-24-full-architecture-audit.md) | 架构审查 | [ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)、[ADR 0025](../adr/0025-reconcile-cache-async-purge-and-audit-hardening.md)、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md) |
-| 2026-11-28 | [10 万行合成数据验证短链 pg_trgm 检索、RLS 下推阻断与审计分区裁剪](2026-11-28-link-search-trgm-and-audit-partition-tuning.md) | 闭环 B2 | [ADR 0044](../adr/0044-link-search-trgm-and-audit-partition-query.md) |
-| 2026-11-28 | [分布式 Redis Lua 限流、多副本缓存击穿对比、慢依赖混沌演练与 PG 诊断复盘](2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md) | 闭环 B3 演练与压测 | [ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md) |
+| 2026-11-23 | [早期基准压测、多副本故障演练与点击剖析汇总（11-12 ~ 11-23）](2026-11-23-early-benchmarks-and-profiling.md) | 阶段 5–12 压测与剖析 | [ADR 0006](../adr/0006-redis-cache-design.md)、[ADR 0007](../adr/0007-async-click-recording.md)、[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md) |
+| 2026-11-24 | [PostgreSQL 索引失效、队列积压雪崩与租约 ABA 覆盖审查](2026-11-24-postgres-schema-and-query-audit.md) | 架构审查 | [jobs-integrations.md](../domains/jobs-integrations.md)、[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md) |
+| 2026-11-24 | [日志体系与可观测性架构审查](2026-11-24-logging-system-audit.md) | 架构审查 | [platform.md](../domains/platform.md)、[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md) |
+| 2026-11-24 | [全量架构深度审查与四批次系统加固复盘](2026-11-24-full-architecture-audit.md) | 架构审查 | [ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md) |
+| 2026-11-28 | [10 万行合成数据验证短链 pg_trgm 检索、RLS 下推阻断与审计分区裁剪](2026-11-28-link-search-trgm-and-audit-partition-tuning.md) | 闭环 B2 | [links.md](../domains/links.md)、[jobs-integrations.md](../domains/jobs-integrations.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md) |
+| 2026-11-28 | [分布式 Redis Lua 限流、多副本缓存击穿对比、慢依赖混沌演练与 PG 诊断复盘](2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md) | 闭环 B3 演练与压测 | [ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)、[ADR 0006](../adr/0006-redis-cache-design.md) |
 
 ## 模板
 

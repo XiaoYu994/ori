@@ -16,7 +16,7 @@ import (
 const accountSettingsPath = "/settings/account"
 
 /*
-AccountStore 定义个人账号资料、已绑定登录身份与活跃多设备会话治理所需的存储能力（ADR 0039）。
+AccountStore 定义个人账号资料、已绑定登录身份与活跃多设备会话治理所需的存储能力。
 接口定义在使用方，生产由 postgres.Store 实现。
 */
 type AccountStore interface {
@@ -30,7 +30,7 @@ type AccountStore interface {
 
 /*
 accountHandler 承接纯用户级账号治理 API（/api/v1/account/*），
-不依赖 X-Org-ID 也不受组织 RBAC 限制，仅认唯一 ori_session 会话 Cookie（ADR 0039）。
+不依赖 X-Org-ID 也不受组织 RBAC 限制，仅认唯一 ori_session 会话 Cookie。
 */
 type accountHandler struct {
 	logger *slog.Logger

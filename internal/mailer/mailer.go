@@ -1,5 +1,5 @@
 /*
-Package mailer 提供成员邀请通知等管理域异步邮件发送能力（阶段 15、ADR 0027）。
+Package mailer 提供成员邀请通知等管理域异步邮件发送能力。
 
 本包仅依赖 Go 标准库，定义极简的 Sender 接口与支持 context 超时控制的 SMTP 实现，
 不包含数据库或任务队列依赖。

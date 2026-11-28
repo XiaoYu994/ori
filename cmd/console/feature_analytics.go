@@ -24,7 +24,7 @@ func analyticsConsoleModule(enabled bool, store console.LinkStatsStore) console.
 	return console.NewStatsModule(store)
 }
 
-// overviewConsoleModule 按 FEATURE_ANALYTICS 返回组织级宏观数据看板模块（关闭时返回 nil，ADR 0046）。
+// overviewConsoleModule 按 FEATURE_ANALYTICS 返回组织级宏观数据看板模块（关闭时返回 nil）。
 func overviewConsoleModule(enabled bool, store console.OverviewStore) console.Module {
 	if !enabled {
 		return nil
@@ -33,7 +33,7 @@ func overviewConsoleModule(enabled bool, store console.OverviewStore) console.Mo
 }
 
 /*
-analyticsWorkerModule 收口点击统计特性的后台生命周期（ADR 0029、ADR 0030）：
+analyticsWorkerModule 收口点击统计特性的后台生命周期（ADR 0029）：
 启动期预建统计月分区、消费 link.purge_stats 分批清理与定期淘汰过期统计分区；
 关闭特性时仅注册 link.purge_stats 的 disabledSkipHandler。
 */

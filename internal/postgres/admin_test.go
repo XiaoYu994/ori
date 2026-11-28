@@ -174,7 +174,7 @@ func TestAdminListSortAndCursor(t *testing.T) {
 }
 
 /*
-TestAdminListClicksTodayMixedZeroPagination 验证两段式今日点击排序（ADR 0022）：
+TestAdminListClicksTodayMixedZeroPagination 验证两段式今日点击排序：
 覆盖同点击数按 id 降序消歧、同一页跨「今日有点击 -> 今日 0 点击」边界，以及纯 0 点击段继续翻页。
 */
 func TestAdminListClicksTodayMixedZeroPagination(t *testing.T) {
@@ -883,7 +883,7 @@ func TestAdminListExactCodeAndTrgmFuzzySearch(t *testing.T) {
 	store, tenantID := newTestStore(t)
 	ctx := testAuditCtx(context.Background())
 
-	// 1. 精确 8 位 Base62 短码命中唯一索引后不再额外扫描 URL/标题包含同串的其他短链（ADR 0044）。
+	// 1. 精确 8 位 Base62 短码命中唯一索引后不再额外扫描 URL/标题包含同串的其他短链。
 	exact := &link.Link{URL: "https://exact.example.com/home", Title: "Exact target", TenantID: tenantID}
 	if err := store.Create(ctx, exact); err != nil {
 		t.Fatalf("create exact: %v", err)

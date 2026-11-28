@@ -1,5 +1,5 @@
 /*
-Package sms 提供手机号短信验证码登录使用的短信发送通道抽象（ADR 0030）。
+Package sms 提供手机号短信验证码登录使用的短信发送通道抽象。
 
 本包不依赖数据库、Redis 或认证域包，仅通过 Sender 接口隔离不同短信网关实现：
   - WebhookSender：经 safehttp.Client 向外部 HTTP 短信网关投递 JSON（防 SSRF、端口白名单、可选 Bearer 认证）；

@@ -400,7 +400,7 @@ func (s *Store) RevokeAPIKey(ctx context.Context, keyID int64) error {
 }
 
 /*
-RevokeAPIKeyForTenant 按 (keyID, tenantID) 强制租户隔离地吊销一把密钥（ADR 0021）。
+RevokeAPIKeyForTenant 按 (keyID, tenantID) 强制租户隔离地吊销一把密钥。
 跨租户或不存在一律返回 ErrAPIKeyNotFound，不暴露其他租户密钥是否存在；已吊销返回 ErrAPIKeyRevoked。
 */
 func (s *Store) RevokeAPIKeyForTenant(ctx context.Context, tenantID, keyID int64) error {

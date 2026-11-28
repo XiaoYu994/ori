@@ -79,7 +79,7 @@ func TestCreateInvitation(t *testing.T) {
 		t.Fatalf("second = %+v", second)
 	}
 
-	// 模拟已过期但尚未关闭的历史待兑现邀请，再次邀请应将其标记为 superseded_at，保留 expired 语义而不覆盖 revoked_at（ADR 0022）。
+	// 模拟已过期但尚未关闭的历史待兑现邀请，再次邀请应将其标记为 superseded_at，保留 expired 语义而不覆盖 revoked_at。
 	if _, err := store.db.ExecContext(ctx,
 		`UPDATE invitations SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 minute' WHERE id = $1`,
 		second.ID,

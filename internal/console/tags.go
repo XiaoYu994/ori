@@ -12,7 +12,7 @@ import (
 	"ori/internal/link"
 )
 
-// TagStore 定义短链标签管理 HTTP 接口所需的存储能力，由 postgres.Store 实现（ADR 0041）。
+// TagStore 定义短链标签管理 HTTP 接口所需的存储能力，由 postgres.Store 实现。
 type TagStore interface {
 	ListTags(ctx context.Context, tenantID int64) ([]link.Tag, error)
 	CreateTag(ctx context.Context, tenantID int64, name string, color link.TagColor) (*link.Tag, error)

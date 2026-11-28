@@ -1,6 +1,6 @@
 /*
 Package identity 定义管理请求的认证主体（Principal）、API Key 与会话令牌格式/哈希、
-登录流程随机态（OAuthFlow/OIDCFlow）、权限授权实现与组织成员管理规则（阶段 11、ADR 0018/0019/0024）。
+登录流程随机态（OAuthFlow/OIDCFlow）、权限授权实现与组织成员管理规则（ADR 0024，详见 docs/domains/auth-tenancy.md）。
 
 本包仅依赖 Go 标准库，不包含第三方 OIDC / OAuth 2.0 驱动；外部登录提供方适配器位于 identity/oauth 子包。
 */
@@ -225,7 +225,7 @@ func NormalizeAPIKeyScopes(scopes []Perm) ([]Perm, error) {
 /*
 Principal 是鉴权通过后放进 context 的身份。
 执行者只有用户和 API Key 两种，用结构体加 ActorKind 区分，
-比接口多态更直观（ADR 0018）。
+比接口多态更直观。
 */
 type Principal struct {
 	Tenant    tenant.Tenant

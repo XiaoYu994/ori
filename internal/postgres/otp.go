@@ -78,7 +78,7 @@ WHERE id IN (
 
 /*
 CreateOTPChallenge 在短事务内按通道与目标串行化校验冷却期与小时发送上限，
-作废同一 (channel, target) 旧的活跃挑战并写入新的加盐摘要挑战（ADR 0030、ADR 0037）。
+作废同一 (channel, target) 旧的活跃挑战并写入新的加盐摘要挑战。
 事务内不做外网发信 I/O；若随后同步发送失败，调用方应调用 DeleteUnsentOTPChallenge 回滚本行。
 */
 func (s *Store) CreateOTPChallenge(ctx context.Context, p identity.OTPChallengeParams) (int64, error) {
@@ -176,7 +176,7 @@ func (s *Store) DeleteUnsentOTPChallenge(ctx context.Context, id int64) error {
 }
 
 /*
-VerifyOTPChallenge 原子锁住同一通道下目标的唯一活跃挑战并用常量时间校验摘要（ADR 0030、ADR 0037）：
+VerifyOTPChallenge 原子锁住同一通道下目标的唯一活跃挑战并用常量时间校验摘要：
   - 未找到活跃挑战或已过期：返回 identity.ErrOTPInvalid（过期行顺手标为作废）；
   - 验证码不匹配：原子累加 attempts，达到 max_attempts 时同时作废并返回 identity.ErrOTPInvalid；
   - 匹配成功：原子置 consumed_at = now()，在 READ COMMITTED 下确保并发重放只有一次成功。

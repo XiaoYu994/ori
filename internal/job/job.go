@@ -22,11 +22,11 @@ const (
 
 	// KindLinkRiskScan 是创建或修改短链 URL 后触发的异步风控扫描任务。
 	KindLinkRiskScan = "link.risk_scan"
-	// KindLinkPurgeStats 是删除短链后异步分批清理三张日聚合统计表的任务（ADR 0025）。
+	// KindLinkPurgeStats 是删除短链后异步分批清理三张日聚合统计表的任务。
 	KindLinkPurgeStats = "link.purge_stats"
-	// KindWebhookDeliver 是向租户订阅端点投递生命周期事件或 ping 的异步任务（ADR 0027）。
+	// KindWebhookDeliver 是向租户订阅端点投递生命周期事件或 ping 的异步任务。
 	KindWebhookDeliver = "webhook.deliver"
-	// KindInvitationEmail 是创建组织成员邀请后异步发送通知邮件的任务（ADR 0027）。
+	// KindInvitationEmail 是创建组织成员邀请后异步发送通知邮件的任务。
 	KindInvitationEmail = "invitation.email"
 
 	DefaultMaxAttempts   = 5
@@ -194,7 +194,7 @@ func (e retryAfterError) Unwrap() error { return e.err }
 
 /*
 RetryAfter 为失败任务指定自定义下次退避时长，同时照常消耗一次重试次数（与 Defer 区分）。
-用于 webhook.deliver 等拥有独立重试节拍的任务（ADR 0027）。
+用于 webhook.deliver 等拥有独立重试节拍的任务。
 */
 func RetryAfter(delay time.Duration, err error) error {
 	if err == nil {

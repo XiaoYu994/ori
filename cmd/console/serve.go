@@ -127,7 +127,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		modules = append(modules, m)
 	}
 	/*
-		以下均为仅限浏览器会话用户（ActorUser）调用的账号与组织自助治理模块（ADR 0018/0021/0023/0029/0039）：
+		以下均为仅限浏览器会话用户（ActorUser）调用的账号与组织自助治理模块（ADR 0029，详见 docs/domains/auth-tenancy.md）：
 		API Key 的 scope 白名单仅含 links/stats，且各 handler 均做 ActorUser 纵深防御。
 		未配置任何用户登录方式时无法产生会话，不挂载这些模块以保持最小暴露面。
 	*/
@@ -221,7 +221,7 @@ func runServe(cliOpts serveCLIOptions) error {
 }
 
 /*
-initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 邮箱 OTP / 手机号 OTP，ADR 0029、ADR 0030、ADR 0037）。
+initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 邮箱 OTP / 手机号 OTP，ADR 0029）。
 */
 func initAuthMethods(cfg ConsoleConfig, otpStore console.OTPStore, allowTestHosts []string, logger *slog.Logger) ([]console.AuthMethod, error) {
 	var methods []console.AuthMethod

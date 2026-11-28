@@ -365,7 +365,7 @@ SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = $1)`, index).Scan(&exi
 	}
 
 	// 数据库本身没有外键：直接 SQL 写入孤儿 tenant_id 仍能落库（ADR 0010）；
-	// 但应用层 Store.Create 必须拦截不存在的租户并返回 ErrTenantNotFound，不产生孤儿链接或任务（ADR 0022）。
+	// 但应用层 Store.Create 必须拦截不存在的租户并返回 ErrTenantNotFound，不产生孤儿链接或任务。
 	missingTenant := tenantID + 1_000_000
 	orphan := mustLink(t, "https://example.com/no-tenant", missingTenant)
 	if err := store.Create(ctx, orphan); !errors.Is(err, ErrTenantNotFound) {

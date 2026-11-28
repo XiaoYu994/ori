@@ -23,7 +23,7 @@ func FormatDeliveryID(jobID int64) string {
 }
 
 /*
-Sign 按 t=<unix_sec>,v1=<hex(HMAC-SHA256(secret, "<unix_sec>.<payload>"))> 生成签名请求头（ADR 0027）。
+Sign 按 t=<unix_sec>,v1=<hex(HMAC-SHA256(secret, "<unix_sec>.<payload>"))> 生成签名请求头。
 把时间戳与原始请求体字节拼在一起签名，可防止抓包重放与空白篡改。
 */
 func Sign(secret string, ts time.Time, payload []byte) string {

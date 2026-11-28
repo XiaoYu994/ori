@@ -25,7 +25,7 @@ type SessionAuthenticator interface {
 	AuthenticateSessionForOrg(ctx context.Context, token string, orgID int64) (identity.Principal, error)
 }
 
-// Authorizer 判断当前执行者是否拥有指定权限。接口放在使用方（ADR 0018）。
+// Authorizer 判断当前执行者是否拥有指定权限。接口放在使用方。
 type Authorizer interface {
 	Can(p identity.Principal, perm identity.Perm) bool
 }
@@ -59,7 +59,7 @@ func principalOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *htt
 
 /*
 authenticate 只包管理 API。/healthz、/readyz、/metrics、登录与 /me 不经过它。
-支持两种凭证，按 Authorization 头优先且绝不回退（ADR 0018）：
+支持两种凭证，按 Authorization 头优先且绝不回退：
   - 带 Authorization 头时只按 API Key 鉴权，忽略 ori_session Cookie 和 X-Org-ID，不受 CSRF 限制；
   - 不带 Authorization 头时校验 ori_session Cookie：先过 CrossOriginProtection，
     再拒绝同名 Cookie 多于一份的请求，然后校验令牌格式、解析 X-Org-ID 并查库验证成员关系（非成员返回 404）。
@@ -133,7 +133,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		s.writeUnauthorized(r, w)
 		return
 	}
-	// 带了 Cookie 的写请求先拦截跨站，再决定用哪一份令牌（ADR 0018）。
+	// 带了 Cookie 的写请求先拦截跨站，再决定用哪一份令牌。
 	if !checkCrossOrigin(s.logger, s.csrf, w, r) {
 		return
 	}

@@ -141,7 +141,7 @@ func TestAccountProfileBindUnlinkAndConcurrency(t *testing.T) {
 		t.Fatalf("empty name err = %v, want ErrInvalidUserName", err)
 	}
 
-	// 预先存在一条发给 alice-bind@example.com 的邀请，验证绑定不会静默兑现邀请（ADR 0039）。
+	// 预先存在一条发给 alice-bind@example.com 的邀请，验证绑定不会静默兑现邀请。
 	if _, err := store.CreateOrgInvitation(ctx, identity.CreateInvitationParams{
 		TenantID:  tenantID,
 		Email:     "alice-bind@example.com",

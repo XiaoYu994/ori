@@ -16,7 +16,7 @@ type logLevelPayload struct {
 }
 
 /*
-PprofHandler 返回只有剖析端点的 handler，给 main 挂到单独的回环监听上（ADR 0013）。
+PprofHandler 返回只有剖析端点的 handler，给 main 挂到单独的回环监听上。
 
 不放进业务路由，有两个原因：
 剖析数据里有堆内容和启动参数，不能跟着业务端口暴露出去；

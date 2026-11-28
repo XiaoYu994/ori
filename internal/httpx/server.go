@@ -1,5 +1,5 @@
 /*
-Package httpx 提供零业务依赖的通用 HTTP 底座（ADR 0019 第 3 步）。
+Package httpx 提供零业务依赖的通用 HTTP 底座。
 
 包含中间件链、请求编号（及 slog 注入）、访问日志、HTTP 指标、OpenTelemetry HTTP 入口追踪、panic 兜底、请求超时、
 /healthz /readyz /metrics /debug/pprof/ 运维端点、客户端 IP 提取与通用 JSON/错误响应。

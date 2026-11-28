@@ -16,7 +16,7 @@ const requestIDHeader = "X-Request-ID"
 const maxRequestIDLen = 128
 
 /*
-requestID 为每个请求生成服务端权威编号，写进响应头和 context（ADR 0025）。
+requestID 为每个请求生成服务端权威编号，写进响应头和 context。
 客户端传来的 X-Request-ID 即使字符合法也不再覆写服务端 request_id 或审计表 request_id，
 而是在通过字符校验后额外挂进 client_request_id 日志字段，保留跨系统排障线索。
 

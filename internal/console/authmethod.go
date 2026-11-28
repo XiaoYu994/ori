@@ -15,9 +15,9 @@ type AuthFlowKind string
 const (
 	// AuthFlowRedirect 表示浏览器跳转型授权登录（OIDC、GitHub、Google、飞书等）。
 	AuthFlowRedirect AuthFlowKind = "redirect"
-	// AuthFlowPhoneOTP 表示手机号短信验证码登录插件（ADR 0030）。
+	// AuthFlowPhoneOTP 表示手机号短信验证码登录插件。
 	AuthFlowPhoneOTP AuthFlowKind = "phone_otp"
-	// AuthFlowEmailOTP 表示邮箱一次性验证码登录插件（ADR 0037）。
+	// AuthFlowEmailOTP 表示邮箱一次性验证码登录插件。
 	AuthFlowEmailOTP AuthFlowKind = "email_otp"
 )
 
@@ -32,7 +32,7 @@ type AuthMethodDescriptor struct {
 	BindURL       string       `json:"bind_url,omitempty"`
 }
 
-// IdentityBinder 定义在已登录会话下把新的外部或验证码凭据绑定到当前用户的能力（ADR 0039）。
+// IdentityBinder 定义在已登录会话下把新的外部或验证码凭据绑定到当前用户的能力。
 type IdentityBinder interface {
 	BindIdentityToUser(ctx context.Context, userID int64, id identity.ExternalIdentity) (identity.BindIdentityResult, error)
 }

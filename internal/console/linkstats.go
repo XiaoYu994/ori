@@ -82,7 +82,7 @@ type statsTriggerResponse struct {
 }
 
 /*
-linkStatsResponse 是统计接口的表示（ADR 0012、ADR 0038）。
+linkStatsResponse 是统计接口的表示（ADR 0038）。
 day 模式下 clicks 按天补零；hour 模式下 hourly_clicks 按整点补零；
 devices、os、triggers 固定类别顺序补零；referrers、countries、browsers 按点击降序返回 Top N。
 */

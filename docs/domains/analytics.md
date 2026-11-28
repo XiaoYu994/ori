@@ -1,0 +1,50 @@
+# 点击采集、多维分析与分区治理域
+
+本域覆盖 `redirector` 异步点击采集、Bot 去噪、6 维分类与零 I/O 地域解析、按天盐访客 UV、日/小时月分区表与保留期治理、单链统计与组织级宏观数据看板。API 契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表与分区定义以 [migrations/](../../migrations) 为准。
+
+- 关联核心 ADR：[ADR 0007](../adr/0007-async-click-recording.md)（异步单写入者）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（按月分区与保留期）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`FEATURE_ANALYTICS` 裁剪）、[ADR 0038](../adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)（UV 持久边界与 Bot/GeoIP 决策）
+
+## 1. 异步采集与单写入者写入链（`click` + `pgredirect`）
+
+- **非阻塞热路径**：仅 `GET /r/{code}` 在返回 `302` 前且客户端未断开时调用 `click.NewClick` 并将事件投入有界缓冲（`1024`）；`HEAD`、404/失效链接不计点击；缓冲满立即返回并递增 `ori_clicks_dropped_total`（不重试、不阻塞跳转）。
+- **单写入者批量落库**：后台单协程按 `100` 条或 `1s` 聚合成批，在单个 PostgreSQL 事务内按 **`link_id ASC` 先锁 `links FOR UPDATE`**（与删链清理保持同一锁序防死锁），依次写入：
+  1. `link_clicks_daily`（`clicks`、`bot_clicks`）；
+  2. `link_clicks_hourly`（`clicks`、`bot_clicks`，UTC 整点）；
+  3. `link_dimension_daily`（`referrer`/`country`/`os`/`browser`/`device`/`trigger`）；
+  4. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`）；
+  5. `links.clicks` 累加与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）。
+- **可裁剪边界**：配置 `FEATURE_ANALYTICS=false` 时，`redirector` 不要求 `VISITOR_SALT` 且传 `nil` `ClickRecorder`，`console` 不挂载单链统计与组织概览路由、列表忽略点击统计表、`sort=clicks*` 返回 `400 ANALYTICS_DISABLED`。
+
+## 2. Bot 去噪、6 维解析、地域与 UV 隐私口径
+
+- **Bot 双口径隔离**：`click.NewClick` 结合 CLI 前置识别、In-App WebView 前置规则、现代社交预览爬虫令牌与 `go-useragent` 判定 `IsBot`。`bot` 点击照常计入 `links.clicks`（保证 `302 = clicks + dropped + write_error` 运维对账）及日/小时 `bot_clicks`、仅写一条 `device = 'bot'` 维度，**不写入 `link_visitors_daily` 与人类 5 维**，彻底阻止爬虫污染 UV 与渠道分布。
+- **6 维分析体系**（已彻底淘汰粗粒度的旧 `client` 维度，数据库 `CHECK` 仅暂留 `'client'` 供 90 天存量平滑淘汰）：
+  - `referrer`：提取小写 host 并剥离前导 `www.`；空记 `direct`，非法/超长记 `other`；
+  - `device`：固定 5 类（`desktop`/`mobile`/`tablet`/`bot`/`other`）；
+  - `os`：固定 7 类（`ios`/`android`/`windows`/`macos`/`linux`/`chromeos`/`other`）；
+  - `browser`：分层识别 CLI（`cli`）→ 国内/社交 App WebView（`wecom`/`wechat`/`dingtalk`/`lark`/`qq`/`weibo`/`facebook`/`instagram`/`telegram`）→ `go-useragent` 前缀树（数据库不设枚举约束，便于随解析库升级）；
+  - `country`：ISO 3166-1 alpha-2 大写两位代码或 `unknown`；
+  - `trigger`：控制台二维码带内部 `?qr=1` 标记触发 `trigger = 'qr'`（**302 `Location` 始终输出原始 `l.URL`，绝不透传 `?qr=1`**），否则为 `click`。
+- **零外部 I/O 地理定位（GeoIP）**：优先读取可信代理注入的国家头（`redirector.geoip.country_header`），若配置该项但 `trusted_proxies` 为空则 **`redirector` 启动期直接报错退出**；其次回退本地 mmap 离线 MMDB（`redirector.geoip.mmdb_path`，损坏或缺失同样启动期 fail-fast）。
+- **每日去重访客（UV）**：`HMAC-SHA256(VISITOR_SALT, "v1\x00" + UTC 日期 + "\x00" + IP + "\x00" + User-Agent)` 取前 16 字节存入 `link_visitors_daily`。跨天不可关联，区间 `unique_visitors` 为每日去重数之和。
+
+## 3. 分区治理与保留期
+
+- **4 张按月范围分区统计表**（均含 `*_default` 兜底分区）：
+  - 日表 `link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily`：按 UTC `day` 分区，默认保留 `worker.retention.stats_days = 90`。
+  - 小时表 `link_clicks_hourly`：只记 UTC 整点汇总（不拆维度和访客，避免 24 倍体积放大），默认保留 `worker.retention.hourly_stats_days = 30`。
+- **维护与删除清理**：`analyticsWorkerModule` 负责 `EnsureStatsPartitions`（预建未来 2 个月分区）、按整月边界 `DROP TABLE` 淘汰超期分区（DDL 强制 `SET LOCAL lock_timeout = '3s'`，**永不删除 `*_default`**），以及响应 `link.purge_stats` 任务基于各表**完整主键元组**分批清理由彻底删链残留的统计行（禁止跨分区不唯一的 `ctid`）。
+
+## 4. 单链统计与组织级宏观数据看板
+
+- **单链详情（`GET /api/v1/links/{code}/stats`）**：在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内读取；支持 `granularity=day`（默认 8 个 UTC 日、最大 90 天）与 `granularity=hour`（默认 24 小时、最大 168 小时；小时模式下维度与 UV 按覆盖的 UTC 自然日返回）；前端提供「隐藏机器人流量」实时减法切换。
+- **组织级宏观看板（`GET /api/v1/analytics/overview?days=7|30|90`）**：
+  - 由 `console.NewOverviewModule` 挂载（鉴权 `stats:read`，支持会话与 API Key）；
+  - **零预聚合表实时聚合**：在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、`generate_series` 日历补零 + `LAG` 环比 + `MA7` 7 日移动平均、`GROUPING SETS + FILTER` 单次扫描产出维度明细与真实分母、Top 10 热门短链 + 批量回填标签、多对多标签聚合与 `untagged` 汇总，标签点击允许自然重叠不做拆半）。
+  - **已知升级门槛**：经 10 万级合成多租户数据实测 5 条 SQL 串行总耗时 `55.6ms`（7d）/ `144.8ms`（30d）/ `270.0ms`（90d），远低于阈值；仅当单租户 90 天 P95 耗时 `> 500ms` 或单季 `link_clicks_daily` 超 `100 万` 行时，再另立 ADR 与迁移引入增量汇总表 `tenant_clicks_daily`。
+
+## 5. 关键源码
+
+- 点击分类与采集：[internal/click/click.go](../../internal/click/click.go)、[internal/click/recorder.go](../../internal/click/recorder.go)、[internal/redirector/geoip.go](../../internal/redirector/geoip.go)
+- 写库与查询：[internal/pgredirect/clicks.go](../../internal/pgredirect/clicks.go)、[internal/postgres/stats.go](../../internal/postgres/stats.go)、[internal/postgres/overview.go](../../internal/postgres/overview.go)、[internal/postgres/partition.go](../../internal/postgres/partition.go)
+- 接口与前端：[internal/console/linkstats.go](../../internal/console/linkstats.go)、[internal/console/overview.go](../../internal/console/overview.go)、[web/src/features/overview/](../../web/src/features/overview)

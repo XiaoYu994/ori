@@ -149,7 +149,7 @@ type UserAgentSummary struct {
 
 /*
 SummarizeUserAgent 复用统一 User-Agent 解析器归类客户端设备、操作系统与浏览器，
-供管理台多设备活跃会话展示复用，避免维护第二套解析规则（ADR 0039）。
+供管理台多设备活跃会话展示复用，避免维护第二套解析规则。
 */
 func SummarizeUserAgent(raw string) UserAgentSummary {
 	summary, _, _ := classifyUserAgent(raw)

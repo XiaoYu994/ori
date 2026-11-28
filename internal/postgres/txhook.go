@@ -313,7 +313,7 @@ func InvitationEmailHook() TxHook {
 	}
 }
 
-// StatsPurgeHook 返回回收站短链物理删除后异步分批回收日统计表残留行的钩子（ADR 0025、ADR 0040）。
+// StatsPurgeHook 返回回收站短链物理删除后异步分批回收日统计表残留行的钩子（详见 docs/domains/links.md）。
 func StatsPurgeHook() TxHook {
 	return func(ctx context.Context, tx *sql.Tx, ev TxEvent) error {
 		e, ok := ev.(LinkPurgedEvent)

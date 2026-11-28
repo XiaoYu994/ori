@@ -77,9 +77,9 @@ type SessionInfo struct {
 
 /*
 ExternalIdentity 是从身份提供方校验或查询后提取的用户身份声明（支持 OIDC、GitHub OAuth 与手机/邮箱 OTP）。
-默认情况下用户身份以 (Issuer, Subject) 为唯一键，不同外部 IdP 即使邮箱相同也不自动合并（ADR 0018）；
+默认情况下用户身份以 (Issuer, Subject) 为唯一键，不同外部 IdP 即使邮箱相同也不自动合并；
 仅当 LinkByVerifiedEmail 为 true 且携带了非空已验证邮箱时（如 Email OTP 强证实收件箱控制权），
-才允许在首次登录时挂载到既有同邮箱且 email_verified=true 的用户主档（ADR 0037）。
+才允许在首次登录时挂载到既有同邮箱且 email_verified=true 的用户主档。
 */
 type ExternalIdentity struct {
 	Issuer              string

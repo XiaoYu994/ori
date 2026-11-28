@@ -317,7 +317,7 @@ ORDER BY rank ASC`
 )
 
 /*
-OrgOverview 在单个 REPEATABLE READ 只读租户事务内聚合组织宏观数据看板（ADR 0046）：
+OrgOverview 在单个 REPEATABLE READ 只读租户事务内聚合组织宏观数据看板：
 覆盖配额与链接状态汇总、连续日历与对比上期/7 日均线、多维分布真实总计、Top 热门短链及按标签维度聚合。
 */
 func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts link.OrgOverviewOptions) (*link.OrgOverview, error) {

@@ -1,5 +1,5 @@
 /*
-Package safehttp 提供跨后台任务与出站校验共用的防 SSRF 安全 HTTP 客户端与目标主机限速原语（ADR 0020、ADR 0027）。
+Package safehttp 提供跨后台任务与出站校验共用的防 SSRF 安全 HTTP 客户端与目标主机限速原语（ADR 0020）。
 
 所有出站连接都在拨号层解析并校验全部候选 IP 与端口后再直接对已校验 IP 拨号，
 禁止走环境变量代理（HTTP_PROXY），杜绝 DNS Rebinding 与内网地址绕过。
@@ -92,7 +92,7 @@ type HostResolver interface {
 /*
 ClientOptions 控制防 SSRF 客户端的超时、重定向策略和仅测试用的精确放行地址。
 AllowedHostPorts 只在单测和本地冒烟测试中显式传入（形如 127.0.0.1:18089），
-不提供关闭 SSRF 检查的全局开关（ADR 0020、ADR 0027）。
+不提供关闭 SSRF 检查的全局开关（ADR 0020）。
 */
 type ClientOptions struct {
 	Timeout          time.Duration

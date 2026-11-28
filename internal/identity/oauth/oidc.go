@@ -49,7 +49,7 @@ func (c OIDCConfig) String() string {
 }
 
 /*
-OIDCProvider 封装标准 OIDC 发现、授权码跳转、令牌兑换和 ID Token 校验（ADR 0018）。
+OIDCProvider 封装标准 OIDC 发现、授权码跳转、令牌兑换和 ID Token 校验。
 密码学验签与 JWKS 缓存由 coreos/go-oidc/v3 负责，授权码兑换由 golang.org/x/oauth2 负责；
 go-oidc 不校验 nonce，由 ExchangeAndVerify 与调用方传入的预期值做常量时间比对。
 */
@@ -173,7 +173,7 @@ func (p *OIDCProvider) AuthCodeURL(state, codeVerifier, nonce string) string {
 /*
 Exchange 用授权码和 PKCE code_verifier 向令牌端点换取令牌，
 再校验 ID Token 的签名、iss、aud、exp 和 expectedNonce，返回规范化后的 ExternalIdentity。
-ID Token 只在这里消费一次，不持久化（ADR 0018）。
+ID Token 只在这里消费一次，不持久化。
 */
 func (p *OIDCProvider) Exchange(ctx context.Context, code, codeVerifier, expectedNonce string) (identity.ExternalIdentity, error) {
 	if code == "" || codeVerifier == "" || expectedNonce == "" {

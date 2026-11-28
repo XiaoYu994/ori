@@ -25,9 +25,9 @@ const (
 	ModuleWebhooks = "webhooks"
 	// ModuleAnalytics 是点击统计查询模块名。
 	ModuleAnalytics = "analytics"
-	// ModuleAccount 是个人账号资料、多身份与多设备会话治理模块名（ADR 0039）。
+	// ModuleAccount 是个人账号资料、多身份与多设备会话治理模块名。
 	ModuleAccount = "account"
-	// ModuleTags 是短链多对多标签管理模块名（ADR 0041）。
+	// ModuleTags 是短链多对多标签管理模块名。
 	ModuleTags = "tags"
 )
 
@@ -235,7 +235,7 @@ type accountModule struct {
 	store    AccountStore
 }
 
-// NewAccountModule 构造纯用户级个人账号设置与会话治理模块（/api/v1/account/*，ADR 0039）。
+// NewAccountModule 构造纯用户级个人账号设置与会话治理模块（/api/v1/account/*）。
 func NewAccountModule(sessions SessionManager, store AccountStore) Module {
 	if sessions == nil || store == nil {
 		return nil
@@ -270,7 +270,7 @@ type tagsModule struct {
 	tags TagStore
 }
 
-// NewTagsModule 构造短链多对多标签管理模块（/api/v1/tags*，同时支持会话与 API Key 鉴权，ADR 0041）。
+// NewTagsModule 构造短链多对多标签管理模块（/api/v1/tags*，同时支持会话与 API Key 鉴权）。
 func NewTagsModule(tags TagStore) Module {
 	if tags == nil {
 		return nil

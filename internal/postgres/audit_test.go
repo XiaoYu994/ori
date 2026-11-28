@@ -349,7 +349,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 }
 
 /*
-TestAuditFailClosedMissingOrInvalidMeta 验证存储写方法不再静默降级为 system/operator（ADR 0025）：
+TestAuditFailClosedMissingOrInvalidMeta 验证存储写方法不再静默降级为 system/operator：
   - 缺少 audit.Meta 的上下文直接返回 audit.ErrMissingMeta，不落库；
   - 携带非法 Meta（如 ActorUser 缺少正数 ActorID，或 ActorSystem 携带 ActorID）同样失败，
     即使方法签名显式传入了 userID 也不绕过校验。

@@ -12,7 +12,7 @@ import (
 	"ori/internal/identity"
 )
 
-// InvitationStore 定义组织邀请管理与直兑接口所需的存储能力，由 postgres.Store 实现（ADR 0021、ADR 0036）。
+// InvitationStore 定义组织邀请管理与直兑接口所需的存储能力，由 postgres.Store 实现。
 type InvitationStore interface {
 	ListInvitations(ctx context.Context, tenantID int64) ([]identity.Invitation, error)
 	CreateOrgInvitation(ctx context.Context, p identity.CreateInvitationParams) (identity.IssuedInvitation, error)
@@ -209,7 +209,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 }
 
 /*
-handlePreview 在未登录或已登录双态下只读预览一次性直兑邀请摘要（ADR 0036）：
+handlePreview 在未登录或已登录双态下只读预览一次性直兑邀请摘要：
 使用 POST JSON 请求体传递令牌，避免一次性凭证落入访问日志或 Referer；
 令牌格式非法在入口直接返回 404，不触发任何会话或邀请查询。
 携带有效 ori_session 时额外核验是否已被当前登录用户本人兑现（用于 OIDC 回跳后平滑展示已加入状态）；
@@ -274,7 +274,7 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 }
 
 /*
-handleAccept 由已登录用户显式确认接受组织邀请（ADR 0036）：
+handleAccept 由已登录用户显式确认接受组织邀请：
 只认唯一 ori_session Cookie（拒绝 API Key 与多份同名 Cookie）、不要求 X-Org-ID，并强制经过 CSRF 检查。
 非法邀请令牌格式在入口直接返回 404，不触发存储写操作。
 */

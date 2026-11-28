@@ -1,0 +1,51 @@
+# 平台底座、API 契约、限流、配置与可观测性域
+
+本域覆盖三进程运行时边界、HTTP 洋葱中间件与错误模型、OpenAPI 3.1 契约与写幂等、分布式限流、分层配置体系，以及日志/指标/链路追踪三支柱协同。具体 HTTP Schema 见 [api/openapi.yaml](../../api/openapi.yaml)，全部配置默认值见 [config.example.yaml](../../config.example.yaml)。
+
+- 关联核心 ADR：[ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)（进程边界与运维隔离）、[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)（OTel 与日志关联）、[ADR 0035](../adr/0035-layered-config-and-secret-separation.md)（分层配置）、[ADR 0042](../adr/0042-api-error-model-and-envelope-policy.md)（错误模型与信封边界）、[ADR 0043](../adr/0043-openapi-contract-and-idempotency-keys.md)（OpenAPI 与幂等）、[ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)（分布式限流）
+
+## 1. 进程边界、运维隔离与静态门禁
+
+- **同模块三进程（互不 RPC 调用）**：
+  - `cmd/redirector`：公开跳转面，严禁引入 `identity`/`risk`/`job`/`audit`/`postgres`/`safehttp`/`webhook`/`mailer`/`sms`；
+  - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`WEB_DIST_DIR`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
+  - `cmd/console worker`：独立后台任务与定期维护进程；
+  - **依赖守护**：由 `Makefile` `arch-check` 自动锁定各底座包单向依赖、隔离 `internal/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/tracex`。
+- **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；配置 `redirector.pprof_addr`（仅限回环地址）挂载 `/debug/pprof/` 与 `GET/PUT /debug/log/level`。
+
+## 2. HTTP 洋葱中间件链、错误模型与 OpenAPI 契约
+
+- **两段显式责任链**（零反射/注解 AOP）：
+  - 全局底座（`httpx`）：`requestID`（始终服务端签发 128-bit hex `request_id`；合法客户端值仅记日志 `client_request_id`）→ `observe`（合流访问日志、Prometheus 指标与 OTel 入口 Span，跳过 `/metrics` 与探针）→ `recoverer` → `timeout`（`http.request_timeout` 默认 `5s`，连接读写超时多 `5s`）；
+  - 管理路由（`console`）：`noStore`（会话路径）→ `ipRateLimit` → `authenticate` → `rateLimit` → `requirePerm` → `[requireUser]` → `[requireIdempotency]` → handler。
+- **统一扁平错误模型（不做 2xx 包装信封）**：
+  - 2xx 直出资源 JSON 或 `204`（状态码与 `Location`/`ETag`/`Retry-After`/`X-Request-ID`/`Cache-Control` 本身即外层信封）；
+  - 非 2xx 一律返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}`，由 `console` 集中映射表 `writeMappedError` + `httpx.HandleStoreError` 收口（领域包保持零 `net/http` 依赖，`Cause` 仅进后端日志与 Span）。
+- **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口与 **70 个 `ErrorCode`**；后端 `openapi_contract_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
+
+## 3. `Idempotency-Key` 并发状态机与写幂等
+
+- **覆盖边界**：启用在 `POST /api/v1/links`、`POST /api/v1/tags`（`tenant` 作用域，受 RLS 隔离）及 `POST /api/v1/orgs`（`user` 作用域，`tenant_id IS NULL`）；**有意排除**返回一次性明文密钥/令牌的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`），防止高敏明文在 `idempotency_keys` 滞留 24h。
+- **状态流转**：未传头零开销放行；格式合法为 `1..128` 字节可见 ASCII（`0x21..0x7e`，否则 `400 INVALID_IDEMPOTENCY_KEY`）。事务内清理已过期键后 `INSERT ... ON CONFLICT DO NOTHING` 抢占 `in_progress`（`30s` 租约）：
+  - 并发进行中 → `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`；
+  - 同键不同请求摘要（`method + route + raw_body`）→ `422 IDEMPOTENCY_KEY_REUSED`；
+  - `2xx` 成功 → `context.WithoutCancel` 保存响应体与白名单头（`Content-Type`/`Location`/`ETag`），24h 内重放附带 `Idempotency-Replayed: true`；
+  - 非 `2xx` 或 `panic` → 立即释放键占用不锁死重试。`worker` `idempotency_keys.cleanup` 定期批删过期记录。
+
+## 4. 两级限流与慢依赖弹性（`ratelimit` + `redisrl`）
+
+- **零依赖内核与分布式子包**：`internal/ratelimit` 保持零外部基础设施依赖（仅 `time/rate`，供 `safehttp`、`sms` 与本地降级复用）；`internal/ratelimit/redisrl` 封装 Redis Lua GCRA 原子限流（基于 Redis 服务端 `TIME` 防多副本时钟漂移、单键 `<rps>:<burst>|<tat_us>` 改值即生效、超限不写键、按回满时间设 `PX` 过期）。
+- **自动降级与取消边界**：`REDIS_URL` 非空时，`console` 鉴权前按源 IP（本地有界 LRU 上限 65536）与按租户限流自动切为 `redisrl`（单次调用受 `200ms` 子超时限制）；Redis 故障或超时时记录 `ori_ratelimit_fallback_total` 并平滑回落本地桶。**若父 `ctx` 已取消或超时（`Canceled`/`DeadlineExceeded`），立即短路不碰本地桶、不计 fallback、不误报 429**。
+
+## 5. 分层配置与可观测性三支柱
+
+- **三层配置**：**代码内置默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag**；10 个连接串与密钥严格 Env-only（YAML `KnownFields(true)` 启动拦截误写密钥）；`console config dump` 校验并脱敏输出生效配置；支持仅靠默认值 + `DATABASE_URL` 启动极简模式。
+- **Logs / Metrics / Traces 协同**：
+  - `internal/logx`：根 `slog` 统一包装（本地 `tint` 彩色 text / 生产 JSON），自动把顶层 `request_id`/`tenant_id`/`job_id`/`job_kind`/`trace_id`/`span_id` 带入全部层级日志、`RequestEvent` 汇聚宽访问日志（`redirector` 支持正常 `INFO` 采样与慢请求全保）、`LogValuer` 密钥脱敏；
+  - Prometheus `/metrics`：自建 Registry 注入（含 13 条 `deploy/alerts.yml` 告警，完整指标清单见 [docs/api.md](../api.md)）；
+  - `internal/tracex`：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用（否则零开销 Noop），覆盖 HTTP 入口、`singleflight` 等待者 Span Link、`storemetrics`、`pgx.QueryTracer`（脱敏不记参数值）及 `jobs.traceparent` `SpanKindConsumer` 跨进程异步串联。
+
+## 6. 关键源码
+
+- HTTP 与底座：[internal/httpx/](../../internal/httpx)、[internal/logx/](../../internal/logx)、[internal/tracex/](../../internal/tracex)、[internal/config/](../../internal/config)
+- 限流、幂等与契约：[internal/ratelimit/](../../internal/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/chaos/](../../internal/chaos)

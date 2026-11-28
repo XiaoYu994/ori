@@ -566,7 +566,7 @@ func TestMigration023SessionMetadataConstraints(t *testing.T) {
 		})
 	}
 
-	// 严格核对 sessions 表绝无任何包含 last_seen_at 的索引，确保保留 HOT Update（ADR 0039）。
+	// 严格核对 sessions 表绝无任何包含 last_seen_at 的索引，确保保留 HOT Update。
 	var badIndexes int
 	if err := store.db.QueryRowContext(ctx,
 		`SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'sessions' AND indexdef ILIKE '%last_seen_at%'`,

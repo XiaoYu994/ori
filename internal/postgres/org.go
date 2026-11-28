@@ -23,7 +23,7 @@ const (
 )
 
 /*
-CreateOrgForUser 在同一事务内为用户创建新组织（tenants 行）并写入 owner 成员关系（ADR 0021）。
+CreateOrgForUser 在同一事务内为用户创建新组织（tenants 行）并写入 owner 成员关系。
 先 FOR UPDATE 锁住 users 行再统计已拥有的 owner 组织数，防止同一用户并发建组织绕过上限。
 */
 func (s *Store) CreateOrgForUser(ctx context.Context, userID int64, name string, maxOwned int) (identity.CreatedOrg, error) {

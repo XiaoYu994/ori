@@ -13,7 +13,7 @@ import (
 	"ori/internal/logx"
 )
 
-// OTPChannel 标识一次性验证码登录的投递通道（ADR 0037）。
+// OTPChannel 标识一次性验证码登录的投递通道。
 type OTPChannel string
 
 const (
@@ -22,9 +22,9 @@ const (
 	// OTPChannelEmail 表示邮箱验证码登录通道。
 	OTPChannelEmail OTPChannel = "email"
 
-	// PhoneIssuer 是手机号验证码登录产出 ExternalIdentity 时使用的固定 Issuer（ADR 0030）。
+	// PhoneIssuer 是手机号验证码登录产出 ExternalIdentity 时使用的固定 Issuer。
 	PhoneIssuer = "urn:ori:phone"
-	// EmailIssuer 是邮箱验证码登录产出 ExternalIdentity 时使用的固定 Issuer（ADR 0037）。
+	// EmailIssuer 是邮箱验证码登录产出 ExternalIdentity 时使用的固定 Issuer。
 	EmailIssuer = "urn:ori:email"
 
 	// OTPCodeLength 是短信与邮箱一次性验证码的固定十进制位数。
@@ -88,7 +88,7 @@ func OTPRetryAfter(err error) (time.Duration, bool) {
 	return re.RetryAfter, true
 }
 
-// OTPChallengeParams 描述一次手机或邮箱验证码挑战持久化与防刷校验所需的参数（ADR 0030、ADR 0037）。
+// OTPChallengeParams 描述一次手机或邮箱验证码挑战持久化与防刷校验所需的参数。
 type OTPChallengeParams struct {
 	Channel     OTPChannel
 	Target      string

@@ -10,7 +10,7 @@ import (
 	"ori/internal/identity"
 )
 
-// APIKeyStore 定义组织内自助管理 API Key 所需的存储能力（3 个方法），由 postgres.Store 实现（ADR 0021）。
+// APIKeyStore 定义组织内自助管理 API Key 所需的存储能力（3 个方法），由 postgres.Store 实现。
 type APIKeyStore interface {
 	ListOrgAPIKeys(ctx context.Context, tenantID int64) ([]identity.APIKeyInfo, error)
 	IssueOrgAPIKey(ctx context.Context, p identity.IssueOrgAPIKeyParams) (identity.IssuedOrgAPIKey, error)
@@ -18,7 +18,7 @@ type APIKeyStore interface {
 }
 
 /*
-apiKeyHandler 独立承接 /api/v1/api-keys 的列表、签发与吊销（ADR 0021）。
+apiKeyHandler 独立承接 /api/v1/api-keys 的列表、签发与吊销。
 仅允许拥有 apikeys:read / apikeys:write 的会话用户（owner、admin）调用；
 handler 内做 ActorUser 纵深防御，杜绝 API Key 签发或吊销其他 API Key。
 */

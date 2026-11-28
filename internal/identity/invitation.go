@@ -12,7 +12,7 @@ const (
 	MaxOrgNameBytes = 100
 	// MaxAPIKeyNameBytes 限制 API Key 名称/备注的字节长度。
 	MaxAPIKeyNameBytes = 100
-	// DefaultMaxOwnedOrgs 是单用户通过自助接口作为 owner 创建组织的数量上限（ADR 0021）。
+	// DefaultMaxOwnedOrgs 是单用户通过自助接口作为 owner 创建组织的数量上限。
 	DefaultMaxOwnedOrgs = 10
 )
 
@@ -37,7 +37,7 @@ type IssuedInvitation struct {
 	Token      string
 }
 
-// InvitationPreview 描述未登录或已登录用户打开直兑邀请链接时可安全展示的脱敏摘要（ADR 0036）。
+// InvitationPreview 描述未登录或已登录用户打开直兑邀请链接时可安全展示的脱敏摘要。
 type InvitationPreview struct {
 	OrgID                   int64
 	OrgName                 string

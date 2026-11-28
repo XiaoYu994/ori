@@ -19,7 +19,7 @@ func RedactSecret(s string) string {
 
 /*
 RedactPhone 脱敏手机号中间位（如 +8613800138000 -> +86****8000），
-供日志与用户默认展示名共用，作为全仓库手机号脱敏的单一事实来源（ADR 0030）。
+供日志与用户默认展示名共用，作为全仓库手机号脱敏的单一事实来源。
 */
 func RedactPhone(phone string) string {
 	n := len(phone)

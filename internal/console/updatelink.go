@@ -13,7 +13,7 @@ import (
 
 /*
 updateLinkRequest 用 RawMessage 保留「字段没传」和「传了 null」的区别。
-*time.Time、*bool 区分不了这两种情况；语义由 ADR 0011、ADR 0016 定，
+*time.Time、*bool 区分不了这两种情况；PATCH 三态与封禁只读语义见 docs/domains/links.md，
 解析放在 decodeUpdateRequest。
 */
 type updateLinkRequest struct {

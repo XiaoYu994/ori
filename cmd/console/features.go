@@ -11,7 +11,7 @@ import (
 )
 
 /*
-StoreFeatures 汇总 console serve、console worker 与运维 CLI 共用的存储级外围特性开关（ADR 0029、ADR 0031）。
+StoreFeatures 汇总 console serve、console worker 与运维 CLI 共用的存储级外围特性开关（ADR 0029）。
 三类入口共用 newConfiguredPostgresStore 构造 postgres.Store，确保无论通过 HTTP、后台风控
 还是 CLI（link ban/unban、member invite）写库，挂载的事务钩子完全一致。
 */

@@ -1,5 +1,5 @@
 /*
-Package fakeoidc 提供仅用于测试的内存版标准 OIDC 提供方（阶段 11、ADR 0018）。
+Package fakeoidc 提供仅用于测试的内存版标准 OIDC 提供方。
 
 该包放在独立子包内，只允许被 *_test.go 引用，不会编译进任何生产二进制。
 提供发现文档、/authorize、/token 和 /jwks 四个精确路径，支持通过 Tamper 注入

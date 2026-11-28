@@ -49,7 +49,7 @@ func GenerateSecret() (plaintext, prefix string, err error) {
 }
 
 /*
-SecretCipher 使用 AES-256-GCM 加解密存储于数据库的 Webhook 签名密钥（ADR 0027）。
+SecretCipher 使用 AES-256-GCM 加解密存储于数据库的 Webhook 签名密钥。
 密文格式为 [1 字节版本 0x01][12 字节随机 Nonce][AES-GCM 密文与 Tag]，并绑定 tenant_id 作为 AAD 防止跨租户密文替换。
 */
 type SecretCipher struct {

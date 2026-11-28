@@ -24,7 +24,7 @@ const (
 
 /*
 SessionManager 负责服务端会话的签发、当前状态查询与吊销。
-接口放在使用方，方法数保持在 3 个以内，生产由 postgres.Store 实现（ADR 0018）。
+接口放在使用方，方法数保持在 3 个以内，生产由 postgres.Store 实现。
 */
 type SessionManager interface {
 	CreateSessionForIdentity(ctx context.Context, id identity.ExternalIdentity, ttl time.Duration) (identity.IssuedSession, error)
@@ -39,7 +39,7 @@ type SessionStore interface {
 }
 
 /*
-authHandler 承接所有已注册 AuthMethod 的路由挂载、统一会话签发（SessionIssuer）以及 /logout 与 /me（ADR 0019、ADR 0029）。
+authHandler 承接所有已注册 AuthMethod 的路由挂载、统一会话签发（SessionIssuer）以及 /logout 与 /me（ADR 0029）。
 不依赖短链存储或租户限流器，也不耦合具体登录协议（OAuth 跳转、手机号验证码等均经 AuthMethod 接入）。
 */
 type authHandler struct {

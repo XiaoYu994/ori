@@ -1,0 +1,47 @@
+# 短链、标签、检索与跳转缓存域
+
+本域覆盖短链全生命周期：公开跳转 `/r/{code}`、Redis 读缓存、短链 CRUD、月创建配额、状态机与封禁下架、团队协作乐观锁、30 天回收站、多对多标签与双路检索。HTTP 请求/响应字段与错误码以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构与索引以 [migrations/](../../migrations) 为准。
+
+- 关联核心 ADR：[ADR 0001](../adr/0001-api-versioning-and-route-namespace.md)（命名空间）、[ADR 0002](../adr/0002-random-short-codes.md)（随机短码）、[ADR 0006](../adr/0006-redis-cache-design.md)（Redis 缓存）、[ADR 0010](../adr/0010-app-level-referential-integrity.md)（无外键）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0043](../adr/0043-openapi-contract-and-idempotency-keys.md)（幂等键）
+
+## 1. 公开跳转与 Redis 写穿缓存（`redirector` + `cache`）
+
+- **不可变命名空间**：短码为 8 位大小写敏感 Base62 随机码（`idgen`），公开跳转固定在 `GET /r/{code}`（同配 `HEAD`，但不记点击）。
+- **不可跳转态统一 404**：不存在、已过期（`expires_at <= now()`）、已停用（`disabled_at IS NOT NULL`）、已封禁（`banned_at IS NOT NULL`）或已软删（`deleted_at IS NOT NULL`）在公开跳转一律返回 `404`，不透漏具体状态差异。
+- **Redis 读缓存协议**（`ori:link:<code>`，存储精简 `link.Link` JSON；计数与 `tags` 经 `json:"-"` 隔离在缓存外）：
+  - **TTL 与兜底**：正缓存 TTL 为 `min(5m, 剩余寿命)`（10% 随机抖动）；负缓存写 JSON `null`，TTL `1m`（10% 抖动）。缓存命中正缓存时仍会二次校验 `Servable(now)`。
+  - **并发写防覆盖**：查找回源写缓存使用 `SET NX`；管理写（`Create` / `Update` / `Delete` / `Restore` / `Ban` / `Unban`）在数据库提交后使用 `context.WithoutCancel` + `1s` 超时执行无条件 `SET` 按 `Servable` 写正/负缓存，防止在途旧回源覆盖新态。
+  - **读路径舱壁与 fail-open**：回源使用 `singleflight` 合并（独立 `context.WithoutCancel` + `cache.fetch_timeout` 默认 `1s`）；普通未命中与 Redis 故障 `fallback` 各受独立并发舱壁保护（`redirector.cache_miss_concurrency` 默认 `8`，`fallbackConcurrency = 8`），满载直接返回 `503`。Redis 读/写失败不阻断 `Update`/`Delete`/`Create`（最长陈旧窗受 `5m` 正缓存兜底），但 `Ban`/`Unban` 遇写缓存失败返回 `cache.ErrNotUpdated` 提醒重跑。
+
+## 2. 创建配额、状态机与生命周期
+
+- **UTC 自然月配额**：`tenants.link_quota`（默认 `1000`）计每个 UTC 自然月内的**创建成功动作**；在 `Create` 事务内原子锁 `tenants` 行并按 `link_usage_month < date_trunc('month', now() AT TIME ZONE 'UTC')::date` 懒重置后加 1。过期、停用、封禁、软删或彻底删除均**不返还本月配额**。配额满返回 `403 LINK_QUOTA_EXCEEDED`。
+- **四态优先级与互斥边界**：
+  - 派生状态优先级严格为 **`banned > disabled > expired > active`**；停用（`disabled_at`）与过期（`expires_at`）互不覆盖，解封（`unban`）后仍保留停用/过期事实。
+  - **封禁与回收站严格互斥**：数据库 `ck_links_not_both_banned_and_deleted` 禁止同时非空；已封禁链接对租户只读（`PATCH` / `DELETE` / `POST /restore` / `DELETE /permanent` 一律返回 `403 LINK_BANNED`）；若 `Ban` / `BanIfURL`（含异步风控）命中已软删行，会清零 `deleted_at = NULL`、递增 `version` 并拉回主列表只读封禁态留证。
+- **短链协作、乐观锁与软删回收站**：
+  - `links` 含可选 `title`（`<= 200` 字节，无控制字符）、可空 `created_by`（仅浏览器会话创建记录 `users.id`，API Key 为 `NULL`）与 `version`（`Create` 为 `1`，`Update`/`Restore`/`Ban`/`Unban` 原子 `+1`）。
+  - `GET /api/v1/links/{code}` 返回 `ETag: "v<N>"`；`PATCH` 使用 `json.RawMessage` 区分未传与显式 `null`，支持可选 `expected_version`（缺失时为外部 API Key 保留最后写入生效；不匹配返回 `409 LINK_VERSION_CONFLICT`）；仅当 `url` 真实变化时入队 `link.risk_scan` 并在审计写 `previous_url`。
+  - **保留全库 `UNIQUE (code)`**：软删不释放短码，防止恢复冲突或旧地址串链。`DELETE /api/v1/links/{code}` 写 `deleted_at = now()`（保留 `link_tags` 与统计、写负缓存、触发 `link.deleted` Webhook）；`POST /restore` 清空 `deleted_at`、回填缓存并重入队 `link.risk_scan`；`DELETE /permanent` 与 `worker` `links.cleanup_trashed`（复用 `worker.retention.long` 默认 `30d`）物理删除主行、同事务清理 `link_tags` 并经 `TxHook` 入队 `link.purge_stats` 异步清理统计表。
+
+## 3. 多对多标签（`tags` + `link_tags`）
+
+- **约束与配额**：`tags` 同租户大小写不敏感唯一（`uq_tags_tenant_lower_name`），名长 `1..50` UTF-8 字节，配色 7 选 1（`slate`/`yellow`/`mint`/`peach`/`sky`/`rose`/`violet`）；每租户上限 `100` 个标签（`CreateTag` 锁 `tenants` 父行防并发超限），每条短链最多绑定 `10` 个标签。模块由 `console.NewTagsModule` 挂载（同时支持会话 Cookie 与 API Key）。
+- **并发防孤儿行锁序**：应用层无外键，绑标签（`syncLinkTagsTx`）前必须将去重后的 `tag_ids` 按 `id ASC` 排序并执行 `SELECT ... FROM tags WHERE tenant_id = $1 AND id = ANY($2) ORDER BY id FOR SHARE`，与 `DeleteTag` 的 `FOR UPDATE` 互斥；任何越权或不存在的 `tag_id` 返回 `400 INVALID_TAG_IDS` 并回滚。
+- **筛选与零 N+1**：列表支持 `tag_id`（最多 10 个）与 `tag_mode=all|any`（交集走 `GROUP BY link_id HAVING COUNT(*) = $M`，并集走 `EXISTS`）；所有列表/详情/恢复都在同一事务内按 `WHERE lt.tenant_id = $1 AND lt.link_id = ANY($2)` 一次批量回填标签。
+
+## 4. 列表排序、回收站分页与双路检索
+
+- **主列表 vs 回收站**：`trashed=true` 仅按 `deleted_at DESC, id DESC` 游标翻页（不支持 `status` 与点击排序，命中 `idx_links_tenant_deleted`）；活跃列表支持 `sort=id|clicks|clicks_today`（`clicks_today` 在 `FEATURE_ANALYTICS=false` 时返回 `400 ANALYTICS_DISABLED`；开启时以两段式有序索引扫描替代全表 `LEFT JOIN`）。
+- **双路搜索（精确短码 + `pg_trgm` GIN）**：
+  - 首屏（`cursor == nil`）且 `q` 符合 8 位 Base62（`idgen.ValidCode`）时，优先在同一事务内精确查 `l.code = $2` 直击 `links_code_key`；命中 1 条直接返回，未命中则回落模糊查询（避免漏召回 8 字母英文词）。
+  - 模糊检索使用单表达式 GIN 索引 `idx_links_search_trgm`（`code || ' ' || url || ' ' || title`）并叠加精确三列 `ILIKE` 复核防跨列误匹配；因 PG 17 `ori_tenant` RLS 下 `||` / `~~*` 非 `LEAKPROOF` 阻止直推 GIN，迁移 `027` 提供窄只读、无 `tenant_id` 入参、默认拒绝的 `SECURITY DEFINER` 探针 `ori_search_link_ids`（最多返回 `1000` 条候选 ID，超限回退外层租户索引截断）。
+
+## 5. 关键源码与不可踩的坑
+
+- 领域校验与状态机：[internal/link/link.go](../../internal/link/link.go)、[internal/link/tag.go](../../internal/link/tag.go)
+- 存储实现与缓存：[internal/postgres/store.go](../../internal/postgres/store.go)、[internal/postgres/admin.go](../../internal/postgres/admin.go)、[internal/postgres/tags.go](../../internal/postgres/tags.go)、[internal/cache/store.go](../../internal/cache/store.go)
+- 常见雷区：
+  - 不要把 `tags` 或点击计数放进公开跳转缓存，否则改标签/高频点击会制造大量 Redis 失效风暴；
+  - `links.clicks` 与 `links.last_clicked_at` 不要对 `last_clicked_at` 建索引，`tenants.link_usage` 严禁建索引（保护 HOT Update）；
+  - 绑标签改锁序或删 `FOR SHARE` 会立即制造 `link_tags` 孤儿行或并发死锁。

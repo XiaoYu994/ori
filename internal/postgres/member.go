@@ -162,7 +162,7 @@ func (s *Store) UpdateMemberRole(ctx context.Context, p identity.UpdateMemberRol
 		if err := scope.CanUpdateRole(p.NewRole); err != nil {
 			return err
 		}
-		// 幂等空操作不写数据库、不产生审计日志噪音（ADR 0023）。
+		// 幂等空操作不写数据库、不产生审计日志噪音。
 		if scope.TargetRole == p.NewRole {
 			member, err := scanMember(tx.QueryRowContext(ctx, getMemberSQL, p.TenantID, p.TargetUserID))
 			if errors.Is(err, sql.ErrNoRows) {

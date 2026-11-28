@@ -62,7 +62,7 @@ func (c GitHubConfig) String() string {
 }
 
 /*
-GitHubProvider 封装纯 OAuth 2.0 的 GitHub 登录流程（阶段 11、ADR 0018）。
+GitHubProvider 封装纯 OAuth 2.0 的 GitHub 登录流程。
 与 OIDCProvider 不同：GitHub 没有发现文档，也不签发 ID Token（因此没有 nonce 和离线 JWKS 验签）；
 换回 access_token 后必须再在线请求 /user 与 /user/emails 才能拿到稳定数字用户 ID 和主邮箱验证状态。
 */

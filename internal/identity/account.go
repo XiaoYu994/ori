@@ -25,7 +25,7 @@ var (
 	ErrInvalidUserName = errors.New("invalid user name")
 	// ErrUserNotFound 表示目标用户主档不存在。
 	ErrUserNotFound = errors.New("user not found")
-	// ErrIdentityAlreadyBound 表示外部凭据已绑定到平台内的另一个账号，拒绝自动合并（ADR 0039）。
+	// ErrIdentityAlreadyBound 表示外部凭据已绑定到平台内的另一个账号，拒绝自动合并。
 	ErrIdentityAlreadyBound = errors.New("identity already bound to another account")
 	// ErrIdentityNotFound 表示待解绑的身份凭据不存在或不属于当前用户。
 	ErrIdentityNotFound = errors.New("identity not found")

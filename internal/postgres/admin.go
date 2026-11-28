@@ -17,7 +17,7 @@ import (
 /*
 管理接口的查询一律按 code + tenant_id 定位，并且不按 expires_at、disabled_at
 或 banned_at 过滤：管理员能看到、修改和删除过期和停用的链接，被封禁的链接
-照常返回但只能读。跳转视角仍然只看可跳转的链接。见 ADR 0011、ADR 0016。
+照常返回但只能读。跳转视角仍然只看可跳转的链接。详见 docs/domains/links.md。
 
 clicks_today 用左连接取 UTC 今天的行；没有点击时补 0。
 左连接不会过滤掉链接，所以列表和详情仍然包含过期链接。
@@ -40,7 +40,7 @@ const (
 	/*
 		statusFilter* 与 link.Link.Status(now) 的优先级严格一致（banned > disabled > expired > active），
 		拆出独立条件避免用 OR 混合不同列破坏部分索引（迁移 014、024）与租户索引命中。
-		按今日点击排序拆成两段有序索引扫描，消除旧版 LEFT JOIN + COALESCE 导致的整租户全量排序（ADR 0022）：
+		按今日点击排序拆成两段有序索引扫描，消除旧版 LEFT JOIN + COALESCE 导致的整租户全量排序：
 		1. 今日有点击段：以 link_clicks_daily 为驱动表，直接走 idx_link_clicks_daily_tenant_day_clicks；
 		2. 今日 0 点击段：仅在第一段不足 limit 或游标已落入 clicks_today = 0 时，沿 idx_links_tenant_id 逆序补齐。
 	*/
@@ -191,7 +191,7 @@ RETURNING ` + linkColumns + `, updated_at`
 
 	/*
 		按完整主键元组分批删除统计行，严禁使用 ctid：
-		四张统计表均为范围分区表，ctid 跨分区不唯一（ADR 0025、ADR 0026、ADR 0038）。
+		四张统计表均为范围分区表，ctid 跨分区不唯一（ADR 0026、ADR 0038）。
 	*/
 	purgeClicksDailyBatchSQL = `DELETE FROM link_clicks_daily
 WHERE (link_id, day) IN (

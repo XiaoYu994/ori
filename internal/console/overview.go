@@ -13,7 +13,7 @@ import (
 	"ori/internal/link"
 )
 
-// ModuleOverview 是组织级宏观数据看板模块名（ADR 0046）。
+// ModuleOverview 是组织级宏观数据看板模块名。
 const ModuleOverview = "overview"
 
 // OverviewStore 定义组织级宏观数据看板接口所需的只读存储能力。

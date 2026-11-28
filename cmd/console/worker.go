@@ -1,5 +1,5 @@
 /*
-worker 是 console 的后台任务模式（阶段 12、ADR 0020、ADR 0030、ADR 0031）：
+worker 是 console 的后台任务模式（ADR 0020、ADR 0029）：
 作为纯组合根按垂直特性装配各 WorkerModule（核心清理、手机号 OTP 清理、异步风控、Webhook、
 异步邀请邮件与点击统计维护），并按 WORKER_ADDR 可选暴露运维端口。
 */

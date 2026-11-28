@@ -1,4 +1,4 @@
-// Package console 放管理进程（console）的 HTTP handler、路由、鉴权、按租户限流与可插拔业务模块（ADR 0009、ADR 0019、ADR 0029）。
+// Package console 放管理进程（console）的 HTTP handler、路由、鉴权、按租户限流与可插拔业务模块（ADR 0009、ADR 0029）。
 package console
 
 import (
@@ -59,7 +59,7 @@ type Options struct {
 	Authorizer Authorizer
 	// Sessions 非空时支持会话 Cookie + X-Org-ID 鉴权，并注册 logout 和 /me。
 	Sessions SessionStore
-	// IdentityBinder 非空且 Sessions 非空时，登录插件同时开启已登录态身份绑定入口（ADR 0039）。
+	// IdentityBinder 非空且 Sessions 非空时，登录插件同时开启已登录态身份绑定入口。
 	IdentityBinder IdentityBinder
 	// AuthMethods 是启用的用户登录方式插件（如 OIDC、GitHub、邮箱/手机号 OTP）。
 	AuthMethods []AuthMethod
@@ -70,7 +70,7 @@ type Options struct {
 	// RiskScanEnabled 与 EmailEnabled 用于在 /api/v1/capabilities 报告非 HTTP 后台特性状态。
 	RiskScanEnabled bool
 	EmailEnabled    bool
-	// WebDistDir 非空时在 / 挂载前端构建产物（SPA），不拦截 /api/*、/r/* 和运维端点（ADR 0021）。
+	// WebDistDir 非空时在 / 挂载前端构建产物（SPA），不拦截 /api/*、/r/* 和运维端点。
 	WebDistDir string
 	// PublicBaseURL 是公开短链跳转基地址（如 https://s.example.com），随 /api/v1/capabilities 下发给前端展示与复制。
 	PublicBaseURL string

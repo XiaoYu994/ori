@@ -3,7 +3,7 @@
 - 日期：2026-11-24
 - 来源：架构审查（对照 Stripe Canonical Log Lines、Caddy / Envoy 数据面采样、Prometheus / Kubernetes、Go `log/slog` 与 OpenTelemetry 最佳实践）
 - 状态：Phase A / B / C 已全部落地（Phase C 已于 2026-11-27 随阶段 16 [ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md) 合流）
-- 关联：[ADR 0005](../adr/0005-prometheus-before-tracing.md)、[ADR 0023](../adr/0023-audit-logs.md)、[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)、[internal/httpx/logging.go](../../internal/httpx/logging.go)、[internal/httpx/requestid.go](../../internal/httpx/requestid.go)、[internal/logx/context.go](../../internal/logx/context.go)、[internal/config/config.go](../../internal/config/config.go)
+- 关联：[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)、[platform.md](../domains/platform.md)、[internal/httpx/logging.go](../../internal/httpx/logging.go)、[internal/httpx/requestid.go](../../internal/httpx/requestid.go)、[internal/logx/context.go](../../internal/logx/context.go)、[internal/config/config.go](../../internal/config/config.go)
 
 ## 现状评估
 
@@ -97,4 +97,4 @@
 
 - 后续新增任何异步后台组件或存储装饰器时，禁止重新用未包 `ContextHandler` 的裸 `logger` 或硬编码 `NewTextHandler(os.Stderr, nil)`；
 - 所有配置、外部凭证与会话对象在定义阶段默认补齐 `slog.LogValuer` 掩码实现与单测断言（验证 `%+v` / JSON log 不输出密钥或 DSN 密码）；
-- 若在回环管理端口开放动态 `LevelVar` 调级，沿用 [ADR 0013](../adr/0013-pprof-on-loopback-listener.md) 护栏，严禁暴露在业务公网监听端口上。
+- 若在回环管理端口开放动态 `LevelVar` 调级，严禁暴露在业务公网监听端口上（与 `pprof` 一致，见 [platform.md](../domains/platform.md)）。

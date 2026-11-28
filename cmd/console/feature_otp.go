@@ -17,7 +17,7 @@ type otpCleaner interface {
 }
 
 /*
-initPhoneOTPAuthMethod 按 console.auth.phone_otp.provider 构造短信发送通道与 PhoneOTPAuthMethod（ADR 0030）。
+initPhoneOTPAuthMethod 按 console.auth.phone_otp.provider 构造短信发送通道与 PhoneOTPAuthMethod。
 provider 为空时返回 nil，表示关闭手机号验证码登录。
 */
 func initPhoneOTPAuthMethod(
@@ -73,7 +73,7 @@ func initPhoneOTPAuthMethod(
 }
 
 /*
-initEmailOTPAuthMethod 按 console.auth.email_otp.provider 构造邮件发送通道与 EmailOTPAuthMethod（ADR 0037）。
+initEmailOTPAuthMethod 按 console.auth.email_otp.provider 构造邮件发送通道与 EmailOTPAuthMethod。
 provider 为空时返回 nil，表示关闭邮箱验证码登录；provider="smtp" 时直接复用顶层 SMTP 配置。
 */
 func initEmailOTPAuthMethod(
@@ -123,7 +123,7 @@ func initEmailOTPAuthMethod(
 }
 
 /*
-otpWorkerModule 负责定期分批清理过期的手机与邮箱验证码挑战记录（ADR 0030、ADR 0037）。
+otpWorkerModule 负责定期分批清理过期的手机与邮箱验证码挑战记录。
 与 sessions 清理一致，不要求 worker 重复配置通道参数，也能清理“先开后关”后的存量挑战行。
 */
 type otpWorkerModule struct {

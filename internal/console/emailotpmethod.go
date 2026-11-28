@@ -12,7 +12,7 @@ import (
 	"ori/internal/mailer"
 )
 
-// EmailOTPOptions 控制邮箱验证码登录插件的存储、发信通道、有效期与防刷参数（ADR 0037）。
+// EmailOTPOptions 控制邮箱验证码登录插件的存储、发信通道、有效期与防刷参数。
 type EmailOTPOptions struct {
 	Store         OTPStore
 	Sender        mailer.Sender
@@ -24,7 +24,7 @@ type EmailOTPOptions struct {
 }
 
 /*
-EmailOTPAuthMethod 是基于邮箱一次性验证码的非跳转型登录插件（ADR 0029、ADR 0037）。
+EmailOTPAuthMethod 是基于邮箱一次性验证码的非跳转型登录插件（ADR 0029）。
 暴露 POST /api/v1/auth/{id}/send-code 与 POST /api/v1/auth/{id}/verify，
 复用底座 IP 限流、CrossOriginProtection 与 SessionIssuer；
 核验通过后产出 EmailVerified=true 且 LinkByVerifiedEmail=true 的身份以自动挂载到既有同邮箱已验证用户。

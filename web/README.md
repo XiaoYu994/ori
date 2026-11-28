@@ -12,6 +12,7 @@
 
 ```bash
 make web-install   # 安装前端依赖
+make web-gen-api   # 从 api/openapi.yaml 生成 src/lib/openapi.generated.ts
 make web-fmt       # Prettier 自动格式化 web/ 源码与配置
 make web-fmt-check # 仅校验格式（不修改文件）
 make web-check     # 完整检查：prettier 校验 + tsc 类型检查 + eslint + vitest 测试 + vite build
@@ -42,17 +43,22 @@ web/src/
 │   ├── constants.ts        # 跨模块业务常量（名称字节上限、分页大小等）
 │   ├── api-client.ts       # 同源 fetch 封装、X-Org-ID、AbortSignal/超时、Request-ID、skipAuthRedirect
 │   ├── auth-broadcast.ts   # 跨标签页登出同步（BroadcastChannel + storage 回退）
+│   ├── chunk-reload.ts     # 发布期过期 Chunk 404 的 30 秒冷却自动刷新自愈
 │   ├── last-org.ts         # 最近访问组织 ID 的本地持久化读写
-│   ├── error-messages.ts   # 后端英文错误码 -> 面向用户的中文提示映射
-│   ├── short-url.ts        # 公开短链 URL 拼接、展示裁剪与短码格式校验
-│   ├── query-client.ts     # TanStack Query 全局配置（4xx 不重试、staleTime）
+│   ├── error-messages.ts   # 编译期穷举 Record<ErrorCode, string> 错误文案映射
+│   ├── form-helpers.ts     # Zod + React Hook Form 公共校验与服务端字段回填辅助
+│   ├── openapi.generated.ts # 由 api/openapi.yaml 经 make web-gen-api 生成的契约类型（勿手改）
+│   ├── rate-limit.ts       # 全局 429 限流窗口状态与 Retry-After 实时倒计时
+│   ├── short-url.ts        # 公开短链 URL 拼接、展示裁剪、二维码 ?qr=1 标记与短码校验
 │   ├── use-document-title.ts # 浏览器标签页标题 Hook
+│   ├── use-idempotency-key.ts # 草稿级 Idempotency-Key 复用与轮换 Hook
 │   ├── cn.ts               # clsx + tailwind-merge 样式合并
 │   └── format.ts           # 时间/数字格式化与剪贴板辅助
 ├── components/             # 零业务 UI 原语与通用组件（不 import features/）
 │   ├── ui/                 # shadcn/ui 风格原语（Button/Badge/Card/Dialog/SegmentedControl...）
-│   ├── ErrorBoundary.tsx   # 渲染期异常兜底（类似 Go recoverer 中间件）
-│   ├── ErrorAlert.tsx      # 统一错误横幅与表单错误提示
+│   ├── ErrorBoundary.tsx   # 渲染期异常与 Chunk 失败兜底（类似 Go recoverer 中间件）
+│   ├── ErrorAlert.tsx      # 统一错误横幅（含 429 倒计时冷却）与 X-Request-ID 展示
+│   ├── RateLimitBanner.tsx # 全局顶部限流冷却横幅
 │   ├── ConfirmDialog.tsx   # 通用二次确认弹窗（替代 window.confirm）
 │   ├── CopyButton.tsx      # 一键复制按钮 + 状态反馈
 │   ├── QRCodeCard.tsx      # 本地离线二维码渲染与 PNG 下载
@@ -61,18 +67,20 @@ web/src/
 │   └── PageHeader.tsx      # 页面标题与操作区
 ├── app/                    # 应用壳层：路由表、鉴权守卫、侧边栏布局与 OrgContext
 │   ├── routes.ts           # 前端路由模式与类型安全路径构造器（Single Source of Truth）
-│   ├── router.tsx          # 声明式路由（/login、/onboarding、/orgs/:orgId/*）
-│   ├── AuthGuard.tsx       # 会话守卫、全局 401 回跳与租户路由校验
+│   ├── router.tsx          # React.lazy + Suspense 路由级按需拆包声明（/login、/onboarding、/settings/account、/orgs/:orgId/*）
+│   ├── AuthGuard.tsx       # 会话守卫、全局 401 回跳与租户/纯用户级路由校验
 │   ├── org-context.ts      # 当前组织上下文（类似 Go request context 中的 Principal）
 │   └── ConsoleLayout.tsx   # 侧边栏、组织切换下拉、月度配额条、移动端抽屉
 └── features/               # 按业务领域分包（对齐 Go internal/{identity,link,console}）
-    ├── auth/               # 登录页、/me 与 /capabilities、角色权限辅助
+    ├── account/            # 个人账号设置、多身份绑定/解绑与多设备活跃会话治理
+    ├── auth/               # 登录页（OIDC/GitHub/Phone & Email OTP）、/me 与 /capabilities、角色权限辅助
     ├── orgs/               # 首次无组织引导页、新建组织弹窗
-    ├── links/              # 短链列表（游标分页/状态筛选/服务端关键词搜索/直达查询）、创建成功态+二维码、统计页
-    ├── members/            # 成员列表/改角色/移出、邀请列表/登录入口复制/撤销
+    ├── overview/           # 组织级宏观数据看板（对比趋势 SVG 图、多维分布、热门短链与按标签分析）
+    ├── links/              # 短链列表（游标/标签交并集/URL 同步/回收站）、乐观更新与并发 409、标签管理、统计页与操作历史
+    ├── members/            # 成员列表/改角色/移出、邀请列表/直兑落地页/发起/撤销
     ├── api-keys/           # API Key 列表（名称/最近使用）、按 scope 签发（明文一次性展示+cURL）、吊销
     ├── webhooks/           # Webhook 订阅管理、密钥轮换/一次性展示、测试 Ping 与投递记录抽屉
-    └── audit/              # 组织操作审计日志（动作筛选、游标分页、请求编号复制）
+    └── audit/              # 组织操作审计日志（时间窗/目标/请求号/JSONB 筛选、复合游标与可复用 AuditTimeline）
 ```
 
 ---

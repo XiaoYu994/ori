@@ -24,7 +24,7 @@ type PhoneOTPOptions struct {
 }
 
 /*
-PhoneOTPAuthMethod 是基于短信一次性验证码的非跳转型登录插件（ADR 0029、ADR 0030）。
+PhoneOTPAuthMethod 是基于短信一次性验证码的非跳转型登录插件（ADR 0029）。
 它直接实现 AuthMethod 接口，暴露 POST /api/v1/auth/{id}/send-code 与 POST /api/v1/auth/{id}/verify，
 复用认证底座的 IP 限流、CrossOriginProtection 与 SessionIssuer，核心会话层零改动。
 */

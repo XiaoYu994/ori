@@ -419,7 +419,7 @@ func BenchmarkRecordClicks(b *testing.B) {
 }
 
 /*
-BenchmarkRecordClicksLongTail 量一批 100 条点击均匀分散在 100 条不同链接上的长尾最坏写入耗时（ADR 0017、ADR 0038）。
+BenchmarkRecordClicksLongTail 量一批 100 条点击均匀分散在 100 条不同链接上的长尾最坏写入耗时（ADR 0007、ADR 0038）。
 */
 func BenchmarkRecordClicksLongTail(b *testing.B) {
 	store, tenantID := newTestStore(b)

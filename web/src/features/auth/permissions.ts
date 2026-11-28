@@ -2,7 +2,7 @@ import type { Role } from './api';
 
 /*
   前端权限辅助只负责界面体验（隐藏无权按钮、提示原因），
-  真正的安全边界始终在 Go 后端的 Authorizer 与存储层校验（ADR 0018 / ADR 0021）。
+  真正的安全边界始终在 Go 后端的 Authorizer 与存储层校验（详见 docs/domains/auth-tenancy.md）。
 */
 
 export const ALL_ROLES: readonly Role[] = ['owner', 'admin', 'member', 'viewer'];

@@ -15,13 +15,13 @@ import (
 	"ori/internal/httpx"
 )
 
-// AuditLogStore 定义查询组织审计日志所需的存储能力（1 个方法），由 postgres.Store 实现（ADR 0023）。
+// AuditLogStore 定义查询组织审计日志所需的存储能力（1 个方法），由 postgres.Store 实现。
 type AuditLogStore interface {
 	ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]audit.Event, error)
 }
 
 /*
-auditHandler 独立承接 GET /api/v1/audit-logs（ADR 0019、ADR 0023、ADR 0044）。
+auditHandler 独立承接 GET /api/v1/audit-logs。
 仅允许拥有 audit:read 的会话用户（owner、admin）调用，并在 handler 内做 ActorUser 纵深防御；
 响应一律带 Cache-Control: no-store。
 */

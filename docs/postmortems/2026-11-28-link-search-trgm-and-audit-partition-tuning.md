@@ -2,7 +2,7 @@
 
 ## 背景
 
-在实施闭环 B2（[ADR 0044](../adr/0044-link-search-trgm-and-audit-partition-query.md)）时，按本仓库「性能/索引改动先用实测举证」红线，在 PostgreSQL 17（`postgres:17-alpine`）独立测试库 `ori_b2_test` 灌入 **100,000 行 `links`**（Tenant 1 占 50,000 行，Tenant 2–20 均分其余 50,000 行）与 **100,000 行跨 6 个历史/当月分区的 `audit_logs`**（`2026-06` 至 `2026-11`，加 2 个预建未来分区与 `default` 共 9 个子表），对比迁移 `027` 前后、及真实运行时 `SET LOCAL ROLE ori_tenant` RLS 事务下的 `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)`。
+在实施闭环 B2（迁移 `027`，设计见 [links.md](../domains/links.md)、[jobs-integrations.md](../domains/jobs-integrations.md) 与 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）时，按本仓库「性能/索引改动先用实测举证」红线，在 PostgreSQL 17（`postgres:17-alpine`）独立测试库 `ori_b2_test` 灌入 **100,000 行 `links`**（Tenant 1 占 50,000 行，Tenant 2–20 均分其余 50,000 行）与 **100,000 行跨 6 个历史/当月分区的 `audit_logs`**（`2026-06` 至 `2026-11`，加 2 个预建未来分区与 `default` 共 9 个子表），对比迁移 `027` 前后、及真实运行时 `SET LOCAL ROLE ori_tenant` RLS 事务下的 `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)`。
 
 ## 基准环境与数据集
 
@@ -67,4 +67,4 @@
 ## 后续运维要点
 
 1. 生产百万级大表升级时，`cmd/migrate` 在单事务内运行 `.up.sql` 且 PG 禁止分区父表直接 `CREATE INDEX CONCURRENTLY`，因此需严格按 [runbook.md](../runbook.md) 预建命令在事务外先用 `CONCURRENTLY` 备好 `idx_links_search_trgm` 与各历史分区索引再跑 `migrate up`。
-2. `audit_logs` 分页排序已从单一 `id` 彻底切换到 `(created_at DESC, id DESC)`，若调用方未传 `from` 则默认锁近 30 天并允许最多回溯 366 天；同时在 `ori_search_link_ids` 上线后继续依赖极短词（`< 3` 字节）或超千行宽泛词回退行为，已在 [ADR 0044](../adr/0044-link-search-trgm-and-audit-partition-query.md)「不做什么」中显式接受。
+2. `audit_logs` 分页排序已从单一 `id` 彻底切换到 `(created_at DESC, id DESC)`，若调用方未传 `from` 则默认锁近 30 天并允许最多回溯 366 天；同时在 `ori_search_link_ids` 上线后继续依赖极短词（`< 3` 字节）或超千行宽泛词回退行为，属已知并显式接受的查询边界（见 [links.md](../domains/links.md) 与 [jobs-integrations.md](../domains/jobs-integrations.md)）。

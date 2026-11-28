@@ -2,7 +2,7 @@
 Package risk 实现短链目标 URL 的异步风控检测（阶段 12、ADR 0020）。
 
 包含四部分：
-- 委托 internal/safehttp 提供的防 SSRF 安全 HTTP 客户端与端口/地址拦截（ADR 0027）；
+- 委托 internal/safehttp 提供的防 SSRF 安全 HTTP 客户端与端口/地址拦截；
 - 按目标 host 的进程内限速器，防止 worker 放大冲击第三方站点；
 - 面向 Redis 的 fail-open 扫描结果缓存；
 - 规则检测器与对接 internal/job 的 link.risk_scan 处理器。

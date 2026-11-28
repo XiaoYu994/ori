@@ -28,7 +28,7 @@ const (
 	// keyPrefix 把缓存 key 和 Redis 里其他应用的 key 隔开。
 	keyPrefix = "ori:link:"
 	/*
-		positiveTTL 是正缓存上限（5 分钟，见 ADR 0031）。
+		positiveTTL 是正缓存上限（5 分钟，见 ADR 0006）。
 		相比早期的 1 小时，短 TTL 把管理写瞬间 Redis 闪断或微秒级并发写交错的最坏陈旧窗口
 		自然收窄到 <= 5 分钟，从而免去写后同步回查 DB 与 Outbox 异步对账两层复杂状态机；
 		热链每 5 分钟仅多 1 次经 singleflight 合并的回源，对数据库几乎无感。
@@ -45,14 +45,14 @@ const (
 
 	/*
 		DefaultMissConcurrency 是普通未命中回源的默认并发上限。
-		多 key 压测确认 8 能让连接池留出余量、不产生等待；见 ADR 0008。
+		多 key 压测确认 8 能让连接池留出余量、不产生等待；见 ADR 0006。
 	*/
 	DefaultMissConcurrency = 8
 
 	/*
 		DefaultFetchTimeout 是单次回源超时的默认值。
 		数据库正常 p99 在 20ms 量级，1s 足够挡掉排队；
-		它独立于 REQUEST_TIMEOUT，见 ADR 0008。
+		它独立于 REQUEST_TIMEOUT，见 ADR 0006。
 	*/
 	DefaultFetchTimeout = time.Second
 
@@ -268,7 +268,7 @@ func New(next LinkStore, rdb *redis.Client, registry *prometheus.Registry, opts 
 
 /*
 Create 成功后同步覆盖写缓存：可跳转写正缓存（盖掉负缓存），否则写负缓存。
-写失败不影响创建结果，最坏陈旧窗口由 positiveTTL（5 分钟）兜底（ADR 0031）。
+写失败不影响创建结果，最坏陈旧窗口由 positiveTTL（5 分钟）兜底（ADR 0006）。
 */
 func (s *Store) Create(ctx context.Context, l *link.Link) error {
 	if err := s.next.Create(ctx, l); err != nil {
@@ -289,7 +289,7 @@ GetByCode 未命中或 Redis 故障时回源。负缓存的 value 是 JSON null�
 临时过载错误，由 HTTP 层映射成 503。回源用独立 ctx 和独立超时：
 领头请求取消不再连累等待者，排队上限也不再是 REQUEST_TIMEOUT。
 每个请求按自己的读取结果计数，包括等在 singleflight 里的；计数和耗时都在 readCache 里记。
-被限流的请求按请求计一次 shed，等待者也会收到同一个错误，见 ADR 0008。
+被限流的请求按请求计一次 shed，等待者也会收到同一个错误，见 ADR 0006。
 */
 type singleflightResult struct {
 	link       *link.Link
@@ -361,7 +361,7 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 		if result != resultFallback {
 			/*
 				回源写缓存必须用 NX：管理写可能已经在数据库提交并覆盖了缓存，
-				这个请求读到的旧快照不能把它盖回去。见 ADR 0011。
+				这个请求读到的旧快照不能把它盖回去。见 ADR 0006。
 			*/
 			r.writeCacheBestEffort(fetchCtx, key, found, writeNX)
 		}
@@ -410,7 +410,7 @@ func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string) (
 /*
 Update 先提交数据库，再无条件覆盖缓存：
 不可跳转（已过期、已停用或已封禁）写负缓存，可跳转写正缓存。
-回源使用 SET NX 防止在途旧快照回盖；Redis 写失败只影响一致性，最长保留到 positiveTTL（5 分钟，ADR 0031）。
+回源使用 SET NX 防止在途旧快照回盖；Redis 写失败只影响一致性，最长保留到 positiveTTL（5 分钟，ADR 0006）。
 */
 func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
 	updated, err := s.next.Update(ctx, tenantID, code, u)
@@ -498,7 +498,7 @@ func (s *Store) BanIfURL(ctx context.Context, code, expectedURL string, reason l
 /*
 Unban 先解封数据库，再按返回链接的 Servable 决定写正缓存还是负缓存：
 解封了但仍然停用或已过期时写负缓存。
-数据库写成功但缓存没写上时返回数据库里的 Link 和包装 ErrNotUpdated 的错误（ADR 0016、ADR 0031）。
+数据库写成功但缓存没写上时返回数据库里的 Link 和包装 ErrNotUpdated 的错误（详见 docs/domains/links.md）。
 */
 func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 	unbanned, err := s.next.Unban(ctx, code)
@@ -598,7 +598,7 @@ func usableCachedLink(cached *link.Link, code string) bool {
 
 /*
 writeCommitted 在数据库提交之后尽力更新缓存，失败只记日志和指标。
-用于创建、修改、删除和回源：ADR 0011 接受的最长到 TTL 的最终一致。
+用于创建、修改、删除和回源，接受最长到 TTL（ADR 0006）的最终一致。
 请求 ctx 可能已经取消：客户端断开，或者请求超时发生在提交之后。
 WithoutCancel 丢掉取消和 deadline，只留日志要用的 value；
 再套一段独立超时，避免 Redis 卡住时这个 handler 一直不返回。
@@ -632,8 +632,8 @@ writeCache 写一次缓存，返回这次写入算不算失败。
 
 管理写（无条件 SET）没写上返回非 nil：ctx 已结束、序列化失败或 Redis 报错。
 回源填充（SET NX）被跳过、或调用方已取消，都不算失败，返回 nil。
-调用方决定怎么处理：Create、Update、Delete 和回源只记日志和指标（ADR 0011），
-Ban、Unban 返回给上层（ADR 0016）。
+调用方决定怎么处理：Create、Update、Delete 和回源只记日志和指标，
+Ban、Unban 返回给上层（详见 docs/domains/links.md）。
 
 mode 决定写入方式，不能只按 l 是否为 nil 判断：
 回源的正、负缓存都用 SET NX，管理写（包括删除的负缓存）都用无条件 SET。

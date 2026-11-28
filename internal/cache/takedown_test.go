@@ -230,7 +230,7 @@ func TestStorePermanentDeleteWritesNegative(t *testing.T) {
 }
 
 /*
-TestStoreOriginWriteDoesNotOverwriteNewValue 固定 ADR 0011 的交错语义：
+TestStoreOriginWriteDoesNotOverwriteNewValue 固定并发写与回源的交错语义：
 在途回源读到旧值，修改提交后已经无条件覆盖缓存，旧回源的 SET NX 必须失败，
 不能把新值盖回去。
 */

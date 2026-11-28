@@ -284,7 +284,7 @@ const (
 )
 
 /*
-servePprof 在 addr 上单独起一个只有剖析端点的 HTTP 服务，返回关闭它的函数（ADR 0013）。
+servePprof 在 addr 上单独起一个只有剖析端点的 HTTP 服务，返回关闭它的函数。
 addr 已经由 config 校验为回环地址。
 */
 func servePprof(addr string, logger *slog.Logger, levelVar *slog.LevelVar) (func(), error) {

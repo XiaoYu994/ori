@@ -15,7 +15,7 @@ import (
 const otpRollbackTimeout = 2 * time.Second
 
 /*
-OTPStore 封装手机或邮箱验证码登录插件所需的挑战持久化和原子核验能力（ADR 0030、ADR 0037）。
+OTPStore 封装手机或邮箱验证码登录插件所需的挑战持久化和原子核验能力。
 接口定义在使用方并控制在 3 个方法以内，生产由 postgres.Store 实现。
 */
 type OTPStore interface {

@@ -166,7 +166,7 @@ ORDER BY hour`, linkID, from, to)
 /*
 readDimensionClicks 分两类读取：
 高基数或长尾维度（referrer、country、browser）分别按 Top N 截断；
-固定小集合维度（device、os、trigger）合并为一次查询取全部，减少 DB 往返（ADR 0022、ADR 0038）。
+固定小集合维度（device、os、trigger）合并为一次查询取全部，减少 DB 往返（ADR 0038）。
 点击数相同时按取值升序，保证结果稳定。
 */
 func readDimensionClicks(ctx context.Context, tx *sql.Tx, linkID int64, from, to string, stats *link.Stats) error {

@@ -11,7 +11,7 @@ import (
 const webContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 /*
-newWebSPAHandler 托管前端构建产物目录（WEB_DIST_DIR，ADR 0021）。
+newWebSPAHandler 托管前端构建产物目录（WEB_DIST_DIR）。
 - 只接受 GET/HEAD；
 - 严格放行 /api、/r、/healthz、/readyz、/metrics 的 404 语义，绝不把不存在的 API 或短链路径回退到 index.html；
 - 命中真实静态文件直接返回，否则回退 index.html 支撑前端路由。

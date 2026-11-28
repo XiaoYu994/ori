@@ -1,0 +1,65 @@
+# 认证、多身份、组织 RBAC 与租户隔离域
+
+本域覆盖双轨凭证鉴权、可插拔登录与绑定、多身份防锁死、多设备会话治理、组织/成员/RBAC/API Key/邀请链接直兑，以及 PostgreSQL RLS 隔离边界。详细接口契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。
+
+- 关联核心 ADR：[ADR 0009](../adr/0009-process-split-and-credentials.md)（双进程与统一身份）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（PostgreSQL RLS）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（模块化插件架构）
+
+## 1. 双轨鉴权与安全边界（`console`）
+
+管理 API 对两种凭证做优先级互斥处理，最终都构造统一的 `identity.Principal` 放进请求 `context`：
+
+- **API Key（`Authorization: Bearer orik_...`）**：
+  - 只要请求携带 `Authorization` 头，就只走 API Key 鉴权且**绝不回退到会话 Cookie**；`X-Org-ID` 与 `ori_session` 一律忽略，不受 CSRF 检查约束。
+  - `orik_` + 64 位小写 hex，库内只存 SHA-256 哈希，支持过期与吊销；权限严格受限于签发 `scopes`（仅允许 `links:read`、`links:write`、`stats:read`），**永久禁止**访问组织成员、邀请、API Key 管理、审计日志、Webhook 与个人账号接口（即使未来扩展策略引擎，相关 handler 仍显式校验 `ActorKind == identity.ActorUser`）。
+- **浏览器会话（`ori_session` HttpOnly Cookie）**：
+  - Cookie 设 `Path=/api/`、`HttpOnly`、`SameSite=Lax`（跨站顶层 OAuth 回调必须）、`Secure` 由 `console.public_url` 是否 `https://` 自动推导；出现多个同名 `ori_session` Cookie 一律返回 `401`。
+  - 所有经过会话认证的响应强制加 `Cache-Control: no-store`；所有非安全方法（`POST`/`PATCH`/`DELETE`）经标准库 `http.CrossOriginProtection` 防 CSRF（跨站返回 `403 CSRF_REJECTED`）。
+  - 租户作用域路由额外要求合法 `X-Org-ID`（缺失/非法 `400 INVALID_ORG_HEADER`；非成员或组织不存在统一返回 `404 ORG_NOT_FOUND` 防枚举）；每次请求实时查库确认会话未登出与当前组织角色，确保踢人、改角色、移出组织后**下一请求立刻生效**。用户级接口（`/api/v1/me`、`/api/v1/account/*`、`POST /api/v1/orgs`、`POST /api/v1/invitations/accept`）不要求 `X-Org-ID`。
+
+## 2. 组织模型、RBAC 与自助闭环
+
+- **组织即租户**：用户与组织（`tenants`）通过 `memberships(user_id, tenant_id, role)` 建立多对多关系；用户自助通过 `POST /api/v1/orgs` 建组织时在事务内对 `users` 加 `FOR UPDATE` 行锁，限制单用户最多作为 `owner` 创建 `10` 个组织（`DefaultMaxOwnedOrgs`）。
+- **固定角色权限矩阵（`identity.MapAuthorizer`）**：
+  - `viewer`：`links:read`、`stats:read`、`members:read`
+  - `member`：`viewer` 全部 + `links:write`
+  - `admin` / `owner`：`member` 全部 + `members:write`、`apikeys:read`/`write`、`audit:read`、`webhooks:read`/`write`
+  - 资源级越权保护：`admin` 不可修改或移出 `owner`，也不可邀请或撤销 `owner` 邀请；组织内**最后一名 `owner` 不允许降级或自移**（防无主组织）。
+- **密钥元数据**：`api_keys` 记录 `name`、`scopes`、`created_by` 与节流更新的 `last_used_at`（不建索引以保 HOT Update）；明文仅在签发当次返回。
+
+## 3. 可插拔登录与统一 OTP 挑战（`AuthMethod` + `IdentityBinder`）
+
+- **两层插件接口**（`internal/console`）：
+  - `AuthMethod` + `SessionIssuer` + `IdentityBinder`：覆盖跳转型（`OAuthAuthMethod`，承接 OIDC PKCE 与 GitHub OAuth 2.0，路由 `/api/v1/auth/{id}/login`·`callback`·`link`）和交互校验型（`PhoneOTPAuthMethod` 与 `EmailOTPAuthMethod`，路由 `/api/v1/auth/{id}/send-code`·`verify`·`bind`）。
+  - 所有已启用插件与特性由 `GET /api/v1/capabilities` 单一事实来源暴露，前端零硬编码登录按钮。
+- **账号合并边界（安全红线）**：
+  - 外部身份默认严格按 `(issuer, subject)` 隔离，**OIDC 与 GitHub 即使同邮箱也绝不自动合并**；
+  - 仅 `EmailOTP`（`urn:ori:email`，核验即证实收件箱控制权）允许在首次登录时沿部分索引 `idx_user_identities_verified_email` 向上挂载到平台内已有且 `email_verified = TRUE` 的最早 `user_id`；对 `email_verified = FALSE` 记录拒绝合并。
+- **统一 `otp_challenges (channel, target)` 状态机**：
+  - 通道 `phone`（严格 E.164 `^\+[1-9][0-9]{6,14}$`，`internal/sms` 支持 `webhook` / `log`）与 `email`（小写去空白，复用顶层 `smtp` 或 `log`，由 `console.auth.email_otp.provider` 显式开启，不从 `smtp.host` 隐式激活）。
+  - 挑战表存随机盐 + 纳入 `channel` 隔离的 `HMAC-SHA256` 摘要；发码前以 `pg_advisory_xact_lock` 串行化同目标，校验冷却（`60s`）与小时上限（`5` 次，超限返回 `429` + `Retry-After`）；**事务外同步发信**，失败或 `ctx` 取消则用独立短超时 `ctx` 删除刚插入的挑战行不扣冷却；核验时 `FOR UPDATE` 锁唯一活跃挑战、`hmac.Equal` 常量时间比对、错试达 `5` 次立即作废。`otp.cleanup` 定期清理过期挑战（固定保留 `24h`）。
+
+## 4. 个人账号设置、多身份绑定与多设备会话
+
+- **多身份绑定 / 解绑防锁死**：
+  - `BindIdentityToUser` 与 `UnlinkUserIdentity` 都在事务内先锁 `users WHERE id = $1 FOR UPDATE`；
+  - 已占用归属他人 `(issuer, subject)` 一律返回 `409 IDENTITY_ALREADY_BOUND`（**绝不跨 `user_id` 静默并户**）；解绑强制校验剩余身份数 `>= 2`（否则返回 `409 LAST_IDENTITY_REQUIRED`）；新绑定已验证邮箱仅在 `users.email == ''` 时回填主档空邮箱，不覆写用户自定昵称/已有邮箱，也不在绑定时静默兑现邀请。
+  - **OAuth Link CSRF 防护**：`/api/v1/auth/{id}/link` 将 `BindUserID` 签入 HMAC 流程 Cookie，`/callback` 在向外部 IdP 兑换授权码前必重新核验当前 `ori_session` 与 `BindUserID` 一致，否则中止并跳回错误提示。
+- **多设备会话（`/api/v1/account/sessions*`）**：
+  - `sessions` 记录无索引的 `user_agent`、`last_ip`、`last_seen_at`（鉴权读取仅在距上次超过 `5m` 时 best-effort 刷新，**严禁建索引以保 HOT Update**）；设备摘要直接复用 `click.SummarizeUserAgent`；拒绝踢出当前设备（`400 CANNOT_REVOKE_CURRENT_SESSION`，引导走 `/logout`）。
+  - 用户级安全操作不写入强租户 `audit_logs`，改为输出带 `event: account.*`、`user_id`、`session_id`、脱敏 `target`（`MaskEmail`/`MaskPhone`）与 `request_id` 的结构化 `slog`。
+
+## 5. 全登录方式直兑邀请闭环
+
+- **双形态邀请**：`invitations` 允许 `email` 为空，新增 `orii_` 随机令牌的 SHA-256 `token_hash`（明文仅创建当次返回或随 `invitation.email` 邮件临时流转，任务进入终态时从 `jobs.payload` 原子剔除 `'token'`）。
+  - 指定邮箱邀请：支持 `/invitations/accept` 直兑、异步直兑邮件、以及 OIDC/GitHub/Email OTP 登录携带 `email_verified = true` 自动被动兑现；显式直兑强制校验 `user_identities` 存在一致的 `email_verified = TRUE`（不看 `users.email`）。
+  - 无邮箱邀请：不限登录方式（专通 Phone OTP），只能经直兑链接加入；已是成员时返回幂等 `already_member: true` 且**不消耗该一次性链接**。
+- **防枚举与锁序**：`POST /api/v1/invitations/preview` 与 `/accept` 用 JSON 请求体传令牌（避免进访问日志与 `Referer`）；不存在/非法/撤销/重邀取代（`superseded_at`）/他人已兑现统一返回 `404 INVITATION_INVALID`；已过期在接受时返回 `410 INVITATION_EXPIRED`。`AcceptInvitation` 统一按 `users FOR UPDATE → invitations FOR UPDATE` 加锁，与登录建会话、建组织偏序一致零死锁。
+
+## 6. 多租户 RLS 边界（12 张受保护表）
+
+所有租户作用域读写必须走 `withTenantTx` / `withTenantReadTx`（事务内 `SET LOCAL ROLE ori_tenant` + `set_config('app.tenant_id', $1, true)`），目前已覆盖全部 **12 张业务与计费外围表**：`tenants`、`links`、`link_clicks_daily`、`tags`、`link_tags`、`api_keys`、`memberships`、`invitations`、`audit_logs`、`webhooks`、`webhook_deliveries`、`idempotency_keys`（另登录前/跨租户白名单路径见 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）。
+
+## 7. 关键源码
+
+- 领域与凭据：[internal/identity/](../../internal/identity)、[internal/identity/oauth/](../../internal/identity/oauth)、[internal/sms/](../../internal/sms)
+- 控制面与存储：[internal/console/auth.go](../../internal/console/auth.go)、[internal/console/authhandler.go](../../internal/console/authhandler.go)、[internal/console/oauthmethod.go](../../internal/console/oauthmethod.go)、[internal/console/accounthandler.go](../../internal/console/accounthandler.go)、[internal/console/invitationhandler.go](../../internal/console/invitationhandler.go)、[internal/postgres/session.go](../../internal/postgres/session.go)、[internal/postgres/account.go](../../internal/postgres/account.go)、[internal/postgres/invitation.go](../../internal/postgres/invitation.go)、[internal/postgres/otp.go](../../internal/postgres/otp.go)

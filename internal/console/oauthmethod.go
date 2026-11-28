@@ -309,7 +309,7 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// 必须在兑换外部授权码前重新核验当前登录态与 flow.BindUserID 一致，彻底阻断 Link CSRF（ADR 0039）。
+	// 必须在兑换外部授权码前重新核验当前登录态与 flow.BindUserID 一致，彻底阻断 Link CSRF。
 	cookies := sessionCookies(r)
 	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
 		logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, 0, "provider", m.id)
@@ -533,7 +533,7 @@ func decodeFlowCookie(sealed string, spec flowCookieSpec) (authFlowCookie, bool)
 }
 
 /*
-ValidateReturnTo 只允许空串或站内前端相对路径，防止开放重定向攻击（ADR 0021）。
+ValidateReturnTo 只允许空串或站内前端相对路径，防止开放重定向攻击。
 拒绝协议相对路径（//evil.com）、反斜杠、控制字符，以及指向 /api/ 或 /r/ 的路径。
 */
 func ValidateReturnTo(raw string) (string, bool) {

@@ -96,7 +96,7 @@ NewHandler 返回处理 link.risk_scan 任务的 job.Handler（ADR 0020、ADR 00
 
 4. 违规时调用 BanIfURL(code, expectedURL, reason, risk)：
   - link.ErrNotFound / link.ErrURLChanged 标为 job.Skip（链接已删或已改成新 URL）；
-  - cache.ErrNotUpdated 记 Warn 日志返回 nil：数据库封禁已提交，不重抓外网 URL（ADR 0031）。
+  - cache.ErrNotUpdated 记 Warn 日志返回 nil：数据库封禁已提交，不重抓外网 URL（ADR 0006）。
 */
 func NewHandler(opts HandlerOptions) job.Handler {
 	logger := opts.Logger

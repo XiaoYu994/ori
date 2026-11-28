@@ -1,7 +1,7 @@
 /*
 Package tenant 表示短链的租户（组织）。
 
-API Key 与会话凭证的格式、生成与哈希定义在 identity 包，密钥的签发和吊销在 postgres 包（ADR 0019）。
+API Key 与会话凭证的格式、生成与哈希定义在 identity 包，密钥的签发和吊销在 postgres 包。
 */
 package tenant
 

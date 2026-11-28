@@ -21,7 +21,7 @@ const (
 
 	tenantExistsSQL = `SELECT EXISTS (SELECT 1 FROM tenants WHERE id = $1)`
 
-	// 部分唯一索引不看 expires_at；重邀前把已过期旧邀请标记为 superseded_at，保留其 expired 历史语义，不再借写 revoked_at（ADR 0022）。
+	// 部分唯一索引不看 expires_at；重邀前把已过期旧邀请标记为 superseded_at，保留其 expired 历史语义，不再借写 revoked_at。
 	expireStaleInvitationsSQL = `UPDATE invitations
 SET superseded_at = now()
 WHERE tenant_id = $1
@@ -130,7 +130,7 @@ var (
 
 /*
 CreateInvitationParams 指定要登记的组织成员邀请。
-Email 为空表示不限邮箱的直兑邀请链接（ADR 0036）；
+Email 为空表示不限邮箱的直兑邀请链接；
 InvitedBy 为空表示由运维命令创建；ExpiresAt 为空表示永不过期。
 */
 type CreateInvitationParams struct {
@@ -367,7 +367,7 @@ func scanInvitation(scanner rowScanner) (identity.Invitation, error) {
 }
 
 /*
-RevokeInvitation 撤销指定组织下的一条待兑现邀请（ADR 0021）。
+RevokeInvitation 撤销指定组织下的一条待兑现邀请。
 不存在或属于其他组织返回 identity.ErrInvitationNotFound；
 admin 撤销 owner 邀请返回 identity.ErrMemberForbidden；
 已兑现或已撤销返回 identity.ErrInvitationNotPending。
@@ -427,7 +427,7 @@ func (s *Store) RevokeInvitation(ctx context.Context, p identity.RevokeInvitatio
 }
 
 /*
-PreviewInvitation 按一次性直兑令牌摘要只读查询脱敏后的邀请预览（ADR 0036）。
+PreviewInvitation 按一次性直兑令牌摘要只读查询脱敏后的邀请预览。
 令牌格式非法、不存在、已撤销、被取代、他人已兑现或所属组织不存在均统一返回 identity.ErrInvitationInvalid；
 仅当当前已登录浏览者正是该邀请的 accepted_by 且仍为组织成员时，返回 AlreadyAcceptedByViewer=true，
 用于承接 OIDC/GitHub 登录被动兑现后按 return_to 回跳邀请页的平滑体验。
@@ -502,7 +502,7 @@ func (s *Store) PreviewInvitation(ctx context.Context, token string, viewerUserI
 }
 
 /*
-AcceptInvitation 在单事务内为已登录用户直兑组织邀请（ADR 0036）。
+AcceptInvitation 在单事务内为已登录用户直兑组织邀请。
 严格按 users FOR UPDATE → invitations FOR UPDATE 加锁，与登录建会话、自助建组织保持同一偏序防死锁。
 指定邮箱邀请强制要求 user_identities 中存在一致且 email_verified=TRUE 的记录；
 无邮箱链接允许任意已登录用户（含手机号 OTP）加入，若操作者已是成员则幂等返回且不消耗该一次性链接。
@@ -699,7 +699,7 @@ func (s *Store) CleanupSupersededInvitations(ctx context.Context, retention time
 	return s.execRetentionCleanup(ctx, "cleanup superseded invitations", cleanupSupersededInvitationsSQL, retention, limit)
 }
 
-// GetInvitationEmailTarget 按邀请 ID 查询发信所需的实时状态、组织名与邀请人展示信息（ADR 0027）。
+// GetInvitationEmailTarget 按邀请 ID 查询发信所需的实时状态、组织名与邀请人展示信息。
 func (s *Store) GetInvitationEmailTarget(ctx context.Context, invitationID int64) (mailer.InvitationEmailTarget, error) {
 	if invitationID <= 0 {
 		return mailer.InvitationEmailTarget{}, identity.ErrInvitationNotFound

@@ -1,5 +1,5 @@
 /*
-Package audit 定义组织操作审计日志的领域模型、动作枚举与 context 元数据透传约定（阶段 14、ADR 0023）。
+Package audit 定义组织操作审计日志的领域模型、动作枚举与 context 元数据透传约定。
 
 本包仅依赖 Go 标准库，供 console、risk、cmd/console 和 postgres 共用，
 在保持既有 Store 接口签名不变的前提下把执行者身份与 request_id 透传到存储层写事务里。
@@ -29,7 +29,7 @@ const (
 	MaxListWindow = 366 * 24 * time.Hour
 )
 
-// ErrMissingMeta 表示写事务缺少有效的审计执行主体元数据（ADR 0025 fail-closed）。
+// ErrMissingMeta 表示写事务缺少有效的审计执行主体元数据（fail-closed）。
 var ErrMissingMeta = errors.New("audit metadata missing or invalid")
 
 // ActorKind 区分审计事件的执行主体类型：人（会话用户）、机器密钥、运维 CLI 或后台系统任务。
@@ -184,7 +184,7 @@ func (t TargetType) Valid() bool {
 	}
 }
 
-// MetaFilterKey 限定审计元数据 JSONB 检索允许的顶层字符串键白名单（ADR 0044）。
+// MetaFilterKey 限定审计元数据 JSONB 检索允许的顶层字符串键白名单。
 type MetaFilterKey string
 
 const (
