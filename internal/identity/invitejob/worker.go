@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"ori/internal/identity"
-	"ori/internal/job"
-	"ori/internal/mailer"
+	"ori/internal/platform/job"
+	"ori/internal/platform/mailer"
 )
 
 // EmailTargetStore 定义 invitation.email 任务处理器依赖的最小只读查询接口。

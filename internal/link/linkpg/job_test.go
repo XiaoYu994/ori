@@ -17,9 +17,9 @@ import (
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
 	"ori/internal/identity/invitejob"
-	"ori/internal/job"
-	"ori/internal/job/jobpg"
 	"ori/internal/link"
+	"ori/internal/platform/job"
+	"ori/internal/platform/job/jobpg"
 	"ori/internal/webhook"
 )
 

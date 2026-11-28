@@ -10,12 +10,12 @@ import (
 	"strings"
 	"time"
 
-	"ori/internal/config"
-	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/link/linkcache"
-	"ori/internal/logx"
-	"ori/internal/mailer"
+	"ori/internal/platform/config"
+	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/mailer"
 	"ori/internal/risk"
 	"ori/internal/webhook"
 )

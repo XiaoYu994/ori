@@ -10,8 +10,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"ori/internal/httpx"
-	"ori/internal/ratelimit/redisrl"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/ratelimit/redisrl"
 )
 
 // Options 是管理进程的鉴权、授权、可插拔认证方式与业务模块装配选项。

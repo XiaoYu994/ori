@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/link"
-	"ori/internal/logx"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 func TestAllErrorCodesSortedUniqueAndValid(t *testing.T) {

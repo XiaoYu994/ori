@@ -17,8 +17,8 @@ import (
 	"ori/internal/audit"
 	"ori/internal/link"
 	"ori/internal/link/redirect"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/pgdb"
 	"ori/internal/tenant"
 )
 

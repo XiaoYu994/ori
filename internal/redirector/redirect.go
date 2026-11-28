@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"ori/internal/analytics/click"
-	"ori/internal/httpx"
 	"ori/internal/link"
+	"ori/internal/platform/httpx"
 )
 
 /*

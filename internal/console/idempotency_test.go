@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 	"ori/internal/tenant"
 )
 

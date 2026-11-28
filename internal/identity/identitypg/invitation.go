@@ -11,8 +11,8 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/identity"
-	"ori/internal/mailer"
-	"ori/internal/pgdb"
+	"ori/internal/platform/mailer"
+	"ori/internal/platform/pgdb"
 )
 
 const (

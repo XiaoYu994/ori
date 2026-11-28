@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"ori/internal/link"
-	"ori/internal/safehttp"
+	"ori/internal/platform/safehttp"
 )
 
 const (

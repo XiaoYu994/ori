@@ -17,9 +17,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/console"
-	"ori/internal/events"
-	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/platform/events"
+	"ori/internal/platform/httpx"
 )
 
 const (

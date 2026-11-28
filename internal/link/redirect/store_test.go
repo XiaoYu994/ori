@@ -13,7 +13,7 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/link"
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 )
 
 func openTestRedirectStore(t *testing.T) (*Store, *sql.DB, int64) {

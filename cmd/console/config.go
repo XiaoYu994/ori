@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"ori/internal/config"
 	"ori/internal/identity"
 	"ori/internal/link/linkcache"
-	"ori/internal/logx"
-	"ori/internal/mailer"
-	"ori/internal/sms"
+	"ori/internal/platform/config"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/mailer"
+	"ori/internal/platform/sms"
 	"ori/internal/webhook"
 )
 

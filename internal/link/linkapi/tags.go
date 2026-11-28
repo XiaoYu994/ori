@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/link"
+	"ori/internal/platform/httpx"
 )
 
 type tagHandler struct {

@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"os"
 
-	"ori/internal/httpx"
 	"ori/internal/link"
+	"ori/internal/platform/httpx"
 )
 
 /*

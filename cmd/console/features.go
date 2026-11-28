@@ -6,11 +6,11 @@ import (
 	"strings"
 
 	"ori/internal/analytics"
-	"ori/internal/config"
 	"ori/internal/identity/identitypg"
 	"ori/internal/identity/invitejob"
 	"ori/internal/link/linkpg"
 	"ori/internal/pgtx"
+	"ori/internal/platform/config"
 	"ori/internal/risk"
 	"ori/internal/webhook"
 )

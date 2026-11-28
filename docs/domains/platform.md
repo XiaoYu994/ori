@@ -9,10 +9,10 @@
 ## 1. 进程边界、运维隔离与静态门禁
 
 - **同模块三进程（互不 RPC 调用）**：
-  - `cmd/redirector`：公开跳转面，严禁引入 `console`/`identity`/`risk`/`job`/`audit`/`pgtx`/`safehttp`/`webhook`/`mailer`/`sms`/`events`/`sse`/`analytics`（`analytics/click` 除外）及 `link/(linkpg|linkapi|linkmem)`；
+  - `cmd/redirector`：公开跳转面，严禁引入 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem)` 及 `platform/(job|safehttp|mailer|sms|events|chaos)`；
   - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`WEB_DIST_DIR`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
   - `cmd/console worker`：独立后台任务与定期维护进程；
-  - **依赖守护**：由 `Makefile` `arch-check` 自动锁定各底座包单向依赖、隔离 `internal/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/tracex`。
+  - **依赖守护**：由 `Makefile` `arch-check` 自动锁定 `internal/platform/...` 零业务依赖、各底座与业务域单向依赖、隔离 `internal/platform/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/platform/tracex`。
 - **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；三进程均可通过各自回环 `pprof_addr`（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`）统一挂载 `/debug/pprof/` 与不重启动态日志调级 `GET/PUT /debug/log/level`。
 - **迁移加固与镜像安全扫描**：[cmd/migrate](../../cmd/migrate) 通过 `go:embed` 内嵌 [migrations/](../../migrations) 摆脱工作目录依赖，按 `-database > MIGRATE_DATABASE_URL > DATABASE_URL` 支持 DDL/DML 账号隔离，统一在会话级注入 `lock_timeout`（默认 `3s`）与 `statement_timeout`（默认 `30s`），支持 `steps` 与 `force -v <N> -yes` 恢复，并对 `028+` 新增迁移实施增量 DDL 安全静态守门；CI 与每周安全巡检通过 SHA 锁定的 Trivy 扫描容器镜像 `HIGH,CRITICAL` 漏洞。
 
@@ -37,18 +37,18 @@
 
 ## 4. 两级限流与慢依赖弹性（`ratelimit` + `redisrl`）
 
-- **零依赖内核与分布式子包**：`internal/ratelimit` 保持零外部基础设施依赖（仅 `time/rate`，供 `safehttp`、`sms` 与本地降级复用）；`internal/ratelimit/redisrl` 封装 Redis Lua GCRA 原子限流（基于 Redis 服务端 `TIME` 防多副本时钟漂移、单键 `<rps>:<burst>|<tat_us>` 改值即生效、超限不写键、按回满时间设 `PX` 过期）。
+- **零依赖内核与分布式子包**：`internal/platform/ratelimit` 保持零外部基础设施依赖（仅 `time/rate`，供 `safehttp`、`sms` 与本地降级复用）；`internal/platform/ratelimit/redisrl` 封装 Redis Lua GCRA 原子限流（基于 Redis 服务端 `TIME` 防多副本时钟漂移、单键 `<rps>:<burst>|<tat_us>` 改值即生效、超限不写键、按回满时间设 `PX` 过期）。
 - **自动降级与取消边界**：`REDIS_URL` 非空时，`console` 鉴权前按源 IP（本地有界 LRU 上限 65536）与按租户限流自动切为 `redisrl`（单次调用受 `200ms` 子超时限制）；Redis 故障或超时时记录 `ori_ratelimit_fallback_total` 并平滑回落本地桶。**若父 `ctx` 已取消或超时（`Canceled`/`DeadlineExceeded`），立即短路不碰本地桶、不计 fallback、不误报 429**。
 
 ## 5. 分层配置与可观测性三支柱
 
 - **三层配置**：**代码内置默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag**；11 个连接串与密钥严格 Env-only（YAML `KnownFields(true)` 启动拦截误写密钥）；`console config dump` 校验并脱敏输出生效配置；支持仅靠默认值 + `DATABASE_URL` 启动极简模式。
 - **Logs / Metrics / Traces 协同**：
-  - `internal/logx`：根 `slog` 统一包装（本地 `tint` 彩色 text / 生产 JSON），自动把顶层 `request_id`/`tenant_id`/`job_id`/`job_kind`/`trace_id`/`span_id` 带入全部层级日志、`RequestEvent` 汇聚宽访问日志（`redirector` 支持正常 `INFO` 采样与慢请求全保）、`LogValuer` 密钥脱敏；
+  - `internal/platform/logx`：根 `slog` 统一包装（本地 `tint` 彩色 text / 生产 JSON），自动把顶层 `request_id`/`tenant_id`/`job_id`/`job_kind`/`trace_id`/`span_id` 带入全部层级日志、`RequestEvent` 汇聚宽访问日志（`redirector` 支持正常 `INFO` 采样与慢请求全保）、`LogValuer` 密钥脱敏；
   - Prometheus `/metrics`：自建 Registry 注入（含 13 条 `deploy/alerts.yml` 告警，完整指标清单见 [docs/api.md](../api.md)）；
-  - `internal/tracex`：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用（否则零开销 Noop），覆盖 HTTP 入口、`singleflight` 等待者 Span Link、`link/linkmetrics`、`pgx.QueryTracer`（脱敏不记参数值）及 `jobs.traceparent` `SpanKindConsumer` 跨进程异步串联。
+  - `internal/platform/tracex`：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用（否则零开销 Noop），覆盖 HTTP 入口、`singleflight` 等待者 Span Link、`link/linkmetrics`、`pgx.QueryTracer`（脱敏不记参数值）及 `jobs.traceparent` `SpanKindConsumer` 跨进程异步串联。
 
 ## 6. 关键源码
 
-- HTTP 与底座：[internal/httpx/](../../internal/httpx)、[internal/logx/](../../internal/logx)、[internal/tracex/](../../internal/tracex)、[internal/config/](../../internal/config)、[internal/events/](../../internal/events)
-- 限流、幂等、SSE 与契约：[internal/ratelimit/](../../internal/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/consolepg/store.go](../../internal/console/consolepg/store.go)、[internal/sse/api.go](../../internal/sse/api.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/console/openapi_routes_test.go](../../internal/console/openapi_routes_test.go)、[internal/chaos/](../../internal/chaos)
+- HTTP 与底座：[internal/platform/httpx/](../../internal/platform/httpx)、[internal/platform/logx/](../../internal/platform/logx)、[internal/platform/tracex/](../../internal/platform/tracex)、[internal/platform/config/](../../internal/platform/config)、[internal/platform/events/](../../internal/platform/events)
+- 限流、幂等、SSE 与契约：[internal/platform/ratelimit/](../../internal/platform/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/consolepg/store.go](../../internal/console/consolepg/store.go)、[internal/sse/api.go](../../internal/sse/api.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/console/openapi_routes_test.go](../../internal/console/openapi_routes_test.go)、[internal/platform/chaos/](../../internal/platform/chaos)

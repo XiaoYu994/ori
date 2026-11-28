@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 )
 
 const (

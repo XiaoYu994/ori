@@ -19,7 +19,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"ori/internal/link"
-	"ori/internal/logx"
+	"ori/internal/platform/logx"
 )
 
 /*

@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"ori/internal/console"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/pgdb"
 )
 
 func newTestIdempotencyStore(t testing.TB) (*IdempotencyStore, int64) {

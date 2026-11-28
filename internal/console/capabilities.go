@@ -3,7 +3,7 @@ package console
 import (
 	"net/http"
 
-	"ori/internal/httpx"
+	"ori/internal/platform/httpx"
 )
 
 const capabilitiesPath = APIV1Prefix + "/capabilities"

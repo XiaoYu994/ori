@@ -15,7 +15,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"ori/internal/identity"
-	"ori/internal/logx"
+	"ori/internal/platform/logx"
 )
 
 const (

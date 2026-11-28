@@ -24,7 +24,7 @@
 - **L0 -> L1 -> L2 -> L3 责任链**：
   - **L0 本地规则短路**：统一剥离 FQDN 尾点，依次检查 `blocked_hosts`（黑名单优先，支持 IPv6）→ `allowed_hosts` → 入口 URL `blocked_keywords`。
   - **L1 可选威胁情报（Google Safe Browsing v4）**：配置 `RISK_GSB_API_KEY` 时检查入口 URL 与 3xx 重定向最终落地 URL；错误与追踪均剥离 `?key=`；429/5xx 时 fail-open 降级继续走 L2 并标结果 `Uncacheable`。
-  - **L2 防 SSRF 安全抓取 + HTML 净文本提取**：复用零业务依赖包 `internal/safehttp`（禁止先查 DNS 再拨号，解析全 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 以外端口后直连已验 IP；跨域名重定向补做 `HostLimiter` 限速）；跳过二进制流，流式剥离 `<script>`/`<style>` 等标签提取 `<title>`、`<meta description>` 与最多 `4 KiB` 净文本。正式编译无关闭 SSRF 开关（测试放行严格隔离在 `//go:build devtest` 的 `--allow-test-host`）。
+  - **L2 防 SSRF 安全抓取 + HTML 净文本提取**：复用零业务依赖包 `internal/platform/safehttp`（禁止先查 DNS 再拨号，解析全 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 以外端口后直连已验 IP；跨域名重定向补做 `HostLimiter` 限速）；跳过二进制流，流式剥离 `<script>`/`<style>` 等标签提取 `<title>`、`<meta description>` 与最多 `4 KiB` 净文本。正式编译无关闭 SSRF 开关（测试放行严格隔离在 `//go:build devtest` 的 `--allow-test-host`）。
   - **L3 可选 LLM 语义研判**：通过 `PolicyProvider`（嵌入 `prompts/risk_policy.txt` + 哈希版本）、防注入 `PromptAssembler`（`<untrusted_page_data>` 转义）与 `ChatModel`（OpenAI 兼容接口）实现；支持 `ban`/`shadow` 模式、每分钟预算限流（默认 `30/min`）、429 按 `Retry-After` 退避及厂商内容审核拦截（`outcome=filtered`，不重试、不误封、不写安全缓存）。
 - **防误封与缓存治理**：
   - `VerdictCache`（`ori:risk:url:<sha256>`，fail-open）将启用层规则指纹（含策略哈希、不含密钥）编入缓存键，重启改配置自动失效；4xx/降级/`shadow`/低置信度不写安全缓存。
@@ -38,7 +38,7 @@
   - `jobs.payload` 不冗余目标 URL 与密文；worker 二次查库生效最新配置并按 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包；**强制 `DisableRedirects: true` 禁跟 3xx**；
   - `2xx` 清零 `consecutive_failures`；`408`/`429`/`5xx`/网络超时按订阅独立退避（默认最多 `6` 次）；`3xx`/其余 `4xx`/SSRF 拦截立即终态失败；连续终态失败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 系统审计；
   - `webhook.ping` 仅异步触发 `max_attempts = 1` 测试，不影响失败计数与熔断；`webhook_deliveries` 明细默认保留 `7d`（`webhooks.cleanup_deliveries`）。
-- **异步邀请邮件（`internal/mailer`）**：零第三方依赖标准库 SMTP（支持 `starttls`/`smtps`/`none` 与 `\r\n` 注入防护，驱动 `ctx` 超时）；5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
+- **异步邀请邮件（`internal/platform/mailer`）**：零第三方依赖标准库 SMTP（支持 `starttls`/`smtps`/`none` 与 `\r\n` 注入防护，驱动 `ctx` 超时）；5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
 
 ## 4. 不可变组织审计日志（`audit`）
 
@@ -49,5 +49,5 @@
 
 ## 5. 关键源码
 
-- 任务与风控：[internal/job/](../../internal/job)、[internal/job/jobpg/](../../internal/job/jobpg)、[internal/safehttp/](../../internal/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/events/](../../internal/events)
-- Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/mailer/](../../internal/mailer)、[internal/identity/invitejob/](../../internal/identity/invitejob)（`hook.go` / `worker.go`）、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/audit/auditpg/store.go](../../internal/audit/auditpg/store.go)、[internal/audit/auditapi/api.go](../../internal/audit/auditapi/api.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)
+- 任务与风控：[internal/platform/job/](../../internal/platform/job)、[internal/platform/job/jobpg/](../../internal/platform/job/jobpg)、[internal/platform/safehttp/](../../internal/platform/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/platform/events/](../../internal/platform/events)
+- Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/platform/mailer/](../../internal/platform/mailer)、[internal/identity/invitejob/](../../internal/identity/invitejob)（`hook.go` / `worker.go`）、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/audit/auditpg/store.go](../../internal/audit/auditpg/store.go)、[internal/audit/auditapi/api.go](../../internal/audit/auditapi/api.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)

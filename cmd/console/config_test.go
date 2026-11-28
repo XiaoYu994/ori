@@ -15,16 +15,16 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/config"
 	"ori/internal/identity"
-	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/link/linkcache"
-	"ori/internal/logx"
-	"ori/internal/mailer"
-	"ori/internal/pgdb"
+	"ori/internal/platform/config"
+	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/mailer"
+	"ori/internal/platform/pgdb"
+	"ori/internal/platform/sms"
 	"ori/internal/risk"
-	"ori/internal/sms"
 	"ori/internal/webhook"
 )
 

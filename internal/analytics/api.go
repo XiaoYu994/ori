@@ -8,9 +8,9 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/link"
+	"ori/internal/platform/httpx"
 )
 
 // StatsReader 定义单链点击统计查询所需的只读存储能力。

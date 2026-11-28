@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/link"
+	"ori/internal/platform/httpx"
 )
 
 /*

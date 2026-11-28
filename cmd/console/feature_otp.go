@@ -9,8 +9,8 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity/identityapi"
-	"ori/internal/mailer"
-	"ori/internal/sms"
+	"ori/internal/platform/mailer"
+	"ori/internal/platform/sms"
 )
 
 type otpCleaner interface {

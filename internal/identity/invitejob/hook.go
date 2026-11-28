@@ -9,8 +9,8 @@ import (
 	"strconv"
 
 	"ori/internal/identity"
-	"ori/internal/job"
 	"ori/internal/pgtx"
+	"ori/internal/platform/job"
 )
 
 const enqueueInvitationEmailSQL = `INSERT INTO jobs (kind, tenant_id, payload, dedup_key, max_attempts, traceparent)

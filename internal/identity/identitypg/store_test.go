@@ -12,7 +12,7 @@ import (
 	"ori/internal/identity/invitejob"
 	"ori/internal/link"
 	"ori/internal/link/linkmem"
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 )
 
 var isUniqueViolation = pgdb.IsUniqueViolation

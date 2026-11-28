@@ -9,8 +9,8 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/link"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/pgdb"
 )
 
 const (

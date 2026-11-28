@@ -10,8 +10,8 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 )
 
 const accountSettingsPath = "/settings/account"

@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"ori/internal/logx"
+	"ori/internal/platform/logx"
 )
 
 type configDumpOptions struct {

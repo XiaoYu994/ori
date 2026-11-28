@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"ori/internal/audit"
-	"ori/internal/job"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/job"
+	"ori/internal/platform/pgdb"
 )
 
 const (

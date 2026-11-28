@@ -17,7 +17,7 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/safehttp"
+	"ori/internal/platform/safehttp"
 	"ori/internal/tenant"
 )
 

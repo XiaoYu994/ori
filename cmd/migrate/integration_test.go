@@ -13,7 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 	"ori/migrations"
 )
 

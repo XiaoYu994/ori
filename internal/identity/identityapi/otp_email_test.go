@@ -15,7 +15,7 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/mailer"
+	"ori/internal/platform/mailer"
 )
 
 type stubEmailOTPMailer struct {

@@ -10,9 +10,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/console"
-	"ori/internal/events"
-	"ori/internal/job"
-	"ori/internal/safehttp"
+	"ori/internal/platform/events"
+	"ori/internal/platform/job"
+	"ori/internal/platform/safehttp"
 	"ori/internal/webhook"
 )
 

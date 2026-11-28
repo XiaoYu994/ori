@@ -17,10 +17,10 @@ import (
 	"ori/internal/audit"
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/job"
 	"ori/internal/link"
-	"ori/internal/mailer"
-	"ori/internal/sms"
+	"ori/internal/platform/job"
+	"ori/internal/platform/mailer"
+	"ori/internal/platform/sms"
 	"ori/internal/webhook"
 )
 

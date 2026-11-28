@@ -11,7 +11,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/identity"
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 	"ori/internal/tenant"
 )
 

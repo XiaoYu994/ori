@@ -12,8 +12,8 @@ import (
 	"ori/internal/analytics"
 	"ori/internal/analytics/click"
 	"ori/internal/audit"
-	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/platform/job"
 )
 
 func insertTenant(t *testing.T, store *Store, name string) int64 {

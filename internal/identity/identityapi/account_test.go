@@ -16,9 +16,9 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/logx"
-	"ori/internal/mailer"
-	"ori/internal/sms"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/mailer"
+	"ori/internal/platform/sms"
 )
 
 type stubAccountStore struct {

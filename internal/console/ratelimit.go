@@ -12,10 +12,10 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"ori/internal/httpx"
-	"ori/internal/logx"
-	"ori/internal/ratelimit"
-	"ori/internal/ratelimit/redisrl"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/ratelimit"
+	"ori/internal/platform/ratelimit/redisrl"
 )
 
 const (

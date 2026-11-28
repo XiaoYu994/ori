@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"ori/internal/logx"
+	"ori/internal/platform/logx"
 )
 
 // OTPChannel 标识一次性验证码登录的投递通道。

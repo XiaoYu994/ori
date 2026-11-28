@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 )
 
 // OrgStore 定义自助创建组织需要的存储能力，由 postgres.Store 实现。

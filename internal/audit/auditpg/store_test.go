@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"ori/internal/audit"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/pgdb"
 )
 
 func newTestAuditStore(t testing.TB) (*Store, int64) {

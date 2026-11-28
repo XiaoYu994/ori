@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"ori/internal/audit"
-	"ori/internal/job"
-	"ori/internal/logx"
+	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 )
 
 /*

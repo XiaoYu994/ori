@@ -7,7 +7,7 @@ import (
 
 	"ori/internal/analytics"
 	"ori/internal/console"
-	"ori/internal/job"
+	"ori/internal/platform/job"
 )
 
 type statsMaintenanceStore interface {

@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/config"
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
-	"ori/internal/pgdb"
+	"ori/internal/platform/config"
+	"ori/internal/platform/pgdb"
 	"ori/internal/tenant"
 )
 

@@ -22,9 +22,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"ori/internal/audit"
-	"ori/internal/events"
-	"ori/internal/job"
-	"ori/internal/safehttp"
+	"ori/internal/platform/events"
+	"ori/internal/platform/job"
+	"ori/internal/platform/safehttp"
 )
 
 const (

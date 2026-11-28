@@ -15,8 +15,8 @@ import (
 	"ori/internal/audit"
 	"ori/internal/audit/auditpg"
 	"ori/internal/link"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/pgdb"
 )
 
 func execExpectDenied(t *testing.T, ctx context.Context, tx *sql.Tx, label, query string, args ...any) {

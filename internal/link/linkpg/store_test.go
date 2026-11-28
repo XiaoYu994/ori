@@ -16,7 +16,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
 	"ori/internal/link"
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 	"ori/internal/risk"
 	"ori/internal/tenant"
 	"ori/internal/webhook"

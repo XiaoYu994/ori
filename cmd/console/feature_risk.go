@@ -9,11 +9,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 
-	"ori/internal/events"
-	"ori/internal/job"
 	"ori/internal/link"
+	"ori/internal/platform/events"
+	"ori/internal/platform/job"
+	"ori/internal/platform/safehttp"
 	"ori/internal/risk"
-	"ori/internal/safehttp"
 )
 
 /*

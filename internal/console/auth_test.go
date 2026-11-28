@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"ori/internal/identity"
-	"ori/internal/logx"
+	"ori/internal/platform/logx"
 	"ori/internal/tenant"
 )
 

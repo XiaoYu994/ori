@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/sms"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/sms"
 )
 
 // PhoneOTPOptions 控制手机号验证码登录插件的存储、短信通道、有效期与防刷参数。

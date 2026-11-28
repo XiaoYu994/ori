@@ -9,9 +9,9 @@ import (
 	"strings"
 
 	"ori/internal/audit"
-	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/logx"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const orgIDHeader = "X-Org-ID"

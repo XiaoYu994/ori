@@ -21,15 +21,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/analytics/click"
-	"ori/internal/buildinfo"
-	"ori/internal/httpx"
 	"ori/internal/link/linkcache"
 	"ori/internal/link/linkmetrics"
 	"ori/internal/link/redirect"
-	"ori/internal/logx"
-	"ori/internal/pgdb"
+	"ori/internal/platform/buildinfo"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/pgdb"
+	"ori/internal/platform/tracex"
 	"ori/internal/redirector"
-	"ori/internal/tracex"
 )
 
 var errUsage = errors.New("usage")

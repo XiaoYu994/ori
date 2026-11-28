@@ -22,9 +22,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/console"
-	"ori/internal/events"
-	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/platform/events"
+	"ori/internal/platform/httpx"
 	"ori/internal/tenant"
 )
 

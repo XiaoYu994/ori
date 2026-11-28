@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/safehttp"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/safehttp"
 )
 
 // Webhook 模块暴露给 OpenAPI 契约的机器可读错误码。

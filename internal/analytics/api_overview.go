@@ -9,9 +9,9 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/link"
+	"ori/internal/platform/httpx"
 )
 
 // OverviewReader 定义组织级宏观数据看板接口所需的只读存储能力。

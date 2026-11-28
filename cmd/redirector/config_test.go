@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"ori/internal/config"
 	"ori/internal/link/linkcache"
-	"ori/internal/logx"
-	"ori/internal/pgdb"
+	"ori/internal/platform/config"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/pgdb"
 )
 
 func baseRedirectorTestEnv() map[string]string {

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"ori/internal/httpx"
 	"ori/internal/identity"
 	"ori/internal/link"
+	"ori/internal/platform/httpx"
 )
 
 // 控制台全量机器可读错误码，与 api/openapi.yaml 中 components.schemas.ErrorCode 一一对应。

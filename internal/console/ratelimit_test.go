@@ -21,7 +21,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ori/internal/identity"
-	"ori/internal/ratelimit/redisrl"
+	"ori/internal/platform/ratelimit/redisrl"
 	"ori/internal/tenant"
 )
 

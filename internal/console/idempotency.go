@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"ori/internal/httpx"
+	"ori/internal/platform/httpx"
 )
 
 // IdempotencyScope 表示幂等键所属的隔离作用域。

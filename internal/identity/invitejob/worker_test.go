@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"ori/internal/identity"
-	"ori/internal/job"
-	"ori/internal/mailer"
+	"ori/internal/platform/job"
+	"ori/internal/platform/mailer"
 )
 
 type fakeInvEmailStore struct {

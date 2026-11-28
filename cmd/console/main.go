@@ -24,11 +24,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/audit"
-	"ori/internal/buildinfo"
-	"ori/internal/config"
 	"ori/internal/link/linkcache"
-	"ori/internal/logx"
-	"ori/internal/pgdb"
+	"ori/internal/platform/buildinfo"
+	"ori/internal/platform/config"
+	"ori/internal/platform/logx"
+	"ori/internal/platform/pgdb"
 )
 
 func main() {

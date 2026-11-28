@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
-	"ori/internal/mailer"
+	"ori/internal/platform/httpx"
+	"ori/internal/platform/mailer"
 )
 
 // EmailOTPOptions 控制邮箱验证码登录插件的存储、发信通道、有效期与防刷参数。

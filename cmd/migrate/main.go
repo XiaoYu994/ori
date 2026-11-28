@@ -30,7 +30,7 @@ import (
 	pgmigrate "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 
-	"ori/internal/buildinfo"
+	"ori/internal/platform/buildinfo"
 	"ori/migrations"
 )
 

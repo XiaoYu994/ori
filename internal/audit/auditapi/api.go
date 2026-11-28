@@ -14,8 +14,8 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 )
 
 // Reader 定义查询组织审计日志所需的只读存储能力。

@@ -6,8 +6,8 @@ import (
 	"database/sql"
 
 	"ori/internal/audit"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/pgdb"
 )
 
 const effectiveUsageSQL = pgtx.EffectiveLinkUsageSQL

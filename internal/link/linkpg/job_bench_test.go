@@ -15,12 +15,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/identity/identitypg"
-	"ori/internal/job"
-	"ori/internal/job/jobpg"
 	"ori/internal/link"
 	"ori/internal/link/linkcache"
+	"ori/internal/platform/job"
+	"ori/internal/platform/job/jobpg"
+	"ori/internal/platform/safehttp"
 	"ori/internal/risk"
-	"ori/internal/safehttp"
 )
 
 /*

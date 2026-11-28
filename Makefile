@@ -22,7 +22,7 @@ LEFTHOOK_VERSION ?= v2.2.4
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-BUILD_LDFLAGS := -X ori/internal/buildinfo.Version=$(VERSION) -X ori/internal/buildinfo.Commit=$(COMMIT) -X ori/internal/buildinfo.BuildTime=$(BUILD_TIME)
+BUILD_LDFLAGS := -X ori/internal/platform/buildinfo.Version=$(VERSION) -X ori/internal/platform/buildinfo.Commit=$(COMMIT) -X ori/internal/platform/buildinfo.BuildTime=$(BUILD_TIME)
 
 # 让 make lint 能找到 go install 安装到 GOPATH/bin 的工具。
 export PATH := $(shell go env GOPATH)/bin:$(PATH)
@@ -189,36 +189,45 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 			exit 1; \
 		fi; \
 	}; \
+	for p in $$(go list ./internal/platform/...); do \
+		bad=$$(go list -deps "$$p" | grep -E '^ori/internal/' | grep -Ev '^ori/internal/platform(/|$$)' || true); \
+		if [ -n "$$bad" ]; then \
+			echo "arch-check 失败: $$p 属于纯技术底座，不应依赖业务包:" >&2; \
+			printf '%s\n' "$$bad" >&2; \
+			exit 1; \
+		fi; \
+	done; \
 	check_absent ./cmd/redirector \
-		'^ori/internal/(console|identity|risk|job|audit|pgtx|safehttp|webhook|mailer|sms|events|sse)(/|$$)' \
+		'^ori/internal/(console|identity|risk|audit|pgtx|webhook|sse)(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/link/(linkpg|linkapi|linkmem)(/|$$)' \
+		'^ori/internal/platform/(job|safehttp|mailer|sms|events|chaos)(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
-	check_internal_allow ./internal/buildinfo; \
-	check_absent ./internal/buildinfo \
+	check_internal_allow ./internal/platform/buildinfo; \
+	check_absent ./internal/platform/buildinfo \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2' \
 		'^go\.opentelemetry\.io/'; \
-	check_internal_allow ./internal/logx; \
-	check_absent ./internal/logx \
+	check_internal_allow ./internal/platform/logx; \
+	check_absent ./internal/platform/logx \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
-	check_internal_allow ./internal/httpx \
-		ori/internal/logx; \
-	check_internal_allow ./internal/config \
-		ori/internal/logx \
-		ori/internal/pgdb; \
-	check_internal_allow ./internal/safehttp \
-		ori/internal/ratelimit; \
-	check_internal_allow ./internal/pgdb; \
-	check_absent ./internal/pgdb \
+	check_internal_allow ./internal/platform/httpx \
+		ori/internal/platform/logx; \
+	check_internal_allow ./internal/platform/config \
+		ori/internal/platform/logx \
+		ori/internal/platform/pgdb; \
+	check_internal_allow ./internal/platform/safehttp \
+		ori/internal/platform/ratelimit; \
+	check_internal_allow ./internal/platform/pgdb; \
+	check_absent ./internal/platform/pgdb \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
@@ -238,7 +247,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/link/redirect \
-		ori/internal/pgdb \
+		ori/internal/platform/pgdb \
 		ori/internal/link \
 		ori/internal/analytics/click; \
 	check_absent ./internal/link/redirect \
@@ -247,7 +256,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/link/linkcache \
 		ori/internal/link \
-		ori/internal/logx; \
+		ori/internal/platform/logx; \
 	check_absent ./internal/link/linkcache \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/coreos/go-oidc' \
@@ -273,7 +282,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		ori/internal/link \
 		ori/internal/link/redirect \
 		ori/internal/analytics/click \
-		ori/internal/pgdb \
+		ori/internal/platform/pgdb \
 		ori/internal/pgtx \
 		ori/internal/tenant; \
 	check_absent ./internal/link/linkpg \
@@ -283,7 +292,8 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 	check_direct_absent ./internal/link/linkpg \
 		'^github\.com/prometheus/'; \
 	check_absent ./internal/link/linkapi \
-		'^ori/internal/(pgdb|pgtx|job|mailer|sms|safehttp|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/(pgtx|webhook|risk|sse)(/|$$)' \
+		'^ori/internal/platform/(pgdb|job|mailer|sms|safehttp|events)(/|$$)' \
 		'^ori/internal/analytics(/|$$)' \
 		'^ori/internal/console/consolepg(/|$$)' \
 		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
@@ -291,91 +301,89 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg)(/|$$)'; \
 	check_internal_allow ./internal/identity \
 		ori/internal/tenant \
-		ori/internal/logx; \
+		ori/internal/platform/logx; \
 	check_absent ./internal/identity \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2' \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis'; \
-	check_internal_allow ./internal/ratelimit; \
-	check_absent ./internal/ratelimit \
+	check_internal_allow ./internal/platform/ratelimit; \
+	check_absent ./internal/platform/ratelimit \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
-	check_internal_allow ./internal/ratelimit/redisrl \
-		ori/internal/ratelimit; \
-	check_absent ./internal/ratelimit/redisrl \
+	check_internal_allow ./internal/platform/ratelimit/redisrl \
+		ori/internal/platform/ratelimit; \
+	check_absent ./internal/platform/ratelimit/redisrl \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2' \
 		'^go\.opentelemetry\.io/'; \
-	check_absent ./cmd/redirector \
-		'^ori/internal/chaos(/|$$)'; \
 	check_absent ./cmd/console \
-		'^ori/internal/chaos(/|$$)'; \
+		'^ori/internal/platform/chaos(/|$$)'; \
 	check_absent ./cmd/migrate \
-		'^ori/internal/chaos(/|$$)'; \
-	check_internal_allow ./internal/chaos; \
-	check_internal_allow ./internal/mailer; \
-	check_absent ./internal/mailer \
+		'^ori/internal/platform/chaos(/|$$)'; \
+	check_internal_allow ./internal/platform/chaos; \
+	check_internal_allow ./internal/platform/mailer; \
+	check_absent ./internal/platform/mailer \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
-	check_internal_allow ./internal/tracex; \
-	for p in $$(go list ./internal/... | grep -Fxv 'ori/internal/tracex'); do \
+	check_internal_allow ./internal/platform/tracex; \
+	for p in $$(go list ./internal/... | grep -Fxv 'ori/internal/platform/tracex'); do \
 		check_absent "$$p" '^go\.opentelemetry\.io/otel/(sdk|exporters)(/|$$)'; \
 	done; \
-	for p in ./internal/ratelimit ./internal/safehttp ./internal/mailer ./internal/link ./internal/tenant ./internal/audit; do \
+	for p in ./internal/platform/ratelimit ./internal/platform/safehttp ./internal/platform/mailer ./internal/link ./internal/tenant ./internal/audit; do \
 		check_absent "$$p" '^go\.opentelemetry\.io/'; \
 	done; \
-	for p in ./internal/config ./internal/identity ./internal/sms; do \
+	for p in ./internal/platform/config ./internal/identity ./internal/platform/sms; do \
 		check_direct_absent "$$p" '^go\.opentelemetry\.io/'; \
 	done; \
-	check_internal_allow ./internal/sms \
-		ori/internal/safehttp \
-		ori/internal/ratelimit \
-		ori/internal/logx; \
-	check_absent ./internal/sms \
+	check_internal_allow ./internal/platform/sms \
+		ori/internal/platform/safehttp \
+		ori/internal/platform/ratelimit \
+		ori/internal/platform/logx; \
+	check_absent ./internal/platform/sms \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
-	check_internal_allow ./internal/events; \
-	check_absent ./internal/events \
+	check_internal_allow ./internal/platform/events; \
+	check_absent ./internal/platform/events \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2' \
 		'^go\.opentelemetry\.io/'; \
 	check_internal_allow ./internal/pgtx \
-		ori/internal/pgdb \
+		ori/internal/platform/pgdb \
 		ori/internal/audit; \
 	check_absent ./internal/pgtx \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
-	check_internal_allow ./internal/job \
-		ori/internal/logx; \
-	check_absent ./internal/job \
+	check_internal_allow ./internal/platform/job \
+		ori/internal/platform/logx; \
+	check_absent ./internal/platform/job \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
-	check_internal_allow ./internal/job/jobpg \
-		ori/internal/job \
-		ori/internal/pgdb \
-		ori/internal/logx; \
-	check_absent ./internal/job/jobpg \
+	check_internal_allow ./internal/platform/job/jobpg \
+		ori/internal/platform/job \
+		ori/internal/platform/pgdb \
+		ori/internal/platform/logx; \
+	check_absent ./internal/platform/job/jobpg \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/audit/auditpg \
 		ori/internal/audit \
-		ori/internal/pgdb \
+		ori/internal/platform/pgdb \
 		ori/internal/pgtx; \
 	check_absent ./internal/audit/auditpg \
 		'^github\.com/redis/go-redis' \
@@ -383,19 +391,20 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_absent ./internal/audit/auditapi \
-		'^ori/internal/(pgdb|pgtx|job|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/(pgtx|webhook|risk|sse)(/|$$)' \
+		'^ori/internal/platform/(pgdb|job|events)(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/console/consolepg(/|$$)' \
 		'^ori/internal/audit/auditpg(/|$$)' \
 		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg|linkapi)(/|$$)'; \
 	check_direct_absent ./internal/audit/auditapi \
-		'^ori/internal/safehttp(/|$$)'; \
+		'^ori/internal/platform/safehttp(/|$$)'; \
 	check_internal_allow ./internal/identity/identitypg \
 		ori/internal/audit \
 		ori/internal/identity \
-		ori/internal/logx \
-		ori/internal/mailer \
-		ori/internal/pgdb \
+		ori/internal/platform/logx \
+		ori/internal/platform/mailer \
+		ori/internal/platform/pgdb \
 		ori/internal/pgtx \
 		ori/internal/tenant; \
 	check_absent ./internal/identity/identitypg \
@@ -404,49 +413,60 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 	check_internal_allow ./internal/identity/invitejob \
 		ori/internal/audit \
 		ori/internal/identity \
-		ori/internal/job \
-		ori/internal/logx \
-		ori/internal/mailer \
-		ori/internal/pgdb \
+		ori/internal/platform/job \
+		ori/internal/platform/logx \
+		ori/internal/platform/mailer \
+		ori/internal/platform/pgdb \
 		ori/internal/pgtx \
 		ori/internal/tenant; \
 	check_absent ./internal/identity/invitejob \
 		'^github\.com/(redis/go-redis|coreos/go-oidc)' \
 		'^golang\.org/x/oauth2'; \
 	check_absent ./internal/identity/identityapi \
-		'^ori/internal/(pgdb|pgtx|job|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/(pgtx|webhook|risk|sse)(/|$$)' \
+		'^ori/internal/platform/(pgdb|job|events)(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/console/consolepg(/|$$)' \
 		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
 		'^ori/internal/identity/(identitypg|invitejob)(/|$$)' \
 		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg|linkapi)(/|$$)'; \
 	check_direct_absent ./internal/identity/identityapi \
-		'^ori/internal/safehttp(/|$$)'; \
+		'^ori/internal/platform/safehttp(/|$$)'; \
 	check_absent ./internal/console \
-		'^ori/internal/(pgdb|pgtx|job|mailer|sms|safehttp|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/(pgtx|webhook|risk|sse)(/|$$)' \
+		'^ori/internal/platform/(pgdb|job|mailer|sms|safehttp|events)(/|$$)' \
 		'^ori/internal/analytics(/|$$)' \
 		'^ori/internal/console/consolepg(/|$$)' \
 		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
 		'^ori/internal/identity/(identitypg|identityapi|invitejob)(/|$$)' \
 		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg|linkapi)(/|$$)'; \
 	check_absent ./internal/console/consolepg \
-		'^ori/internal/(job|webhook|risk|events|sse)(/|$$)' \
+		'^ori/internal/(webhook|risk|sse)(/|$$)' \
+		'^ori/internal/platform/(job|events)(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
 		'^ori/internal/identity/(identitypg|identityapi|invitejob)(/|$$)' \
 		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg|linkapi)(/|$$)'; \
 	check_absent ./internal/analytics \
-		'^ori/internal/(webhook|risk|sse|events)(/|$$)' \
+		'^ori/internal/(webhook|risk|sse)(/|$$)' \
+		'^ori/internal/platform/events(/|$$)' \
 		'^ori/internal/link/(linkpg|linkapi|linkcache|linkmetrics|linkmem)(/|$$)'; \
 	check_direct_absent ./internal/analytics \
-		'^ori/internal/safehttp(/|$$)'; \
+		'^ori/internal/platform/safehttp(/|$$)'; \
 	check_absent ./internal/sse \
-		'^ori/internal/(pgdb|pgtx|webhook|risk)(/|$$)' \
+		'^ori/internal/(pgtx|webhook|risk)(/|$$)' \
+		'^ori/internal/platform/pgdb(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg|linkapi)(/|$$)'; \
 	check_absent ./internal/risk \
 		'^ori/internal/(console|webhook|sse|analytics)(/|$$)' \
 		'^ori/internal/link/(linkpg|linkapi|linkmetrics|linkmem|redirect)(/|$$)'; \
+	check_absent ./internal/webhook \
+		'^ori/internal/(risk|sse|analytics)(/|$$)' \
+		'^ori/internal/platform/(mailer|sms)(/|$$)' \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
+		'^ori/internal/identity/(identitypg|identityapi|invitejob)(/|$$)' \
+		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg|linkapi)(/|$$)'; \
 	echo "arch-check: ok"
 
 verify: check arch-check doc-check mod-check docker-version-check lint build ## 完整代码检查：check + arch-check + doc-check + mod-check + docker-version-check + golangci-lint + build

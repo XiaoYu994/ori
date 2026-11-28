@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"ori/internal/identity"
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 )
 
 const (

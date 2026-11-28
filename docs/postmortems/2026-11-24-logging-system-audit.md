@@ -3,7 +3,7 @@
 - 日期：2026-11-24
 - 来源：架构审查（对照 Stripe Canonical Log Lines、Caddy / Envoy 数据面采样、Prometheus / Kubernetes、Go `log/slog` 与 OpenTelemetry 最佳实践）
 - 状态：Phase A / B / C 已全部落地（Phase C 已于 2026-11-27 随阶段 16 [ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md) 合流）
-- 关联：[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)、[platform.md](../domains/platform.md)、[internal/httpx/logging.go](../../internal/httpx/logging.go)、[internal/httpx/requestid.go](../../internal/httpx/requestid.go)、[internal/logx/context.go](../../internal/logx/context.go)、[internal/config/config.go](../../internal/config/config.go)
+- 关联：[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)、[platform.md](../domains/platform.md)、[internal/platform/httpx/logging.go](../../internal/platform/httpx/logging.go)、[internal/platform/httpx/requestid.go](../../internal/platform/httpx/requestid.go)、[internal/platform/logx/context.go](../../internal/platform/logx/context.go)、[internal/platform/config/config.go](../../internal/platform/config/config.go)
 
 ## 现状评估
 

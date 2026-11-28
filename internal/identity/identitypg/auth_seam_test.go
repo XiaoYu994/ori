@@ -24,8 +24,8 @@ import (
 	"ori/internal/identity/identityapi"
 	"ori/internal/identity/oauth"
 	"ori/internal/link/linkapi"
-	"ori/internal/mailer"
-	"ori/internal/sms"
+	"ori/internal/platform/mailer"
+	"ori/internal/platform/sms"
 )
 
 func TestHTTPOIDCLoginPersistsSession(t *testing.T) {

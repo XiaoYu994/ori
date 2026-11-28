@@ -14,7 +14,7 @@ ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
 
-RUN LDFLAGS="-s -w -X ori/internal/buildinfo.Version=${VERSION} -X ori/internal/buildinfo.Commit=${COMMIT} -X ori/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+RUN LDFLAGS="-s -w -X ori/internal/platform/buildinfo.Version=${VERSION} -X ori/internal/platform/buildinfo.Commit=${COMMIT} -X ori/internal/platform/buildinfo.BuildTime=${BUILD_TIME}" \
     && CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/redirector ./cmd/redirector \
     && CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/console ./cmd/console \
     && CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/migrate ./cmd/migrate

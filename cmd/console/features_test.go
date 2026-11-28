@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ori/internal/config"
+	"ori/internal/platform/config"
 )
 
 func TestLoadAdminCLIStoreFeatures(t *testing.T) {

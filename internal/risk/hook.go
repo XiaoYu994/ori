@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 
-	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/pgtx"
+	"ori/internal/platform/job"
 )
 
 // ScanHook 返回异步 URL 风控入队钩子：响应短链创建、修改目标 URL 与从回收站恢复。

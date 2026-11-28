@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 
-	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/pgtx"
+	"ori/internal/platform/job"
 )
 
 // PurgeStatsPayload 是 link.purge_stats 异步清理任务的 JSON 载荷。

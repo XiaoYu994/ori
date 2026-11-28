@@ -18,7 +18,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/audit/auditpg"
 	"ori/internal/identity"
-	"ori/internal/job"
+	"ori/internal/platform/job"
 )
 
 func TestCreateInvitation(t *testing.T) {

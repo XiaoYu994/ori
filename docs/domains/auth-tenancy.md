@@ -37,7 +37,7 @@
   - 外部身份默认严格按 `(issuer, subject)` 隔离，**OIDC 与 GitHub 即使同邮箱也绝不自动合并**；
   - 仅 `EmailOTP`（`urn:ori:email`，核验即证实收件箱控制权）允许在首次登录时沿部分索引 `idx_user_identities_verified_email` 向上挂载到平台内已有且 `email_verified = TRUE` 的最早 `user_id`；对 `email_verified = FALSE` 记录拒绝合并。
 - **统一 `otp_challenges (channel, target)` 状态机**：
-  - 通道 `phone`（严格 E.164 `^\+[1-9][0-9]{6,14}$`，`internal/sms` 支持 `webhook` / `log`）与 `email`（小写去空白，复用顶层 `smtp` 或 `log`，由 `console.auth.email_otp.provider` 显式开启，不从 `smtp.host` 隐式激活）。
+  - 通道 `phone`（严格 E.164 `^\+[1-9][0-9]{6,14}$`，`internal/platform/sms` 支持 `webhook` / `log`）与 `email`（小写去空白，复用顶层 `smtp` 或 `log`，由 `console.auth.email_otp.provider` 显式开启，不从 `smtp.host` 隐式激活）。
   - 挑战表存随机盐 + 纳入 `channel` 隔离的 `HMAC-SHA256` 摘要；发码前以 `pg_advisory_xact_lock` 串行化同目标，校验冷却（`60s`）与小时上限（`5` 次，超限返回 `429` + `Retry-After`）；**事务外同步发信**，失败或 `ctx` 取消则用独立短超时 `ctx` 删除刚插入的挑战行不扣冷却；核验时 `FOR UPDATE` 锁唯一活跃挑战、`hmac.Equal` 常量时间比对、错试达 `5` 次立即作废。`otp.cleanup` 定期清理过期挑战（固定保留 `24h`）。
 
 ## 4. 个人账号设置、多身份绑定与多设备会话
@@ -63,5 +63,5 @@
 
 ## 7. 关键源码
 
-- 领域与凭据：[internal/identity/](../../internal/identity)、[internal/identity/oauth/](../../internal/identity/oauth)、[internal/identity/invitejob/](../../internal/identity/invitejob)、[internal/sms/](../../internal/sms)
+- 领域与凭据：[internal/identity/](../../internal/identity)、[internal/identity/oauth/](../../internal/identity/oauth)、[internal/identity/invitejob/](../../internal/identity/invitejob)、[internal/platform/sms/](../../internal/platform/sms)
 - 控制面与存储：[internal/console/auth.go](../../internal/console/auth.go)、[internal/console/authhandler.go](../../internal/console/authhandler.go)、[internal/identity/identityapi/](../../internal/identity/identityapi)（`oauth.go` / `account.go` / `invitation.go` / `member.go` / `org.go` / `apikey.go` / `otp*.go`）、[internal/identity/identitypg/](../../internal/identity/identitypg)（`session.go` / `account.go` / `invitation.go` / `otp.go` / `apikey.go` / `member.go` / `org.go` / `tenant.go`）

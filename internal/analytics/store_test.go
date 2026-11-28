@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"ori/internal/analytics/click"
-	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/link/redirect"
-	"ori/internal/pgdb"
 	"ori/internal/pgtx"
+	"ori/internal/platform/job"
+	"ori/internal/platform/pgdb"
 )
 
 func newTestAnalyticsStore(t testing.TB, opts ...StoreOption) (*Store, int64) {

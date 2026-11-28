@@ -6,8 +6,8 @@ import (
 	"log/slog"
 
 	"ori/internal/identity/invitejob"
-	"ori/internal/job"
-	"ori/internal/mailer"
+	"ori/internal/platform/job"
+	"ori/internal/platform/mailer"
 )
 
 /*

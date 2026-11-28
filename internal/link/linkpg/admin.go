@@ -10,7 +10,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/link"
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 )
 
 /*

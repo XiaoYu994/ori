@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"ori/internal/job"
 	"ori/internal/link"
 	"ori/internal/pgtx"
+	"ori/internal/platform/job"
 )
 
 func TestScanHookRoutingAndFiltering(t *testing.T) {

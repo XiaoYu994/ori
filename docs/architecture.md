@@ -14,7 +14,7 @@
 
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
-| `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `console`/`identity`/`risk`/`job`/`audit`/`pgtx`/`safehttp`/`webhook`/`mailer`/`sms`/`events`/`sse`/`analytics`（`analytics/click` 除外）与 `link/(linkpg|linkapi|linkmem)` 依赖 |
+| `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem)` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
 | `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `WEB_DIST_DIR` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0047](adr/0047-sse-realtime-events.md)） |
 | `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
 
@@ -41,30 +41,31 @@ ori/
 ├── config.example.yaml  # 【唯一默认配置模板】结构化 YAML 参数与内置默认值
 ├── migrations/          # 【唯一 DDL 源】golang-migrate up/down SQL 与 RLS/分区定义
 ├── internal/
-│   ├── buildinfo/       # 构建元数据，仅依赖标准库
-│   ├── httpx/           # HTTP 底座：中间件链、requestID、observe、recoverer、timeout、探针、ClientIP、APIError
-│   ├── logx/            # 结构化日志底座：tint/json 根 slog、context 顶层字段、RequestEvent 宽日志、脱敏
-│   ├── tracex/          # 全仓唯一持有 OpenTelemetry SDK 与 OTLP/HTTP 导出器
+│   ├── platform/        # 零业务依赖纯技术底座（arch-check 禁止反向依赖任何业务包）
+│   │   ├── buildinfo/   # 构建元数据，仅依赖标准库
+│   │   ├── chaos/       # 仅测试演练用可控 TCP 延迟代理（arch-check 禁入 cmd/*）
+│   │   ├── config/      # 共用 YAML/Env 分层配置、ProxyConfig 与内置特性开关
+│   │   ├── events/      # 跨副本事件总线接口、有界 tenantHub 与单连接复用 Redis Pub/Sub
+│   │   ├── httpx/       # HTTP 底座：中间件链、requestID、observe、recoverer、timeout、探针、ClientIP、APIError
+│   │   ├── job/         # 数据库 Outbox 通用 Worker Pool、退避、Lease Reaper 与周期调度；子包 jobpg/（PG 仓储）
+│   │   ├── logx/        # 结构化日志底座：tint/json 根 slog、context 顶层字段、RequestEvent 宽日志、脱敏
+│   │   ├── mailer/      # 零第三方依赖标准库 SMTP 与开发 LogSender
+│   │   ├── pgdb/        # 连接池打开、pgx.QueryTracer 追踪、事务辅助与批量留存清理
+│   │   ├── ratelimit/   # 零外部依赖进程内 LRU 令牌桶；子包 redisrl/ 实现 Redis Lua GCRA 与自动降级
+│   │   ├── safehttp/    # 防 SSRF 拨号校验、禁重定向客户端与按 host 限速
+│   │   ├── sms/         # 短信通道抽象（WebhookSender + LogSender）
+│   │   └── tracex/      # 全仓唯一持有 OpenTelemetry SDK 与 OTLP/HTTP 导出器
+│   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook 与月分区 DDL 辅助
 │   ├── redirector/      # 公开跳转 HTTP 层（/r/{code}、GeoIP 离线解析与只读接口）
 │   ├── console/         # 控制面 HTTP 壳层（路由、capabilities、AuthMethod/Module 底座、鉴权、CSRF、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
-│   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化；子包 oauth/、identitypg/、identityapi/、invitejob/ 与测试假提供方
-│   ├── audit/           # 审计领域模型、25 类动作与 8 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块）
-│   ├── link/            # 短链垂直域：模型/8 位 Base62 短码/状态机；子包 redirect/、linkpg/、linkapi/、linkcache/、linkmetrics/、linkmem/
 │   ├── tenant/          # 租户（组织）领域模型
-│   ├── job/             # 数据库 Outbox 通用 Worker Pool、退避、Lease Reaper 与周期调度；子包 jobpg/（PG 仓储）
-│   ├── events/          # 跨副本事件总线接口、有界 tenantHub 与单连接复用 Redis Pub/Sub（零内部依赖）
-│   ├── ratelimit/       # 零外部依赖进程内 LRU 令牌桶；子包 redisrl/ 实现 Redis Lua GCRA 与自动降级
-│   ├── safehttp/        # 零业务依赖防 SSRF 拨号校验、禁重定向客户端与按 host 限速
+│   ├── audit/           # 审计领域模型、25 类动作与 8 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块）
+│   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化；子包 oauth/、identitypg/、identityapi/、invitejob/ 与测试假提供方
+│   ├── link/            # 短链垂直域：模型/8 位 Base62 短码/状态机；子包 redirect/、linkpg/、linkapi/、linkcache/、linkmetrics/、linkmem/
+│   ├── analytics/       # 点击分析垂直切片：单链统计、组织看板、StatsPartitions、PurgeHook；子包 analytics/click/ 为 Bot 过滤/6 维分类/异步 ClickRecorder
 │   ├── risk/            # 分层 URL 风控漏斗（L0 规则 + L1 GSB + L2 HTML 净文本 + L3 LLM）、scan 作业与 TxHook
 │   ├── webhook/         # Webhook 垂直切片：订阅校验、AES-256-GCM 加解密、HMAC 签名、PostgreSQL 仓储、TxHook 扇出、HTTP 模块与投递熔断
-│   ├── sse/             # SSE 实时事件流 HTTP 模块（订阅 tenantHub 并推流，与 console 核心路由解耦）
-│   ├── analytics/       # 点击分析垂直切片：单链统计、组织看板、StatsPartitions、PurgeHook；子包 analytics/click/ 为 Bot 过滤/6 维分类/异步 ClickRecorder
-│   ├── mailer/          # 零第三方依赖标准库 SMTP 与开发 LogSender
-│   ├── sms/             # 短信通道抽象（WebhookSender + LogSender）
-│   ├── pgdb/            # 连接池打开、pgx.QueryTracer 追踪、事务辅助与批量留存清理（零业务依赖）
-│   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook 与月分区 DDL 辅助
-│   ├── config/          # 共用 YAML/Env 分层配置、ProxyConfig 与内置特性开关
-│   └── chaos/           # 仅测试演练用可控 TCP 延迟代理（arch-check 禁入 cmd/*）
+│   └── sse/             # SSE 实时事件流 HTTP 模块（订阅 tenantHub 并推流，与 console 核心路由解耦）
 ├── web/                 # React 19 + TypeScript + Tailwind v4 + TanStack Query 前端控制台（见 web/README.md）
 ├── deploy/              # Prometheus 告警、Dex OIDC 配置与 Nginx 反代
 └── scripts/             # 测试库准备、冒烟测试与 doc-check 门禁脚本
@@ -73,37 +74,38 @@ ori/
 ## 依赖方向（由 `make arch-check` 强制守门）
 
 ```txt
-cmd/redirector    -> redirector, httpx, logx, tracex, buildinfo, pgdb, link(/redirect,/linkcache,/linkmetrics), analytics/click, config
-cmd/console       -> console(/consolepg), httpx, logx, tracex, buildinfo, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), job(/jobpg), events, link(/linkpg,/linkapi,/linkcache,/linkmetrics), pgtx, risk, sse, analytics, safehttp, webhook, mailer, sms, config
-buildinfo         -> 标准库
-audit/link/tenant -> 标准库（零 OTel）
-job               -> logx, prometheus, OTel API（零 PG/HTTP/业务依赖）
-job/jobpg         -> pgdb, job, OTel API
-audit/auditpg     -> pgdb, pgtx, audit
-audit/auditapi    -> console, httpx, audit, identity
-identity/identitypg  -> pgdb, pgtx, audit, identity, mailer, tenant
-identity/identityapi -> console, httpx, audit, identity, analytics/click, mailer, sms
-identity/invitejob   -> pgtx, identity, job, mailer
-events            -> 标准库, go-redis, prometheus（零 internal/* 与 OTel）
-ratelimit         -> 标准库, x/time/rate（零 internal/* 与 OTel）
-ratelimit/redisrl -> ratelimit, go-redis（零 PG/Prometheus/OTel）
-safehttp          -> ratelimit, 标准库（零业务/存储/cache/config/OTel）
-mailer            -> 标准库（零 internal/* 与第三方）
-sms               -> safehttp, ratelimit, logx（零 PG/Redis/OAuth 与直接 OTel）
-pgdb              -> 标准库, pgx, OTel API
-pgtx              -> pgdb, audit, OTel API
-analytics/click   -> link, prometheus, OTel API, 标准库
-link/redirect     -> pgdb, link, analytics/click
-link/linkcache    -> link, logx, go-redis, prometheus, OTel API
-link/linkmetrics  -> link, prometheus, OTel API
-link/linkpg       -> pgdb, pgtx, link/redirect, audit, link, tenant, OTel API
-link/linkapi      -> console, httpx, identity, link
-console           -> 标准库, httpx, logx, audit, identity, link, ratelimit(/redisrl)（零 PG/job/mailer/sms/safehttp/analytics/webhook/risk/events/sse 与 link 子包依赖）
-console/consolepg -> pgdb, pgtx, console
-webhook           -> pgdb, pgtx, console, httpx, safehttp, audit, events, identity, job, link
-analytics         -> pgdb, pgtx, console, httpx, analytics/click, identity, job, link
-sse               -> console, events, httpx, identity
-risk              -> pgtx, safehttp, link/linkcache, events, audit, link, job
+platform/*            -> 仅允许标准库、第三方库与 platform/* 内部单向依赖（严格零业务包依赖）
+cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/click
+cmd/console           -> console(/consolepg), platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/linkcache,/linkmetrics), analytics, risk, webhook, sse
+platform/buildinfo    -> 标准库
+audit/link/tenant     -> 标准库（零 OTel）
+platform/job          -> platform/logx, prometheus, OTel API（零 PG/HTTP/业务依赖）
+platform/job/jobpg    -> platform/(pgdb,job,logx), OTel API
+audit/auditpg         -> platform/pgdb, pgtx, audit
+audit/auditapi        -> console, platform/httpx, audit, identity
+identity/identitypg   -> platform/(pgdb,logx,mailer), pgtx, audit, identity, tenant
+identity/identityapi  -> console, platform/(httpx,mailer,sms), audit, identity, analytics/click
+identity/invitejob    -> platform/(pgdb,job,logx,mailer), pgtx, audit, identity, tenant
+platform/events       -> 标准库, go-redis, prometheus（零 internal/* 与 OTel）
+platform/ratelimit    -> 标准库, x/time/rate（零 internal/* 与 OTel）
+platform/ratelimit/redisrl -> platform/ratelimit, go-redis（零 PG/Prometheus/OTel）
+platform/safehttp     -> platform/ratelimit, 标准库（零业务/存储/config/OTel）
+platform/mailer       -> 标准库（零 internal/* 与第三方）
+platform/sms          -> platform/(safehttp,ratelimit,logx)（零 PG/Redis/OAuth 与直接 OTel）
+platform/pgdb         -> 标准库, pgx, OTel API
+pgtx                  -> platform/pgdb, audit, OTel API
+analytics/click       -> link, prometheus, OTel API, 标准库
+link/redirect         -> platform/pgdb, link, analytics/click
+link/linkcache        -> link, platform/logx, go-redis, prometheus, OTel API
+link/linkmetrics      -> link, prometheus, OTel API
+link/linkpg           -> platform/pgdb, pgtx, link/redirect, audit, link, tenant, OTel API
+link/linkapi          -> console, platform/httpx, identity, link
+console               -> 标准库, platform/(httpx,logx,ratelimit/redisrl), audit, identity, link（零 PG/job/mailer/sms/safehttp/analytics/webhook/risk/events/sse 与 link 子包依赖）
+console/consolepg     -> platform/pgdb, pgtx, console
+webhook               -> platform/(pgdb,httpx,safehttp,events,job), pgtx, console, audit, identity, link
+analytics             -> platform/(pgdb,httpx,job), pgtx, console, analytics/click, identity, link
+sse                   -> console, platform/(events,httpx), identity
+risk                  -> platform/(safehttp,events,job), pgtx, link/linkcache, audit, link
 ```
 
 `redirector` 与 `linkapi` 的存储接口均由各自消费方定义，装饰器（`linkcache`、`linkmetrics`）按读写分离提供 `Reader` 与完整 `Store`。
@@ -146,5 +148,5 @@ GET /r/{code} (同配 HEAD)
 - **优雅退出**：收到 `SIGINT`/`SIGTERM` 后，`/readyz` 先返回 `503`（`/healthz` 保持 `200`）等待 `drain_delay`（默认 `5s`），随后进入 `http.Server.Shutdown`（上限 `shutdown_timeout` `10s`）；`redirector` 在 `Shutdown` 后另用 `shutdown_timeout` 排空点击缓冲，`worker` 等待在途任务回写，最后由最外层 LIFO `defer` 刷盘 OTel Span。再次信号立即强制退出。
 - **监控三支柱**：
   - **Metrics**：各进程通过自建 Registry 暴露 `/metrics`（`deploy/alerts.yml` 配置 13 条告警，指标清单见 [api.md](api.md)）；
-  - **Logs**：`internal/logx` 输出彩色 `text` 或严格 `json`，自动注入顶层关联 ID 并脱敏凭据；支持在三进程各自的回环 `pprof_addr`（`redirector`/`console`/`worker`）上动态调整 `/debug/log/level`；
-  - **Traces**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 后经 `internal/tracex` 上报 OTLP/HTTP（未配置零开销 Noop），本地可用 `make tracing` 起 Jaeger。
+  - **Logs**：`internal/platform/logx` 输出彩色 `text` 或严格 `json`，自动注入顶层关联 ID 并脱敏凭据；支持在三进程各自的回环 `pprof_addr`（`redirector`/`console`/`worker`）上动态调整 `/debug/log/level`；
+  - **Traces**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 后经 `internal/platform/tracex` 上报 OTLP/HTTP（未配置零开销 Noop），本地可用 `make tracing` 起 Jaeger。

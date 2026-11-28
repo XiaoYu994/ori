@@ -14,7 +14,7 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/sms"
+	"ori/internal/platform/sms"
 )
 
 type stubOTPStore struct {

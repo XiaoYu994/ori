@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"ori/internal/console"
-	"ori/internal/httpx"
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 )
 
 // InvitationStore 定义组织邀请管理与直兑接口所需的存储能力，由 postgres.Store 实现。

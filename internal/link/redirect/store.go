@@ -13,7 +13,7 @@ import (
 	"fmt"
 
 	"ori/internal/link"
-	"ori/internal/pgdb"
+	"ori/internal/platform/pgdb"
 )
 
 const (
