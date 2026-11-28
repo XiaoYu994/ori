@@ -108,20 +108,23 @@ func runServe(cliOpts serveCLIOptions) error {
 	}
 
 	var (
-		sessions console.SessionStore
-		modules  []console.Module
+		sessions       console.SessionStore
+		identityBinder console.IdentityBinder
+		modules        []console.Module
 	)
 	if m := analyticsConsoleModule(cfg.Features.Analytics, store); m != nil {
 		modules = append(modules, m)
 	}
 	/*
-		以下均为仅限浏览器会话用户（ActorUser）调用的组织自助与治理模块（ADR 0018/0021/0023/0029）：
+		以下均为仅限浏览器会话用户（ActorUser）调用的账号与组织自助治理模块（ADR 0018/0021/0023/0029/0039）：
 		API Key 的 scope 白名单仅含 links/stats，且各 handler 均做 ActorUser 纵深防御。
 		未配置任何用户登录方式时无法产生会话，不挂载这些模块以保持最小暴露面。
 	*/
 	if len(authMethods) > 0 {
 		sessions = pgStore
+		identityBinder = pgStore
 		modules = append(modules,
+			console.NewAccountModule(pgStore, pgStore),
 			console.NewOrgsModule(pgStore, pgStore),
 			console.NewMembersModule(pgStore),
 			console.NewInvitationsModule(pgStore, pgStore),
@@ -160,6 +163,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		Keys:              pgStore,
 		Authorizer:        identity.NewMapAuthorizer(),
 		Sessions:          sessions,
+		IdentityBinder:    identityBinder,
 		AuthMethods:       authMethods,
 		Modules:           modules,
 		RiskScanEnabled:   cfg.Features.RiskScan,

@@ -146,6 +146,75 @@ func verifyOTPChallengeAndIssue(
 	})
 }
 
+type bindIdentityResponse struct {
+	Identity     accountIdentityResponse `json:"identity"`
+	AlreadyBound bool                    `json:"already_bound"`
+}
+
+func verifyOTPChallengeAndBind(
+	w http.ResponseWriter,
+	r *http.Request,
+	logger *slog.Logger,
+	store OTPStore,
+	binder IdentityBinder,
+	providerID string,
+	channel identity.OTPChannel,
+	target, code string,
+	id identity.ExternalIdentity,
+) {
+	info, ok := sessionInfoOrInternalError(logger, w, r)
+	if !ok {
+		return
+	}
+	if binder == nil {
+		logger.ErrorContext(r.Context(), "bind "+string(channel)+" identity", "err", errors.New("identity binder is nil"))
+		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if err := store.VerifyOTPChallenge(r.Context(), channel, target, code); err != nil {
+		if errors.Is(err, identity.ErrOTPInvalid) {
+			httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, identity.ErrOTPInvalid.Error())
+			return
+		}
+		httpx.HandleStoreError(logger, w, r, "verify "+string(channel)+" otp challenge", err)
+		return
+	}
+
+	res, err := binder.BindIdentityToUser(r.Context(), info.User.ID, id)
+	if err != nil {
+		switch {
+		case errors.Is(err, identity.ErrIdentityAlreadyBound):
+			logAccountSecurityEvent(
+				logger, r, slog.LevelWarn, "account.identity_bind_conflict",
+				info.User.ID, info.SessionID,
+				"provider", providerID,
+				"target", maskIdentityTarget(id.Issuer, id.Subject, id.Email),
+			)
+			httpx.WriteError(logger, r.Context(), w, http.StatusConflict, identity.ErrIdentityAlreadyBound.Error())
+		case errors.Is(err, identity.ErrUserNotFound), errors.Is(err, identity.ErrUnauthenticated):
+			httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
+		case errors.Is(err, identity.ErrInvalidExternalIdentity):
+			httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidExternalIdentity.Error())
+		default:
+			httpx.HandleStoreError(logger, w, r, "bind "+string(channel)+" identity", err)
+		}
+		return
+	}
+
+	logAccountSecurityEvent(
+		logger, r, slog.LevelInfo, "account.identity_bound",
+		info.User.ID, info.SessionID,
+		"provider", providerID,
+		"identity_id", res.Identity.ID,
+		"already_bound", res.AlreadyBound,
+		"target", maskIdentityTarget(res.Identity.Issuer, res.Identity.Subject, res.Identity.Email),
+	)
+	httpx.WriteJSON(logger, r.Context(), w, http.StatusOK, bindIdentityResponse{
+		Identity:     formatAccountIdentity(res.Identity),
+		AlreadyBound: res.AlreadyBound,
+	})
+}
+
 func otpDecodeMessage(err error, targetField, invalidTargetMsg string) string {
 	switch {
 	case isJSONFieldError(err, targetField):

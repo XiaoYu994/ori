@@ -837,6 +837,33 @@ make console ARGS="member invite --tenant 1 --role member"
 
 3. 启动 `make run-console` 后，在浏览器打开 `http://127.0.0.1:8081/api/v1/auth/github/login` 完成授权（若要自动兑现组织邀请，需要用 `console member invite` 预先登记该 GitHub 账号主邮箱且该邮箱在 GitHub 已验证）。GitHub 与 Dex 按 `(issuer, subject)` 隔离，即使邮箱相同也不会自动合并账号。
 
+## 个人账号设置、多身份绑定与安全日志（ADR 0039）
+
+启用任意登录方式后，用户可访问前端 `/settings/account`（或直连 `/api/v1/account/*` 与 `/api/v1/auth/*/{link,bind}`）修改昵称、绑定/解绑登录凭据与下线其他活跃设备。
+
+### 账号安全事件日志（`slog`）
+
+账号资料、身份变更与会话下线属于“用户级”而非“租户级”操作，因此**刻意不写入多租户 `audit_logs` 表**（避免与 `tenant_id NOT NULL` 模型混淆），而是通过 `console` 标准输出结构化 `slog`（推荐生产 `LOG_FORMAT=json`）发出以下安全事件，每条日志固定包含 `event`、`user_id`、`session_id`、`client_ip`、`request_id`（以及顶层 `trace_id`/`span_id`）：
+
+| `event` | 级别 | 额外字段 | 触发场景与排查要点 |
+| --- | --- | --- | --- |
+| `account.profile_updated` | `INFO` | — | `PATCH /api/v1/account/profile` 修改 `users.name` 成功 |
+| `account.identity_bound` | `INFO` | `provider`、`identity_id`、`already_bound`、`target`（脱敏） | 通过 `/auth/{id}/link` 或 `/auth/{id}/bind` 绑定身份成功（幂等重绑时 `already_bound=true`） |
+| `account.identity_bind_conflict` | `WARN` | `provider`、`target`（脱敏） | 尝试绑定的外部凭据已属于平台内另一个 `user_id`（拒绝自动合并，前端提示冲突） |
+| `account.identity_link_session_mismatch` | `WARN` | `provider`、`user_id`（流 Cookie 预期用户）、`session_id`（当前会话，无登录态为 `0`） | OAuth Link 回调时 `sl_session` 丢失、过期或与发起绑定时的 `BindUserID` 不一致，请求已在 `Exchange` 前拦截 |
+| `account.identity_unlinked` | `INFO` | `identity_id`、`provider`、`target`（脱敏） | `DELETE /api/v1/account/identities/{id}` 解绑成功 |
+| `account.identity_unlink_blocked` | `WARN` | `identity_id` | 用户尝试解绑最后一个剩余登录凭据（被事务行锁拦截返回 `409`） |
+| `account.session_revoked` | `INFO` | `target_session_id` | 在活跃设备列表踢出指定会话（禁止传入当前会话） |
+| `account.other_sessions_revoked` | `INFO` | `revoked_count` | 一键下线除当前会话以外的全部活跃设备 |
+
+### 常见排查
+
+- **OAuth 绑定回调跳回 `?bind_error=conflict`**：该第三方账号（或同邮箱/同手机号）已登录并生成了另一条 `users` 记录，平台拒绝静默并户。让用户用目标凭据原账号登录后操作，或引导其从不需要的账号下转移组织所有权后再解绑。
+- **OAuth 绑定回调跳回 `?bind_error=session_mismatch`**：发起绑定到完成授权之间 `sl_session` 已退出、过期或被切换为另一用户（也可能是被拦截的 Link CSRF 尝试），重新确认当前登录账号后重试即可。
+- **解绑失败返回 409**：`account must keep at least one login method`，需先绑定第二种登录方式后再解绑旧凭据。
+- **下线当前设备返回 400**：`/api/v1/account/sessions/{id}` 刻意禁止踢出当前会话（`cannot revoke current session; use logout instead`），请调用右上角“退出登录”或 `POST /api/v1/auth/logout`。
+- **最近活跃时间 `last_seen_at` 未每次刷新即刻变化**：为保护热会话行的 PostgreSQL HOT Update 效率，`sessions.last_seen_at` 未建二级索引，且鉴权读路径仅在距上次记录超过 5 分钟时尽力刷新一次，属设计预期（[ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)）。
+
 ## 查看和调整租户配额与限流
 
 租户行上有几个值：`link_usage`（本月，即 UTC 自然月，已创建的链接数，删除不减）、`link_usage_month`（这个用量属于哪个月）、`link_quota`（每月创建上限，默认 1000）、`rate_limit_per_second`（管理 API 每秒请求数，默认 10）。用运维命令查看和修改，不给管理 API 加写接口。命令只连 PostgreSQL，不连接 Redis。

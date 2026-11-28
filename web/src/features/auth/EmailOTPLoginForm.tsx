@@ -7,14 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { useSendEmailOTP, useVerifyEmailOTP } from './api';
-
-function normalizeEmailDraft(raw: string): string {
-  return raw.trim().toLowerCase();
-}
-
-function isBasicEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
+import { isBasicEmail, normalizeEmailDraft } from './otp-helpers';
 
 interface EmailOTPLoginFormProps {
   id: string;

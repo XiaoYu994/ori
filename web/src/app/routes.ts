@@ -13,6 +13,7 @@ export const ROUTE_PATTERNS = {
   login: '/login',
   onboarding: '/onboarding',
   invitationAccept: '/invitations/accept',
+  accountSettings: '/settings/account',
   orgRoot: '/orgs/:orgId',
   orgLinks: '/orgs/:orgId/links',
   orgLinkStats: '/orgs/:orgId/links/:code',
@@ -41,6 +42,7 @@ export const routes = {
     return `${ROUTE_PATTERNS.login}?return_to=${encodeURIComponent(returnTo)}`;
   },
   onboarding: () => ROUTE_PATTERNS.onboarding,
+  accountSettings: () => ROUTE_PATTERNS.accountSettings,
   invitationAccept: (token?: string) =>
     token
       ? `${ROUTE_PATTERNS.invitationAccept}?token=${encodeURIComponent(token)}`

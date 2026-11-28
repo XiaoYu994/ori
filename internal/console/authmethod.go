@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -20,13 +21,20 @@ const (
 	AuthFlowEmailOTP AuthFlowKind = "email_otp"
 )
 
-// AuthMethodDescriptor 随 GET /api/v1/capabilities 下发，供前端动态渲染登录入口。
+// AuthMethodDescriptor 随 GET /api/v1/capabilities 下发，供前端动态渲染登录入口与已登录绑定入口。
 type AuthMethodDescriptor struct {
 	ID            string       `json:"id"`
 	Kind          AuthFlowKind `json:"kind"`
 	LoginURL      string       `json:"login_url,omitempty"`
+	LinkURL       string       `json:"link_url,omitempty"`
 	SendCodeURL   string       `json:"send_code_url,omitempty"`
 	VerifyCodeURL string       `json:"verify_code_url,omitempty"`
+	BindURL       string       `json:"bind_url,omitempty"`
+}
+
+// IdentityBinder 定义在已登录会话下把新的外部或验证码凭据绑定到当前用户的能力（ADR 0039）。
+type IdentityBinder interface {
+	BindIdentityToUser(ctx context.Context, userID int64, id identity.ExternalIdentity) (identity.BindIdentityResult, error)
 }
 
 // IssueSessionOptions 控制认证成功后的会话 Cookie 安全属性与可选站内重定向。
@@ -49,6 +57,8 @@ type AuthToolkit struct {
 	IPRateLimit func(http.Handler) http.Handler
 	CSRF        *http.CrossOriginProtection
 	Issuer      SessionIssuer
+	Sessions    SessionManager
+	Binder      IdentityBinder
 	Logger      *slog.Logger
 }
 

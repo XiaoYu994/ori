@@ -35,6 +35,17 @@ const EXACT_MESSAGES: Record<string, string> = {
   'otp rate limit exceeded': '发码次数已达上限，请稍后再试',
   'sms provider unavailable': '短信服务暂时不可用，请稍后重试',
   'email provider unavailable': '邮件服务暂时不可用，请稍后重试',
+  'invalid user name': '昵称不能为空、超过 100 字节或包含控制字符',
+  'user not found': '当前用户账号不存在或已被移除',
+  'identity already bound to another account':
+    '该登录方式已绑定到平台内的其他账号，不能重复绑定或自动合并',
+  'identity not found': '该登录凭据不存在或不属于当前账号',
+  'account must keep at least one login method': '为防止账号锁死，至少需要保留一种登录方式',
+  'session not found': '该设备会话已下线、过期或不存在',
+  'cannot revoke current session; use logout instead':
+    '不能在此踢出当前正在使用的设备，请点击右上角“退出”',
+  'invalid identity id': '登录凭据编号无效',
+  'invalid session id': '设备会话编号无效',
   'invalid role': '所选组织角色无效',
   'invalid organization name': '组织名称不能为空且不能超过 100 字节',
   'invalid api key name': 'API Key 名称不能超过 100 字节且不能包含控制字符',

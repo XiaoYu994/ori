@@ -18,9 +18,18 @@ const (
 	identityUniqueConstraint = "uq_user_identities_issuer_subject"
 	maxIdentityLoginAttempts = 2
 
-	insertSessionSQL = `INSERT INTO sessions (user_id, token_hash, expires_at)
-VALUES ($1, $2, now() + ($3::bigint * interval '1 microsecond'))
+	insertSessionSQL = `INSERT INTO sessions (user_id, token_hash, expires_at, user_agent, last_ip)
+VALUES ($1, $2, now() + ($3::bigint * interval '1 microsecond'), $4, $5)
 RETURNING id, created_at, expires_at, now()`
+
+	// 5 分钟节流窗口 + 无索引更新，保留 PostgreSQL HOT Update；与 api_keys.last_used_at 同构（ADR 0039）。
+	touchSessionSQL = `UPDATE sessions
+SET last_seen_at = now(),
+    last_ip = CASE WHEN $2 <> '' THEN $2 ELSE last_ip END,
+    user_agent = CASE WHEN $3 <> '' THEN $3 ELSE user_agent END
+WHERE id = $1
+  AND revoked_at IS NULL
+  AND last_seen_at < now() - interval '5 minutes'`
 
 	updateUserIdentitySQL = `UPDATE user_identities
 SET email = CASE WHEN $1 <> '' THEN $1 ELSE email END,
@@ -33,8 +42,8 @@ WHERE issuer = $3 AND subject = $4
 RETURNING user_id`
 
 	updateUserProfileSQL = `UPDATE users
-SET email = CASE WHEN $1 <> '' THEN $1 ELSE email END,
-    name = CASE WHEN $2 <> '' THEN $2 ELSE name END
+SET email = CASE WHEN email = '' AND $1 <> '' THEN $1 ELSE email END,
+    name = CASE WHEN name = '' AND $2 <> '' THEN $2 ELSE name END
 WHERE id = $3
 RETURNING id, email, name, created_at`
 
@@ -77,9 +86,11 @@ WHERE id = $2`
 VALUES ($1, $2, $3)
 ON CONFLICT (user_id, tenant_id) DO NOTHING`
 
-	authenticateSessionForOrgSQL = `SELECT u.id,
+	authenticateSessionForOrgSQL = `SELECT s.id,
+       u.id,
        t.id, t.external_id, t.rate_limit_per_second,
-       m.role
+       m.role,
+       (s.last_seen_at < now() - interval '5 minutes') AS needs_touch
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 LEFT JOIN memberships m ON m.user_id = u.id AND m.tenant_id = $2
@@ -88,7 +99,8 @@ WHERE s.token_hash = $1
   AND s.revoked_at IS NULL
   AND s.expires_at > now()`
 
-	getSessionInfoSQL = `SELECT u.id, u.email, u.name, u.created_at, s.expires_at,
+	getSessionInfoSQL = `SELECT s.id, u.id, u.email, u.name, u.created_at, s.expires_at,
+       (s.last_seen_at < now() - interval '5 minutes') AS needs_touch,
        COALESCE((
            SELECT json_agg(
                json_build_object(
@@ -198,9 +210,10 @@ func (s *Store) createSessionForIdentityTx(ctx context.Context, id identity.Exte
 			会话到期时刻基于数据库时钟 now() 计算，避免 console 多副本系统时钟漂移导致
 			触发 ck_sessions_expires_after_created 或提前过期。
 		*/
+		meta := identity.NormalizeSessionMeta(identity.SessionMetaFrom(ctx))
 		sess := identity.Session{UserID: user.ID}
 		var dbNow time.Time
-		err = tx.QueryRowContext(ctx, insertSessionSQL, user.ID, hash, ttl.Microseconds()).Scan(
+		err = tx.QueryRowContext(ctx, insertSessionSQL, user.ID, hash, ttl.Microseconds(), meta.UserAgent, meta.ClientIP).Scan(
 			&sess.ID, &sess.CreatedAt, &sess.ExpiresAt, &dbNow,
 		)
 		if err != nil {
@@ -371,20 +384,25 @@ func (s *Store) AuthenticateSessionForOrg(ctx context.Context, token string, org
 	}
 
 	var (
+		sessionID  int64
 		userID     int64
 		tenantID   sql.NullInt64
 		externalID sql.NullString
 		rateLimit  sql.NullInt64
 		roleStr    sql.NullString
+		needsTouch bool
 	)
 	err := s.db.QueryRowContext(ctx, authenticateSessionForOrgSQL, identity.HashToken(token), orgID).Scan(
-		&userID, &tenantID, &externalID, &rateLimit, &roleStr,
+		&sessionID, &userID, &tenantID, &externalID, &rateLimit, &roleStr, &needsTouch,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.Principal{}, identity.ErrUnauthenticated
 	}
 	if err != nil {
 		return identity.Principal{}, fmt.Errorf("authenticate session: %w", err)
+	}
+	if needsTouch {
+		s.touchSessionBestEffort(ctx, sessionID)
 	}
 	if !tenantID.Valid || !roleStr.Valid {
 		return identity.Principal{}, identity.ErrOrgNotFound
@@ -410,7 +428,7 @@ func (s *Store) AuthenticateSessionForOrg(ctx context.Context, token string, org
 }
 
 /*
-GetSessionInfo 校验会话令牌并返回关联用户、会话过期时间及所属组织列表（按组织 ID 升序）。
+GetSessionInfo 校验会话令牌并返回关联会话 ID、用户、会话过期时间及所属组织列表（按组织 ID 升序）。
 用户和组织在同一条语句里读出，避免登出落在两次查询之间时仍返回 200。
 令牌无效、未命中、已吊销或已过期返回 identity.ErrUnauthenticated。
 */
@@ -423,17 +441,21 @@ func (s *Store) GetSessionInfo(ctx context.Context, token string) (identity.Sess
 	}
 
 	var (
-		info     identity.SessionInfo
-		orgsJSON []byte
+		info       identity.SessionInfo
+		needsTouch bool
+		orgsJSON   []byte
 	)
 	err := s.db.QueryRowContext(ctx, getSessionInfoSQL, identity.HashToken(token)).Scan(
-		&info.User.ID, &info.User.Email, &info.User.Name, &info.User.CreatedAt, &info.ExpiresAt, &orgsJSON,
+		&info.SessionID, &info.User.ID, &info.User.Email, &info.User.Name, &info.User.CreatedAt, &info.ExpiresAt, &needsTouch, &orgsJSON,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return identity.SessionInfo{}, identity.ErrUnauthenticated
 	}
 	if err != nil {
 		return identity.SessionInfo{}, fmt.Errorf("get session info: %w", err)
+	}
+	if needsTouch {
+		s.touchSessionBestEffort(ctx, info.SessionID)
 	}
 	info.User.CreatedAt = info.User.CreatedAt.UTC()
 	info.ExpiresAt = info.ExpiresAt.UTC()
@@ -444,6 +466,12 @@ func (s *Store) GetSessionInfo(ctx context.Context, token string) (identity.Sess
 	}
 	info.Orgs = orgs
 	return info, nil
+}
+
+// touchSessionBestEffort 按 5 分钟节流窗口刷新会话最近活跃时间与客户端元信息；写失败不阻断已鉴权请求。
+func (s *Store) touchSessionBestEffort(ctx context.Context, sessionID int64) {
+	meta := identity.NormalizeSessionMeta(identity.SessionMetaFrom(ctx))
+	_, _ = s.db.ExecContext(ctx, touchSessionSQL, sessionID, meta.ClientIP, meta.UserAgent)
 }
 
 func parseUserOrgsJSON(raw []byte) ([]identity.UserOrg, error) {

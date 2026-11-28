@@ -7,7 +7,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { apiRequest } from '@/lib/api-client';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { jsonResponse } from '@/test/test-utils';
-import { OrgRouteGuard, RootRedirect } from './AuthGuard';
+import { OrgRouteGuard, RootRedirect, UserRouteGuard } from './AuthGuard';
 import { ROUTE_PATTERNS } from './routes';
 
 function LocationProbe({ testId }: { testId: string }) {
@@ -50,6 +50,12 @@ function renderWithGuard(initialEntry: string) {
             <Route path={ROUTE_PATTERNS.orgRoot} element={<OrgRouteGuard />}>
               <Route path="links" element={<div data-testid="org-links-page">links</div>} />
               <Route path="members" element={<ExpireSessionTrigger />} />
+            </Route>
+            <Route element={<UserRouteGuard />}>
+              <Route
+                path={ROUTE_PATTERNS.accountSettings}
+                element={<div data-testid="account-settings-page">account settings</div>}
+              />
             </Route>
           </Routes>
         </MemoryRouter>
@@ -204,6 +210,30 @@ describe('AuthGuard', () => {
 
     expect(await screen.findByTestId('login-page')).toHaveTextContent(
       '/login?return_to=%2Forgs%2F3%2Fmembers',
+    );
+  });
+
+  it('allows authenticated user without organizations to enter UserRouteGuard routes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        user: { id: 1, email: '', name: '+86****8000' },
+        expires_at: '2026-12-01T00:00:00Z',
+        organizations: [],
+      }),
+    );
+
+    renderWithGuard(ROUTE_PATTERNS.accountSettings);
+
+    expect(await screen.findByTestId('account-settings-page')).toBeInTheDocument();
+  });
+
+  it('redirects unauthenticated UserRouteGuard route to /login with return_to', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ error: 'unauthorized' }, 401));
+
+    renderWithGuard(ROUTE_PATTERNS.accountSettings);
+
+    expect(await screen.findByTestId('login-page')).toHaveTextContent(
+      '/login?return_to=%2Fsettings%2Faccount',
     );
   });
 });

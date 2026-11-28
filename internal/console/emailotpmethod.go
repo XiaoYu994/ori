@@ -33,6 +33,7 @@ type EmailOTPAuthMethod struct {
 	id             string
 	sendCodePath   string
 	verifyCodePath string
+	bindPath       string
 	store          OTPStore
 	sender         mailer.Sender
 	settings       resolvedOTPSettings
@@ -54,19 +55,21 @@ func NewEmailOTPAuthMethod(id string, opts EmailOTPOptions) (*EmailOTPAuthMethod
 		id:             id,
 		sendCodePath:   base + "/send-code",
 		verifyCodePath: base + "/verify",
+		bindPath:       base + "/bind",
 		store:          opts.Store,
 		sender:         opts.Sender,
 		settings:       resolveOTPSettings(opts.TTL, opts.Cooldown, opts.MaxPerHour, opts.MaxAttempts, opts.SecureCookies),
 	}, nil
 }
 
-// Descriptor 返回下发给前端的能力描述，附带发码与核验接口路径。
+// Descriptor 返回下发给前端的能力描述，附带发码、核验与已登录绑定接口路径。
 func (m *EmailOTPAuthMethod) Descriptor() AuthMethodDescriptor {
 	return AuthMethodDescriptor{
 		ID:            m.id,
 		Kind:          AuthFlowEmailOTP,
 		SendCodeURL:   m.sendCodePath,
 		VerifyCodeURL: m.verifyCodePath,
+		BindURL:       m.bindPath,
 	}
 }
 
@@ -75,14 +78,14 @@ func (m *EmailOTPAuthMethod) SecureCookies() bool {
 	return m.settings.secureCookies
 }
 
-// RegisterRoutes 挂载发码与核验两个 POST 路由，并统一接入底座 IP 限流、no-store 与 CSRF 中间件。
+// RegisterRoutes 挂载发码、核验（及绑定启用时的 /bind）路由，统一接入底座 IP 限流、no-store 与 CSRF 中间件。
 func (m *EmailOTPAuthMethod) RegisterRoutes(tk AuthToolkit) {
+	wrap := tk.IPRateLimit
+	if wrap == nil {
+		wrap = func(next http.Handler) http.Handler { return next }
+	}
 	guard := func(h http.HandlerFunc) http.Handler {
-		wrapped := noStore(requireCSRF(tk.Logger, tk.CSRF)(h))
-		if tk.IPRateLimit != nil {
-			wrapped = tk.IPRateLimit(wrapped)
-		}
-		return wrapped
+		return wrap(noStore(requireCSRF(tk.Logger, tk.CSRF)(h)))
 	}
 	tk.Mux.Handle("POST "+m.sendCodePath, guard(func(w http.ResponseWriter, r *http.Request) {
 		m.handleSendCode(w, r, tk.Logger)
@@ -90,6 +93,11 @@ func (m *EmailOTPAuthMethod) RegisterRoutes(tk AuthToolkit) {
 	tk.Mux.Handle("POST "+m.verifyCodePath, guard(func(w http.ResponseWriter, r *http.Request) {
 		m.handleVerify(w, r, tk.Logger, tk.Issuer)
 	}))
+	if tk.Binder != nil && tk.Sessions != nil {
+		tk.Mux.Handle("POST "+m.bindPath, wrap(requireSession(tk.Logger, tk.Sessions, tk.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m.handleBind(w, r, tk.Logger, tk.Binder)
+		}))))
+	}
 }
 
 type sendEmailOTPRequest struct {
@@ -131,42 +139,61 @@ func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	)
 }
 
-func (m *EmailOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer SessionIssuer) {
+func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.Request, logger *slog.Logger) (string, string, identity.ExternalIdentity, bool) {
 	if httpx.IsClientGone(logger, r) {
-		return
+		return "", "", identity.ExternalIdentity{}, false
 	}
 
 	body, ok := readSmallRequestBody(logger, w, r)
 	if !ok {
-		return
+		return "", "", identity.ExternalIdentity{}, false
 	}
 	var req verifyEmailOTPRequest
 	if err := decodeStrict(body, &req); err != nil {
 		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, otpDecodeMessage(err, "email", identity.ErrInvalidEmail.Error()))
-		return
+		return "", "", identity.ExternalIdentity{}, false
 	}
 
 	email, err := identity.NormalizeEmail(req.Email)
 	if err != nil {
 		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrInvalidEmail.Error())
-		return
+		return "", "", identity.ExternalIdentity{}, false
 	}
 	if !identity.ValidOTPCode(req.Code) {
 		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, identity.ErrOTPInvalid.Error())
-		return
+		return "", "", identity.ExternalIdentity{}, false
 	}
 
+	id := identity.ExternalIdentity{
+		Issuer:              identity.EmailIssuer,
+		Subject:             email,
+		Email:               email,
+		EmailVerified:       true,
+		Name:                "",
+		LinkByVerifiedEmail: true,
+	}
+	return email, req.Code, id, true
+}
+
+func (m *EmailOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer SessionIssuer) {
+	email, code, id, ok := m.parseVerifyRequest(w, r, logger)
+	if !ok {
+		return
+	}
 	verifyOTPChallengeAndIssue(
 		w, r, logger, m.store, issuer,
-		identity.OTPChannelEmail, email, req.Code,
-		identity.ExternalIdentity{
-			Issuer:              identity.EmailIssuer,
-			Subject:             email,
-			Email:               email,
-			EmailVerified:       true,
-			Name:                "",
-			LinkByVerifiedEmail: true,
-		},
+		identity.OTPChannelEmail, email, code, id,
 		m.settings.secureCookies,
+	)
+}
+
+func (m *EmailOTPAuthMethod) handleBind(w http.ResponseWriter, r *http.Request, logger *slog.Logger, binder IdentityBinder) {
+	email, code, id, ok := m.parseVerifyRequest(w, r, logger)
+	if !ok {
+		return
+	}
+	verifyOTPChallengeAndBind(
+		w, r, logger, m.store, binder, m.id,
+		identity.OTPChannelEmail, email, code, id,
 	)
 }

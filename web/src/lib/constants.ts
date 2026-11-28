@@ -1,5 +1,6 @@
 // 与后端领域约束保持一致的业务常量，避免魔法数字散落在表单和 API 模块中。
 export const MAX_ORG_NAME_BYTES = 100;
+export const MAX_USER_NAME_BYTES = 100;
 export const MAX_API_KEY_NAME_BYTES = 100;
 export const MAX_LINK_SEARCH_BYTES = 200;
 export const MAX_RETURN_TO_BYTES = 256;

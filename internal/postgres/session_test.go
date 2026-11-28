@@ -52,7 +52,8 @@ func TestCreateSessionForIdentityFirstAndRepeatLogin(t *testing.T) {
 		t.Fatal("stored token_hash does not match SHA-256 of plaintext token")
 	}
 
-	// 第二次登录同一个 (issuer, subject)：复用同一用户，同步最新资料，签发全新会话令牌。
+	// 第二次登录同一个 (issuer, subject)：复用同一用户，仅当主档列为空时补全，绝不覆写已存在的主档邮箱与昵称；
+	// 但 user_identities 自身仍随当前 IdP 声明刷新 email/email_verified，并签发全新会话令牌。
 	second, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
 		Issuer:        "http://127.0.0.1:5556/dex",
 		Subject:       "sub-alice",
@@ -66,8 +67,8 @@ func TestCreateSessionForIdentityFirstAndRepeatLogin(t *testing.T) {
 	if second.User.ID != first.User.ID {
 		t.Fatalf("second user id = %d, want %d", second.User.ID, first.User.ID)
 	}
-	if second.User.Email != "alice-new@example.com" || second.User.Name != "Alice Updated" {
-		t.Errorf("second user = %+v, want synced profile", second.User)
+	if second.User.Email != "alice@example.com" || second.User.Name != "Alice" {
+		t.Errorf("second user = %+v, want preserved non-empty profile (alice@example.com, Alice)", second.User)
 	}
 	if second.Session.ID == first.Session.ID || second.Token == first.Token {
 		t.Fatalf("repeat login reused session or token: first=%+v second=%+v", first.Session, second.Session)
@@ -82,6 +83,46 @@ func TestCreateSessionForIdentityFirstAndRepeatLogin(t *testing.T) {
 	}
 	if identityEmail != "alice-new@example.com" || identityVerified {
 		t.Errorf("identity = (%q, %v), want (%q, false)", identityEmail, identityVerified, "alice-new@example.com")
+	}
+
+	// 当主档 name 为空时（如先以空昵称邮箱验证码建档），后续登录携带非空 name 应正常补全，再之后不再覆写。
+	blankFirst, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://blank-idp.example.com",
+		Subject:       "sub-blank",
+		Email:         "blank-name@example.com",
+		EmailVerified: true,
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("blankFirst CreateSessionForIdentity: %v", err)
+	}
+	if blankFirst.User.Name != "" {
+		t.Fatalf("blankFirst Name = %q, want empty", blankFirst.User.Name)
+	}
+	blankSecond, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://blank-idp.example.com",
+		Subject:       "sub-blank",
+		Email:         "blank-name@example.com",
+		EmailVerified: true,
+		Name:          "Backfilled Name",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("blankSecond CreateSessionForIdentity: %v", err)
+	}
+	if blankSecond.User.ID != blankFirst.User.ID || blankSecond.User.Name != "Backfilled Name" {
+		t.Fatalf("blankSecond user = %+v, want backfilled Name", blankSecond.User)
+	}
+	blankThird, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://blank-idp.example.com",
+		Subject:       "sub-blank",
+		Email:         "blank-name@example.com",
+		EmailVerified: true,
+		Name:          "Ignored Later",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("blankThird CreateSessionForIdentity: %v", err)
+	}
+	if blankThird.User.Name != "Backfilled Name" {
+		t.Fatalf("blankThird Name = %q, want preserved Backfilled Name", blankThird.User.Name)
 	}
 
 	// 不同提供方即使邮箱相同，也不能按邮箱自动合并成同一个用户（ADR 0018）。

@@ -13,15 +13,25 @@
 | console | `GET` | `/metrics` | Prometheus 指标，运维端点 |
 | console | `GET` | `/api/v1/capabilities` | 查询当前已挂载的登录方式插件（`auth_methods`）、特性开关（`features`：`analytics`/`webhooks`/`risk_scan`/`email`）与公开跳转基地址（`public_base_url`），无需鉴权（[ADR 0029](adr/0029-modular-feature-plugins.md)） |
 | console | `GET` | `/api/v1/auth/oidc/login` | 发起 OIDC 授权码登录（支持可选相对路径 `?return_to=/...`，仅配置完整 `OIDC_*` 时注册） |
-| console | `GET` | `/api/v1/auth/oidc/callback` | OIDC 回调：校验 state、PKCE 与 ID Token 并建立服务端会话（有 `return_to` 时 302 跳转，否则返回 200 JSON；仅配置完整 `OIDC_*` 时注册） |
+| console | `GET` | `/api/v1/auth/oidc/callback` | OIDC 回调：校验 state、PKCE 与 ID Token 并建立服务端会话（有 `return_to` 时 302 跳转，否则返回 200 JSON；若带 `BindUserID` 则改为绑定流程并 302 跳回 `/settings/account`） |
+| console | `POST` | `/api/v1/auth/oidc/link` | 已登录用户发起 OIDC 身份绑定（需 `sl_session` + CSRF，返回 `authorize_url` 并写入绑定流 Cookie） |
 | console | `GET` | `/api/v1/auth/github/login` | 发起 GitHub OAuth 2.0 登录（支持可选 `?return_to=/...`，仅配置完整 `GITHUB_*` 时注册） |
-| console | `GET` | `/api/v1/auth/github/callback` | GitHub 回调并建立服务端会话（仅配置完整 `GITHUB_*` 时注册） |
-| console | `POST` | `/api/v1/auth/phone/send-code` | 发送手机号 6 位短信登录验证码（受 IP 限流、CSRF、单号冷却与小时频控保护；仅配置 `console.auth.phone_otp.provider` 时注册，[ADR 0030](adr/0030-phone-otp-and-vertical-console-assembly.md)） |
+| console | `GET` | `/api/v1/auth/github/callback` | GitHub 回调并建立服务端会话或执行身份绑定（仅配置完整 `GITHUB_*` 时注册） |
+| console | `POST` | `/api/v1/auth/github/link` | 已登录用户发起 GitHub 身份绑定（需 `sl_session` + CSRF，返回 `authorize_url` 并写入绑定流 Cookie） |
+| console | `POST` | `/api/v1/auth/phone/send-code` | 发送手机号 6 位短信验证码（供登录与已登录绑定共用，受 IP 限流、CSRF、单号冷却与小时频控保护；仅配置 `console.auth.phone_otp.provider` 时注册，[ADR 0030](adr/0030-phone-otp-and-vertical-console-assembly.md)） |
 | console | `POST` | `/api/v1/auth/phone/verify` | 核验手机号验证码并建立服务端会话（一次性原子消费，写入 `sl_session` Cookie 并返回 200 JSON；仅配置 `console.auth.phone_otp.provider` 时注册） |
-| console | `POST` | `/api/v1/auth/email/send-code` | 发送邮箱 6 位登录验证码（受 IP 限流、CSRF、单邮箱冷却与小时频控保护；仅配置 `console.auth.email_otp.provider` 时注册，[ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)） |
+| console | `POST` | `/api/v1/auth/phone/bind` | 已登录用户核验手机号验证码并绑定手机身份（不重建会话，冲突返回 409；仅启用 Phone OTP 且会话开启时注册） |
+| console | `POST` | `/api/v1/auth/email/send-code` | 发送邮箱 6 位验证码（供登录与已登录绑定共用，受 IP 限流、CSRF、单邮箱冷却与小时频控保护；仅配置 `console.auth.email_otp.provider` 时注册，[ADR 0037](adr/0037-email-otp-and-unified-otp-challenges.md)） |
 | console | `POST` | `/api/v1/auth/email/verify` | 核验邮箱验证码并建立服务端会话（支持按已验证邮箱关联既有用户并自动兑现指定邮箱邀请，写入 `sl_session` Cookie；仅配置 `console.auth.email_otp.provider` 时注册） |
+| console | `POST` | `/api/v1/auth/email/bind` | 已登录用户核验邮箱验证码并绑定邮箱身份（不触发静默邀请兑现，冲突返回 409；仅启用 Email OTP 且会话开启时注册） |
 | console | `POST` | `/api/v1/auth/logout` | 吊销当前服务端会话并清除会话 Cookie（启用任意用户登录方式时注册） |
 | console | `GET` | `/api/v1/me` | 返回当前登录用户信息与所属组织列表（启用任意用户登录方式时注册） |
+| console | `PATCH` | `/api/v1/account/profile` | 更新当前登录用户展示昵称（`name` 1..100 UTF-8 字节，需 `sl_session` + CSRF，[ADR 0039](adr/0039-account-settings-multi-identity-and-sessions.md)） |
+| console | `GET` | `/api/v1/account/identities` | 列出当前用户已绑定登录方式与脱敏展示标签（需 `sl_session`） |
+| console | `DELETE` | `/api/v1/account/identities/{id}` | 解绑指定登录方式（至少保留 1 个凭据，最后一个返回 409，需 `sl_session` + CSRF） |
+| console | `GET` | `/api/v1/account/sessions` | 列出当前用户活跃会话列表（最多 100 条，含 `click.SummarizeUserAgent` 解析出的设备摘要与 `current` 标记） |
+| console | `DELETE` | `/api/v1/account/sessions/{id}` | 下线指定其他设备会话（禁止传入当前会话 ID，否则返回 400） |
+| console | `DELETE` | `/api/v1/account/sessions` | 一键下线除当前会话以外的全部活跃设备（返回 `revoked_count`） |
 | console | `POST` | `/api/v1/orgs` | 当前登录用户自助创建组织并成为 `owner`（仅会话 + CSRF，不要求 `X-Org-ID`） |
 | console | `GET` | `/api/v1/members` | 当前组织成员列表（启用任意用户登录方式时注册，需要 `members:read`） |
 | console | `PATCH` | `/api/v1/members/{user_id}` | 修改当前组织成员角色（启用任意用户登录方式时注册，需要 `members:write`） |
@@ -284,18 +294,25 @@ curl -s 'localhost:8081/api/v1/links/AbC123xy/stats?granularity=day&from=2026-11
 ```json
 {
   "auth_methods": [
-    {"id": "oidc", "kind": "redirect", "login_url": "/api/v1/auth/oidc/login"},
+    {
+      "id": "oidc",
+      "kind": "redirect",
+      "login_url": "/api/v1/auth/oidc/login",
+      "link_url": "/api/v1/auth/oidc/link"
+    },
     {
       "id": "email",
       "kind": "email_otp",
       "send_code_url": "/api/v1/auth/email/send-code",
-      "verify_code_url": "/api/v1/auth/email/verify"
+      "verify_code_url": "/api/v1/auth/email/verify",
+      "bind_url": "/api/v1/auth/email/bind"
     },
     {
       "id": "phone",
       "kind": "phone_otp",
       "send_code_url": "/api/v1/auth/phone/send-code",
-      "verify_code_url": "/api/v1/auth/phone/verify"
+      "verify_code_url": "/api/v1/auth/phone/verify",
+      "bind_url": "/api/v1/auth/phone/bind"
     }
   ],
   "features": {
@@ -476,6 +493,116 @@ curl -i -X POST -b cookies.txt -c cookies.txt localhost:8081/api/v1/auth/logout
 ```
 
 经过 `http.CrossOriginProtection` 检查，跨站 `POST` 返回 403 `{"error":"cross-origin request rejected"}`（不吊销会话也不清 Cookie）。同源或非浏览器请求在数据库里将当前会话标记为已吊销并清除 `sl_session` Cookie，返回 `204 No Content`。无 Cookie、Cookie 格式无效或已吊销时同样返回 204（幂等）。请求里有多份 `sl_session` 时返回 401，不吊销、也不清 Cookie。登出后，下一次 `/api/v1/me` 立刻返回 401。管理 API 在 `X-Org-ID` 合法时立刻返回 401；`X-Org-ID` 缺失或非法时仍返回 400，不因会话已失效而改成 401。
+
+## 个人账号设置与多身份 / 多设备会话（ADR 0039）
+
+启用任意用户登录方式（OIDC、GitHub、Email OTP 或 Phone OTP）后，`console` 同步注册 `/api/v1/account/*` 与各已启用方式的 `/link`·`/bind` 绑定入口（全部未启用时返回 404）。所有端点仅认唯一 `sl_session` Cookie，不要求 `X-Org-ID`；所有 `POST`/`PATCH`/`DELETE` 均经过 `http.CrossOriginProtection` 校验，响应统一附带 `Cache-Control: no-store`。
+
+### 更新个人资料（展示昵称）
+
+```bash
+curl -s -X PATCH -b cookies.txt \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Alice"}' \
+  localhost:8081/api/v1/account/profile
+```
+
+- 请求体字段 `name` 经 `TrimSpace` 后须为 1..100 UTF-8 字节且不得含控制字符（`\x00-\x1f`、`\x7f`），否则返回 400 `{"error":"invalid user name"}`。
+- 成功返回 `200 OK`：`{"user":{"id":1,"email":"alice@example.com","name":"Alice"}}`。
+- 主档非空 `name` 与 `email` 一旦确立（含用户自行修改昵称），后续任意登录或绑定操作均只在原字段为空时补全，绝不覆写。
+
+### 查询已绑定登录身份
+
+```bash
+curl -s -b cookies.txt localhost:8081/api/v1/account/identities
+```
+
+返回 `200 OK`：
+
+```json
+{
+  "items": [
+    {
+      "id": 10,
+      "provider": "oidc",
+      "issuer": "http://127.0.0.1:5556/dex",
+      "label": "alice@example.com",
+      "email": "alice@example.com",
+      "email_verified": true,
+      "created_at": "2026-11-28T00:00:00Z"
+    }
+  ]
+}
+```
+
+- 原始 `subject` 不在响应中明文暴露；手机号等非邮箱凭据会脱敏为 `label`（如 `+86****8000`）。
+
+### 在已登录态绑定新身份（OAuth Link / OTP Bind）
+
+- **OAuth 2.0 / OIDC 跳转绑定（`POST /api/v1/auth/{id}/link`，如 `oidc`、`github`）**：
+  - 由已登录会话通过同源 `fetch` 发起 `POST`（受 `CrossOriginProtection` 与会话守卫保护），响应 `200 OK`：`{"authorize_url":"..."}`，并写入带 HMAC 签名及当前 `BindUserID` 的短期流 Cookie；前端随后整页跳转至 `authorize_url`。
+  - 外部提供方回跳 `/api/v1/auth/{id}/callback` 时，**先于 `Exchange` 核验当前请求的 `sl_session` 是否仍有效且所属 `user_id` 等于流 Cookie 中的 `BindUserID`**，不匹配则直接记录 `account.identity_link_session_mismatch` 并 `302` 重定向至 `/settings/account?bind_status=error&provider={id}&bind_error=session_mismatch`（阻断 Link CSRF）。
+  - 通过后以独立事务绑定到当前账号，并 `302` 重定向回 `/settings/account`：
+    - 成功：`?bind_status=success&provider={id}`（同一账号重复绑定同一凭据额外带 `&already_bound=1`）。
+    - 冲突：`?bind_status=error&provider={id}&bind_error=conflict`（该外部凭据已属于平台内另一个 `user_id`，拒绝自动合并账号）。
+    - 其他：`bind_error` 取 `cancelled` / `timeout` / `provider_unavailable` / `auth_failed` / `internal`。
+- **邮箱 / 手机 OTP 绑定（`POST /api/v1/auth/email/bind`、`POST /api/v1/auth/phone/bind`）**：
+  - 先复用公开 `send-code` 接口发送 6 位验证码，再在已登录态带着对应目标字段（`email` 或 `phone`）与 `code` 提交到 `/bind`。
+  - 核验通过后返回 `200 OK`：`{"identity":{...},"already_bound":false}`。
+  - 若该凭据已属于其他账号，返回 `409 Conflict` `{"error":"identity already bound to another account"}`；验证码非法或已过期返回 400/401。
+- **邮箱只补全空值规则**：绑定的新凭据若携带 `email_verified=true`，仅在 `users.email == ""`（例如最早由手机号注册的账号）时顺带补全主档邮箱，不覆盖已有 `users.email`，也不在绑定动作内静默兑现待处理邮箱邀请。
+
+### 解绑登录身份
+
+```bash
+curl -i -X DELETE -b cookies.txt localhost:8081/api/v1/account/identities/10
+```
+
+- 服务端先在数据库内锁住当前用户的 `users` 主档行（`SELECT ... FOR UPDATE`）再校验剩余凭据数量，防止并发解绑两份凭据导致账号陷入无登录方式死锁。
+- 成功删除返回 `204 No Content`（不自动吊销当前会话）。
+- 仅剩最后 1 个登录身份时返回 `409 Conflict` `{"error":"account must keep at least one login method"}`；目标 ID 非正整数返回 400 `{"error":"invalid identity id"}`；不属于当前用户或不存在返回 404 `{"error":"identity not found"}`。
+
+### 查询活跃会话（多设备管理）
+
+```bash
+curl -s -b cookies.txt localhost:8081/api/v1/account/sessions
+```
+
+返回按最近活跃时间倒序排列（最多 100 条未吊销、未过期会话）的 `200 OK`：
+
+```json
+{
+  "items": [
+    {
+      "id": 42,
+      "device": "mobile",
+      "os": "android",
+      "browser": "chrome",
+      "last_ip": "127.0.0.1",
+      "current": true,
+      "created_at": "2026-11-28T00:00:00Z",
+      "last_seen_at": "2026-11-28T00:10:00Z",
+      "expires_at": "2026-12-05T00:00:00Z"
+    }
+  ]
+}
+```
+
+- `device`/`os`/`browser` 由 `internal/click.SummarizeUserAgent` 统一解析；`last_seen_at` 在会话鉴权读路径以 **5 分钟节流窗口** 异步尽力更新（`sessions.last_seen_at` 不建索引，保留 PostgreSQL HOT Update）。
+
+### 下线指定设备 / 一键踢出其余所有设备
+
+```bash
+# 踢出指定历史/其他设备（返回 204）
+curl -i -X DELETE -b cookies.txt localhost:8081/api/v1/account/sessions/41
+
+# 踢出除当前会话以外的全部其他设备（返回 200 {"revoked_count":2}）
+curl -s -X DELETE -b cookies.txt localhost:8081/api/v1/account/sessions
+```
+
+- `DELETE /api/v1/account/sessions/{id}` 禁止传入当前会话 ID：若 `{id}` 等于当前会话，返回 `400 Bad Request` `{"error":"cannot revoke current session; use logout instead"}`（请改用 `POST /api/v1/auth/logout`）。
+- ID 非正整数返回 400 `{"error":"invalid session id"}`；会话不存在、已过期、已吊销或不属于当前用户返回 404 `{"error":"session not found"}`。
+- 成功下线后，被踢设备的 `sl_session` 在下一次请求立刻失效（401）。
 
 ## 成员管理
 

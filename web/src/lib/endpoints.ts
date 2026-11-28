@@ -16,6 +16,13 @@ export const ENDPOINTS = {
     redirectLogin: (loginUrl: string, returnTo: string) =>
       `${loginUrl}?return_to=${encodeURIComponent(returnTo)}`,
   },
+  account: {
+    profile: v1('/account/profile'),
+    identities: v1('/account/identities'),
+    identityDetail: (id: number) => v1(`/account/identities/${id}`),
+    sessions: v1('/account/sessions'),
+    sessionDetail: (id: number) => v1(`/account/sessions/${id}`),
+  },
   orgs: {
     listCreate: v1('/orgs'),
   },

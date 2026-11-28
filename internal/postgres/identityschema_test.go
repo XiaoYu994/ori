@@ -506,3 +506,74 @@ func TestMigration021UnifiedOTPChallengesAndVerifiedEmailIndex(t *testing.T) {
 		t.Fatalf("idx_user_identities_verified_email missing: exists=%v err=%v", idxExists, err)
 	}
 }
+
+func TestMigration023SessionMetadataConstraints(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	var userID int64
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO users (email, name) VALUES ('sess-meta@example.com', 'Meta') RETURNING id`,
+	).Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	future := time.Now().UTC().Add(time.Hour)
+	validHash := bytes.Repeat([]byte{0x41}, 32)
+	var (
+		userAgent  string
+		lastIP     string
+		lastSeenAt time.Time
+	)
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)
+		 RETURNING user_agent, last_ip, last_seen_at`,
+		userID, validHash, future,
+	).Scan(&userAgent, &lastIP, &lastSeenAt); err != nil {
+		t.Fatalf("insert default session: %v", err)
+	}
+	if userAgent != "" || lastIP != "" || lastSeenAt.IsZero() {
+		t.Fatalf("default metadata = (%q, %q, %v)", userAgent, lastIP, lastSeenAt)
+	}
+
+	tests := []struct {
+		name    string
+		ua      string
+		ip      string
+		wantErr string
+	}{
+		{
+			name:    "user_agent over 512 bytes rejected",
+			ua:      strings.Repeat("a", 513),
+			wantErr: "ck_sessions_user_agent_length",
+		},
+		{
+			name:    "last_ip over 64 bytes rejected",
+			ip:      strings.Repeat("1", 65),
+			wantErr: "ck_sessions_last_ip_length",
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hash := bytes.Repeat([]byte{byte(0x50 + i)}, 32)
+			_, err := store.db.ExecContext(ctx,
+				`INSERT INTO sessions (user_id, token_hash, expires_at, user_agent, last_ip) VALUES ($1, $2, $3, $4, $5)`,
+				userID, hash, future, tt.ua, tt.ip,
+			)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want constraint %q", err, tt.wantErr)
+			}
+		})
+	}
+
+	// 严格核对 sessions 表绝无任何包含 last_seen_at 的索引，确保保留 HOT Update（ADR 0039）。
+	var badIndexes int
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'sessions' AND indexdef ILIKE '%last_seen_at%'`,
+	).Scan(&badIndexes); err != nil {
+		t.Fatalf("check pg_indexes: %v", err)
+	}
+	if badIndexes != 0 {
+		t.Fatalf("found %d indexes mentioning last_seen_at on sessions, want 0", badIndexes)
+	}
+}

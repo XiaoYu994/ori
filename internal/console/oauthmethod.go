@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -51,6 +52,7 @@ OAuthAuthMethod 是所有跳转型 OAuth/OIDC 登录方式的公共模板适配�
 type OAuthAuthMethod struct {
 	id           string
 	loginPath    string
+	linkPath     string
 	callbackPath string
 	cookieName   string
 	client       OAuthClient
@@ -58,7 +60,7 @@ type OAuthAuthMethod struct {
 	now          func() time.Time
 }
 
-// NewOAuthAuthMethod 为给定 OAuthClient 构造跳转型登录插件，路由统一落在 /api/v1/auth/{id}/login·callback。
+// NewOAuthAuthMethod 为给定 OAuthClient 构造跳转型登录插件，路由统一落在 /api/v1/auth/{id}/login·link·callback。
 func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error) {
 	if !validAuthMethodID(id) {
 		return nil, fmt.Errorf("oauth auth method: invalid id %q", id)
@@ -81,6 +83,7 @@ func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error)
 	return &OAuthAuthMethod{
 		id:           id,
 		loginPath:    base + "/login",
+		linkPath:     base + "/link",
 		callbackPath: base + "/callback",
 		cookieName:   "sl_" + id + "_flow",
 		client:       client,
@@ -89,12 +92,13 @@ func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error)
 	}, nil
 }
 
-// Descriptor 返回下发给前端的能力描述，包含跳转登录入口路径。
+// Descriptor 返回下发给前端的能力描述，包含跳转登录入口与已登录绑定入口路径。
 func (m *OAuthAuthMethod) Descriptor() AuthMethodDescriptor {
 	return AuthMethodDescriptor{
 		ID:       m.id,
 		Kind:     AuthFlowRedirect,
 		LoginURL: m.loginPath,
+		LinkURL:  m.linkPath,
 	}
 }
 
@@ -103,14 +107,23 @@ func (m *OAuthAuthMethod) SecureCookies() bool {
 	return m.client.SecureCookies()
 }
 
-// RegisterRoutes 在 /api/v1/auth/{id}/login 与 /api/v1/auth/{id}/callback 挂载登录与回调处理器。
+// RegisterRoutes 在 /api/v1/auth/{id}/login·callback（及绑定启用时的 /link）挂载处理器。
 func (m *OAuthAuthMethod) RegisterRoutes(tk AuthToolkit) {
-	tk.Mux.Handle("GET "+m.loginPath, tk.IPRateLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	wrap := tk.IPRateLimit
+	if wrap == nil {
+		wrap = func(next http.Handler) http.Handler { return next }
+	}
+	tk.Mux.Handle("GET "+m.loginPath, wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.handleLogin(w, r, tk.Logger)
 	})))
-	tk.Mux.Handle("GET "+m.callbackPath, tk.IPRateLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m.handleCallback(w, r, tk.Logger, tk.Issuer)
+	tk.Mux.Handle("GET "+m.callbackPath, wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.handleCallback(w, r, tk.Logger, tk.Issuer, tk.Sessions, tk.Binder)
 	})))
+	if tk.Binder != nil && tk.Sessions != nil {
+		tk.Mux.Handle("POST "+m.linkPath, wrap(requireSession(tk.Logger, tk.Sessions, tk.CSRF, sessionGuardOptions{writeAction: true})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			m.handleLink(w, r, tk.Logger)
+		}))))
+	}
 }
 
 type flowCookieSpec struct {
@@ -136,7 +149,12 @@ type authFlowCookie struct {
 	CodeVerifier string `json:"v"`
 	Nonce        string `json:"n,omitempty"`
 	ReturnTo     string `json:"r,omitempty"`
+	BindUserID   int64  `json:"u,omitempty"`
 	ExpiresAt    int64  `json:"e"`
+}
+
+type startOAuthLinkResponse struct {
+	AuthorizeURL string `json:"authorize_url"`
 }
 
 func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, logger *slog.Logger) {
@@ -150,6 +168,32 @@ func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, lo
 		return
 	}
 
+	authURL, ok := m.issueFlowCookieAndAuthURL(w, r, logger, returnTo, 0)
+	if !ok {
+		return
+	}
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+func (m *OAuthAuthMethod) handleLink(w http.ResponseWriter, r *http.Request, logger *slog.Logger) {
+	if httpx.IsClientGone(logger, r) {
+		return
+	}
+	info, ok := sessionInfoOrInternalError(logger, w, r)
+	if !ok {
+		return
+	}
+
+	authURL, ok := m.issueFlowCookieAndAuthURL(w, r, logger, accountSettingsPath, info.User.ID)
+	if !ok {
+		return
+	}
+	httpx.WriteJSON(logger, r.Context(), w, http.StatusOK, startOAuthLinkResponse{
+		AuthorizeURL: authURL,
+	})
+}
+
+func (m *OAuthAuthMethod) issueFlowCookieAndAuthURL(w http.ResponseWriter, r *http.Request, logger *slog.Logger, returnTo string, bindUserID int64) (string, bool) {
 	var (
 		flow    authFlowCookie
 		authURL string
@@ -159,7 +203,7 @@ func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, lo
 		if err != nil {
 			logger.ErrorContext(r.Context(), "start external login", "provider", m.id, "err", err)
 			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
-			return
+			return "", false
 		}
 		flow = authFlowCookie{
 			State:        oidcFlow.State,
@@ -172,7 +216,7 @@ func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, lo
 		if err != nil {
 			logger.ErrorContext(r.Context(), "start external login", "provider", m.id, "err", err)
 			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
-			return
+			return "", false
 		}
 		flow = authFlowCookie{
 			State:        oauthFlow.State,
@@ -184,12 +228,13 @@ func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, lo
 	spec := m.flowSpec()
 	expiresAt := m.now().UTC().Add(flowCookieTTL)
 	flow.ReturnTo = returnTo
+	flow.BindUserID = bindUserID
 	flow.ExpiresAt = expiresAt.Unix()
 	cookieVal, err := encodeFlowCookie(flow, spec.key)
 	if err != nil {
 		logger.ErrorContext(r.Context(), "encode flow cookie", "provider", m.id, "err", err)
 		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, "internal error")
-		return
+		return "", false
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
@@ -203,10 +248,10 @@ func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, lo
 		Secure:   spec.secure,
 		SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, authURL, http.StatusFound)
+	return authURL, true
 }
 
-func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer SessionIssuer) {
+func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer SessionIssuer, sessions SessionManager, binder IdentityBinder) {
 	if httpx.IsClientGone(logger, r) || !requireGetOnly(logger, w, r) {
 		return
 	}
@@ -227,6 +272,12 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 	}
 	// state 已经对上，这次回调消费掉流程 Cookie。对不上的请求不能删，否则跨站访问会清掉正在进行的登录。
 	clearFlowCookie(w, spec)
+
+	if flow.BindUserID > 0 {
+		m.handleLinkCallback(w, r, logger, sessions, binder, flow, q)
+		return
+	}
+
 	if authErr := q.Get("error"); authErr != "" {
 		logger.WarnContext(r.Context(), "identity provider returned error", "provider", m.id, "provider_error", authErr)
 		httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "authentication failed")
@@ -249,6 +300,123 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 		SecureCookie: spec.secure,
 		ReturnTo:     flow.ReturnTo,
 	})
+}
+
+func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Request, logger *slog.Logger, sessions SessionManager, binder IdentityBinder, flow authFlowCookie, q url.Values) {
+	if sessions == nil || binder == nil {
+		logger.ErrorContext(r.Context(), "oauth link callback missing session or binder", "provider", m.id)
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
+		return
+	}
+
+	// 必须在兑换外部授权码前重新核验当前登录态与 flow.BindUserID 一致，彻底阻断 Link CSRF（ADR 0039）。
+	cookies := sessionCookies(r)
+	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
+		logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, 0, "provider", m.id)
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
+		return
+	}
+	info, err := sessions.GetSessionInfo(withRequestSessionMeta(r), cookies[0].Value)
+	if err != nil {
+		if errors.Is(err, identity.ErrUnauthenticated) {
+			logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, 0, "provider", m.id)
+			http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
+			return
+		}
+		logger.ErrorContext(r.Context(), "verify session on oauth link callback", "provider", m.id, "err", err)
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
+		return
+	}
+	if info.User.ID != flow.BindUserID {
+		logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, info.SessionID, "provider", m.id)
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
+		return
+	}
+
+	if authErr := q.Get("error"); authErr != "" {
+		logger.WarnContext(r.Context(), "identity provider returned error during bind", "provider", m.id, "provider_error", authErr)
+		code := "auth_failed"
+		if authErr == "access_denied" {
+			code = "cancelled"
+		}
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", code, false), http.StatusFound)
+		return
+	}
+
+	authCode := q.Get("code")
+	if authCode == "" {
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "auth_failed", false), http.StatusFound)
+		return
+	}
+
+	id, err := m.client.Exchange(r.Context(), authCode, flow.CodeVerifier, flow.Nonce)
+	if err != nil {
+		if httpx.IsClientGone(logger, r) {
+			return
+		}
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", bindErrorCodeFromExchange(logger, r, err), false), http.StatusFound)
+		return
+	}
+
+	res, err := binder.BindIdentityToUser(r.Context(), info.User.ID, id)
+	if err != nil {
+		if errors.Is(err, identity.ErrIdentityAlreadyBound) {
+			logAccountSecurityEvent(
+				logger, r, slog.LevelWarn, "account.identity_bind_conflict",
+				info.User.ID, info.SessionID,
+				"provider", m.id,
+				"target", maskIdentityTarget(id.Issuer, id.Subject, id.Email),
+			)
+			http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "conflict", false), http.StatusFound)
+			return
+		}
+		logger.ErrorContext(r.Context(), "bind oauth identity to user", "provider", m.id, "user_id", info.User.ID, "err", err)
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
+		return
+	}
+
+	logAccountSecurityEvent(
+		logger, r, slog.LevelInfo, "account.identity_bound",
+		info.User.ID, info.SessionID,
+		"provider", m.id,
+		"identity_id", res.Identity.ID,
+		"already_bound", res.AlreadyBound,
+		"target", maskIdentityTarget(res.Identity.Issuer, res.Identity.Subject, res.Identity.Email),
+	)
+	http.Redirect(w, r, accountBindRedirectURL(m.id, "success", "", res.AlreadyBound), http.StatusFound)
+}
+
+func bindErrorCodeFromExchange(logger *slog.Logger, r *http.Request, err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		logger.WarnContext(r.Context(), "auth link callback timed out", "err", err)
+		return "timeout"
+	case errors.Is(err, identity.ErrProviderUnavailable):
+		logger.ErrorContext(r.Context(), "identity provider unavailable during bind", "err", err)
+		return "provider_unavailable"
+	case errors.Is(err, identity.ErrAuthFailed):
+		logger.WarnContext(r.Context(), "external authentication failed during bind", "err", err)
+		return "auth_failed"
+	default:
+		logger.ErrorContext(r.Context(), "auth link callback error", "err", err)
+		return "internal"
+	}
+}
+
+func accountBindRedirectURL(providerID, status, errCode string, alreadyBound bool) string {
+	v := url.Values{}
+	v.Set("bind_status", status)
+	v.Set("provider", providerID)
+	if errCode != "" {
+		v.Set("bind_error", errCode)
+	}
+	if alreadyBound {
+		v.Set("already_bound", "1")
+	}
+	return (&url.URL{
+		Path:     accountSettingsPath,
+		RawQuery: v.Encode(),
+	}).String()
 }
 
 func (m *OAuthAuthMethod) readFlowCookie(r *http.Request, spec flowCookieSpec) (authFlowCookie, bool) {
@@ -349,7 +517,7 @@ func decodeFlowCookie(sealed string, spec flowCookieSpec) (authFlowCookie, bool)
 	if err := json.Unmarshal(payload, &flow); err != nil {
 		return authFlowCookie{}, false
 	}
-	if flow.State == "" || flow.CodeVerifier == "" || flow.ExpiresAt <= 0 {
+	if flow.State == "" || flow.CodeVerifier == "" || flow.ExpiresAt <= 0 || flow.BindUserID < 0 {
 		return authFlowCookie{}, false
 	}
 	if spec.requireNonce && flow.Nonce == "" {

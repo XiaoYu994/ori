@@ -55,6 +55,7 @@ ADR 用来记录“为什么这样设计”，避免以后只看到代码不知�
 | [0036](0036-direct-invitation-links.md) | 全登录方式通用的邀请链接直兑闭环 | Accepted |
 | [0037](0037-email-otp-and-unified-otp-challenges.md) | 邮箱验证码登录（Email OTP）与统一验证码挑战模型 | Accepted |
 | [0038](0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md) | 点击分析详情升级：维度扩展、Bot 去噪、小时趋势与 UV 存储边界 | Accepted |
+| [0039](0039-account-settings-multi-identity-and-sessions.md) | 个人账号设置、多身份绑定/解绑防锁死与多设备会话治理（闭环 A2） | Accepted |
 
 ## 模板
 

@@ -12,8 +12,10 @@ export interface AuthMethodDescriptor {
   id: string;
   kind: AuthFlowKind;
   login_url?: string;
+  link_url?: string;
   send_code_url?: string;
   verify_code_url?: string;
+  bind_url?: string;
 }
 
 export interface SendOTPResponse {

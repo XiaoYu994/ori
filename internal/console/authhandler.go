@@ -45,12 +45,13 @@ authHandler 承接所有已注册 AuthMethod 的路由挂载、统一会话签�
 type authHandler struct {
 	logger     *slog.Logger
 	sessions   SessionManager
+	binder     IdentityBinder
 	methods    []AuthMethod
 	csrf       *http.CrossOriginProtection
 	sessionTTL time.Duration
 }
 
-func newAuthHandler(logger *slog.Logger, methods []AuthMethod, sessions SessionManager, csrf *http.CrossOriginProtection, sessionTTL time.Duration) *authHandler {
+func newAuthHandler(logger *slog.Logger, methods []AuthMethod, sessions SessionManager, binder IdentityBinder, csrf *http.CrossOriginProtection, sessionTTL time.Duration) *authHandler {
 	if sessionTTL <= 0 {
 		sessionTTL = identity.DefaultSessionTTL
 	}
@@ -76,6 +77,7 @@ func newAuthHandler(logger *slog.Logger, methods []AuthMethod, sessions SessionM
 	return &authHandler{
 		logger:     logger,
 		sessions:   sessions,
+		binder:     binder,
 		methods:    filtered,
 		csrf:       csrf,
 		sessionTTL: sessionTTL,
@@ -98,11 +100,17 @@ func (h *authHandler) registerRoutes(mux *http.ServeMux, wrap func(http.Handler)
 			}))
 		}
 	}
+	var binder IdentityBinder
+	if h.sessions != nil {
+		binder = h.binder
+	}
 	tk := AuthToolkit{
 		Mux:         mux,
 		IPRateLimit: methodWrap,
 		CSRF:        h.csrf,
 		Issuer:      h,
+		Sessions:    h.sessions,
+		Binder:      binder,
 		Logger:      h.logger,
 	}
 	for _, m := range h.methods {
@@ -116,8 +124,14 @@ func (h *authHandler) registerRoutes(mux *http.ServeMux, wrap func(http.Handler)
 
 func (h *authHandler) descriptors() []AuthMethodDescriptor {
 	out := make([]AuthMethodDescriptor, 0, len(h.methods))
+	bindingEnabled := h.sessions != nil && h.binder != nil
 	for _, m := range h.methods {
-		out = append(out, m.Descriptor())
+		desc := m.Descriptor()
+		if !bindingEnabled {
+			desc.LinkURL = ""
+			desc.BindURL = ""
+		}
+		out = append(out, desc)
 	}
 	return out
 }
@@ -176,7 +190,7 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 		return
 	}
 
-	auditCtx := audit.WithMeta(r.Context(), audit.SystemMeta(httpx.RequestIDFrom(r.Context())))
+	auditCtx := audit.WithMeta(withRequestSessionMeta(r), audit.SystemMeta(httpx.RequestIDFrom(r.Context())))
 	issued, err := h.sessions.CreateSessionForIdentity(auditCtx, id, h.sessionTTL)
 	if err != nil {
 		httpx.HandleStoreError(h.logger, w, r, "create session", err)

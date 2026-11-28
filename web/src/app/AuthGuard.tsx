@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, useLocation, useNavigate, useParams } from 'react-router';
+import { Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -75,6 +75,69 @@ export function RootRedirect() {
   return <Navigate to={routes.orgLinks(target.id)} replace />;
 }
 
+function useUserSessionEffects(returnTo: string) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const handling401Ref = useRef(false);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (handling401Ref.current) return;
+      handling401Ref.current = true;
+      queryClient.clear();
+      toast.error('登录状态已过期，请重新登录');
+      void navigate(routes.login(returnTo), { replace: true });
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [navigate, queryClient, returnTo]);
+
+  useEffect(() => {
+    return subscribeAuthLogout(() => {
+      if (handling401Ref.current) return;
+      handling401Ref.current = true;
+      queryClient.clear();
+      toast.info('账号已在其他标签页退出登录');
+      void navigate(routes.login(returnTo), { replace: true });
+    });
+  }, [navigate, queryClient, returnTo]);
+}
+
+/*
+  UserRouteGuard 保护无需 X-Org-ID 的纯用户级页面（如 /settings/account）：
+  1. 校验登录会话（未登录带 return_to 跳登录）；
+  2. 注册全局 401 监听与跨标签页登出订阅；
+  3. 即使当前账号尚未加入任何组织也正常放行，5xx 时提供可重试的 ErrorAlert。
+*/
+export function UserRouteGuard() {
+  const location = useLocation();
+  const returnTo = location.pathname + location.search;
+  const meQuery = useMe();
+
+  useUserSessionEffects(returnTo);
+
+  if (meQuery.isPending) return <FullPageLoading />;
+
+  if (meQuery.isError && !meQuery.data) {
+    if (isMeUnauthenticatedError(meQuery.error)) {
+      return <Navigate to={routes.login(returnTo)} replace />;
+    }
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-paper p-6">
+        <ErrorAlert
+          className="w-full max-w-md"
+          message={`加载会话失败：${getErrorMessage(meQuery.error)}`}
+          error={meQuery.error}
+          onRetry={() => void meQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  return <Outlet />;
+}
+
 /*
   OrgRouteGuard 保护所有 /orgs/:orgId/* 路由：
   1. 校验登录会话（未登录带 return_to 跳登录）；
@@ -84,10 +147,8 @@ export function RootRedirect() {
 export function OrgRouteGuard() {
   const { orgId: rawOrgId } = useParams();
   const location = useLocation();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const returnTo = location.pathname + location.search;
   const meQuery = useMe();
-  const handling401Ref = useRef(false);
 
   const parsedOrgId = Number(rawOrgId);
   const activeOrg = meQuery.data?.organizations.find((o) => o.id === parsedOrgId) ?? null;
@@ -98,34 +159,13 @@ export function OrgRouteGuard() {
     }
   }, [activeOrg]);
 
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      if (handling401Ref.current) return;
-      handling401Ref.current = true;
-      queryClient.clear();
-      toast.error('登录状态已过期，请重新登录');
-      void navigate(routes.login(location.pathname + location.search), { replace: true });
-    });
-    return () => {
-      setUnauthorizedHandler(null);
-    };
-  }, [location.pathname, location.search, navigate, queryClient]);
-
-  useEffect(() => {
-    return subscribeAuthLogout(() => {
-      if (handling401Ref.current) return;
-      handling401Ref.current = true;
-      queryClient.clear();
-      toast.info('账号已在其他标签页退出登录');
-      void navigate(routes.login(location.pathname + location.search), { replace: true });
-    });
-  }, [location.pathname, location.search, navigate, queryClient]);
+  useUserSessionEffects(returnTo);
 
   if (meQuery.isPending) return <FullPageLoading />;
 
   if (meQuery.isError && !meQuery.data) {
     if (isMeUnauthenticatedError(meQuery.error)) {
-      return <Navigate to={routes.login(location.pathname + location.search)} replace />;
+      return <Navigate to={routes.login(returnTo)} replace />;
     }
     return (
       <div className="flex min-h-screen items-center justify-center bg-paper p-6">

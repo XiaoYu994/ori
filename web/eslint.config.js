@@ -4,7 +4,16 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
 import tseslint from 'typescript-eslint';
 
-const FEATURE_DOMAINS = ['auth', 'orgs', 'links', 'members', 'api-keys', 'webhooks', 'audit'];
+const FEATURE_DOMAINS = [
+  'auth',
+  'orgs',
+  'links',
+  'members',
+  'api-keys',
+  'webhooks',
+  'audit',
+  'account',
+];
 
 function buildFeatureImportRestrictions(domain) {
   const patterns = [

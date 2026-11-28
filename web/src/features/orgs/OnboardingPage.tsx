@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, LogOut } from 'lucide-react';
-import { Navigate, useNavigate } from 'react-router';
+import { ArrowRight, LogOut, Settings } from 'lucide-react';
+import { Link, Navigate, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { routes } from '@/app/routes';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -118,15 +118,24 @@ export function OnboardingPage() {
       <div className="w-full max-w-md space-y-5">
         <div className="flex items-center justify-between">
           <BrandLogo />
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={logout.isPending}
-            onClick={() => void handleLogout()}
-          >
-            <LogOut className="size-3.5" />
-            {logout.isPending ? '退出中…' : '退出'}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Link
+              to={routes.accountSettings()}
+              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border-[1.25px] border-ink/85 bg-card px-3 text-xs font-medium text-ink transition-colors hover:border-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+            >
+              <Settings className="size-3.5" />
+              账号设置
+            </Link>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={logout.isPending}
+              onClick={() => void handleLogout()}
+            >
+              <LogOut className="size-3.5" />
+              {logout.isPending ? '退出中…' : '退出'}
+            </Button>
+          </div>
         </div>
 
         <Card className="border-[1.5px] border-ink ink-shadow">

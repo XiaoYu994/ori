@@ -1129,6 +1129,261 @@ func TestHTTPEmailOTPLinkingAndInvitationFlow(t *testing.T) {
 }
 
 /*
+TestHTTPAccountSettingsMultiIdentityAndSessions 端到端验证闭环 A2（ADR 0039）：
+1. Fake OIDC 登录 + GitHub OAuth Link + Email OTP 绑定多身份；
+2. 他人尝试绑定已被占用的凭据返回 409（拒绝合并）；
+3. 连续解绑至剩 1 个登录方式后禁止再解绑（409）；
+4. 修改个人昵称并反映在 /me 与后续登录；
+5. 双设备会话查看（current 标记），拒踢当前设备（400），踢掉旧设备（204）后旧 Cookie 立即 401，批量下线其他设备。
+*/
+func TestHTTPAccountSettingsMultiIdentityAndSessions(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	fakeOIDC := fakeoidc.Start(t, "shortlink-console", "shortlink-console-secret")
+	oidcProvider, err := oauth.NewOIDCProvider(ctx, oauth.OIDCConfig{
+		Issuer:       fakeOIDC.URL(),
+		ClientID:     "shortlink-console",
+		ClientSecret: "shortlink-console-secret",
+		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/oidc/callback",
+		HTTPClient:   fakeOIDC.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewOIDCProvider: %v", err)
+	}
+	oidcMethod, err := console.NewOAuthAuthMethod("oidc", oidcProvider)
+	if err != nil {
+		t.Fatalf("NewOAuthAuthMethod oidc: %v", err)
+	}
+
+	fakeGH := fakegithub.Start(t, "gh-console", "gh-secret")
+	ghProvider, err := oauth.NewGitHubProvider(oauth.GitHubConfig{
+		ClientID:     "gh-console",
+		ClientSecret: "gh-secret",
+		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/github/callback",
+		AuthURL:      fakeGH.AuthURL(),
+		TokenURL:     fakeGH.TokenURL(),
+		APIBaseURL:   fakeGH.APIBaseURL(),
+		HTTPClient:   fakeGH.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewGitHubProvider: %v", err)
+	}
+	ghMethod, err := console.NewOAuthAuthMethod("github", ghProvider)
+	if err != nil {
+		t.Fatalf("NewOAuthAuthMethod github: %v", err)
+	}
+
+	mailSender := &stubSeamMailer{}
+	emailMethod, err := console.NewEmailOTPAuthMethod("email", console.EmailOTPOptions{
+		Store:  store,
+		Sender: mailSender,
+	})
+	if err != nil {
+		t.Fatalf("NewEmailOTPAuthMethod: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := console.New(logger, store, 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:           store,
+		Authorizer:     identity.NewMapAuthorizer(),
+		AuthMethods:    []console.AuthMethod{oidcMethod, ghMethod, emailMethod},
+		Sessions:       store,
+		IdentityBinder: store,
+		Modules: []console.Module{
+			console.NewAccountModule(store, store),
+		},
+	}).Routes()
+
+	fakeOIDC.SetUser(fakeoidc.User{Subject: "sub-alice", Email: "alice@example.com", EmailVerified: true, Name: "Alice"})
+	sess1Cookie, userID, _ := loginViaFakeOIDC(t, handler)
+	sess2Cookie, userID2, _ := loginViaFakeOIDC(t, handler)
+	if userID2 != userID {
+		t.Fatalf("second OIDC login user id = %d, want %d", userID2, userID)
+	}
+
+	// 1. Alice（sess2）发起 GitHub Link 并回调绑定。
+	fakeGH.SetUser(fakegithub.User{
+		ID:     90001,
+		Login:  "alice-gh",
+		Name:   "Alice GH",
+		Emails: []fakegithub.Email{{Email: "alice-gh@example.com", Primary: true, Verified: true}},
+	})
+	linkReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/github/link", nil)
+	linkReq.AddCookie(sess2Cookie)
+	linkRec := httptest.NewRecorder()
+	handler.ServeHTTP(linkRec, linkReq)
+	if linkRec.Code != http.StatusOK {
+		t.Fatalf("POST /auth/github/link = %d %s", linkRec.Code, linkRec.Body.String())
+	}
+	var linkResp struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	if err := json.Unmarshal(linkRec.Body.Bytes(), &linkResp); err != nil {
+		t.Fatalf("decode link resp: %v", err)
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	authorizeAtFake := func(authorizeURL string) string {
+		t.Helper()
+		resp, err := noRedirect.Get(authorizeURL)
+		if err != nil {
+			t.Fatalf("GET authorize: %v", err)
+		}
+		_ = resp.Body.Close()
+		cbURL, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatalf("parse authorize Location: %v", err)
+		}
+		return cbURL.RequestURI()
+	}
+
+	var ghFlowCookie *http.Cookie
+	for _, c := range linkRec.Result().Cookies() {
+		if c.Name == console.GitHubFlowCookieName {
+			ghFlowCookie = c
+		}
+	}
+	ghCbURL := authorizeAtFake(linkResp.AuthorizeURL)
+	ghCbReq := httptest.NewRequest(http.MethodGet, ghCbURL, nil)
+	ghCbReq.AddCookie(ghFlowCookie)
+	ghCbReq.AddCookie(sess2Cookie)
+	ghCbRec := httptest.NewRecorder()
+	handler.ServeHTTP(ghCbRec, ghCbReq)
+	if ghCbRec.Code != http.StatusFound || ghCbRec.Header().Get("Location") != "/settings/account?bind_status=success&provider=github" {
+		t.Fatalf("github bind callback = %d loc=%q", ghCbRec.Code, ghCbRec.Header().Get("Location"))
+	}
+
+	// 2. Alice 再绑定一个 Email OTP。
+	sendRec := httptest.NewRecorder()
+	handler.ServeHTTP(sendRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/email/send-code", strings.NewReader(`{"email":"alice-alt@example.com"}`)))
+	if sendRec.Code != http.StatusOK {
+		t.Fatalf("email send-code = %d %s", sendRec.Code, sendRec.Body.String())
+	}
+	otpCode := regexp.MustCompile(`\b\d{6}\b`).FindString(mailSender.last.Body)
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/email/bind", strings.NewReader(`{"email":"alice-alt@example.com","code":"`+otpCode+`"}`))
+	bindReq.AddCookie(sess2Cookie)
+	bindRec := httptest.NewRecorder()
+	handler.ServeHTTP(bindRec, bindReq)
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("email bind = %d %s", bindRec.Code, bindRec.Body.String())
+	}
+
+	// 3. Bob 登录并试图绑定 Alice 已绑定的 GitHub -> 409 Conflict。
+	fakeOIDC.SetUser(fakeoidc.User{Subject: "sub-bob", Email: "bob@example.com", EmailVerified: true, Name: "Bob"})
+	bobCookie, bobID, _ := loginViaFakeOIDC(t, handler)
+	if bobID == userID {
+		t.Fatal("bob merged into alice unexpectedly")
+	}
+	bobLinkReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/github/link", nil)
+	bobLinkReq.AddCookie(bobCookie)
+	bobLinkRec := httptest.NewRecorder()
+	handler.ServeHTTP(bobLinkRec, bobLinkReq)
+	var bobLinkResp struct {
+		AuthorizeURL string `json:"authorize_url"`
+	}
+	_ = json.Unmarshal(bobLinkRec.Body.Bytes(), &bobLinkResp)
+	var bobFlowCookie *http.Cookie
+	for _, c := range bobLinkRec.Result().Cookies() {
+		if c.Name == console.GitHubFlowCookieName {
+			bobFlowCookie = c
+		}
+	}
+	bobCbURL := authorizeAtFake(bobLinkResp.AuthorizeURL)
+	bobCbReq := httptest.NewRequest(http.MethodGet, bobCbURL, nil)
+	bobCbReq.AddCookie(bobFlowCookie)
+	bobCbReq.AddCookie(bobCookie)
+	bobCbRec := httptest.NewRecorder()
+	handler.ServeHTTP(bobCbRec, bobCbReq)
+	if bobCbRec.Code != http.StatusFound || !strings.Contains(bobCbRec.Header().Get("Location"), "bind_error=conflict") {
+		t.Fatalf("bob conflict github bind = %d loc=%q", bobCbRec.Code, bobCbRec.Header().Get("Location"))
+	}
+
+	// 4. Alice 修改个人昵称。
+	profReq := httptest.NewRequest(http.MethodPatch, "/api/v1/account/profile", strings.NewReader(`{"name":"Alice New"}`))
+	profReq.AddCookie(sess2Cookie)
+	profRec := httptest.NewRecorder()
+	handler.ServeHTTP(profRec, profReq)
+	if profRec.Code != http.StatusOK || !strings.Contains(profRec.Body.String(), `"name":"Alice New"`) {
+		t.Fatalf("PATCH profile = %d %s", profRec.Code, profRec.Body.String())
+	}
+
+	// 5. Alice 身份列表应有 3 条；依次解绑 2 条后第 3 条返回 409。
+	identReq := httptest.NewRequest(http.MethodGet, "/api/v1/account/identities", nil)
+	identReq.AddCookie(sess2Cookie)
+	identRec := httptest.NewRecorder()
+	handler.ServeHTTP(identRec, identReq)
+	var identList struct {
+		Items []struct {
+			ID       int64  `json:"id"`
+			Provider string `json:"provider"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(identRec.Body.Bytes(), &identList); err != nil {
+		t.Fatalf("decode identities: %v", err)
+	}
+	if len(identList.Items) != 3 {
+		t.Fatalf("identities count = %d, want 3 (%s)", len(identList.Items), identRec.Body.String())
+	}
+	for i := range 2 {
+		delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/account/identities/"+strconv.FormatInt(identList.Items[i].ID, 10), nil)
+		delReq.AddCookie(sess2Cookie)
+		delRec := httptest.NewRecorder()
+		handler.ServeHTTP(delRec, delReq)
+		if delRec.Code != http.StatusNoContent {
+			t.Fatalf("unlink #%d = %d %s, want 204", i, delRec.Code, delRec.Body.String())
+		}
+	}
+	lastDelReq := httptest.NewRequest(http.MethodDelete, "/api/v1/account/identities/"+strconv.FormatInt(identList.Items[2].ID, 10), nil)
+	lastDelReq.AddCookie(sess2Cookie)
+	lastDelRec := httptest.NewRecorder()
+	handler.ServeHTTP(lastDelRec, lastDelReq)
+	if lastDelRec.Code != http.StatusConflict {
+		t.Fatalf("unlink final identity = %d %s, want 409", lastDelRec.Code, lastDelRec.Body.String())
+	}
+
+	// 6. 多设备会话查看、拒踢当前会话、踢出旧设备后旧 Cookie 立即 401。
+	sessListReq := httptest.NewRequest(http.MethodGet, "/api/v1/account/sessions", nil)
+	sessListReq.AddCookie(sess2Cookie)
+	sessListRec := httptest.NewRecorder()
+	handler.ServeHTTP(sessListRec, sessListReq)
+	var sessList struct {
+		Items []struct {
+			ID      int64 `json:"id"`
+			Current bool  `json:"current"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(sessListRec.Body.Bytes(), &sessList); err != nil {
+		t.Fatalf("decode sessions: %v", err)
+	}
+	if len(sessList.Items) != 2 || !sessList.Items[0].Current || sessList.Items[1].Current {
+		t.Fatalf("sessions list = %+v, want 2 items with current first", sessList.Items)
+	}
+	selfKickReq := httptest.NewRequest(http.MethodDelete, "/api/v1/account/sessions/"+strconv.FormatInt(sessList.Items[0].ID, 10), nil)
+	selfKickReq.AddCookie(sess2Cookie)
+	selfKickRec := httptest.NewRecorder()
+	handler.ServeHTTP(selfKickRec, selfKickReq)
+	if selfKickRec.Code != http.StatusBadRequest {
+		t.Fatalf("self kick = %d, want 400", selfKickRec.Code)
+	}
+
+	kickOtherReq := httptest.NewRequest(http.MethodDelete, "/api/v1/account/sessions/"+strconv.FormatInt(sessList.Items[1].ID, 10), nil)
+	kickOtherReq.AddCookie(sess2Cookie)
+	kickOtherRec := httptest.NewRecorder()
+	handler.ServeHTTP(kickOtherRec, kickOtherReq)
+	if kickOtherRec.Code != http.StatusNoContent {
+		t.Fatalf("kick other session = %d, want 204", kickOtherRec.Code)
+	}
+
+	staleMeReq := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	staleMeReq.AddCookie(sess1Cookie)
+	staleMeRec := httptest.NewRecorder()
+	handler.ServeHTTP(staleMeRec, staleMeReq)
+	if staleMeRec.Code != http.StatusUnauthorized {
+		t.Fatalf("kicked session /me = %d, want 401", staleMeRec.Code)
+	}
+}
+
+/*
 listAllCodes 用 limit=1 逐页跟 next_cursor，直到没有下一页。
 游标原样放进 query，服务端按 sort 解码后再交给 SQL。
 */

@@ -90,8 +90,8 @@ var (
 /*
 Store 是 PostgreSQL 存储层门面，隐式实现 redirector.LinkStore、console.Store、
 click.Store、console.APIKeyAuthenticator、console.SessionStore、console.MemberStore、
-console.OrgStore、console.InvitationStore、console.APIKeyStore、console.AuditLogStore
-以及 cmd/console 运维命令所需的存储能力。
+console.OrgStore、console.InvitationStore、console.APIKeyStore、console.AuditLogStore、
+console.AccountStore、console.IdentityBinder 以及 cmd/console 运维命令所需的存储能力。
 */
 type Store struct {
 	*pgredirect.Store

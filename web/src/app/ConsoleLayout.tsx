@@ -9,10 +9,11 @@ import {
   Menu,
   Plus,
   ScrollText,
+  Settings,
   Users,
   Webhook,
 } from 'lucide-react';
-import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { BrandLogo } from '@/components/BrandLogo';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -289,6 +290,19 @@ export function ConsoleLayout() {
               <div className="truncate text-[11px] text-muted-foreground">{user.email}</div>
             )}
           </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Link
+                to={routes.accountSettings()}
+                aria-label="账号设置"
+                onClick={() => setMobileMenuOpen(false)}
+                className="inline-flex size-7 items-center justify-center rounded-lg text-ink-secondary transition-colors hover:bg-paper-warm hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+              >
+                <Settings className="size-3.5" />
+              </Link>
+            </TooltipTrigger>
+            <TooltipContent side="top">账号与设备安全</TooltipContent>
+          </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button

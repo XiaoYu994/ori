@@ -58,7 +58,9 @@ type Options struct {
 	Authorizer Authorizer
 	// Sessions 非空时支持会话 Cookie + X-Org-ID 鉴权，并注册 logout 和 /me。
 	Sessions SessionStore
-	// AuthMethods 是启用的用户登录方式插件（如 OIDC、GitHub 或未来手机号 OTP）。
+	// IdentityBinder 非空且 Sessions 非空时，登录插件同时开启已登录态身份绑定入口（ADR 0039）。
+	IdentityBinder IdentityBinder
+	// AuthMethods 是启用的用户登录方式插件（如 OIDC、GitHub、邮箱/手机号 OTP）。
 	AuthMethods []AuthMethod
 	// Modules 是启用的可选 HTTP 业务模块（orgs、members、invitations、api_keys、audit、webhooks、analytics 等）。
 	Modules []Module
@@ -112,6 +114,7 @@ type serverDeps struct {
 	sessions          SessionAuthenticator
 	authorizer        Authorizer
 	sessionMgr        SessionManager
+	identityBinder    IdentityBinder
 	authMethods       []AuthMethod
 	modules           []Module
 	riskScanEnabled   bool
@@ -142,6 +145,7 @@ func New(logger *slog.Logger, store LinkStore, requestTimeout time.Duration, reg
 		sessions:          opts.Sessions,
 		authorizer:        opts.Authorizer,
 		sessionMgr:        opts.Sessions,
+		identityBinder:    opts.IdentityBinder,
 		authMethods:       opts.AuthMethods,
 		modules:           opts.Modules,
 		riskScanEnabled:   opts.RiskScanEnabled,
@@ -173,7 +177,7 @@ func newServer(d serverDeps) *Server {
 		}
 	}
 	if hasNonNilMethod || d.sessionMgr != nil {
-		auth = newAuthHandler(logger, d.authMethods, d.sessionMgr, csrf, d.sessionTTL)
+		auth = newAuthHandler(logger, d.authMethods, d.sessionMgr, d.identityBinder, csrf, d.sessionTTL)
 	}
 
 	modules, moduleSet := indexModules(d.modules)

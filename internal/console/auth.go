@@ -154,7 +154,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		return
 	}
 
-	p, err := s.sessions.AuthenticateSessionForOrg(r.Context(), cookie.Value, orgID)
+	p, err := s.sessions.AuthenticateSessionForOrg(withRequestSessionMeta(r), cookie.Value, orgID)
 	if errors.Is(err, identity.ErrUnauthenticated) {
 		s.writeSessionUnauthorized(r, w)
 		return

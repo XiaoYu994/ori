@@ -140,6 +140,22 @@ type Input struct {
 	Salt      []byte
 }
 
+// UserAgentSummary 是对客户端 User-Agent 解析后得到的结构化设备、系统与浏览器归类。
+type UserAgentSummary struct {
+	Device  string
+	OS      string
+	Browser string
+}
+
+/*
+SummarizeUserAgent 复用统一 User-Agent 解析器归类客户端设备、操作系统与浏览器，
+供管理台多设备活跃会话展示复用，避免维护第二套解析规则（ADR 0039）。
+*/
+func SummarizeUserAgent(raw string) UserAgentSummary {
+	summary, _, _ := classifyUserAgent(raw)
+	return summary
+}
+
 /*
 NewClick 从请求元数据构造一次点击。
 Bot 流量会被标记为 IsBot=true 且不生成 VisitorHash、不写入人类分析维度；
@@ -147,7 +163,37 @@ Bot 流量会被标记为 IsBot=true 且不生成 VisitorHash、不写入人类�
 分类仅用于看板统计，不能作为安全边界。
 */
 func NewClick(in Input) Click {
-	ua := truncate(in.UserAgent, maxUserAgentBytes)
+	summary, ua, bot := classifyUserAgent(in.UserAgent)
+	if bot {
+		return Click{
+			LinkID: in.LinkID,
+			At:     in.At,
+			IsBot:  true,
+			Device: DeviceBot,
+		}
+	}
+
+	trigger := TriggerClick
+	if in.Trigger == TriggerQR {
+		trigger = TriggerQR
+	}
+
+	return Click{
+		LinkID:      in.LinkID,
+		At:          in.At,
+		IsBot:       false,
+		Referrer:    referrerHost(in.Referer),
+		Device:      summary.Device,
+		OS:          summary.OS,
+		Browser:     summary.Browser,
+		Country:     NormalizeCountry(in.Country),
+		Trigger:     trigger,
+		VisitorHash: visitorHash(in.Salt, in.At, in.ClientIP, ua),
+	}
+}
+
+func classifyUserAgent(raw string) (UserAgentSummary, string, bool) {
+	ua := truncate(raw, maxUserAgentBytes)
 	lower := strings.ToLower(ua)
 
 	cli := isCLI(lower)
@@ -166,34 +212,21 @@ func NewClick(in Input) Click {
 	// CLI 工具与已识别的 App 内置浏览器（如 Instagram WebView）不交给库的 Bot 判定，避免误伤。
 	bot := explicitBot || (!cli && inApp == "" && parsed.IsBot())
 	if bot {
-		return Click{
-			LinkID: in.LinkID,
-			At:     in.At,
-			IsBot:  true,
-			Device: DeviceBot,
-		}
+		return UserAgentSummary{
+			Device:  DeviceBot,
+			OS:      OSOther,
+			Browser: BrowserOther,
+		}, ua, true
 	}
 
 	osName := resolveOS(lower, parsed, cli)
 	device := resolveDevice(lower, parsed, osName, cli)
 	browser := resolveBrowser(parsed, inApp, cli)
-	trigger := TriggerClick
-	if in.Trigger == TriggerQR {
-		trigger = TriggerQR
-	}
-
-	return Click{
-		LinkID:      in.LinkID,
-		At:          in.At,
-		IsBot:       false,
-		Referrer:    referrerHost(in.Referer),
-		Device:      device,
-		OS:          osName,
-		Browser:     browser,
-		Country:     NormalizeCountry(in.Country),
-		Trigger:     trigger,
-		VisitorHash: visitorHash(in.Salt, in.At, in.ClientIP, ua),
-	}
+	return UserAgentSummary{
+		Device:  device,
+		OS:      osName,
+		Browser: browser,
+	}, ua, false
 }
 
 /*

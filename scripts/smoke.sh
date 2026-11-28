@@ -833,6 +833,7 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	"$CONSOLE_BASE/api/v1/capabilities")
 assert_eq "$status" 200 'GET /api/v1/capabilities 状态码'
 grep -Fq '"id":"oidc","kind":"redirect","login_url":"/api/v1/auth/oidc/login"' "$TMP/body" || fail "capabilities 缺少 oidc 登录方式: $(cat "$TMP/body")"
+grep -Fq '"link_url":"/api/v1/auth/oidc/link"' "$TMP/body" || fail "capabilities oidc 缺少 link_url: $(cat "$TMP/body")"
 grep -Fq '"analytics":true' "$TMP/body" || fail "capabilities 缺少 analytics=true: $(cat "$TMP/body")"
 grep -Fq '"webhooks":true' "$TMP/body" || fail "capabilities 缺少 webhooks=true: $(cat "$TMP/body")"
 grep -Fq '"risk_scan":true' "$TMP/body" || fail "capabilities 缺少 risk_scan=true: $(cat "$TMP/body")"
@@ -985,9 +986,11 @@ assert_eq "$status" 200 'GET /api/v1/capabilities 状态码'
 grep -Fq '"kind":"phone_otp"' "$TMP/body" || fail "capabilities 缺少 phone_otp 登录方式: $(cat "$TMP/body")"
 grep -Fq '"send_code_url":"/api/v1/auth/phone/send-code"' "$TMP/body" || fail "capabilities 缺少 send_code_url: $(cat "$TMP/body")"
 grep -Fq '"verify_code_url":"/api/v1/auth/phone/verify"' "$TMP/body" || fail "capabilities 缺少 verify_code_url: $(cat "$TMP/body")"
+grep -Fq '"bind_url":"/api/v1/auth/phone/bind"' "$TMP/body" || fail "capabilities 缺少 bind_url: $(cat "$TMP/body")"
 grep -Fq '"kind":"email_otp"' "$TMP/body" || fail "capabilities 缺少 email_otp 登录方式: $(cat "$TMP/body")"
 grep -Fq '"send_code_url":"/api/v1/auth/email/send-code"' "$TMP/body" || fail "capabilities 缺少 email send_code_url: $(cat "$TMP/body")"
 grep -Fq '"verify_code_url":"/api/v1/auth/email/verify"' "$TMP/body" || fail "capabilities 缺少 email verify_code_url: $(cat "$TMP/body")"
+grep -Fq '"bind_url":"/api/v1/auth/email/bind"' "$TMP/body" || fail "capabilities 缺少 email bind_url: $(cat "$TMP/body")"
 
 smoke_phone='+8613800138099'
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
@@ -1664,6 +1667,183 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
 assert_eq "$status" 200 '受邀新邮箱 GET /api/v1/me 状态码'
 grep -Fq "\"id\":$smoke_tenant_id,\"name\":\"smoke\",\"role\":\"member\"" "$TMP/body" \
 	|| fail "受邀新邮箱 Email OTP 登录后未自动兑现组织成员关系: $(cat "$TMP/body")"
+
+echo 'smoke: account settings'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	"$CONSOLE_BASE/api/v1/account/identities")
+assert_eq "$status" 401 '未登录 GET /api/v1/account/identities 状态码'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X PATCH -H 'Content-Type: application/json' -b "$return_cookies" \
+	-d '{"name":"Alice Smoke"}' \
+	"$CONSOLE_BASE/api/v1/account/profile")
+assert_eq "$status" 200 'PATCH /api/v1/account/profile 状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'account profile Cache-Control'
+grep -Fq '"name":"Alice Smoke"' "$TMP/body" || fail "更新昵称响应缺少新昵称: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-b "$return_cookies" "$CONSOLE_BASE/api/v1/account/identities")
+assert_eq "$status" 200 'GET /api/v1/account/identities 状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'account identities Cache-Control'
+grep -Fq '"provider":"oidc"' "$TMP/body" || fail "身份列表缺少 oidc: $(cat "$TMP/body")"
+grep -Fq '"provider":"email"' "$TMP/body" || fail "身份列表缺少 email: $(cat "$TMP/body")"
+
+smoke_bind_phone='+8613800138077'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"phone\":\"$smoke_bind_phone\"}" \
+	"$CONSOLE_BASE/api/v1/auth/phone/send-code")
+assert_eq "$status" 200 '绑定手机号 send-code 状态码'
+
+bind_phone_otp_code=$(python3 -c "
+import json, sys
+with open('$TMP/sms_messages.jsonl', 'r', encoding='utf-8') as f:
+    rows = [json.loads(line) for line in f if line.strip()]
+for r in reversed(rows):
+    if r.get('to') == '$smoke_bind_phone':
+        print(r.get('code', ''))
+        sys.exit(0)
+sys.exit(1)
+") || fail "本地 SMS 桩未收到 $smoke_bind_phone 的绑定验证码"
+[ "${#bind_phone_otp_code}" -eq 6 ] || fail "绑定手机号验证码格式非法: $bind_phone_otp_code"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-d "{\"phone\":\"$smoke_bind_phone\",\"code\":\"$bind_phone_otp_code\"}" \
+	"$CONSOLE_BASE/api/v1/auth/phone/bind")
+assert_eq "$status" 401 '未登录 POST /api/v1/auth/phone/bind 状态码'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' -b "$return_cookies" \
+	-d "{\"phone\":\"$smoke_bind_phone\",\"code\":\"$bind_phone_otp_code\"}" \
+	"$CONSOLE_BASE/api/v1/auth/phone/bind")
+assert_eq "$status" 200 'POST /api/v1/auth/phone/bind 状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'phone bind Cache-Control'
+grep -Fq '"provider":"phone"' "$TMP/body" || fail "绑定手机响应缺少 phone provider: $(cat "$TMP/body")"
+grep -Fq '"label":"+86****8077"' "$TMP/body" || fail "绑定手机响应缺少脱敏手机号: $(cat "$TMP/body")"
+grep -Fq '"already_bound":false' "$TMP/body" || fail "首次绑定手机不应标记 already_bound: $(cat "$TMP/body")"
+
+phone_identity_id=$(python3 -c "
+import json, sys
+print(json.load(sys.stdin)['identity']['id'])
+" <"$TMP/body") || fail "提取新绑定 phone identity_id 失败: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X DELETE -b "$return_cookies" \
+	"$CONSOLE_BASE/api/v1/account/identities/$phone_identity_id")
+assert_eq "$status" 204 'DELETE /api/v1/account/identities/{id} 解绑手机号状态码'
+
+# 单身份账号禁止解绑最后一个登录凭据（409），且尝试绑定已被他人持有的 OIDC 身份重定向 bind_error=conflict。
+invitee_identity_id=$(curl -sS --max-time 10 -b "$email_invitee_cookies" \
+	"$CONSOLE_BASE/api/v1/account/identities" | python3 -c "
+import json, sys
+items = json.load(sys.stdin).get('items', [])
+assert len(items) == 1, items
+print(items[0]['id'])
+") || fail '获取受邀用户唯一身份 ID 失败'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X DELETE -b "$email_invitee_cookies" \
+	"$CONSOLE_BASE/api/v1/account/identities/$invitee_identity_id")
+assert_eq "$status" 409 '禁止解绑最后一个登录身份应返回 409'
+grep -Fq 'at least one login method' "$TMP/body" || fail "409 错误信息不符合预期: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -c "$email_invitee_cookies" -b "$email_invitee_cookies" -w '%{http_code}' \
+	-X POST "$CONSOLE_BASE/api/v1/auth/oidc/link")
+assert_eq "$status" 200 'POST /api/v1/auth/oidc/link 状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'oidc link Cache-Control'
+link_authorize_url=$(python3 -c "import json, sys; print(json.load(sys.stdin)['authorize_url'])" <"$TMP/body") \
+	|| fail "oidc link 缺少 authorize_url: $(cat "$TMP/body")"
+link_dex_meta=$(curl -sS --max-time 10 -L \
+	-o "$TMP/dex_link.html" -w '%{http_code} %{url_effective}' \
+	"$link_authorize_url") || fail '访问 OIDC link authorize_url 失败'
+assert_eq "${link_dex_meta%% *}" 200 'OIDC link 跳转 Dex 登录页状态码'
+link_dex_url=${link_dex_meta#* }
+link_end_meta=$(curl -sS --max-time 10 -L \
+	-c "$email_invitee_cookies" -b "$email_invitee_cookies" \
+	-o "$TMP/body" -w '%{http_code} %{url_effective}' \
+	--data-urlencode "login=$SMOKE_OIDC_USER_EMAIL" \
+	--data-urlencode "password=$SMOKE_OIDC_USER_PASSWORD" \
+	"$link_dex_url") || fail '提交 OIDC link Dex 表单失败'
+assert_eq "${link_end_meta%% *}" 200 'OIDC link 冲突重定向后 SPA 落地状态码'
+link_end_url=${link_end_meta#* }
+case "$link_end_url" in
+	"$CONSOLE_BASE/settings/account?"*bind_error=conflict*) ;;
+	*) fail "OIDC link 跨账号冲突未附带 bind_error=conflict 跳回 /settings/account: $link_end_url" ;;
+esac
+case "$link_end_url" in
+	*bind_status=error*provider=oidc*|*provider=oidc*bind_status=error*) ;;
+	*) fail "OIDC link 冲突重定向缺少 bind_status=error 或 provider=oidc: $link_end_url" ;;
+esac
+
+# 多设备会话与下线：再以 Android Mobile UA 登录一条 Alice 会话后逐一与批量踢出。
+alice_mobile_cookies=$TMP/alice_mobile_cookies.txt
+smoke_mobile_ua='Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'
+mobile_meta=$(curl -sS --max-time 10 -L \
+	-A "$smoke_mobile_ua" \
+	-c "$alice_mobile_cookies" -b "$alice_mobile_cookies" \
+	-o "$TMP/dex_mobile.html" -w '%{http_code} %{url_effective}' \
+	"$CONSOLE_BASE/api/v1/auth/oidc/login") || fail '移动设备 UA OIDC 登录初始化失败'
+assert_eq "${mobile_meta%% *}" 200 '移动设备 OIDC 跳转 Dex 状态码'
+mobile_dex_url=${mobile_meta#* }
+status=$(curl -sS --max-time 10 -L \
+	-A "$smoke_mobile_ua" \
+	-c "$alice_mobile_cookies" -b "$alice_mobile_cookies" \
+	-o "$TMP/body" -w '%{http_code}' \
+	--data-urlencode "login=$SMOKE_OIDC_USER_EMAIL" \
+	--data-urlencode "password=$SMOKE_OIDC_USER_PASSWORD" \
+	"$mobile_dex_url") || fail '移动设备 OIDC 表单登录失败'
+assert_eq "$status" 200 '移动设备 OIDC callback 状态码'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-b "$return_cookies" "$CONSOLE_BASE/api/v1/account/sessions")
+assert_eq "$status" 200 'GET /api/v1/account/sessions 状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'account sessions Cache-Control'
+grep -Fq '"device":"mobile"' "$TMP/body" || fail "活跃会话列表未解析出移动设备摘要: $(cat "$TMP/body")"
+grep -Fq '"os":"android"' "$TMP/body" || fail "活跃会话列表未解析出 android 系统: $(cat "$TMP/body")"
+
+session_ids=$(python3 -c "
+import json, sys
+items = json.load(sys.stdin).get('items', [])
+assert len(items) >= 3, f'expected >= 3 sessions, got {len(items)}: {items}'
+curr = [s['id'] for s in items if s.get('current')]
+assert len(curr) == 1, items
+mob = [s['id'] for s in items if (not s.get('current')) and s.get('device') == 'mobile']
+assert len(mob) >= 1, items
+print(f'{curr[0]} {mob[0]}')
+" <"$TMP/body") || fail "解析当前与移动端会话 ID 失败: $(cat "$TMP/body")"
+current_session_id=${session_ids%% *}
+mobile_session_id=${session_ids#* }
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X DELETE -b "$return_cookies" \
+	"$CONSOLE_BASE/api/v1/account/sessions/$current_session_id")
+assert_eq "$status" 400 '禁止在设备列表踢出当前会话应返回 400'
+grep -Fq 'cannot revoke current session' "$TMP/body" || fail "踢出当前会话错误信息不符合预期: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-X DELETE -b "$return_cookies" \
+	"$CONSOLE_BASE/api/v1/account/sessions/$mobile_session_id")
+assert_eq "$status" 204 'DELETE /api/v1/account/sessions/{id} 踢出移动设备状态码'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-b "$alice_mobile_cookies" "$CONSOLE_BASE/api/v1/me")
+assert_eq "$status" 401 '被踢移动设备重放旧会话应返回 401'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X DELETE -b "$return_cookies" \
+	"$CONSOLE_BASE/api/v1/account/sessions")
+assert_eq "$status" 200 'DELETE /api/v1/account/sessions 踢出其余设备状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'revoke others Cache-Control'
+grep -Fq '"revoked_count":1' "$TMP/body" || fail "踢出其余设备 revoked_count 不为 1: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-b "$email_oidc_cookies" "$CONSOLE_BASE/api/v1/me")
+assert_eq "$status" 401 '其余设备在全部下线后应返回 401'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
+	-b "$return_cookies" "$CONSOLE_BASE/api/v1/me")
+assert_eq "$status" 200 '踢出其余设备后当前会话仍应保持 200'
+grep -Fq '"name":"Alice Smoke"' "$TMP/body" || fail "/me 未反映更新后的用户昵称: $(cat "$TMP/body")"
 
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)

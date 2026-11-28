@@ -39,6 +39,13 @@ func noStore(next http.Handler) http.Handler {
 	})
 }
 
+func withRequestSessionMeta(r *http.Request) context.Context {
+	return identity.WithSessionMeta(r.Context(), identity.SessionMeta{
+		UserAgent: r.UserAgent(),
+		ClientIP:  httpx.ClientIPFrom(r.Context()),
+	})
+}
+
 func requireCSRF(logger *slog.Logger, csrf *http.CrossOriginProtection) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +125,8 @@ func requireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 				return
 			}
 
-			info, err := sessions.GetSessionInfo(r.Context(), cookies[0].Value)
+			reqCtx := withRequestSessionMeta(r)
+			info, err := sessions.GetSessionInfo(reqCtx, cookies[0].Value)
 			if errors.Is(err, identity.ErrUnauthenticated) {
 				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, "unauthorized")
 				return
@@ -128,7 +136,7 @@ func requireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 				return
 			}
 
-			ctx := withSessionInfo(r.Context(), info)
+			ctx := withSessionInfo(reqCtx, info)
 			if opts.writeAction {
 				ctx = audit.WithMeta(ctx, audit.UserMeta(info.User.ID, httpx.RequestIDFrom(ctx)))
 			}

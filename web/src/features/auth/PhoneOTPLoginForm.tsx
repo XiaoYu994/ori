@@ -7,27 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Label, Select } from '@/components/ui/input';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { useSendPhoneOTP, useVerifyPhoneOTP } from './api';
-
-const DIAL_CODES = [
-  { value: '+86', label: '+86' },
-  { value: '+852', label: '+852' },
-  { value: '+853', label: '+853' },
-  { value: '+886', label: '+886' },
-  { value: '+1', label: '+1' },
-  { value: '+81', label: '+81' },
-  { value: '+44', label: '+44' },
-  { value: '+65', label: '+65' },
-] as const;
-
-function normalizePhone(dialCode: string, raw: string): string {
-  const compact = raw.trim().replace(/[\s-]/g, '');
-  if (!compact) return '';
-  if (compact.startsWith('+')) {
-    return compact;
-  }
-  const digits = compact.replace(/\D/g, '');
-  return digits ? `${dialCode}${digits}` : '';
-}
+import { DIAL_CODES, normalizePhoneInput } from './otp-helpers';
 
 interface PhoneOTPLoginFormProps {
   id: string;
@@ -63,7 +43,7 @@ export function PhoneOTPLoginForm({
     return () => window.clearInterval(timer);
   }, [coolingDown]);
 
-  const normalizedPhone = normalizePhone(dialCode, phone);
+  const normalizedPhone = normalizePhoneInput(dialCode, phone);
 
   async function handleSendCode() {
     if (!normalizedPhone) {

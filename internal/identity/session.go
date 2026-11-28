@@ -67,8 +67,9 @@ type UserOrg struct {
 	LinkQuota int64
 }
 
-// SessionInfo 是当前有效会话关联的用户、到期时刻与所属组织列表。
+// SessionInfo 是当前有效会话关联的会话编号、用户、到期时刻与所属组织列表。
 type SessionInfo struct {
+	SessionID int64
 	User      User
 	ExpiresAt time.Time
 	Orgs      []UserOrg

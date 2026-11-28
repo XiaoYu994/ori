@@ -25,6 +25,8 @@ const (
 	ModuleWebhooks = "webhooks"
 	// ModuleAnalytics 是点击统计查询模块名。
 	ModuleAnalytics = "analytics"
+	// ModuleAccount 是个人账号资料、多身份与多设备会话治理模块名（ADR 0039）。
+	ModuleAccount = "account"
 )
 
 /*
@@ -216,4 +218,40 @@ func (m *statsModule) Name() string { return ModuleAnalytics }
 func (m *statsModule) RegisterRoutes(r RouteRegistrar) {
 	h := newStatsHandler(r.Logger, m.stats)
 	r.Mux.Handle("GET "+apiV1Prefix+"/links/{code}/stats", r.Console(identity.PermStatsRead, h.handleStats))
+}
+
+type accountModule struct {
+	sessions SessionManager
+	store    AccountStore
+}
+
+// NewAccountModule 构造纯用户级个人账号设置与会话治理模块（/api/v1/account/*，ADR 0039）。
+func NewAccountModule(sessions SessionManager, store AccountStore) Module {
+	if sessions == nil || store == nil {
+		return nil
+	}
+	return &accountModule{sessions: sessions, store: store}
+}
+
+func (m *accountModule) Name() string { return ModuleAccount }
+
+func (m *accountModule) RegisterRoutes(r RouteRegistrar) {
+	h := newAccountHandler(r.Logger, m.store)
+	wrap := r.IPRateLimit
+	if wrap == nil {
+		wrap = func(next http.Handler) http.Handler { return next }
+	}
+	readGuard := func(fn http.HandlerFunc) http.Handler {
+		return wrap(requireSession(r.Logger, m.sessions, nil, sessionGuardOptions{writeAction: false})(fn))
+	}
+	writeGuard := func(fn http.HandlerFunc) http.Handler {
+		return wrap(requireSession(r.Logger, m.sessions, r.CSRF, sessionGuardOptions{writeAction: true})(fn))
+	}
+
+	r.Mux.Handle("PATCH "+apiV1Prefix+"/account/profile", writeGuard(h.handleUpdateProfile))
+	r.Mux.Handle("GET "+apiV1Prefix+"/account/identities", readGuard(h.handleListIdentities))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/account/identities/{id}", writeGuard(h.handleUnlinkIdentity))
+	r.Mux.Handle("GET "+apiV1Prefix+"/account/sessions", readGuard(h.handleListSessions))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/account/sessions/{id}", writeGuard(h.handleRevokeSession))
+	r.Mux.Handle("DELETE "+apiV1Prefix+"/account/sessions", writeGuard(h.handleRevokeOtherSessions))
 }

@@ -379,3 +379,39 @@ func TestNewClickTruncatesUserAgent(t *testing.T) {
 		t.Error("User-Agent was not truncated before hashing")
 	}
 }
+
+func TestSummarizeUserAgent(t *testing.T) {
+	tests := []struct {
+		name string
+		ua   string
+		want UserAgentSummary
+	}{
+		{
+			name: "empty",
+			ua:   "",
+			want: UserAgentSummary{Device: DeviceOther, OS: OSOther, Browser: BrowserOther},
+		},
+		{
+			name: "chrome macos",
+			ua:   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+			want: UserAgentSummary{Device: DeviceDesktop, OS: OSMacOS, Browser: BrowserChrome},
+		},
+		{
+			name: "iphone wechat",
+			ua:   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.47",
+			want: UserAgentSummary{Device: DeviceMobile, OS: OSIOS, Browser: BrowserWeChat},
+		},
+		{
+			name: "curl cli",
+			ua:   "curl/8.7.1",
+			want: UserAgentSummary{Device: DeviceOther, OS: OSOther, Browser: BrowserCLI},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SummarizeUserAgent(tt.ua); got != tt.want {
+				t.Errorf("SummarizeUserAgent(%q) = %+v, want %+v", tt.ua, got, tt.want)
+			}
+		})
+	}
+}
