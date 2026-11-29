@@ -207,5 +207,34 @@ describe('APIKeysPage', () => {
       expect(infoSpy).toHaveBeenCalledWith('剪贴板不可用，请点击「显示明文」后手动复制');
     });
     expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining(secret2));
+
+    // 在示例命令中填入明文后，即使剪贴板失败也绝不能把明文泄露到 toast 中。
+    await user.click(screen.getByLabelText('在示例命令中填入本次明文'));
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'));
+    infoSpy.mockClear();
+    await user.click(screen.getByRole('button', { name: '复制命令' }));
+    await waitFor(() => {
+      expect(infoSpy).toHaveBeenCalledWith('剪贴板不可用，请从下方命令框手动复制');
+    });
+    expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining(secret2));
+  });
+
+  it('does not render empty state simultaneously when initial load fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/members') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/api-keys') {
+        return jsonResponse({ code: 'INTERNAL_ERROR', message: 'internal error' }, 500);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<APIKeysPage />, { orgId: 5, role: 'owner' });
+
+    expect(await screen.findByText(/加载 API Key 失败/)).toBeInTheDocument();
+    expect(screen.queryByText('当前状态筛选下没有密钥')).not.toBeInTheDocument();
+    expect(screen.queryByText('还没有组织 API Key')).not.toBeInTheDocument();
   });
 });

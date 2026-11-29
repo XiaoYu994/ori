@@ -1,5 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { WebhooksPage } from './WebhooksPage';
@@ -171,7 +172,8 @@ describe('WebhooksPage', () => {
     expect(secretNode).toHaveTextContent(secret);
     expect(await screen.findByText('https://hooks.example.com/events')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '操作 Webhook #12' }));
+    const toastSuccessSpy = vi.spyOn(toast, 'success');
+    await user.click(screen.getByRole('button', { name: '操作 prod-sink' }));
     await user.click(await screen.findByRole('menuitem', { name: /发送测试请求/ }));
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -179,6 +181,12 @@ describe('WebhooksPage', () => {
         expect.objectContaining({ method: 'POST' }),
       );
     });
+    expect(toastSuccessSpy).toHaveBeenCalledWith(
+      '已向「prod-sink」发送测试请求（dlv_91）',
+      expect.objectContaining({
+        action: expect.objectContaining({ label: '查看投递记录' }),
+      }),
+    );
 
     await user.click(screen.getByRole('button', { name: /投递记录/ }));
     expect(await screen.findByText('HTTP 200')).toBeInTheDocument();

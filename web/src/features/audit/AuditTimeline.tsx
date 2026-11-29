@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { ArrowRight, Bot, KeyRound, Terminal, User } from 'lucide-react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { routes } from '@/app/routes';
 import { CopyButton } from '@/components/CopyButton';
 import { Badge } from '@/components/ui/badge';
@@ -49,6 +49,8 @@ export function AuditTimeline({
   isFetchingNextPage = false,
   onLoadMore,
 }: AuditTimelineProps) {
+  const location = useLocation();
+  const fromState = { from: location.pathname + location.search };
   const groupedEvents = useMemo(() => {
     const groups: Array<{ dateLabel: string; items: AuditEvent[] }> = [];
     for (const ev of events) {
@@ -101,11 +103,17 @@ export function AuditTimeline({
                         <Badge variant={actionMeta.variant} className="px-2 py-0.5 text-xs">
                           {actionMeta.label}
                         </Badge>
-                        <span className="truncate text-sm font-semibold text-ink">
+                        <span
+                          className="truncate text-sm font-semibold text-ink"
+                          title={actorLabel(ev)}
+                        >
                           {actorLabel(ev)}
                         </span>
                         {ev.actor_kind === 'user' && ev.actor_email && ev.actor_name && (
-                          <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                          <span
+                            className="hidden truncate text-xs text-muted-foreground sm:inline"
+                            title={ev.actor_email}
+                          >
                             {ev.actor_email}
                           </span>
                         )}
@@ -120,6 +128,7 @@ export function AuditTimeline({
                               {linkTargetReachable ? (
                                 <Link
                                   to={routes.linkStats(orgId, ev.target_id)}
+                                  state={fromState}
                                   className="font-mono font-bold text-ink underline decoration-hl-yellow decoration-2 underline-offset-2 hover:bg-hl-yellow/40"
                                 >
                                   {ev.target_id}
@@ -137,25 +146,24 @@ export function AuditTimeline({
 
                     <div className="flex shrink-0 items-center gap-1.5 pl-11 sm:pl-0">
                       {ev.request_id && (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-xs text-muted-foreground opacity-80 transition-opacity group-hover:opacity-100">
-                              <span
-                                title={ev.request_id}
-                                className="hidden max-w-[110px] truncate md:inline"
-                              >
-                                {ev.request_id}
+                        <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-xs text-muted-foreground opacity-80 transition-opacity group-hover:opacity-100">
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="inline-flex items-center">
+                                <span className="hidden max-w-[110px] truncate md:inline">
+                                  {ev.request_id}
+                                </span>
+                                <span className="font-sans md:hidden">请求编号</span>
                               </span>
-                              <span className="font-sans md:hidden">请求编号</span>
-                              <CopyButton
-                                value={ev.request_id}
-                                label={`复制请求编号 ${ev.request_id}`}
-                                toastMessage="已复制请求编号"
-                              />
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent>请求编号：{ev.request_id}</TooltipContent>
-                        </Tooltip>
+                            </TooltipTrigger>
+                            <TooltipContent>请求编号：{ev.request_id}</TooltipContent>
+                          </Tooltip>
+                          <CopyButton
+                            value={ev.request_id}
+                            label={`复制请求编号 ${ev.request_id}`}
+                            toastMessage="已复制请求编号"
+                          />
+                        </span>
                       )}
                       <Tooltip>
                         <TooltipTrigger asChild>

@@ -15,8 +15,9 @@ import { isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api'
 import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
 import { subscribeAuthLogout } from '@/lib/auth-broadcast';
 import { MAX_ORG_NAME_BYTES } from '@/lib/constants';
-import { utf8ByteLength } from '@/lib/form-helpers';
+import { type FormError, formErrorFrom, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
 import { useDocumentTitle } from '@/lib/use-document-title';
+import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import { useCreateOrg } from './api';
 
 export function OnboardingPage() {
@@ -26,9 +27,10 @@ export function OnboardingPage() {
   const meQuery = useMe();
   const createOrg = useCreateOrg();
   const logout = useLogout();
+  const idem = useDraftIdempotencyKey();
   const handling401Ref = useRef(false);
   const [name, setName] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -86,20 +88,28 @@ export function OnboardingPage() {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setFormError('请输入组织名称');
+      setFormError({ message: '请输入组织名称' });
+      return;
+    }
+    if (hasControlChars(trimmed)) {
+      setFormError({ message: '组织名称不能包含控制字符' });
       return;
     }
     if (utf8ByteLength(trimmed) > MAX_ORG_NAME_BYTES) {
-      setFormError('组织名称过长，请精简后再试');
+      setFormError({ message: '组织名称过长，请精简后再试' });
       return;
     }
     setFormError(null);
     try {
-      const created = await createOrg.mutateAsync(trimmed);
+      const created = await createOrg.mutateAsync({
+        name: trimmed,
+        idempotencyKey: idem.getKey(trimmed),
+      });
+      idem.reset();
       toast.success(`欢迎来到 ${created.name}`);
       void navigate(routes.orgLinks(created.id), { replace: true });
     } catch (err) {
-      setFormError(getErrorMessage(err));
+      setFormError(formErrorFrom(err));
     }
   }
 
@@ -170,11 +180,17 @@ export function OnboardingPage() {
                   placeholder="例如：Acme Studio"
                   autoFocus
                   required
+                  aria-invalid={Boolean(formError)}
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setFormError(null);
+                  }}
                 />
               </div>
-              {formError && <ErrorAlert compact message={formError} />}
+              {formError && (
+                <ErrorAlert compact message={formError.message} error={formError.error} />
+              )}
               <Button
                 type="submit"
                 variant="highlight"

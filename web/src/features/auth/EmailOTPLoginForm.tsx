@@ -181,7 +181,10 @@ export function EmailOTPLoginForm({
             placeholder="输入 6 位数字验证码"
             className="h-10 text-center font-mono text-base font-semibold tracking-[0.35em] placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal"
             value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            onChange={(e) => {
+              setCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+              setFormError(null);
+            }}
           />
           {expiresInSec !== null && (
             <p className="text-xs tabular-nums text-muted-foreground">
@@ -231,7 +234,10 @@ export function EmailOTPLoginForm({
           placeholder="you@example.com"
           className="h-10"
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            setFormError(null);
+          }}
         />
       </div>
 
@@ -251,7 +257,7 @@ export function EmailOTPLoginForm({
           variant="highlight"
           size="lg"
           className="group w-full font-semibold tabular-nums"
-          disabled={sendOTP.isPending || targetCooldown > 0 || !hasBasicEmail}
+          disabled={sendOTP.isPending || targetCooldown > 0 || !email.trim()}
         >
           {sendOTP.isPending
             ? '发送中…'
@@ -261,7 +267,7 @@ export function EmailOTPLoginForm({
           <Send className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
         </Button>
 
-        {targetCooldown > 0 && hasBasicEmail && (
+        {isSameSentEmail && hasBasicEmail && (
           <div className="text-center">
             <button
               type="button"

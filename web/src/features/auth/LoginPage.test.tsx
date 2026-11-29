@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse } from '@/test/test-utils';
 import type { AuthMethodDescriptor } from './api';
@@ -464,5 +464,69 @@ describe('LoginPage', () => {
     expect(
       await screen.findByText('暂未开放任何登录方式，请联系工作台管理员检查登录配置。'),
     ).toBeInTheDocument();
+  });
+
+  it('displays auth_error banner while cleaning URL params without dropping return_to, and validates malformed email on submit', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [
+            { id: 'github', kind: 'redirect', login_url: '/api/v1/auth/github/login' },
+            {
+              id: 'email',
+              kind: 'email_otp',
+              send_code_url: '/api/v1/auth/email/send-code',
+              verify_code_url: '/api/v1/auth/email/verify',
+            },
+          ],
+          features: { analytics: true, webhooks: false, risk_scan: true, email: true },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    function LocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="loc-search">{loc.search}</div>;
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter
+          initialEntries={[
+            '/login?auth_error=cancelled&provider=github&return_to=%2Forgs%2F1%2Flinks',
+          ]}
+        >
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <>
+                  <LoginPage />
+                  <LocationProbe />
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('已取消 GitHub 登录授权。')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('loc-search')).toHaveTextContent('?return_to=%2Forgs%2F1%2Flinks');
+    });
+
+    await user.type(await screen.findByLabelText('邮箱地址'), 'not-an-email');
+    await user.click(screen.getByRole('button', { name: '获取验证码' }));
+    expect(await screen.findByText('请输入格式正确的邮箱地址')).toBeInTheDocument();
   });
 });

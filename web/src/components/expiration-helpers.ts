@@ -43,7 +43,18 @@ export function resolveExpiration(
     return initialIso ? { action: 'clear' } : { action: 'unchanged' };
   }
   if (selection.kind === 'preset') {
-    if (!selection.iso) {
+    const nowMs = Date.now();
+    if (selection.presetHours && selection.presetHours > 0) {
+      const parsed = selection.iso ? Date.parse(selection.iso) : Number.NaN;
+      if (!selection.iso || !Number.isFinite(parsed) || parsed <= nowMs) {
+        return {
+          action: 'set',
+          iso: new Date(nowMs + selection.presetHours * 3600_000).toISOString(),
+        };
+      }
+      return { action: 'set', iso: selection.iso };
+    }
+    if (!selection.iso || Date.parse(selection.iso) <= nowMs) {
       return { action: 'error', message: '请选择有效的过期时间预设' };
     }
     return { action: 'set', iso: selection.iso };
@@ -54,6 +65,9 @@ export function resolveExpiration(
   const iso = localDatetimeToISO(selection.customLocal);
   if (!iso) {
     return { action: 'error', message: '过期时间格式无效' };
+  }
+  if (Date.parse(iso) <= Date.now()) {
+    return { action: 'error', message: '过期时间必须晚于当前时刻' };
   }
   return { action: 'set', iso };
 }

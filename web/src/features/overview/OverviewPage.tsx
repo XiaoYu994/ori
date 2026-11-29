@@ -160,7 +160,7 @@ export function OverviewPage() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
-          target.closest('[role="dialog"]'))
+          target.closest('[role="dialog"], [role="alertdialog"]'))
       ) {
         return;
       }
@@ -220,7 +220,7 @@ export function OverviewPage() {
               </TooltipTrigger>
               <TooltipContent>刷新概览数据</TooltipContent>
             </Tooltip>
-            {!analyticsDisabledByServer && !capabilitiesQuery.isError && (
+            {analyticsEnabled && (
               <>
                 <label
                   htmlFor="overview-hide-bots"
@@ -594,7 +594,23 @@ export function OverviewPage() {
 
                     <Card className="min-w-0">
                       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-                        <CardTitle>设备与客户端分布</CardTitle>
+                        <CardTitle className="flex items-center gap-1.5">
+                          设备与客户端分布
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="设备与客户端口径说明"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              浏览器与系统维度已自动排除爬虫流量；设备维度包含爬虫占比，可通过顶部「隐藏爬虫」过滤。
+                            </TooltipContent>
+                          </Tooltip>
+                        </CardTitle>
                         <SegmentedControl<EnvDimTab>
                           ariaLabel="切换设备与客户端维度"
                           value={dimTab}
@@ -661,7 +677,23 @@ export function OverviewPage() {
                   <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
                     <Card className="min-w-0">
                       <CardHeader>
-                        <CardTitle>主要国家 / 地区分布</CardTitle>
+                        <CardTitle className="flex items-center gap-1.5">
+                          主要国家 / 地区分布
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="国家地区口径说明"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              已自动排除爬虫流量，按访客 IP 归属地聚合统计。
+                            </TooltipContent>
+                          </Tooltip>
+                        </CardTitle>
                       </CardHeader>
                       <CardContent>
                         <CountryStampGrid

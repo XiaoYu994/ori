@@ -23,7 +23,12 @@ import {
 import { Input, Label } from '@/components/ui/input';
 import { APIError } from '@/lib/api-client';
 import { MAX_API_KEY_NAME_BYTES } from '@/lib/constants';
-import { applyServerFieldError, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
+import {
+  applyServerFieldError,
+  type FormError,
+  hasControlChars,
+  utf8ByteLength,
+} from '@/lib/form-helpers';
 import { ALL_API_KEY_SCOPES, type APIKeyScope, type IssuedAPIKey, useIssueAPIKey } from './api';
 
 const SCOPE_TEMPLATES: ReadonlyArray<{ label: string; scopes: APIKeyScope[] }> = [
@@ -56,7 +61,7 @@ export function IssueAPIKeyDialog({ orgId, open, onOpenChange, onIssued }: Issue
     createInitialExpiration('create'),
   );
   const [expiresAtError, setExpiresAtError] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const issueKey = useIssueAPIKey(orgId);
 
@@ -234,7 +239,9 @@ export function IssueAPIKeyDialog({ orgId, open, onOpenChange, onIssued }: Issue
               )}
             </div>
 
-            {formError && <ErrorAlert compact message={formError} />}
+            {formError && (
+              <ErrorAlert compact message={formError.message} error={formError.error} />
+            )}
 
             <DialogFooter>
               <Button

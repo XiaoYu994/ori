@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ENDPOINTS } from '@/lib/endpoints';
+import { setUnauthorizedHandler } from '@/lib/api-client';
 import { jsonResponse } from '@/test/test-utils';
 import { AccountSettingsPage } from './AccountSettingsPage';
 import { externalNavigation } from './api';
@@ -366,5 +367,60 @@ describe('AccountSettingsPage', () => {
 
     expect(await screen.findByText(/加载已绑定登录方式失败/)).toBeInTheDocument();
     expect(screen.getByText(/req-acc-500/)).toBeInTheDocument();
+  });
+
+  it('keeps user logged in on 401 OTP_INVALID during bind while honoring genuine 401 UNAUTHORIZED', async () => {
+    const user = userEvent.setup();
+    const unauthorizedSpy = vi.fn();
+    setUnauthorizedHandler(unauthorizedSpy);
+
+    let bindAttempt = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.auth.me) {
+        return jsonResponse({
+          user: { id: 7, email: 'alice@example.com', name: 'Alice' },
+          expires_at: '2026-12-01T00:00:00Z',
+          organizations: [],
+        });
+      }
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(fullCapabilities);
+      }
+      if (url === ENDPOINTS.account.identities || url === ENDPOINTS.account.sessions) {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/auth/email/send-code' && init?.method === 'POST') {
+        return jsonResponse({ expires_in: 300, cooldown_seconds: 60 });
+      }
+      if (url === '/api/v1/auth/email/bind' && init?.method === 'POST') {
+        bindAttempt += 1;
+        if (bindAttempt === 1) {
+          return jsonResponse({ code: 'OTP_INVALID', message: 'invalid otp code' }, 401);
+        }
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    try {
+      renderAccountSettings();
+      await user.click(await screen.findByRole('button', { name: /绑定邮箱验证码/ }));
+      const dialog = await screen.findByRole('dialog');
+      await user.type(within(dialog).getByLabelText('邮箱地址'), 'alt@example.com');
+      await user.click(within(dialog).getByRole('button', { name: '获取验证码' }));
+      await user.type(within(dialog).getByLabelText('邮箱验证码'), '000000');
+      await user.click(within(dialog).getByRole('button', { name: '确认绑定邮箱' }));
+
+      expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+      expect(unauthorizedSpy).not.toHaveBeenCalled();
+
+      await user.click(within(dialog).getByRole('button', { name: '确认绑定邮箱' }));
+      await waitFor(() => {
+        expect(unauthorizedSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      setUnauthorizedHandler(null);
+    }
   });
 });

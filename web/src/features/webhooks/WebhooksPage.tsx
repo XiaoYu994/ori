@@ -39,6 +39,7 @@ import { MAX_WEBHOOKS_PER_TENANT } from '@/lib/constants';
 import { formatDateTime, formatRelativeTime } from '@/lib/format';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
+  formatWebhookLabel,
   useDeleteWebhook,
   useRotateWebhookSecret,
   useTestWebhook,
@@ -98,18 +99,25 @@ export function WebhooksPage() {
   const testWebhook = useTestWebhook(org.id);
 
   async function handleToggleEnabled(sub: WebhookSubscription) {
+    const label = formatWebhookLabel(sub);
     try {
       await updateWebhook.mutateAsync({ id: sub.id, enabled: !sub.enabled });
-      toast.success(sub.enabled ? `已停用 Webhook #${sub.id}` : `已启用 Webhook #${sub.id}`);
+      toast.success(sub.enabled ? `已停用 Webhook「${label}」` : `已启用 Webhook「${label}」`);
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
   }
 
   async function handleSendTest(sub: WebhookSubscription) {
+    const label = formatWebhookLabel(sub);
     try {
       const res = await testWebhook.mutateAsync(sub.id);
-      toast.success(`已发送测试请求（${res.delivery_id}），可在投递记录中查看结果`);
+      toast.success(`已向「${label}」发送测试请求（${res.delivery_id}）`, {
+        action: {
+          label: '查看投递记录',
+          onClick: () => setDeliveriesHook({ orgId: org.id, webhook: sub }),
+        },
+      });
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -121,7 +129,7 @@ export function WebhooksPage() {
       const rotated = await rotateSecret.mutateAsync(activeRotating.id);
       setRevealedSecret({ orgId: org.id, webhook: rotated });
       setRotatingHook(null);
-      toast.success(`已更换 Webhook #${rotated.id} 的签名密钥`);
+      toast.success(`已更换 Webhook「${formatWebhookLabel(rotated)}」的签名密钥`);
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -129,9 +137,10 @@ export function WebhooksPage() {
 
   async function handleConfirmDelete() {
     if (!activeDeleting) return;
+    const label = formatWebhookLabel(activeDeleting);
     try {
       await deleteWebhook.mutateAsync(activeDeleting.id);
-      toast.success(`已删除 Webhook #${activeDeleting.id}`);
+      toast.success(`已删除 Webhook「${label}」`);
       setDeletingHook(null);
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -244,7 +253,7 @@ export function WebhooksPage() {
       {visibleSecret && (
         <OneTimeSecretBanner
           key={visibleSecret.secret}
-          title={`请立即保存 Webhook #${visibleSecret.id} 的签名密钥`}
+          title={`请立即保存 Webhook「${formatWebhookLabel(visibleSecret)}」的签名密钥`}
           description={
             <>
               明文密钥仅在创建或更换时展示一次。接收端可通过请求头{' '}
@@ -262,15 +271,17 @@ export function WebhooksPage() {
         />
       )}
 
-      {webhooksQuery.isError ? (
+      {webhooksQuery.isError && (
         <ErrorAlert
           message={`加载 Webhook 列表失败：${getErrorMessage(webhooksQuery.error)}`}
           error={webhooksQuery.error}
           onRetry={() => void webhooksQuery.refetch()}
         />
-      ) : webhooksQuery.isPending ? (
+      )}
+
+      {webhooksQuery.isPending ? (
         <Skeleton className="h-24 w-full rounded-2xl" />
-      ) : webhooksQuery.data.length === 0 ? (
+      ) : webhooksQuery.data && webhooksQuery.data.length === 0 ? (
         <EmptyState
           icon={Webhook}
           illustration={<CourierCat pose="empty" />}
@@ -287,10 +298,11 @@ export function WebhooksPage() {
             </Button>
           }
         />
-      ) : (
+      ) : webhooksQuery.data && webhooksQuery.data.length > 0 ? (
         <div className="divide-y divide-border-soft overflow-hidden rounded-2xl border-[1.25px] border-ink bg-card">
           {webhooksQuery.data.map((sub) => {
             const circuitBroken = !sub.enabled && sub.disabled_reason === 'consecutive_failures';
+            const label = formatWebhookLabel(sub);
             return (
               <div
                 key={sub.id}
@@ -302,7 +314,10 @@ export function WebhooksPage() {
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate font-mono text-sm font-bold text-ink">
+                      <span
+                        className="truncate font-mono text-sm font-bold text-ink"
+                        title={sub.url}
+                      >
                         {sub.url}
                       </span>
                       {sub.enabled ? (
@@ -366,7 +381,7 @@ export function WebhooksPage() {
                       <TooltipTrigger asChild>
                         <span className="inline-flex items-center">
                           <Switch
-                            aria-label={`${sub.enabled ? '停用' : '启用'} Webhook #${sub.id}`}
+                            aria-label={`${sub.enabled ? '停用' : '启用'} Webhook ${label}`}
                             checked={sub.enabled}
                             disabled={updateWebhook.isPending}
                             onCheckedChange={() => void handleToggleEnabled(sub)}
@@ -380,7 +395,7 @@ export function WebhooksPage() {
                       <DropdownMenuTrigger asChild>
                         <button
                           type="button"
-                          aria-label={`操作 Webhook #${sub.id}`}
+                          aria-label={`操作 ${label}`}
                           className="inline-flex size-8 items-center justify-center rounded-lg border-[1.25px] border-transparent text-ink-secondary transition-colors hover:border-ink/60 hover:bg-paper-warm hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
                         >
                           <MoreHorizontal className="size-4" />
@@ -429,7 +444,7 @@ export function WebhooksPage() {
             );
           })}
         </div>
-      )}
+      ) : null}
 
       {activeForm && (
         <WebhookFormDialog
@@ -459,7 +474,7 @@ export function WebhooksPage() {
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setRotatingHook(null);
         }}
-        title={`更换 Webhook #${activeRotating?.id ?? ''} 的签名密钥？`}
+        title={`更换 Webhook「${activeRotating ? formatWebhookLabel(activeRotating) : ''}」的签名密钥？`}
         description="更换后会立即生成新签名密钥并使旧密钥失效，请同步更新接收端配置。"
         confirmLabel="确认更换"
         pending={rotateSecret.isPending}
@@ -471,7 +486,7 @@ export function WebhooksPage() {
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setDeletingHook(null);
         }}
-        title={`删除 Webhook #${activeDeleting?.id ?? ''}？`}
+        title={`删除 Webhook「${activeDeleting ? formatWebhookLabel(activeDeleting) : ''}」？`}
         description="删除后将停止向该地址推送事件，尚未完成的投递也会自动取消。"
         confirmLabel="确认删除"
         pending={deleteWebhook.isPending}

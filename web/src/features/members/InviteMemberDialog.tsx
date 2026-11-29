@@ -29,7 +29,7 @@ import { type Role, useEmailEnabled } from '@/features/auth/api';
 import { assignableRolesFor, ROLE_LABELS } from '@/features/auth/permissions';
 import { APIError } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { applyServerFieldError } from '@/lib/form-helpers';
+import { applyServerFieldError, type FormError } from '@/lib/form-helpers';
 import { type CreatedInvitation, useCreateInvitation } from './api';
 
 type InviteMode = 'email' | 'link';
@@ -79,8 +79,10 @@ export function InviteMemberDialog({
     createInitialExpiration('create'),
   );
   const [expiresAtError, setExpiresAtError] = useState<string | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const [createdInv, setCreatedInv] = useState<CreatedInvitation | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [pendingInviteAction, setPendingInviteAction] = useState<'close' | 'another' | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const emailEnabled = useEmailEnabled(open);
@@ -104,6 +106,7 @@ export function InviteMemberDialog({
   const mode = watch('mode');
   const role = watch('role');
   const expirationDirty = expiration.kind !== 'never';
+  const requiresManualLinkCopy = Boolean(createdInv && (!createdInv.email || !emailEnabled));
 
   function resetDraft() {
     reset({ mode: 'email', email: '', role: 'member' });
@@ -111,12 +114,18 @@ export function InviteMemberDialog({
     setExpiresAtError(null);
     setFormError(null);
     setCreatedInv(null);
+    setInviteCopied(false);
+    setPendingInviteAction(null);
     setConfirmDiscard(false);
   }
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen && createInvitation.isPending) return;
     if (!nextOpen) {
+      if (requiresManualLinkCopy && !inviteCopied) {
+        setPendingInviteAction('close');
+        return;
+      }
       if (!createdInv && (isDirty || expirationDirty)) {
         setConfirmDiscard(true);
         return;
@@ -209,8 +218,8 @@ export function InviteMemberDialog({
               </DialogHeader>
 
               <div className="space-y-2">
-                <div className="flex items-center gap-2 rounded-xl border-[1.25px] border-ink bg-paper-warm/60 px-3 py-2.5">
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs font-medium text-ink">
+                <div className="flex items-start gap-2 rounded-xl border-[1.25px] border-ink bg-paper-warm/60 px-3 py-2.5">
+                  <code className="min-w-0 flex-1 break-all select-all font-mono text-xs font-medium text-ink">
                     {inviteUrl}
                   </code>
                   <CopyButton
@@ -219,6 +228,8 @@ export function InviteMemberDialog({
                     size="sm"
                     label="复制邀请链接"
                     toastMessage="已复制一次性直兑邀请链接"
+                    fallbackMessage="剪贴板不可用，请选中上方完整链接手动复制"
+                    onCopied={() => setInviteCopied(true)}
                   />
                 </div>
                 <p className="text-xs text-muted-foreground">
@@ -231,6 +242,10 @@ export function InviteMemberDialog({
                   type="button"
                   variant="outline"
                   onClick={() => {
+                    if (requiresManualLinkCopy && !inviteCopied) {
+                      setPendingInviteAction('another');
+                      return;
+                    }
                     resetDraft();
                   }}
                 >
@@ -370,7 +385,9 @@ export function InviteMemberDialog({
                   )}
                 </div>
 
-                {formError && <ErrorAlert compact message={formError} />}
+                {formError && (
+                  <ErrorAlert compact message={formError.message} error={formError.error} />
+                )}
 
                 <DialogFooter>
                   <Button
@@ -405,6 +422,24 @@ export function InviteMemberDialog({
         onConfirm={() => {
           resetDraft();
           onOpenChange(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingInviteAction !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingInviteAction(null);
+        }}
+        title="尚未复制一次性直兑链接，确认离开？"
+        description="该邀请链接仅在此处展示一次，关闭或切换到下一条后将无法再次查看；若遗失需撤销后重新生成。"
+        confirmLabel={pendingInviteAction === 'another' ? '继续邀请' : '确认关闭'}
+        cancelLabel="返回复制"
+        onConfirm={() => {
+          const action = pendingInviteAction;
+          resetDraft();
+          if (action === 'close') {
+            onOpenChange(false);
+          }
         }}
       />
     </>

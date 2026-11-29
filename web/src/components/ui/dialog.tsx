@@ -32,7 +32,7 @@ export function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          'ori-dialog-animate fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-4 rounded-2xl border-[1.5px] border-ink bg-card p-6 ink-shadow focus:outline-none [&>*]:min-w-0',
+          'ori-dialog-animate fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 grid-cols-1 gap-4 overflow-y-auto rounded-2xl border-[1.5px] border-ink bg-card p-6 ink-shadow focus:outline-none [&>*]:min-w-0',
           className,
         )}
         {...props}

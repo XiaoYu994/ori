@@ -19,7 +19,12 @@ import { Input, Label } from '@/components/ui/input';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_TAG_NAME_BYTES, MAX_TAGS_PER_TENANT } from '@/lib/constants';
-import { applyServerFieldError, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
+import {
+  applyServerFieldError,
+  type FormError,
+  hasControlChars,
+  utf8ByteLength,
+} from '@/lib/form-helpers';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import { type Tag, type TagColor, useCreateTag, useDeleteTag, useTags, useUpdateTag } from './api';
 import { TAG_COLOR_META, TAG_COLOR_OPTIONS } from './tag-colors';
@@ -178,7 +183,7 @@ function TagManagerInner({
   const tagsQuery = useTags(orgId);
   const tags = tagsQuery.data ?? [];
 
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const [editingTag, setEditingTag] = useState<Tag | null>(null);
   const [deletingTag, setDeletingTag] = useState<Tag | null>(null);
   const createIdem = useDraftIdempotencyKey();
@@ -364,7 +369,7 @@ function TagManagerInner({
         </form>
       )}
 
-      {formError && <ErrorAlert compact message={formError} />}
+      {formError && <ErrorAlert compact message={formError.message} error={formError.error} />}
 
       {tagsQuery.isError && (
         <ErrorAlert

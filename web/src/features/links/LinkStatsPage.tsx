@@ -39,6 +39,7 @@ import { PaperDonutChart } from '@/components/PaperDonutChart';
 import { QRCodeDialog } from '@/components/QRCodeDialog';
 import { ShortLinkLabel } from '@/components/ShortLinkLabel';
 import { StampAvatar } from '@/components/StampAvatar';
+import { TriggerSplitCard } from '@/components/TriggerSplitCard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -63,7 +64,14 @@ import { cn } from '@/lib/cn';
 import { extractHost, formatDateTime, formatNumber } from '@/lib/format';
 import { buildShortUrl } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
-import { type StatsRange, useDeleteLink, useLinkDetail, useLinkStats, useUpdateLink } from './api';
+import {
+  type StatsRange,
+  useDeleteLink,
+  useLinkDetail,
+  useLinkStats,
+  useRestoreLink,
+  useUpdateLink,
+} from './api';
 import { AreaTrendChart } from './AreaTrendChart';
 import { BreakdownBarList } from './BreakdownBarList';
 import {
@@ -132,8 +140,10 @@ function getBrowserIcon(browser: string) {
   }
 }
 
-function getTriggerIcon(trigger: string) {
-  return trigger === 'qr' ? QrCode : MousePointerClick;
+function backLabelFor(target: string): string {
+  if (target.includes('/overview')) return '返回数据概览';
+  if (target.includes('/audit')) return '返回审计日志';
+  return '返回短链列表';
 }
 
 function parseRangeParam(raw: string | null): StatsRange {
@@ -206,6 +216,7 @@ export function LinkStatsPage() {
   const historyEvents = historyQuery.data?.pages.flatMap((page) => page.items) ?? [];
   const updateLink = useUpdateLink(org.id);
   const deleteLink = useDeleteLink(org.id);
+  const restoreLink = useRestoreLink(org.id);
 
   function handleChangeTab(nextTab: string) {
     const resolved: DetailTab = nextTab === 'history' ? 'history' : 'stats';
@@ -233,6 +244,7 @@ export function LinkStatsPage() {
   const fullAuditHref = `${routes.orgAuditLogs(org.id)}?${fullAuditParams.toString()}`;
 
   const backTarget = readReturnFromState(location.state) ?? routes.orgLinks(org.id);
+  const backLabel = backLabelFor(backTarget);
   const fullShortUrl = buildShortUrl(code, publicBaseUrl);
   const link = detailQuery.data;
   const lastClickedAt = link?.last_clicked_at ?? statsQuery.data?.last_clicked_at;
@@ -252,7 +264,7 @@ export function LinkStatsPage() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable ||
-          target.closest('[role="dialog"]'))
+          target.closest('[role="dialog"], [role="alertdialog"]'))
       ) {
         return;
       }
@@ -315,9 +327,24 @@ export function LinkStatsPage() {
 
   async function handleConfirmDelete() {
     if (!link) return;
+    const deletedCode = link.code;
     try {
-      await deleteLink.mutateAsync(link.code);
-      toast.success(`已将 /r/${link.code} 移入回收站`);
+      await deleteLink.mutateAsync(deletedCode);
+      toast.success(`已将 /r/${deletedCode} 移入回收站`, {
+        action: {
+          label: '撤销',
+          onClick: () => {
+            void restoreLink
+              .mutateAsync(deletedCode)
+              .then(() => {
+                toast.success(`已撤销删除，/r/${deletedCode} 已恢复`);
+              })
+              .catch((err) => {
+                toast.error(getErrorMessage(err));
+              });
+          },
+        },
+      });
       setDeleteOpen(false);
       void navigate(backTarget, { replace: true });
     } catch (err) {
@@ -333,7 +360,7 @@ export function LinkStatsPage() {
           className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary transition-colors hover:text-ink"
         >
           <ArrowLeft className="size-3.5" />
-          返回短链列表
+          {backLabel}
         </Link>
         <EmptyState
           icon={Link2}
@@ -342,7 +369,7 @@ export function LinkStatsPage() {
           description={`未在「${org.name}」中找到短码 /r/${code}，请确认短码是否正确或是否已被删除。`}
           action={
             <Button variant="outline" onClick={() => void navigate(backTarget, { replace: true })}>
-              返回短链列表
+              {backLabel}
             </Button>
           }
         />
@@ -358,7 +385,7 @@ export function LinkStatsPage() {
           className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary transition-colors hover:text-ink"
         >
           <ArrowLeft className="size-3.5" />
-          返回短链列表
+          {backLabel}
         </Link>
 
         {/* 顶部邮票信息卡：集成页内完整闭环操作 */}
@@ -519,19 +546,32 @@ export function LinkStatsPage() {
                     </TooltipTrigger>
                     <TooltipContent>刷新统计</TooltipContent>
                   </Tooltip>
-                  {!analyticsDisabledByServer && !capabilitiesQuery.isError && (
-                    <SegmentedControl<StatsRange>
-                      ariaLabel="统计时间窗口"
-                      size="md"
-                      value={range}
-                      onChange={handleChangeRange}
-                      options={[
-                        { value: '24h', label: '24 小时' },
-                        { value: '7d', label: '近 7 天' },
-                        { value: '30d', label: '近 30 天' },
-                        { value: '90d', label: '近 90 天' },
-                      ]}
-                    />
+                  {analyticsEnabled && (
+                    <>
+                      <label
+                        htmlFor="hide-bots-switch"
+                        className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border-[1.25px] border-ink/80 bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:bg-paper-warm/50 select-none"
+                      >
+                        <Switch
+                          id="hide-bots-switch"
+                          checked={hideBots}
+                          onCheckedChange={setHideBots}
+                        />
+                        <span>隐藏爬虫</span>
+                      </label>
+                      <SegmentedControl<StatsRange>
+                        ariaLabel="统计时间窗口"
+                        size="md"
+                        value={range}
+                        onChange={handleChangeRange}
+                        options={[
+                          { value: '24h', label: '24 小时' },
+                          { value: '7d', label: '近 7 天' },
+                          { value: '30d', label: '近 30 天' },
+                          { value: '90d', label: '近 90 天' },
+                        ]}
+                      />
+                    </>
                   )}
                 </div>
               )}
@@ -727,27 +767,14 @@ export function LinkStatsPage() {
                                 <TooltipContent>
                                   {stats.granularity === 'hour'
                                     ? '趋势图按本地整点小时统计；访客数、来源、国家/地区与访问环境按所覆盖 UTC 自然日口径聚合（已自动排除爬虫，设备栏单独统计）。'
-                                    : '按每日零点（UTC）统计。'}
+                                    : '按每日零点（UTC）统计；独立访客、来源、国家/地区与系统/浏览器/访问方式口径已自动排除爬虫，设备栏单独统计。'}
                                 </TooltipContent>
                               </Tooltip>
                             </CardTitle>
-                            <div className="flex items-center gap-4">
-                              <label
-                                htmlFor="hide-bots-switch"
-                                className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink-secondary select-none"
-                              >
-                                <Switch
-                                  id="hide-bots-switch"
-                                  checked={hideBots}
-                                  onCheckedChange={setHideBots}
-                                />
-                                <span>隐藏爬虫</span>
-                              </label>
-                              <CourierCat
-                                pose="analytics"
-                                className="hidden h-11 w-14 shrink-0 sm:block"
-                              />
-                            </div>
+                            <CourierCat
+                              pose="analytics"
+                              className="hidden h-11 w-14 shrink-0 sm:block"
+                            />
                           </CardHeader>
                           <CardContent>
                             <AreaTrendChart
@@ -850,8 +877,7 @@ export function LinkStatsPage() {
                                 }))}
                               />
                             ) : (
-                              <PaperDonutChart
-                                centerLabel="分布合计"
+                              <TriggerSplitCard
                                 emptyText="该时间范围内暂无访问方式数据。"
                                 items={stats.triggers
                                   .slice()
@@ -859,8 +885,7 @@ export function LinkStatsPage() {
                                   .map((tr) => ({
                                     key: tr.trigger,
                                     label: formatTriggerLabel(tr.trigger),
-                                    value: tr.clicks,
-                                    icon: getTriggerIcon(tr.trigger),
+                                    clicks: tr.clicks,
                                   }))}
                               />
                             )}

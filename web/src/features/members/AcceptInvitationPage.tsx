@@ -23,6 +23,7 @@ import { authKeys, isMeUnauthenticatedError, useLogout, useMe } from '@/features
 import { ROLE_LABELS } from '@/features/auth/permissions';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { formatDateTime } from '@/lib/format';
+import { type FormError, formErrorFrom } from '@/lib/form-helpers';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { useAcceptInvitation, useInvitationPreview } from './api';
 
@@ -37,7 +38,7 @@ export function AcceptInvitationPage() {
   const meQuery = useMe();
   const acceptInvitation = useAcceptInvitation();
   const logout = useLogout();
-  const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [acceptError, setAcceptError] = useState<FormError | null>(null);
 
   const isNotFound =
     previewQuery.isError &&
@@ -61,7 +62,7 @@ export function AcceptInvitationPage() {
       if (err instanceof APIError && err.status === 401) {
         void queryClient.invalidateQueries({ queryKey: authKeys.me });
       }
-      setAcceptError(getErrorMessage(err));
+      setAcceptError(formErrorFrom(err));
     }
   }
 
@@ -140,20 +141,32 @@ export function AcceptInvitationPage() {
               </div>
             </CardHeader>
             <CardContent className="flex flex-col gap-2.5 sm:flex-row">
-              <Button
-                variant="outline"
-                className="flex-1"
-                onClick={() => void navigate(routes.root())}
-              >
-                返回首页
-              </Button>
-              <Button
-                variant="highlight"
-                className="flex-1"
-                onClick={() => void navigate(routes.login())}
-              >
-                前往登录
-              </Button>
+              {user ? (
+                <Button
+                  variant="highlight"
+                  className="w-full"
+                  onClick={() => void navigate(routes.root())}
+                >
+                  返回首页
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => void navigate(routes.root())}
+                  >
+                    返回首页
+                  </Button>
+                  <Button
+                    variant="highlight"
+                    className="flex-1"
+                    onClick={() => void navigate(routes.login())}
+                  >
+                    前往登录
+                  </Button>
+                </>
+              )}
             </CardContent>
           </Card>
         ) : previewQuery.isError ? (
@@ -300,7 +313,14 @@ export function AcceptInvitationPage() {
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2 text-xs">
                     <span className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
                       <UserCheck className="size-3.5 shrink-0 text-ink" />
-                      <span className="truncate">
+                      <span
+                        className="truncate"
+                        title={
+                          user.name && user.email
+                            ? `${accountDisplay} (${user.email})`
+                            : accountDisplay
+                        }
+                      >
                         当前账号：
                         <strong className="font-semibold text-ink">{accountDisplay}</strong>
                         {user.name && user.email && (
@@ -321,7 +341,9 @@ export function AcceptInvitationPage() {
                     </div>
                   )}
 
-                  {acceptError && <ErrorAlert compact message={acceptError} />}
+                  {acceptError && (
+                    <ErrorAlert compact message={acceptError.message} error={acceptError.error} />
+                  )}
 
                   <div className="flex flex-col gap-2">
                     <Button

@@ -1,4 +1,5 @@
-import { ArrowUpRight } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowUpRight, ChevronDown, ChevronUp } from 'lucide-react';
 import { Link, useLocation } from 'react-router';
 import { routes } from '@/app/routes';
 import { ShortLinkLabel } from '@/components/ShortLinkLabel';
@@ -29,6 +30,8 @@ const RANK_BAR_CLASS = [
   'bg-ink/25',
 ] as const;
 
+const DEFAULT_VISIBLE = 5;
+
 export function TopLinksCard({
   orgId,
   items,
@@ -36,6 +39,7 @@ export function TopLinksCard({
   totalClicks,
   publicBaseUrl,
 }: TopLinksCardProps) {
+  const [expanded, setExpanded] = useState(false);
   const location = useLocation();
   const fromState = { from: location.pathname + location.search };
 
@@ -61,15 +65,17 @@ export function TopLinksCard({
     );
   }
 
-  const topRows = rows.slice(0, 5);
+  const canFold = rows.length > DEFAULT_VISIBLE;
+  const visibleRows = !expanded && canFold ? rows.slice(0, DEFAULT_VISIBLE) : rows;
+  const hiddenCount = rows.length - visibleRows.length;
   const rowsSum = rows.reduce((sum, r) => sum + r.clicks, 0);
   const shareDenominator = Math.max(totalClicks ?? 0, rowsSum, 1);
-  const maxRowClicks = Math.max(...topRows.map((r) => r.clicks), 1);
+  const maxRowClicks = Math.max(...visibleRows.map((r) => r.clicks), 1);
 
   return (
     <div className="space-y-3">
       <ul className="space-y-1">
-        {topRows.map(({ item, clicks, pct }, idx) => {
+        {visibleRows.map(({ item, clicks, pct }, idx) => {
           const host = extractHost(item.url);
           const sharePct = Math.round((clicks / shareDenominator) * 100);
           const barPct = Math.max(6, Math.round((clicks / maxRowClicks) * 100));
@@ -118,7 +124,7 @@ export function TopLinksCard({
                       </div>
                       <p
                         className="truncate text-xs text-ink-secondary"
-                        title={item.title || item.url}
+                        title={item.title ? `${item.title} — ${item.url}` : item.url}
                       >
                         {item.title ? `${item.title} · ${host}` : item.url}
                       </p>
@@ -162,9 +168,31 @@ export function TopLinksCard({
         })}
       </ul>
 
+      {canFold && (
+        <div className="flex justify-center pt-0.5">
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            className="inline-flex items-center gap-1 rounded-lg border border-border-soft bg-paper-warm/75 px-2.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:border-ink/60 hover:bg-paper-warm hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
+          >
+            {expanded ? (
+              <>
+                <ChevronUp className="size-3.5" />
+                收起部分短链
+              </>
+            ) : (
+              <>
+                <ChevronDown className="size-3.5" />
+                展开其余 {hiddenCount} 条
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
       <div className="flex items-center justify-between gap-2 border-t border-border-soft pt-2.5 text-xs">
         <span className="text-muted-foreground">
-          {rows.length > 5
+          {canFold && !expanded
             ? `展示头部 Top 5（共 ${rows.length} 条上榜）`
             : '按所选周期点击降序排行'}
         </span>

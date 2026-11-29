@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { formatNumber } from '@/lib/format';
+import { formatCompactNumber, formatNumber } from '@/lib/format';
 
 export interface DonutDatum {
   key: string;
@@ -215,6 +215,11 @@ export function PaperDonutChart({
             {isSingleFullCircle && segments[0] ? (
               <g
                 onMouseEnter={() => setHoveredKey(segments[0]?.key ?? null)}
+                onClick={() =>
+                  setHoveredKey((prev) =>
+                    prev === segments[0]?.key ? null : (segments[0]?.key ?? null),
+                  )
+                }
                 className="cursor-pointer"
               >
                 <circle
@@ -271,6 +276,7 @@ export function PaperDonutChart({
                   <g
                     key={seg.key}
                     onMouseEnter={() => setHoveredKey(seg.key)}
+                    onClick={() => setHoveredKey((prev) => (prev === seg.key ? null : seg.key))}
                     style={{
                       transform: `translate(${dx.toFixed(2)}px, ${dy.toFixed(2)}px)`,
                     }}
@@ -307,8 +313,11 @@ export function PaperDonutChart({
             <span className="max-w-full truncate text-xs text-ink-secondary" title={centerSubLabel}>
               {centerSubLabel}
             </span>
-            <span className="font-mono text-base font-bold leading-tight text-ink tabular-nums">
-              {formatNumber(centerValue)}
+            <span
+              className="font-mono text-base font-bold leading-tight text-ink tabular-nums"
+              title={formatNumber(centerValue)}
+            >
+              {centerValue >= 10_000 ? formatCompactNumber(centerValue) : formatNumber(centerValue)}
             </span>
             {centerPctLabel && (
               <span className="font-mono text-xs font-semibold text-emerald-800 tabular-nums">
@@ -332,10 +341,20 @@ export function PaperDonutChart({
               return (
                 <li
                   key={seg.key}
+                  tabIndex={0}
                   onMouseEnter={() => setHoveredKey(seg.key)}
                   onMouseLeave={() => setHoveredKey(null)}
+                  onFocus={() => setHoveredKey(seg.key)}
+                  onBlur={() => setHoveredKey(null)}
+                  onClick={() => setHoveredKey((prev) => (prev === seg.key ? null : seg.key))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setHoveredKey((prev) => (prev === seg.key ? null : seg.key));
+                    }
+                  }}
                   className={cn(
-                    'flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 transition-colors cursor-default',
+                    'flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
                     isActive
                       ? 'border-ink bg-paper-warm/80'
                       : 'border-transparent hover:border-border-soft hover:bg-paper-warm/45',

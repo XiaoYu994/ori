@@ -128,4 +128,67 @@ describe('LinkFormDialog (Zod + RHF + server field + dirty confirm + Idempotency
       expect(screen.queryByLabelText('目标网址')).not.toBeInTheDocument();
     });
   });
+
+  it('omits unchanged url from PATCH payload and blocks no-op edits locally', async () => {
+    const user = userEvent.setup();
+    const patchBodies: unknown[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: { analytics: false, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (url === ENDPOINTS.tags.listCreate) {
+        return jsonResponse({ items: [] });
+      }
+      if (url === ENDPOINTS.links.detail('EdIt1234') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as unknown;
+        patchBodies.push(body);
+        return jsonResponse({
+          code: 'EdIt1234',
+          url: 'https://example.com/same',
+          title: '更新标题',
+          version: 4,
+          status: 'active',
+          created_at: '2026-11-28T10:00:00Z',
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const editingLink = {
+      code: 'EdIt1234',
+      url: 'https://example.com/same',
+      title: '原标题',
+      version: 3,
+      status: 'active' as const,
+      created_at: '2026-11-28T10:00:00Z',
+      clicks: 0,
+      clicks_today: 0,
+    };
+
+    renderWithOrg(
+      <LinkFormDialog orgId={1} open onOpenChange={() => {}} editingLink={editingLink} />,
+      { orgId: 1, role: 'owner' },
+    );
+
+    // 未改动任何字段时拦截在本地，不发 PATCH。
+    await user.click(await screen.findByRole('button', { name: '保存修改' }));
+    expect(await screen.findByText('当前表单内容未发生变更，无需保存')).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some(([, i]) => i?.method === 'PATCH')).toBe(false);
+
+    // 仅修改 title 时，PATCH 请求体只带 title（+ expected_version），绝不冗余带上未改的 url。
+    const titleInput = screen.getByLabelText('标题 / 备注（可选）');
+    await user.clear(titleInput);
+    await user.type(titleInput, '更新标题');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(patchBodies).toHaveLength(1);
+    });
+    expect(patchBodies[0]).toEqual({ title: '更新标题', expected_version: 3 });
+  });
 });

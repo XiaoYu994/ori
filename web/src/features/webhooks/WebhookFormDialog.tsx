@@ -16,9 +16,15 @@ import {
 } from '@/components/ui/dialog';
 import { Input, Label } from '@/components/ui/input';
 import { MAX_WEBHOOK_DESCRIPTION_BYTES } from '@/lib/constants';
-import { applyServerFieldError, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
+import {
+  applyServerFieldError,
+  type FormError,
+  hasControlChars,
+  utf8ByteLength,
+} from '@/lib/form-helpers';
 import {
   ALL_WEBHOOK_EVENTS,
+  formatWebhookLabel,
   useCreateWebhook,
   useUpdateWebhook,
   type WebhookEvent,
@@ -76,7 +82,7 @@ export function WebhookFormDialog({
   onCreated,
 }: WebhookFormDialogProps) {
   const isEditing = editing !== null;
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const createWebhook = useCreateWebhook(orgId);
@@ -124,13 +130,13 @@ export function WebhookFormDialog({
     setFormError(null);
     try {
       if (isEditing && editing) {
-        await updateWebhook.mutateAsync({
+        const updated = await updateWebhook.mutateAsync({
           id: editing.id,
           url: trimmedUrl,
           description: trimmedDesc,
           events: values.events,
         });
-        toast.success(`已更新 Webhook #${editing.id}`);
+        toast.success(`已更新 Webhook「${formatWebhookLabel(updated)}」`);
         onOpenChange(false);
       } else {
         const created = await createWebhook.mutateAsync({
@@ -138,7 +144,7 @@ export function WebhookFormDialog({
           ...(trimmedDesc ? { description: trimmedDesc } : {}),
           events: values.events,
         });
-        toast.success(`已创建 Webhook #${created.id}`);
+        toast.success(`已创建 Webhook「${formatWebhookLabel(created)}」`);
         onOpenChange(false);
         onCreated(created);
       }
@@ -153,7 +159,9 @@ export function WebhookFormDialog({
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {isEditing && editing ? `编辑 Webhook #${editing.id}` : '添加 Webhook 订阅'}
+              {isEditing && editing
+                ? `编辑 Webhook「${formatWebhookLabel(editing)}」`
+                : '添加 Webhook 订阅'}
             </DialogTitle>
             <DialogDescription>建议使用 HTTPS 地址，不支持重定向与内网地址。</DialogDescription>
           </DialogHeader>
@@ -217,7 +225,9 @@ export function WebhookFormDialog({
               )}
             </div>
 
-            {formError && <ErrorAlert compact message={formError} />}
+            {formError && (
+              <ErrorAlert compact message={formError.message} error={formError.error} />
+            )}
 
             <DialogFooter>
               <Button

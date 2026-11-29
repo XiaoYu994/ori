@@ -90,14 +90,16 @@ export function MembersPage() {
     );
   }
 
-  async function commitRoleChange(member: Member, nextRole: Role) {
+  async function commitRoleChange(member: Member, nextRole: Role): Promise<boolean> {
     try {
       await updateRole.mutateAsync({ userId: member.user_id, role: nextRole });
       toast.success(
         `已将 ${member.email || `用户 #${member.user_id}`} 角色改为 ${ROLE_LABELS[nextRole]}`,
       );
+      return true;
     } catch (err) {
       toast.error(getErrorMessage(err));
+      return false;
     }
   }
 
@@ -114,8 +116,10 @@ export function MembersPage() {
   async function handleConfirmSelfRoleChange() {
     if (!pendingSelfRole) return;
     const { member, nextRole } = pendingSelfRole;
-    setPendingSelfRole(null);
-    await commitRoleChange(member, nextRole);
+    const ok = await commitRoleChange(member, nextRole);
+    if (ok) {
+      setPendingSelfRole(null);
+    }
   }
 
   async function handleConfirmRemove() {
@@ -208,19 +212,21 @@ export function MembersPage() {
           </TabsList>
         </div>
 
-        <TabsContent value="members">
-          {membersQuery.isError ? (
+        <TabsContent value="members" className="space-y-4">
+          {membersQuery.isError && (
             <ErrorAlert
               message={`加载成员失败：${getErrorMessage(membersQuery.error)}`}
               error={membersQuery.error}
               onRetry={() => void membersQuery.refetch()}
             />
-          ) : membersQuery.isPending ? (
+          )}
+
+          {membersQuery.isPending ? (
             <div className="space-y-2.5">
               <Skeleton className="h-16 w-full rounded-2xl" />
               <Skeleton className="h-16 w-full rounded-2xl" />
             </div>
-          ) : (
+          ) : membersQuery.data ? (
             <div className="divide-y divide-border-soft overflow-hidden rounded-2xl border-[1.25px] border-ink bg-card">
               {membersQuery.data.map((member) => {
                 const canEditTarget = canManage && canAssignRole(org.role, member.role);
@@ -262,7 +268,10 @@ export function MembersPage() {
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-ink">
+                          <span
+                            className="truncate text-sm font-semibold text-ink"
+                            title={displayName}
+                          >
                             {displayName}
                           </span>
                           {member.user_id === user.id && (
@@ -322,19 +331,21 @@ export function MembersPage() {
                 );
               })}
             </div>
-          )}
+          ) : null}
         </TabsContent>
 
-        <TabsContent value="invitations">
-          {invitationsQuery.isError ? (
+        <TabsContent value="invitations" className="space-y-4">
+          {invitationsQuery.isError && (
             <ErrorAlert
               message={`加载邀请记录失败：${getErrorMessage(invitationsQuery.error)}`}
               error={invitationsQuery.error}
               onRetry={() => void invitationsQuery.refetch()}
             />
-          ) : invitationsQuery.isPending ? (
+          )}
+
+          {invitationsQuery.isPending ? (
             <Skeleton className="h-20 w-full rounded-2xl" />
-          ) : invitationsQuery.data.length === 0 ? (
+          ) : invitationsQuery.data && invitationsQuery.data.length === 0 ? (
             <EmptyState
               icon={Mail}
               illustration={<CourierCat pose="empty" />}
@@ -353,7 +364,7 @@ export function MembersPage() {
                 ) : undefined
               }
             />
-          ) : (
+          ) : invitationsQuery.data && invitationsQuery.data.length > 0 ? (
             <div className="divide-y divide-border-soft overflow-hidden rounded-2xl border-[1.25px] border-ink bg-card">
               {invitationsQuery.data.map((inv) => {
                 const statusMeta = INVITATION_STATUS_META[inv.status];
@@ -379,6 +390,7 @@ export function MembersPage() {
                               'truncate text-sm font-semibold text-ink',
                               hasEmail && 'font-mono',
                             )}
+                            title={inviteLabel}
                           >
                             {inviteLabel}
                           </span>
@@ -427,9 +439,9 @@ export function MembersPage() {
                         )}
                         {canRevoke && (
                           <Button
-                            variant="ghost"
+                            variant="destructiveOutline"
                             size="sm"
-                            className="h-8 text-stamp-red hover:bg-red-50 hover:text-stamp-red"
+                            className="h-8"
                             onClick={() => setRevokingInv(inv)}
                           >
                             撤销邀请
@@ -441,7 +453,7 @@ export function MembersPage() {
                 );
               })}
             </div>
-          )}
+          ) : null}
         </TabsContent>
       </Tabs>
 
@@ -458,7 +470,11 @@ export function MembersPage() {
           if (!open) setPendingSelfRole(null);
         }}
         title={`确认将自己的角色改为 ${pendingSelfRole ? ROLE_LABELS[pendingSelfRole.nextRole] : ''}？`}
-        description="调整为低权限角色后，你将立即失去成员管理、API Key 与审计日志权限，且无法自行恢复。"
+        description={
+          pendingSelfRole?.nextRole === 'admin'
+            ? '调整为管理员后，你将失去所有者专属权限（如管理其他所有者或任命新所有者），且无法自行恢复。'
+            : '调整为低权限角色后，你将立即失去成员管理、API Key 与审计日志权限，且无法自行恢复。'
+        }
         confirmLabel="确认变更"
         pending={updateRole.isPending}
         onConfirm={handleConfirmSelfRoleChange}

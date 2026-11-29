@@ -19,6 +19,7 @@ import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { formatDateTime, formatRelativeTime } from '@/lib/format';
 import {
+  formatWebhookLabel,
   useInfiniteWebhookDeliveries,
   useTestWebhook,
   type WebhookDeliveryStatus,
@@ -63,12 +64,15 @@ export function WebhookDeliveriesDialog({
   const targetArrived = Boolean(
     pollingState && items.some((d) => d.delivery_id === pollingState.deliveryId),
   );
-  const shouldPoll = Boolean(
+  const pollActiveForWebhook = Boolean(
     pollingState &&
     activeWebhookId !== null &&
     pollingState.webhookId === activeWebhookId &&
-    pollingState.remaining > 0 &&
     !targetArrived,
+  );
+  const shouldPoll = Boolean(pollActiveForWebhook && pollingState && pollingState.remaining > 0);
+  const pollTimedOut = Boolean(
+    pollActiveForWebhook && pollingState && pollingState.remaining === 0,
   );
 
   // 发送测试 Ping 后自动短轮询，直到收到对应 delivery_id 或最多尝试 5 次。
@@ -77,7 +81,7 @@ export function WebhookDeliveriesDialog({
     const timer = window.setInterval(() => {
       void refetch();
       setPollingState((prev) => {
-        if (!prev || prev.remaining <= 1) return null;
+        if (!prev || prev.remaining <= 0) return prev;
         return { ...prev, remaining: prev.remaining - 1 };
       });
     }, 1500);
@@ -107,8 +111,10 @@ export function WebhookDeliveriesDialog({
         <SheetHeader className="pr-14">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
-              <SheetTitle>投递记录 · Webhook #{webhook?.id}</SheetTitle>
-              <SheetDescription className="mt-1 truncate font-mono">
+              <SheetTitle>
+                {webhook ? `投递记录 · ${formatWebhookLabel(webhook)}` : '投递记录'}
+              </SheetTitle>
+              <SheetDescription className="mt-1 truncate font-mono" title={webhook?.url}>
                 {webhook?.url}
               </SheetDescription>
             </div>
@@ -122,17 +128,26 @@ export function WebhookDeliveriesDialog({
                 <Send className="size-3.5" />
                 发送测试请求
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={deliveriesQuery.isFetching}
-                onClick={() => void deliveriesQuery.refetch()}
-              >
-                <RefreshCw
-                  className={cn('size-3.5', deliveriesQuery.isFetching && 'animate-spin')}
-                />
-                刷新
-              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label="刷新投递记录"
+                    disabled={deliveriesQuery.isFetching}
+                    onClick={() => {
+                      setPollingState(null);
+                      void deliveriesQuery.refetch();
+                    }}
+                    className="px-2.5"
+                  >
+                    <RefreshCw
+                      className={cn('size-3.5', deliveriesQuery.isFetching && 'animate-spin')}
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>刷新投递记录</TooltipContent>
+              </Tooltip>
             </div>
           </div>
         </SheetHeader>
@@ -145,25 +160,33 @@ export function WebhookDeliveriesDialog({
             </div>
           )}
 
-          {deliveriesQuery.isError ? (
+          {pollTimedOut && pollingState && (
+            <div className="rounded-xl border border-ink/40 bg-paper-warm/70 px-3 py-2 text-xs text-ink-secondary">
+              投递仍在后台处理中（{pollingState.deliveryId}），可点击右上角刷新查看最新结果。
+            </div>
+          )}
+
+          {deliveriesQuery.isError && (
             <ErrorAlert
               message={`加载投递记录失败：${getErrorMessage(deliveriesQuery.error)}`}
               error={deliveriesQuery.error}
               onRetry={() => void deliveriesQuery.refetch()}
             />
-          ) : deliveriesQuery.isPending ? (
+          )}
+
+          {deliveriesQuery.isPending ? (
             <div className="space-y-2.5">
               <Skeleton className="h-20 w-full rounded-xl" />
               <Skeleton className="h-20 w-full rounded-xl" />
             </div>
-          ) : items.length === 0 ? (
+          ) : !deliveriesQuery.isError && items.length === 0 ? (
             <EmptyState
               icon={History}
               illustration={<CourierCat pose="empty" />}
               title="暂无投递记录"
               description="点击右上角「发送测试请求」或等待短链发生订阅事件后，投递明细会记录在这里。"
             />
-          ) : (
+          ) : items.length > 0 ? (
             <div className="divide-y divide-border-soft overflow-hidden rounded-2xl border-[1.25px] border-ink bg-card">
               {items.map((d) => {
                 const statusMeta = DELIVERY_STATUS_META[d.status];
@@ -201,7 +224,7 @@ export function WebhookDeliveriesDialog({
                     </div>
 
                     {d.error_message && (
-                      <div className="rounded-lg border border-stamp-red/40 bg-red-50/75 px-2.5 py-1.5 font-mono text-xs text-[#991b1b]">
+                      <div className="break-all rounded-lg border border-stamp-red/40 bg-red-50/75 px-2.5 py-1.5 font-mono text-xs text-[#991b1b]">
                         {d.error_message}
                       </div>
                     )}
@@ -214,7 +237,7 @@ export function WebhookDeliveriesDialog({
                 );
               })}
             </div>
-          )}
+          ) : null}
 
           {deliveriesQuery.hasNextPage && (
             <div className="flex justify-center pt-2">

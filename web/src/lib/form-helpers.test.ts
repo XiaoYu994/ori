@@ -29,8 +29,8 @@ describe('form-helpers', () => {
     });
 
     const otherErr = new APIError(403, 'link quota exceeded', { code: 'LINK_QUOTA_EXCEEDED' });
-    expect(applyServerFieldError(otherErr, setError, ['url', 'title'])).toContain(
-      '本月短链创建配额已用完',
-    );
+    const formErr = applyServerFieldError(otherErr, setError, ['url', 'title']);
+    expect(formErr?.error).toBe(otherErr);
+    expect(formErr?.message).toContain('本月短链创建配额已用完');
   });
 });

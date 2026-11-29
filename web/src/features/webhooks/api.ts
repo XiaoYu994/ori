@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { apiRequest } from '@/lib/api-client';
 import { DEFAULT_WEBHOOK_DELIVERIES_PAGE_SIZE } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
+import { extractHost } from '@/lib/format';
 
 export type WebhookEvent =
   'link.created' | 'link.updated' | 'link.deleted' | 'link.banned' | 'link.unbanned';
@@ -52,6 +53,16 @@ export interface ListWebhookDeliveriesResponse {
 export interface TestWebhookResponse {
   job_id: number;
   delivery_id: string;
+}
+
+export function formatWebhookLabel(
+  sub: Pick<WebhookSubscription, 'id' | 'description' | 'url'>,
+): string {
+  const desc = sub.description?.trim();
+  if (desc) return desc;
+  const host = extractHost(sub.url);
+  if (host) return host;
+  return `Webhook #${sub.id}`;
 }
 
 export const ALL_WEBHOOK_EVENTS: ReadonlyArray<{

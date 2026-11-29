@@ -208,16 +208,25 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
     }
   }
 
-  const activePoint = activeIdx !== null ? (points[activeIdx] ?? null) : null;
+  const safeActiveIdx = activeIdx !== null && activeIdx < points.length ? activeIdx : null;
+  const activePoint = safeActiveIdx !== null ? (points[safeActiveIdx] ?? null) : null;
   const activeAnchorY = activePoint ? Math.min(activePoint.yCurrent, activePoint.yPrevious) : 0;
   const tooltipBelow = activeAnchorY < padTop + plotH * 0.42;
   const tooltipXRatio = activePoint ? activePoint.x / width : 0.5;
-  const tooltipTransform =
-    tooltipXRatio < 0.22
-      ? 'translateX(-12%)'
-      : tooltipXRatio > 0.78
-        ? 'translateX(-88%)'
-        : 'translateX(-50%)';
+  const tooltipStyle = activePoint
+    ? {
+        ...(tooltipXRatio < 0.25
+          ? { left: '4px' }
+          : tooltipXRatio > 0.75
+            ? { right: '4px' }
+            : {
+                left: `${(activePoint.x / width) * 100}%`,
+                transform: 'translateX(-50%)',
+              }),
+        top: tooltipBelow ? `${((activeAnchorY + 18) / height) * 100}%` : undefined,
+        bottom: !tooltipBelow ? `${((height - activeAnchorY + 14) / height) * 100}%` : undefined,
+      }
+    : undefined;
 
   const activeDeltaPct = activePoint
     ? computeChangePct(activePoint.current, activePoint.previous)
@@ -381,7 +390,7 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
             />
           )}
 
-          {hasIncompleteLastDay && lastPt && activeIdx !== points.length - 1 && (
+          {hasIncompleteLastDay && lastPt && safeActiveIdx !== points.length - 1 && (
             <circle
               cx={lastPt.x}
               cy={lastPt.yCurrent}
@@ -458,7 +467,9 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
                 fill="transparent"
                 className="cursor-crosshair"
                 onMouseEnter={() => setActiveIdx(i)}
-                onPointerDown={() => setActiveIdx(i)}
+                onPointerDown={(e) =>
+                  setActiveIdx((prev) => (e.pointerType === 'touch' && prev === i ? null : i))
+                }
               />
             );
           })}
@@ -466,20 +477,13 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
 
         {activePoint && (
           <div
-            style={{
-              left: `${(activePoint.x / width) * 100}%`,
-              transform: tooltipTransform,
-              top: tooltipBelow ? `${((activeAnchorY + 18) / height) * 100}%` : undefined,
-              bottom: !tooltipBelow
-                ? `${((height - activeAnchorY + 14) / height) * 100}%`
-                : undefined,
-            }}
-            className="pointer-events-none absolute z-10 whitespace-nowrap rounded-xl border-[1.5px] border-ink bg-card px-3 py-2 text-xs text-ink ink-shadow-sm"
+            style={tooltipStyle}
+            className="pointer-events-none absolute z-10 max-w-[calc(100%-0.5rem)] rounded-xl border-[1.5px] border-ink bg-card px-3 py-2 text-xs text-ink ink-shadow-sm"
           >
-            <div className="flex items-center justify-between gap-2 font-mono text-xs font-semibold text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs font-semibold text-muted-foreground">
               <span className="flex items-center gap-1.5">
                 <span>{activePoint.day}</span>
-                {hasIncompleteLastDay && activeIdx === points.length - 1 && (
+                {hasIncompleteLastDay && safeActiveIdx === points.length - 1 && (
                   <span className="rounded bg-hl-peach/70 px-1.5 py-0.5 font-sans text-xs font-medium text-ink">
                     今日统计中
                   </span>
@@ -491,7 +495,7 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
                 </span>
               )}
             </div>
-            <div className="mt-1 flex items-center gap-2 whitespace-nowrap font-mono font-bold tabular-nums">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono font-bold tabular-nums">
               <span className="hl-swipe-yellow px-1">当期 {formatNumber(activePoint.current)}</span>
               <span className="text-ink/30">vs</span>
               <span className="hl-swipe-peach px-1">

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Button } from './ui/button';
 import { Skeleton } from './ui/skeleton';
@@ -13,8 +13,12 @@ interface QRCodeCardProps {
   纯本地离线生成短链二维码（零第三方图片请求），并支持一键下载 PNG。
 */
 export function QRCodeCard({ url, code }: QRCodeCardProps) {
-  const [dataUrl, setDataUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [qrState, setQrState] = useState<{
+    url: string;
+    dataUrl: string | null;
+    failed: boolean;
+  } | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -25,20 +29,21 @@ export function QRCodeCard({ url, code }: QRCodeCardProps) {
     })
       .then((res) => {
         if (active) {
-          setDataUrl(res);
-          setFailed(false);
+          setQrState({ url, dataUrl: res, failed: false });
         }
       })
       .catch(() => {
         if (active) {
-          setDataUrl(null);
-          setFailed(true);
+          setQrState({ url, dataUrl: null, failed: true });
         }
       });
     return () => {
       active = false;
     };
-  }, [url]);
+  }, [url, retryNonce]);
+
+  const dataUrl = qrState?.url === url ? qrState.dataUrl : null;
+  const failed = qrState?.url === url ? qrState.failed : false;
 
   function handleDownload() {
     if (!dataUrl) return;
@@ -51,8 +56,18 @@ export function QRCodeCard({ url, code }: QRCodeCardProps) {
   return (
     <div className="flex flex-col items-center gap-3 rounded-xl border-[1.25px] border-dashed border-ink/55 bg-paper-warm/50 p-4">
       {failed ? (
-        <div className="flex size-44 items-center justify-center rounded-xl border-[1.25px] border-ink bg-card text-xs text-muted-foreground">
-          二维码生成失败
+        <div className="flex size-44 flex-col items-center justify-center gap-2 rounded-xl border-[1.25px] border-ink bg-card px-3 text-center text-xs text-muted-foreground">
+          <span>二维码生成失败</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-xs text-ink"
+            onClick={() => setRetryNonce((n) => n + 1)}
+          >
+            <RefreshCw className="size-3" />
+            重试生成
+          </Button>
         </div>
       ) : dataUrl ? (
         <div className="relative rounded-xl border-[1.5px] border-ink bg-card p-2 ink-shadow-sm">

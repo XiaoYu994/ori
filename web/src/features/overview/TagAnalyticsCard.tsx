@@ -90,7 +90,9 @@ export function TagAnalyticsCard({ orgId, tags, untagged, hideBots }: TagAnalyti
                     )}
                   >
                     <TagIcon className="size-3 shrink-0" />
-                    <span className="truncate">{tag.name}</span>
+                    <span className="truncate" title={tag.name}>
+                      {tag.name}
+                    </span>
                   </span>
                   <span
                     className={cn(

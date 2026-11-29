@@ -1,6 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Route, Routes } from 'react-router';
+import { Link, Route, Routes } from 'react-router';
+import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Role } from '@/features/auth/api';
 import { ROUTE_PATTERNS, routes } from '@/app/routes';
@@ -186,6 +187,7 @@ describe('LinkStatsPage', () => {
     await user.click(screen.getByRole('button', { name: '访问方式' }));
     expect(screen.getAllByText('直接访问')).toHaveLength(2);
     expect(screen.getByText('二维码扫码')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /直接访问.*二维码扫码/ })).toBeInTheDocument();
 
     // 切换到 24 小时视图：请求 granularity=hour，在趋势说明 Tooltip 中保留口径并隐藏 UV 切换。
     await user.click(screen.getByRole('button', { name: '24 小时' }));
@@ -444,5 +446,89 @@ describe('LinkStatsPage', () => {
     expect(
       fetchSpy.mock.calls.some(([input]) => String(input).includes('/api/v1/audit-logs')),
     ).toBe(false);
+  });
+
+  it('shows dynamic back link label from overview/audit and exposes Undo action on soft delete', async () => {
+    const user = userEvent.setup();
+    const toastSuccessSpy = vi.spyOn(toast, 'success');
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [],
+          features: { analytics: false, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (url === '/api/v1/links/AbC12345' && init?.method === 'DELETE') {
+        return jsonResponse(null, 204);
+      }
+      if (url === '/api/v1/links/AbC12345/restore' && init?.method === 'POST') {
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://v2.example.com',
+          status: 'active',
+          created_at: '2026-11-25T08:00:00Z',
+        });
+      }
+      if (url === '/api/v1/links/AbC12345') {
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://v2.example.com',
+          status: 'active',
+          created_at: '2026-11-25T08:00:00Z',
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(
+      <Routes>
+        <Route
+          path="/start"
+          element={
+            <Link
+              to={routes.linkStats(1, 'AbC12345')}
+              state={{ from: '/orgs/1/overview?range=30d' }}
+            >
+              open stats
+            </Link>
+          }
+        />
+        <Route path={ROUTE_PATTERNS.orgLinkStats} element={<LinkStatsPage />} />
+        <Route path="/orgs/:orgId/overview" element={<div>overview destination</div>} />
+      </Routes>,
+      {
+        orgId: 1,
+        role: 'owner',
+        route: '/start',
+      },
+    );
+
+    await user.click(screen.getByRole('link', { name: 'open stats' }));
+
+    const backLink = await screen.findByRole('link', { name: /返回数据概览/ });
+    expect(backLink).toHaveAttribute('href', '/orgs/1/overview?range=30d');
+
+    await user.click(await screen.findByRole('button', { name: '删除' }));
+    await user.click(await screen.findByRole('button', { name: '移入回收站' }));
+
+    expect(await screen.findByText('overview destination')).toBeInTheDocument();
+    const deleteToastCall = toastSuccessSpy.mock.calls.find(
+      ([msg]) => typeof msg === 'string' && msg.includes('/r/AbC12345'),
+    );
+    expect(deleteToastCall).toBeDefined();
+    const toastOpts = deleteToastCall?.[1] as
+      { action?: { label?: string; onClick?: () => void } } | undefined;
+    expect(toastOpts?.action?.label).toBe('撤销');
+    toastOpts?.action?.onClick?.();
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/AbC12345/restore',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+    expect(toastSuccessSpy).toHaveBeenCalledWith('已撤销删除，/r/AbC12345 已恢复');
   });
 });

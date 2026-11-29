@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { authKeys } from '@/features/auth/api';
-import { apiRequest } from '@/lib/api-client';
+import { APIError, apiRequest, notifyUnauthorized } from '@/lib/api-client';
 import { ENDPOINTS } from '@/lib/endpoints';
 
 export interface AccountUserProfile {
@@ -109,14 +109,27 @@ export function useStartOAuthLink() {
   });
 }
 
+async function bindOTPRequest<T>(url: string, body: Record<string, string>): Promise<T> {
+  try {
+    return await apiRequest<T>(url, {
+      method: 'POST',
+      body,
+      skipAuthRedirect: true,
+    });
+  } catch (err) {
+    // /bind 端点的验证码错误返回 401 OTP_INVALID；仅在真正会话失效时触发全局登出跳回登录页。
+    if (err instanceof APIError && err.status === 401 && err.code !== 'OTP_INVALID') {
+      notifyUnauthorized();
+    }
+    throw err;
+  }
+}
+
 export function useBindEmailOTP() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ url, email, code }: { url: string; email: string; code: string }) =>
-      apiRequest<BindIdentityResponse>(url, {
-        method: 'POST',
-        body: { email, code },
-      }),
+      bindOTPRequest<BindIdentityResponse>(url, { email, code }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: accountKeys.identities });
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
@@ -128,10 +141,7 @@ export function useBindPhoneOTP() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ url, phone, code }: { url: string; phone: string; code: string }) =>
-      apiRequest<BindIdentityResponse>(url, {
-        method: 'POST',
-        body: { phone, code },
-      }),
+      bindOTPRequest<BindIdentityResponse>(url, { phone, code }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: accountKeys.identities });
       void queryClient.invalidateQueries({ queryKey: authKeys.me });

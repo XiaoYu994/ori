@@ -35,10 +35,16 @@ import {
 } from '@/components/ui/dialog';
 import { Input, Label } from '@/components/ui/input';
 import { usePublicBaseUrl } from '@/features/auth/api';
-import { APIError, getErrorMessage } from '@/lib/api-client';
+import { APIError } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_LINK_TITLE_BYTES, MAX_TAG_NAME_BYTES, MAX_TAGS_PER_LINK } from '@/lib/constants';
-import { applyServerFieldError, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
+import {
+  applyServerFieldError,
+  type FormError,
+  formErrorFrom,
+  hasControlChars,
+  utf8ByteLength,
+} from '@/lib/form-helpers';
 import { appendQRMarker, buildShortUrl } from '@/lib/short-url';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import {
@@ -241,9 +247,9 @@ function LinkFormInner({
   const [quickTagOpen, setQuickTagOpen] = useState(false);
   const [quickTagName, setQuickTagName] = useState('');
   const [quickTagColor, setQuickTagColor] = useState<TagColor>('yellow');
-  const [quickTagError, setQuickTagError] = useState<string | null>(null);
+  const [quickTagError, setQuickTagError] = useState<FormError | null>(null);
 
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const [conflictDraft, setConflictDraft] = useState<ConflictDraft | null>(null);
   const [conflictRefreshed, setConflictRefreshed] = useState(false);
   const [pullingLatest, setPullingLatest] = useState(false);
@@ -304,15 +310,15 @@ function LinkFormInner({
   async function handleQuickCreateTag() {
     const trimmed = quickTagName.trim();
     if (!trimmed) {
-      setQuickTagError('标签名称不能为空');
+      setQuickTagError({ message: '标签名称不能为空' });
       return;
     }
     if (hasControlChars(trimmed)) {
-      setQuickTagError('标签名称不能包含控制字符');
+      setQuickTagError({ message: '标签名称不能包含控制字符' });
       return;
     }
     if (utf8ByteLength(trimmed) > MAX_TAG_NAME_BYTES) {
-      setQuickTagError(`标签名称长度不能超过 ${MAX_TAG_NAME_BYTES} 字节`);
+      setQuickTagError({ message: `标签名称长度不能超过 ${MAX_TAG_NAME_BYTES} 字节` });
       return;
     }
     setQuickTagError(null);
@@ -332,7 +338,7 @@ function LinkFormInner({
       }
       toast.success(`已新建并选中标签 #${created.name}`);
     } catch (err) {
-      setQuickTagError(getErrorMessage(err));
+      setQuickTagError(formErrorFrom(err));
     }
   }
 
@@ -344,37 +350,43 @@ function LinkFormInner({
     }
   }
 
+  type BuiltEditPayload =
+    { ok: true; payload: UpdateLinkInput } | { ok: false; reason: 'invalid' | 'unchanged' };
+
   function buildValidatedEditPayload(
     draft: ConflictDraft,
     referenceLink: AdminLink,
-  ): UpdateLinkInput | null {
+  ): BuiltEditPayload {
     const trimmedUrl = draft.url.trim();
     if (!trimmedUrl || !validLinkHTTPURL(trimmedUrl)) {
       setError('url', { type: 'manual', message: '请输入有效的 http 或 https 目标地址' });
-      return null;
+      return { ok: false, reason: 'invalid' };
     }
     const trimmedTitle = draft.title.trim();
     if (hasControlChars(trimmedTitle)) {
       setError('title', { type: 'manual', message: '标题不能包含控制字符' });
-      return null;
+      return { ok: false, reason: 'invalid' };
     }
     if (utf8ByteLength(trimmedTitle) > MAX_LINK_TITLE_BYTES) {
       setError('title', {
         type: 'manual',
         message: `标题长度不能超过 ${MAX_LINK_TITLE_BYTES} 字节`,
       });
-      return null;
+      return { ok: false, reason: 'invalid' };
     }
     const expResult = resolveExpiration(draft.expiration, referenceLink.expires_at);
     if (expResult.action === 'error') {
       setExpiresAtError(expResult.message);
-      return null;
+      return { ok: false, reason: 'invalid' };
     }
     setExpiresAtError(null);
-    const payload: UpdateLinkInput = {
-      url: trimmedUrl,
-      title: trimmedTitle,
-    };
+    const payload: UpdateLinkInput = {};
+    if (trimmedUrl !== referenceLink.url) {
+      payload.url = trimmedUrl;
+    }
+    if (trimmedTitle !== (referenceLink.title ?? '')) {
+      payload.title = trimmedTitle;
+    }
     if (expResult.action === 'clear') {
       payload.expires_at = null;
     } else if (expResult.action === 'set') {
@@ -384,10 +396,18 @@ function LinkFormInner({
     if (!sameTagSelection(draft.tagIds, referenceTagIds)) {
       payload.tag_ids = draft.tagIds;
     }
+    if (
+      payload.url === undefined &&
+      payload.title === undefined &&
+      payload.expires_at === undefined &&
+      payload.tag_ids === undefined
+    ) {
+      return { ok: false, reason: 'unchanged' };
+    }
     if (typeof referenceLink.version === 'number' && referenceLink.version > 0) {
       payload.expected_version = referenceLink.version;
     }
-    return payload;
+    return { ok: true, payload };
   }
 
   async function submitUpdate(code: string, payload: UpdateLinkInput, draft: ConflictDraft) {
@@ -403,7 +423,7 @@ function LinkFormInner({
       ) {
         setConflictDraft(draft);
         setConflictRefreshed(false);
-        setFormError(getErrorMessage(err));
+        setFormError(formErrorFrom(err));
         return;
       }
       if (err instanceof APIError && err.field === 'expires_at') {
@@ -425,9 +445,14 @@ function LinkFormInner({
         expiration,
         tagIds: values.tag_ids,
       };
-      const payload = buildValidatedEditPayload(draft, baseLink);
-      if (!payload) return;
-      await submitUpdate(baseLink.code, payload, draft);
+      const built = buildValidatedEditPayload(draft, baseLink);
+      if (!built.ok) {
+        if (built.reason === 'unchanged') {
+          setFormError({ message: '当前表单内容未发生变更，无需保存' });
+        }
+        return;
+      }
+      await submitUpdate(baseLink.code, built.payload, draft);
       return;
     }
 
@@ -484,7 +509,7 @@ function LinkFormInner({
       onDirtyChange(false);
       setConflictRefreshed(true);
     } catch (err) {
-      setFormError(getErrorMessage(err));
+      setFormError(formErrorFrom(err));
     } finally {
       setPullingLatest(false);
     }
@@ -497,11 +522,17 @@ function LinkFormInner({
       const latest = conflictRefreshed ? baseLink : await fetchLinkDetail(orgId, baseLink.code);
       queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code), latest);
       setBaseLink(latest);
-      const payload = buildValidatedEditPayload(conflictDraft, latest);
-      if (!payload) return;
-      await submitUpdate(latest.code, payload, conflictDraft);
+      const built = buildValidatedEditPayload(conflictDraft, latest);
+      if (!built.ok) {
+        if (built.reason === 'unchanged') {
+          toast.info('内容已与服务端最新版本一致');
+          onClose();
+        }
+        return;
+      }
+      await submitUpdate(latest.code, built.payload, conflictDraft);
     } catch (err) {
-      setFormError(getErrorMessage(err));
+      setFormError(formErrorFrom(err));
     } finally {
       setPullingLatest(false);
     }
@@ -763,9 +794,7 @@ function LinkFormInner({
                 })}
               </div>
               {quickTagError && (
-                <p role="alert" className="text-xs text-stamp-red">
-                  {quickTagError}
-                </p>
+                <ErrorAlert compact message={quickTagError.message} error={quickTagError.error} />
               )}
             </div>
           )}
@@ -829,7 +858,7 @@ function LinkFormInner({
           </div>
         )}
 
-        {formError && <ErrorAlert compact message={formError} />}
+        {formError && <ErrorAlert compact message={formError.message} error={formError.error} />}
 
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>

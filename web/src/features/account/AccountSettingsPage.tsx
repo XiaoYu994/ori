@@ -30,7 +30,7 @@ import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_USER_NAME_BYTES } from '@/lib/constants';
 import { formatDateTime, formatRelativeTime } from '@/lib/format';
-import { utf8ByteLength } from '@/lib/form-helpers';
+import { type FormError, formErrorFrom, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
   type AccountIdentity,
@@ -140,18 +140,22 @@ function parseBindCallbackBanner(searchParams: URLSearchParams): BindCallbackBan
 
 function ProfileNameForm({ initialName }: { initialName: string }) {
   const [name, setName] = useState(initialName);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const updateProfile = useUpdateProfile();
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setFormError('昵称不能为空');
+      setFormError({ message: '昵称不能为空' });
+      return;
+    }
+    if (hasControlChars(trimmed)) {
+      setFormError({ message: '昵称不能包含控制字符' });
       return;
     }
     if (utf8ByteLength(trimmed) > MAX_USER_NAME_BYTES) {
-      setFormError(`昵称长度不能超过 ${MAX_USER_NAME_BYTES} 字节`);
+      setFormError({ message: `昵称长度不能超过 ${MAX_USER_NAME_BYTES} 字节` });
       return;
     }
     setFormError(null);
@@ -159,7 +163,7 @@ function ProfileNameForm({ initialName }: { initialName: string }) {
       await updateProfile.mutateAsync(trimmed);
       toast.success('个人昵称已更新');
     } catch (err) {
-      setFormError(getErrorMessage(err));
+      setFormError(formErrorFrom(err));
     }
   }
 
@@ -175,8 +179,12 @@ function ProfileNameForm({ initialName }: { initialName: string }) {
             name="displayName"
             placeholder="输入你的展示昵称"
             className="sm:max-w-sm"
+            aria-invalid={Boolean(formError)}
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setName(e.target.value);
+              setFormError(null);
+            }}
           />
           <Button
             type="submit"
@@ -187,7 +195,7 @@ function ProfileNameForm({ initialName }: { initialName: string }) {
           </Button>
         </div>
       </div>
-      {formError && <ErrorAlert compact message={formError} />}
+      {formError && <ErrorAlert compact message={formError.message} error={formError.error} />}
     </form>
   );
 }
@@ -371,7 +379,10 @@ export function AccountSettingsPage() {
                     size="md"
                   />
                   <div className="min-w-0 space-y-0.5">
-                    <div className="truncate text-base font-semibold text-ink">
+                    <div
+                      className="truncate text-base font-semibold text-ink"
+                      title={userDisplayName}
+                    >
                       {userDisplayName}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -429,9 +440,14 @@ export function AccountSettingsPage() {
             </div>
           )}
 
-          {!identitiesQuery.isPending && !identitiesQuery.isError && identities.length > 0 && (
+          {!identitiesQuery.isPending && identities.length > 0 && (
             <>
-              <div className="divide-y divide-border-soft">
+              <div
+                className={cn(
+                  'divide-y divide-border-soft',
+                  identitiesQuery.isError && 'border-t border-border-soft',
+                )}
+              >
                 {identities.map((item) => {
                   const meta = PROVIDER_META[item.provider] ?? {
                     label: item.provider.toUpperCase(),
@@ -453,7 +469,10 @@ export function AccountSettingsPage() {
                             {item.email_verified && <Badge variant="success">已验证</Badge>}
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                            <span className="truncate font-mono text-ink-secondary">
+                            <span
+                              className="truncate font-mono text-ink-secondary"
+                              title={item.label}
+                            >
                               {item.label}
                             </span>
                             <span className="text-ink/30">·</span>
@@ -463,7 +482,7 @@ export function AccountSettingsPage() {
                       </div>
                       <div className="flex shrink-0 items-center self-end sm:self-center">
                         <Button
-                          variant="outline"
+                          variant="destructiveOutline"
                           size="sm"
                           disabled={!canUnlink || unlinkIdentity.isPending}
                           aria-label={`解绑 ${meta.label} ${item.label}`}
@@ -608,8 +627,13 @@ export function AccountSettingsPage() {
             </div>
           )}
 
-          {!sessionsQuery.isPending && !sessionsQuery.isError && sessions.length > 0 && (
-            <div className="divide-y divide-border-soft">
+          {!sessionsQuery.isPending && sessions.length > 0 && (
+            <div
+              className={cn(
+                'divide-y divide-border-soft',
+                sessionsQuery.isError && 'border-t border-border-soft',
+              )}
+            >
               {sessions.map((sess) => {
                 const Icon =
                   sess.browser === 'cli'
@@ -661,7 +685,7 @@ export function AccountSettingsPage() {
                         </Button>
                       ) : (
                         <Button
-                          variant="outline"
+                          variant="destructiveOutline"
                           size="sm"
                           aria-label={`踢出会话 #${sess.id}`}
                           disabled={revokeSession.isPending}

@@ -91,7 +91,7 @@ export function CountryStampGrid({
           return (
             <div
               key={item.code}
-              className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border-[1.25px] border-ink/70 bg-paper/55 p-3 transition-all hover:border-ink hover:bg-card hover:shadow-[2px_2px_0_#1F1E1B]"
+              className="flex min-w-0 flex-col justify-between gap-2 rounded-xl border-[1.25px] border-ink/70 bg-paper/55 p-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">

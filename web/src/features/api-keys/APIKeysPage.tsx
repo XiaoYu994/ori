@@ -88,9 +88,10 @@ export function APIKeysPage() {
 
   async function handleConfirmRevoke() {
     if (!revokingKey) return;
+    const keyLabel = revokingKey.name ? `「${revokingKey.name}」` : `#${revokingKey.id}`;
     try {
       await revokeKey.mutateAsync(revokingKey.id);
-      toast.success(`已吊销 API Key #${revokingKey.id}`);
+      toast.success(`已吊销 API Key ${keyLabel}`);
       setRevokingKey(null);
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -152,7 +153,7 @@ export function APIKeysPage() {
           key={visibleSecret.api_key}
           title={
             visibleSecret.name
-              ? `API Key「${visibleSecret.name}」（#${visibleSecret.id}）已创建`
+              ? `API Key「${visibleSecret.name}」已创建`
               : `API Key #${visibleSecret.id} 已创建`
           }
           description="密钥明文仅在创建时完整展示一次，关闭后将无法再次查看，请妥善保存。"
@@ -186,6 +187,7 @@ export function APIKeysPage() {
                   variant="pill"
                   label="复制命令"
                   toastMessage="已复制示例命令"
+                  fallbackMessage="剪贴板不可用，请从下方命令框手动复制"
                   className="h-6 border-white/30 bg-white/10 text-white hover:bg-white/20 hover:text-white"
                 />
               </div>
@@ -240,7 +242,8 @@ export function APIKeysPage() {
           <Skeleton className="h-[76px] w-full rounded-2xl" />
           <Skeleton className="h-[76px] w-full rounded-2xl" />
         </div>
-      ) : keysQuery.data && keysQuery.data.length === 0 ? (
+      ) : keysQuery.isError && !keysQuery.data ? null : keysQuery.data &&
+        keysQuery.data.length === 0 ? (
         <EmptyState
           icon={KeyRound}
           illustration={<CourierCat pose="empty" />}
@@ -384,7 +387,7 @@ export function APIKeysPage() {
         }}
         title={
           revokingKey?.name
-            ? `吊销 API Key「${revokingKey.name}」（#${revokingKey.id}）？`
+            ? `吊销 API Key「${revokingKey.name}」？`
             : `吊销 API Key #${revokingKey?.id ?? ''}？`
         }
         description="吊销后使用该密钥的自动化任务或脚本将立即失效且无法恢复。"

@@ -16,7 +16,12 @@ import {
 } from '@/components/ui/dialog';
 import { Input, Label } from '@/components/ui/input';
 import { MAX_ORG_NAME_BYTES, MAX_OWNED_ORGS } from '@/lib/constants';
-import { applyServerFieldError, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
+import {
+  applyServerFieldError,
+  type FormError,
+  hasControlChars,
+  utf8ByteLength,
+} from '@/lib/form-helpers';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import { type CreatedOrg, useCreateOrg } from './api';
 
@@ -37,7 +42,7 @@ interface CreateOrgDialogProps {
 }
 
 export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDialogProps) {
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const createOrg = useCreateOrg();
   const idem = useDraftIdempotencyKey();
@@ -122,7 +127,9 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
                 每个账号最多作为所有者拥有 {MAX_OWNED_ORGS} 个组织。
               </p>
             </div>
-            {formError && <ErrorAlert compact message={formError} />}
+            {formError && (
+              <ErrorAlert compact message={formError.message} error={formError.error} />
+            )}
             <DialogFooter>
               <Button
                 type="button"

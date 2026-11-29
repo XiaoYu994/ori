@@ -188,7 +188,10 @@ export function PhoneOTPLoginForm({
             placeholder="输入 6 位数字验证码"
             className="h-10 text-center font-mono text-base font-semibold tracking-[0.35em] placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal"
             value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            onChange={(e) => {
+              setCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+              setFormError(null);
+            }}
           />
           {expiresInSec !== null && (
             <p className="text-xs tabular-nums text-muted-foreground">
@@ -230,7 +233,14 @@ export function PhoneOTPLoginForm({
       <div className="space-y-1.5">
         <Label htmlFor={phoneInputId}>手机号</Label>
         <div className="flex gap-2">
-          <Select name="dialCode" value={dialCode} onValueChange={setDialCode}>
+          <Select
+            name="dialCode"
+            value={dialCode}
+            onValueChange={(next) => {
+              setDialCode(next);
+              setFormError(null);
+            }}
+          >
             <SelectTrigger
               id={`phone-otp-dial-${id}`}
               aria-label="国家区号"
@@ -255,7 +265,10 @@ export function PhoneOTPLoginForm({
             placeholder="13800138000"
             className="h-10 min-w-0 flex-1"
             value={phone}
-            onChange={(e) => setPhone(e.target.value)}
+            onChange={(e) => {
+              setPhone(e.target.value);
+              setFormError(null);
+            }}
           />
         </div>
       </div>
@@ -276,7 +289,7 @@ export function PhoneOTPLoginForm({
           variant="highlight"
           size="lg"
           className="group w-full font-semibold tabular-nums"
-          disabled={sendOTP.isPending || targetCooldown > 0 || !normalizedPhone}
+          disabled={sendOTP.isPending || targetCooldown > 0 || !phone.trim()}
         >
           {sendOTP.isPending
             ? '发送中…'
@@ -286,7 +299,7 @@ export function PhoneOTPLoginForm({
           <Send className="size-4 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
         </Button>
 
-        {targetCooldown > 0 && Boolean(normalizedPhone) && (
+        {isSameSentPhone && Boolean(normalizedPhone) && (
           <div className="text-center">
             <button
               type="button"

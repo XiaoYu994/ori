@@ -68,13 +68,15 @@ function RateLimitCountdownAlert({
           )}
           {requestId && (
             <div className="flex items-center gap-1 font-mono text-xs text-amber-900/80">
-              <span className="truncate">请求编号：{requestId}</span>
+              <span className="truncate" title={requestId}>
+                请求编号：{requestId}
+              </span>
               <CopyButton
                 value={requestId}
                 label="复制请求编号"
                 toastMessage="已复制请求编号"
                 size="xs"
-                className="size-5 text-amber-900 hover:bg-amber-100 hover:text-amber-950"
+                className="size-6 text-amber-900 hover:bg-amber-100 hover:text-amber-950"
               />
             </div>
           )}
@@ -141,13 +143,15 @@ export function ErrorAlert({
           <div className="break-words">{message}</div>
           {resolvedRequestId && (
             <div className="flex items-center gap-1 font-mono text-xs text-[#7f1d1d]">
-              <span className="truncate">请求编号：{resolvedRequestId}</span>
+              <span className="truncate" title={resolvedRequestId}>
+                请求编号：{resolvedRequestId}
+              </span>
               <CopyButton
                 value={resolvedRequestId}
                 label="复制请求编号"
                 toastMessage="已复制请求编号"
                 size="xs"
-                className="size-5 text-[#7f1d1d] hover:bg-red-100 hover:text-[#7f1d1d]"
+                className="size-6 text-[#7f1d1d] hover:bg-red-100 hover:text-[#7f1d1d]"
               />
             </div>
           )}

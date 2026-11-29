@@ -60,9 +60,9 @@ export function DimensionBreakdownCard({
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2 px-1 text-xs font-medium text-muted-foreground">
         <span>来源</span>
-        <span className="flex items-center gap-2">
-          {hasDelta && <span className="hidden sm:inline">较上期</span>}
-          <span>点击</span>
+        <span className="flex shrink-0 items-center gap-2">
+          {hasDelta && <span className="hidden w-14 text-right sm:inline">较上期</span>}
+          <span className="min-w-[3.5rem] text-right">点击</span>
           <span className="w-10 text-right">占比</span>
         </span>
       </div>
@@ -72,6 +72,7 @@ export function DimensionBreakdownCard({
           const barPct = Math.max(6, Math.round((item.clicks / maxClicks) * 100));
           const sharePct = Math.round((item.clicks / effectiveTotal) * 100);
           const delta = item.clicks - item.previousClicks;
+          const showItemDelta = item.previousClicks > 0 && delta !== 0;
           return (
             <li key={item.key} className="space-y-1.5 rounded-lg px-1 py-0.5">
               <div className="flex items-center justify-between gap-3 text-sm">
@@ -82,18 +83,30 @@ export function DimensionBreakdownCard({
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums">
-                  {item.previousClicks > 0 && delta !== 0 && (
+                  {hasDelta && (
                     <span
                       className={cn(
-                        'hidden text-xs sm:inline',
-                        delta > 0 ? 'text-emerald-700' : 'text-stamp-red',
+                        'hidden w-14 text-right text-xs sm:inline',
+                        showItemDelta
+                          ? delta > 0
+                            ? 'text-emerald-700'
+                            : 'text-stamp-red'
+                          : 'text-transparent',
                       )}
-                      title={`对比上期 ${formatNumber(item.previousClicks)}`}
+                      title={
+                        showItemDelta ? `对比上期 ${formatNumber(item.previousClicks)}` : undefined
+                      }
                     >
-                      {delta > 0 ? `+${formatNumber(delta)}` : formatNumber(delta)}
+                      {showItemDelta
+                        ? delta > 0
+                          ? `+${formatNumber(delta)}`
+                          : formatNumber(delta)
+                        : '—'}
                     </span>
                   )}
-                  <span className="font-bold text-ink">{formatNumber(item.clicks)}</span>
+                  <span className="min-w-[3.5rem] text-right font-bold text-ink">
+                    {formatNumber(item.clicks)}
+                  </span>
                   <span className="w-10 text-right text-muted-foreground">{sharePct}%</span>
                 </span>
               </div>

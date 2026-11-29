@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Github, KeyRound, MailCheck, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Github, KeyRound, MailCheck, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router';
 import { ROUTE_PATTERNS } from '@/app/routes';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -94,12 +94,51 @@ const PRIMARY_REDIRECT_LINK_CLASS =
 const OUTLINE_REDIRECT_LINK_CLASS =
   'inline-flex h-10 w-full min-w-0 items-center justify-center gap-2 rounded-lg border-[1.25px] border-ink/85 bg-card px-3 text-sm font-medium text-ink ink-pressable hover:border-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-paper';
 
+function formatAuthProviderLabel(providerId: string | null): string {
+  if (!providerId) return '外部账号';
+  if (providerId === 'oidc') return '单点登录（SSO）';
+  if (providerId === 'github') return 'GitHub';
+  return providerId.toUpperCase();
+}
+
+function parseAuthErrorBanner(searchParams: URLSearchParams): string | null {
+  const code = searchParams.get('auth_error');
+  if (!code) return null;
+  const provider = formatAuthProviderLabel(searchParams.get('provider'));
+  switch (code) {
+    case 'cancelled':
+      return `已取消 ${provider} 登录授权。`;
+    case 'invalid_state':
+      return `登录状态已过期或校验未通过，请重新发起 ${provider} 登录。`;
+    case 'timeout':
+      return `与 ${provider} 通信超时，请稍后再试。`;
+    case 'provider_unavailable':
+      return `${provider} 服务暂时不可用，请稍后重试或改用其他登录方式。`;
+    case 'auth_failed':
+      return `${provider} 身份验证未通过，请重试。`;
+    default:
+      return `${provider} 登录失败，请重试或改用其他方式。`;
+  }
+}
+
 export function LoginPage() {
   useDocumentTitle('登录');
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const returnTo = sanitizeReturnTo(searchParams.get('return_to'));
+  const [authErrorBanner, setAuthErrorBanner] = useState<string | null>(() =>
+    parseAuthErrorBanner(searchParams),
+  );
   const [selectedOTPTab, setSelectedOTPTab] = useState<OTPChannelTab | null>(null);
   const [tabTransition, setTabTransition] = useState<TabTransition>('none');
+
+  const hasAuthErrorParams = searchParams.has('auth_error') || searchParams.has('provider');
+  useEffect(() => {
+    if (!hasAuthErrorParams) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('auth_error');
+    next.delete('provider');
+    setSearchParams(next, { replace: true });
+  }, [hasAuthErrorParams, searchParams, setSearchParams]);
 
   const meQuery = useMe();
   const capabilitiesQuery = useCapabilities();
@@ -184,6 +223,26 @@ export function LoginPage() {
                 </h1>
                 <PostagePlaneStamp />
               </div>
+
+              {authErrorBanner && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-2.5 rounded-lg border-[1.25px] border-stamp-red bg-red-50/90 px-3 py-2.5 text-xs font-medium text-[#991b1b]"
+                >
+                  <span className="flex min-w-0 items-start gap-2">
+                    <ShieldAlert className="mt-0.5 size-3.5 shrink-0 text-stamp-red" />
+                    <span>{authErrorBanner}</span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="关闭登录错误提示"
+                    className="shrink-0 rounded p-0.5 text-[#991b1b]/80 hover:bg-red-100 hover:text-[#991b1b] cursor-pointer"
+                    onClick={() => setAuthErrorBanner(null)}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              )}
 
               {returnTo.startsWith(ROUTE_PATTERNS.invitationAccept) && (
                 <div className="flex items-start gap-2 rounded-lg border-[1.25px] border-ink bg-hl-mint/40 px-3 py-2.5 text-xs font-medium text-ink">

@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
@@ -306,5 +307,89 @@ describe('MembersPage', () => {
         body: JSON.stringify({ role: 'member' }),
       }),
     );
+
+    // 剪贴板失败时不得在 toast 明文中泄露一次性 invite_token。
+    const inviteToken = `orii_${'ef'.repeat(32)}`;
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'));
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    await user.click(screen.getByRole('button', { name: '复制邀请链接' }));
+    await waitFor(() => {
+      expect(infoSpy).toHaveBeenCalledWith('剪贴板不可用，请选中上方完整链接手动复制');
+    });
+    expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining(inviteToken));
+
+    // 未成功复制前点「完成」会先拦截确认，避免误触永久丢失直兑链接。
+    await user.click(screen.getByRole('button', { name: '完成' }));
+    expect(await screen.findByText('尚未复制一次性直兑链接，确认离开？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认关闭' }));
+    await waitFor(() => {
+      expect(screen.queryByText('邀请已登记')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows owner-specific self-downgrade warning and keeps ConfirmDialog open until PATCH settles', async () => {
+    const user = userEvent.setup();
+    let resolvePatch: ((res: Response) => void) | undefined;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.members.detail(7) && init?.method === 'PATCH') {
+        return await new Promise<Response>((resolve) => {
+          resolvePatch = resolve;
+        });
+      }
+      if (url === ENDPOINTS.members.list) {
+        return jsonResponse({
+          items: [
+            {
+              user_id: 7,
+              email: 'alice@example.com',
+              name: 'Alice',
+              role: 'owner',
+              joined_at: '2026-11-20T08:00:00Z',
+            },
+            {
+              user_id: 8,
+              email: 'coowner@example.com',
+              name: 'CoOwner',
+              role: 'owner',
+              joined_at: '2026-11-20T09:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url === ENDPOINTS.invitations.listCreate) {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<MembersPage />, { orgId: 4, role: 'owner' });
+
+    const aliceSelect = await screen.findByRole('combobox', {
+      name: '修改 alice@example.com 的角色',
+    });
+    await user.click(aliceSelect);
+    await user.click(await screen.findByRole('option', { name: '管理员' }));
+
+    const confirmBox = await screen.findByRole('alertdialog');
+    expect(confirmBox).toHaveTextContent('失去所有者专属权限');
+
+    await user.click(within(confirmBox).getByRole('button', { name: '确认变更' }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+
+    expect(resolvePatch).toBeDefined();
+    resolvePatch?.(
+      jsonResponse({
+        user_id: 7,
+        email: 'alice@example.com',
+        name: 'Alice',
+        role: 'admin',
+        joined_at: '2026-11-20T08:00:00Z',
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
   });
 });
