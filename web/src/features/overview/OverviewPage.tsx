@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -147,40 +147,6 @@ export function OverviewPage() {
   const overviewQuery = useOrgOverview(org.id, days, analyticsEnabled);
   const isRefreshing =
     capabilitiesQuery.isFetching || (analyticsEnabled && overviewQuery.isFetching);
-
-  // 支持数字键 1 / 2 / 3 快速切换 7 天 / 30 天 / 90 天窗口。
-  useEffect(() => {
-    if (analyticsDisabledByServer || capabilitiesQuery.isError) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable ||
-          target.closest('[role="dialog"], [role="alertdialog"]'))
-      ) {
-        return;
-      }
-      const next: OverviewRange | null =
-        e.key === '1' ? '7d' : e.key === '2' ? '30d' : e.key === '3' ? '90d' : null;
-      if (!next) return;
-      e.preventDefault();
-      setSearchParams(
-        (prev) => {
-          const params = new URLSearchParams(prev);
-          if (next === '7d') params.delete('range');
-          else params.set('range', next);
-          return params;
-        },
-        { replace: true },
-      );
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [analyticsDisabledByServer, capabilitiesQuery.isError, setSearchParams]);
 
   function handleChangeRange(nextRange: OverviewRange) {
     setSearchParams(

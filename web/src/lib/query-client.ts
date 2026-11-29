@@ -31,9 +31,9 @@ export function createQueryClient(opts: QueryClientOptions = {}): QueryClient {
     mutationCache: new MutationCache({ onError: handleError }),
     defaultOptions: {
       queries: {
-        // 30 秒内视为新鲜，切回页面不会立刻闪烁重载；写操作后由 mutation 主动 invalidate。
+        // 30 秒内视为新鲜，切回页面不会立刻闪烁重载；超过 30 秒切回窗口自动静默保鲜，写操作后由 mutation 主动 invalidate。
         staleTime: 30_000,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: true,
         retry: (failureCount, error) => {
           // 4xx 属于业务或权限错误（如 401/403/404），重试毫无意义，立刻交给 UI 处理。
           if (error instanceof APIError && error.status >= 400 && error.status < 500) {

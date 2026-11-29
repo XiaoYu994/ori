@@ -6,7 +6,6 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
-  RefreshCw,
   Send,
   Trash2,
   Webhook,
@@ -228,23 +227,6 @@ export function WebhooksPage() {
                 {count} / {MAX_WEBHOOKS_PER_TENANT}
               </Badge>
             )}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label="刷新列表"
-                  disabled={!webhooksEnabled || webhooksQuery.isFetching}
-                  onClick={() => void webhooksQuery.refetch()}
-                  className="px-2.5"
-                >
-                  <RefreshCw
-                    className={cn('size-3.5', webhooksQuery.isFetching && 'animate-spin')}
-                  />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>刷新列表</TooltipContent>
-            </Tooltip>
             {addBtn}
           </>
         }

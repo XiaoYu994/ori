@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Mail, RefreshCw, Trash2, UserPlus, Users } from 'lucide-react';
+import { Mail, Trash2, UserPlus, Users } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { useCurrentOrg } from '@/app/org-context';
@@ -146,7 +146,6 @@ export function MembersPage() {
     }
   }
 
-  const isRefreshing = membersQuery.isFetching || invitationsQuery.isFetching;
   const ownerCount = membersQuery.data?.filter((item) => item.role === 'owner').length ?? 0;
   const pendingInvCount =
     invitationsQuery.data?.filter((item) => item.status === 'pending').length ?? 0;
@@ -156,32 +155,12 @@ export function MembersPage() {
       <PageHeader
         title="成员与邀请"
         actions={
-          <>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label="刷新列表"
-                  disabled={isRefreshing}
-                  onClick={() => {
-                    void membersQuery.refetch();
-                    void invitationsQuery.refetch();
-                  }}
-                  className="px-2.5"
-                >
-                  <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>刷新列表</TooltipContent>
-            </Tooltip>
-            {canManage && (
-              <Button size="sm" variant="highlight" onClick={() => setInviteOpen(true)}>
-                <UserPlus className="size-4" />
-                邀请成员
-              </Button>
-            )}
-          </>
+          canManage ? (
+            <Button size="sm" variant="highlight" onClick={() => setInviteOpen(true)}>
+              <UserPlus className="size-4" />
+              邀请成员
+            </Button>
+          ) : undefined
         }
       />
 

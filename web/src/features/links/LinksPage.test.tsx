@@ -163,7 +163,7 @@ describe('LinksPage', () => {
     renderWithOrg(<LinksPage />, { orgId: 3, role: 'member' });
 
     await screen.findByText('当前组织还没有短链');
-    await user.keyboard('c');
+    await user.click(screen.getByRole('button', { name: '创建短链' }));
 
     const urlInput = await screen.findByLabelText('目标网址');
     await user.click(screen.getByRole('button', { name: '自定义' }));
@@ -1187,7 +1187,8 @@ describe('LinksPage C3 features', () => {
     const renderedCheckboxes = screen.getAllByRole('checkbox', { name: /^选择短链 / });
     expect(renderedCheckboxes.length).toBeGreaterThan(0);
     expect(renderedCheckboxes.length).toBeLessThan(40);
-    expect(screen.getByText(/已加载 120 条/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '全选已加载' })).not.toBeInTheDocument();
+    expect(screen.queryByText('/r/Virt0120')).not.toBeInTheDocument();
   });
 
   it('exports CSV carrying active filter parameters', async () => {
@@ -1242,8 +1243,9 @@ describe('LinksPage C3 features', () => {
       route: `${routes.orgLinks(7)}?status=disabled&q=promo&tag=1,2&tag_mode=any`,
     });
 
-    const exportBtn = await screen.findByRole('button', { name: '导出 CSV' });
-    await user.click(exportBtn);
+    await screen.findByText('未找到匹配的短链');
+    await user.click(screen.getByRole('button', { name: '更多操作' }));
+    await user.click(await screen.findByRole('menuitem', { name: '导出 CSV' }));
 
     await waitFor(() => {
       const call = fetchSpy.mock.calls.find(([input]) =>
@@ -1389,8 +1391,11 @@ describe('LinksPage C3 features', () => {
     await user.click(screen.getByRole('button', { name: '回收站' }));
     expect(await screen.findByText('/r/TrshA111')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '全选已加载' }));
-    const trashBulkBar = screen.getByRole('region', { name: '批量操作栏' });
+    await user.click(screen.getByRole('button', { name: '更多操作' }));
+    await user.click(await screen.findByRole('menuitem', { name: '批量选择' }));
+
+    const trashBulkBar = await screen.findByRole('region', { name: '批量操作栏' });
+    await user.click(within(trashBulkBar).getByRole('button', { name: '全选已加载' }));
     await user.click(within(trashBulkBar).getByRole('button', { name: '彻底删除' }));
 
     const dialog = await screen.findByRole('alertdialog');
@@ -1418,7 +1423,7 @@ describe('LinksPage C3 features', () => {
     });
   });
 
-  it('opens BulkImportDialog when clicking 批量导入', async () => {
+  it('opens BulkImportDialog when clicking 批量导入 CSV… in more menu', async () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
@@ -1440,11 +1445,263 @@ describe('LinksPage C3 features', () => {
     renderWithOrg(<LinksPage />, { orgId: 9, role: 'owner' });
     expect(await screen.findByText('当前组织还没有短链')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '批量导入' }));
+    await user.click(screen.getByRole('button', { name: '更多操作' }));
+    await user.click(await screen.findByRole('menuitem', { name: '批量导入 CSV…' }));
     expect(await screen.findByText('CSV 批量导入短链')).toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith('/api/v1/link-imports?limit=20', expect.anything());
+    });
+  });
+
+  it('toggles card selection instead of navigating during selection mode and exits on Escape', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'SelA1111',
+              url: 'https://example.com/a',
+              title: '卡片一',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 3,
+              clicks_today: 1,
+            },
+            {
+              code: 'SelB2222',
+              url: 'https://example.com/b',
+              title: '卡片二',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T07:00:00Z',
+              clicks: 5,
+              clicks_today: 2,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { Route, Routes } = await import('react-router');
+    renderWithOrg(
+      <Routes>
+        <Route path="/orgs/:orgId/links" element={<LinksPage />} />
+        <Route
+          path="/orgs/:orgId/links/:code"
+          element={<div data-testid="detail-route">detail ok</div>}
+        />
+      </Routes>,
+      { orgId: 10, role: 'owner', route: routes.orgLinks(10) },
+    );
+
+    expect(await screen.findByText('卡片一')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: '选择短链 SelA1111' }));
+    expect(screen.getByRole('region', { name: '批量操作栏' })).toHaveTextContent('已选 1 条');
+
+    // 批量选择态下点击第二张卡片标题区应切换勾选，不跳往详情页
+    await user.click(screen.getByText('卡片二'));
+    expect(screen.queryByTestId('detail-route')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '批量操作栏' })).toHaveTextContent('已选 2 条');
+    expect(screen.getByRole('checkbox', { name: '选择短链 SelB2222' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+
+    // 按 Escape 退出批量态后，点击卡片恢复跳转详情页
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: '批量操作栏' })).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: '选择短链 SelA1111' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    await user.click(screen.getByText('卡片二'));
+    expect(await screen.findByTestId('detail-route')).toBeInTheDocument();
+  });
+
+  it('supports Shift+Click range selection across loaded links', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'Rng11111',
+              url: 'https://example.com/1',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+            {
+              code: 'Rng22222',
+              url: 'https://example.com/2',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T07:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+            {
+              code: 'Rng33333',
+              url: 'https://example.com/3',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T06:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+            {
+              code: 'Rng44444',
+              url: 'https://example.com/4',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T05:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 11, role: 'owner' });
+    expect(await screen.findByText('/r/Rng11111')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: '选择短链 Rng11111' }));
+    await user.keyboard('{Shift>}');
+    await user.click(screen.getByRole('checkbox', { name: '选择短链 Rng33333' }));
+    await user.keyboard('{/Shift}');
+
+    expect(screen.getByRole('region', { name: '批量操作栏' })).toHaveTextContent('已选 3 条');
+    expect(screen.getByRole('checkbox', { name: '选择短链 Rng11111' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByRole('checkbox', { name: '选择短链 Rng22222' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByRole('checkbox', { name: '选择短链 Rng33333' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByRole('checkbox', { name: '选择短链 Rng44444' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+  });
+
+  it('provides unified 标签 bulk menu for adding and removing tags', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({
+          items: [{ id: 10, name: '活动', color: 'yellow' }],
+        });
+      }
+      if (url === '/api/v1/links/bulk' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          action: string;
+          codes: string[];
+          tag_ids?: number[];
+        };
+        return jsonResponse({
+          action: body.action,
+          requested: body.codes.length,
+          succeeded_count: body.codes.length,
+          failed_count: 0,
+          succeeded_codes: body.codes,
+          failed: [],
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'Tag11111',
+              url: 'https://example.com/tag',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 12, role: 'owner' });
+    expect(await screen.findByText('/r/Tag11111')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: '选择短链 Tag11111' }));
+    const bar = screen.getByRole('region', { name: '批量操作栏' });
+    await user.click(within(bar).getByRole('button', { name: '标签' }));
+
+    expect(await screen.findByText('添加标签')).toBeInTheDocument();
+    expect(screen.getByText('移除标签')).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: '添加标签 活动' }));
+
+    await waitFor(() => {
+      const addCall = fetchSpy.mock.calls.find(
+        ([u, init]) =>
+          String(u) === '/api/v1/links/bulk' &&
+          JSON.parse(String(init?.body)).action === 'add_tags',
+      );
+      expect(addCall).toBeDefined();
+      expect(JSON.parse(String(addCall?.[1]?.body))).toEqual({
+        action: 'add_tags',
+        codes: ['Tag11111'],
+        tag_ids: [10],
+      });
+    });
+
+    // 批量成功后自动退出选择态；再次点选邮票并测试移除标签
+    expect(screen.queryByRole('region', { name: '批量操作栏' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: '选择短链 Tag11111' }));
+    const barAgain = screen.getByRole('region', { name: '批量操作栏' });
+    await user.click(within(barAgain).getByRole('button', { name: '标签' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除标签 活动' }));
+
+    await waitFor(() => {
+      const removeCall = fetchSpy.mock.calls.find(
+        ([u, init]) =>
+          String(u) === '/api/v1/links/bulk' &&
+          JSON.parse(String(init?.body)).action === 'remove_tags',
+      );
+      expect(removeCall).toBeDefined();
+      expect(JSON.parse(String(removeCall?.[1]?.body))).toEqual({
+        action: 'remove_tags',
+        codes: ['Tag11111'],
+        tag_ids: [10],
+      });
     });
   });
 });

@@ -1,29 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
-  Bot,
-  Compass,
   ExternalLink,
-  Globe,
-  HelpCircle,
-  Info,
   Link2,
-  Lock,
-  Monitor,
-  MousePointerClick,
   Pencil,
   Power,
   QrCode,
   RefreshCw,
   ScrollText,
   ShieldAlert,
-  Smartphone,
-  Tablet,
-  Terminal,
   Trash2,
-  TrendingUp,
-  Users,
 } from 'lucide-react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
@@ -31,37 +18,24 @@ import { useCurrentOrg } from '@/app/org-context';
 import { routes } from '@/app/routes';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CopyButton } from '@/components/CopyButton';
-import { CountryStampGrid } from '@/components/CountryStampGrid';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorAlert } from '@/components/ErrorAlert';
-import { PaperDonutChart } from '@/components/PaperDonutChart';
 import { QRCodeDialog } from '@/components/QRCodeDialog';
 import { ShortLinkLabel } from '@/components/ShortLinkLabel';
 import { StampAvatar } from '@/components/StampAvatar';
-import { TriggerSplitCard } from '@/components/TriggerSplitCard';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { Card, CardContent } from '@/components/ui/card';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { type AuditAction, type AuditTimeRange, useInfiniteAuditLogs } from '@/features/audit/api';
-import { ACTION_META, LINK_ACTIONS } from '@/features/audit/audit-display';
-import { AuditTimeline } from '@/features/audit/AuditTimeline';
 import { useCapabilities } from '@/features/auth/api';
-import { canReadAuditLogs, canWriteLinks, ROLE_LABELS } from '@/features/auth/permissions';
+import { canReadAuditLogs, canWriteLinks } from '@/features/auth/permissions';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { extractHost, formatDateTime, formatNumber } from '@/lib/format';
+import { extractHost, formatDateTime } from '@/lib/format';
 import { buildShortUrl } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
@@ -72,73 +46,14 @@ import {
   useRestoreLink,
   useUpdateLink,
 } from './api';
-import { AreaTrendChart } from './AreaTrendChart';
-import { BreakdownBarList } from './BreakdownBarList';
-import {
-  formatBanReason,
-  formatBrowserLabel,
-  formatCountryLabel,
-  formatDeviceLabel,
-  formatOSLabel,
-  formatReferrerLabel,
-  formatTriggerLabel,
-} from './link-labels';
+import { formatBanReason } from './link-labels';
 import { LinkFormDialog } from './LinkFormDialog';
+import { LinkHistoryTab } from './LinkHistoryTab';
+import { LinkStatsTab } from './LinkStatsTab';
 import { LinkStatusBadge } from './LinkStatusBadge';
 import { TagBadge } from './TagBadge';
 
 type DetailTab = 'stats' | 'history';
-type HistoryWindow = Extract<AuditTimeRange, '30d' | '90d' | '180d'>;
-type EnvDimTab = 'devices' | 'os' | 'browsers' | 'triggers';
-
-const RANGE_DISPLAY_LABEL: Record<StatsRange, string> = {
-  '24h': '近 24 小时',
-  '7d': '近 7 天',
-  '30d': '近 30 天',
-  '90d': '近 90 天',
-};
-
-function getDeviceIcon(device: string) {
-  switch (device) {
-    case 'desktop':
-      return Monitor;
-    case 'mobile':
-      return Smartphone;
-    case 'tablet':
-      return Tablet;
-    case 'bot':
-      return Bot;
-    default:
-      return HelpCircle;
-  }
-}
-
-function getOSIcon(os: string) {
-  switch (os) {
-    case 'ios':
-    case 'android':
-      return Smartphone;
-    case 'windows':
-    case 'macos':
-    case 'chromeos':
-      return Monitor;
-    case 'linux':
-      return Terminal;
-    default:
-      return HelpCircle;
-  }
-}
-
-function getBrowserIcon(browser: string) {
-  switch (browser) {
-    case 'cli':
-      return Terminal;
-    case 'other':
-      return HelpCircle;
-    default:
-      return Compass;
-  }
-}
 
 function backLabelFor(target: string): string {
   if (target.includes('/overview')) return '返回数据概览';
@@ -181,10 +96,7 @@ export function LinkStatsPage() {
 
   const activeTab: DetailTab = searchParams.get('tab') === 'history' ? 'history' : 'stats';
   const range = parseRangeParam(searchParams.get('range'));
-  const [historyRange, setHistoryRange] = useState<HistoryWindow>('30d');
-  const [historyAction, setHistoryAction] = useState<AuditAction | ''>('');
   const [hideBots, setHideBots] = useState(false);
-  const [dimTab, setDimTab] = useState<EnvDimTab>('devices');
   const [qrOpen, setQrOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -203,17 +115,6 @@ export function LinkStatsPage() {
     range,
     analyticsEnabled && !detailNotFound && activeTab === 'stats',
   );
-  const historyQuery = useInfiniteAuditLogs(
-    org.id,
-    {
-      range: historyRange,
-      action: historyAction,
-      targetType: 'link',
-      targetId: code,
-    },
-    Boolean(code) && !detailNotFound && activeTab === 'history' && auditAllowed,
-  );
-  const historyEvents = historyQuery.data?.pages.flatMap((page) => page.items) ?? [];
   const updateLink = useUpdateLink(org.id);
   const deleteLink = useDeleteLink(org.id);
   const restoreLink = useRestoreLink(org.id);
@@ -231,18 +132,6 @@ export function LinkStatsPage() {
     );
   }
 
-  const fullAuditParams = new URLSearchParams({
-    target_type: 'link',
-    target_id: code,
-  });
-  if (historyRange !== '30d') {
-    fullAuditParams.set('range', historyRange);
-  }
-  if (historyAction) {
-    fullAuditParams.set('action', historyAction);
-  }
-  const fullAuditHref = `${routes.orgAuditLogs(org.id)}?${fullAuditParams.toString()}`;
-
   const backTarget = readReturnFromState(location.state) ?? routes.orgLinks(org.id);
   const backLabel = backLabelFor(backTarget);
   const fullShortUrl = buildShortUrl(code, publicBaseUrl);
@@ -251,48 +140,6 @@ export function LinkStatsPage() {
   const host = link ? extractHost(link.url) : code;
   const isBanned = link?.status === 'banned';
   const isRefreshing = detailQuery.isFetching || (analyticsEnabled && statsQuery.isFetching);
-
-  // 统计视图下支持数字键 1-4 快速切换时间窗。
-  useEffect(() => {
-    if (activeTab !== 'stats' || analyticsDisabledByServer || capabilitiesQuery.isError) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable ||
-          target.closest('[role="dialog"], [role="alertdialog"]'))
-      ) {
-        return;
-      }
-      const next: StatsRange | null =
-        e.key === '1'
-          ? '24h'
-          : e.key === '2'
-            ? '7d'
-            : e.key === '3'
-              ? '30d'
-              : e.key === '4'
-                ? '90d'
-                : null;
-      if (!next) return;
-      e.preventDefault();
-      setSearchParams(
-        (prev) => {
-          const params = new URLSearchParams(prev);
-          if (next === '7d') params.delete('range');
-          else params.set('range', next);
-          return params;
-        },
-        { replace: true },
-      );
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, analyticsDisabledByServer, capabilitiesQuery.isError, setSearchParams]);
 
   function handleChangeRange(nextRange: StatsRange) {
     setSearchParams(
@@ -550,7 +397,7 @@ export function LinkStatsPage() {
                     <>
                       <label
                         htmlFor="hide-bots-switch"
-                        className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border-[1.25px] border-ink/80 bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:bg-paper-warm/50 select-none"
+                        className="inline-flex h-9 cursor-pointer select-none items-center gap-2 rounded-lg border-[1.25px] border-ink/80 bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:bg-paper-warm/50"
                       >
                         <Switch
                           id="hide-bots-switch"
@@ -625,389 +472,24 @@ export function LinkStatsPage() {
           </TabsList>
 
           <TabsContent value="stats" className="space-y-4">
-            {capabilitiesQuery.isError ? (
-              <ErrorAlert
-                message={`功能状态加载失败：${getErrorMessage(capabilitiesQuery.error)}`}
-                error={capabilitiesQuery.error}
-                onRetry={() => void capabilitiesQuery.refetch()}
-              />
-            ) : analyticsDisabledByServer ? (
-              <EmptyState
-                icon={BarChart3}
-                illustration={<CourierCat pose="shield" />}
-                title="访问统计暂未开启"
-                description="当前工作空间尚未开启访问统计功能，如需启用请联系管理员。"
-              />
-            ) : (
-              <>
-                {statsQuery.isError && (
-                  <ErrorAlert
-                    message={`加载统计失败：${getErrorMessage(statsQuery.error)}`}
-                    error={statsQuery.error}
-                    onRetry={() => void statsQuery.refetch()}
-                  />
-                )}
-
-                {statsQuery.isPending ? (
-                  <div className="space-y-4">
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                      <Skeleton className="h-24 rounded-2xl" />
-                      <Skeleton className="h-24 rounded-2xl" />
-                      <Skeleton className="h-24 rounded-2xl" />
-                    </div>
-                    <Skeleton className="h-72 rounded-2xl" />
-                  </div>
-                ) : statsQuery.data ? (
-                  (() => {
-                    const stats = statsQuery.data;
-                    const displayedRangeClicks = hideBots
-                      ? Math.max(0, stats.range_clicks - stats.range_bot_clicks)
-                      : stats.range_clicks;
-                    const chartDailyClicks = (stats.clicks ?? []).map((item) => ({
-                      day: item.day,
-                      clicks: hideBots ? Math.max(0, item.clicks - item.bot_clicks) : item.clicks,
-                    }));
-                    const chartHourlyClicks = (stats.hourly_clicks ?? []).map((item) => ({
-                      hour: item.hour,
-                      clicks: hideBots ? Math.max(0, item.clicks - item.bot_clicks) : item.clicks,
-                    }));
-                    const visibleDevices = stats.devices
-                      .filter((d) => !(hideBots && d.device === 'bot'))
-                      .slice()
-                      .sort((a, b) => b.clicks - a.clicks);
-
-                    return (
-                      <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                          <Card className="min-w-0">
-                            <CardHeader className="flex-row items-center justify-between pb-1">
-                              <CardDescription className="text-xs font-medium text-ink-secondary">
-                                历史总点击
-                              </CardDescription>
-                              <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-yellow/75 text-ink">
-                                <MousePointerClick className="size-3.5" />
-                              </span>
-                            </CardHeader>
-                            <CardContent>
-                              <span className="hl-swipe-yellow inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                                {formatNumber(stats.total_clicks)}
-                              </span>
-                            </CardContent>
-                          </Card>
-                          <Card className="min-w-0">
-                            <CardHeader className="flex-row items-center justify-between pb-1">
-                              <CardDescription className="text-xs font-medium text-ink-secondary">
-                                {RANGE_DISPLAY_LABEL[range]}点击
-                              </CardDescription>
-                              <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-mint/80 text-ink">
-                                <TrendingUp className="size-3.5" />
-                              </span>
-                            </CardHeader>
-                            <CardContent>
-                              <span className="hl-swipe-mint inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                                {formatNumber(displayedRangeClicks)}
-                              </span>
-                              {stats.range_bot_clicks > 0 && (
-                                <p className="mt-1 text-xs text-muted-foreground">
-                                  {hideBots
-                                    ? `已过滤 ${formatNumber(stats.range_bot_clicks)} 次爬虫访问`
-                                    : `含 ${formatNumber(stats.range_bot_clicks)} 次爬虫访问`}
-                                </p>
-                              )}
-                            </CardContent>
-                          </Card>
-                          <Card className="min-w-0">
-                            <CardHeader className="flex-row items-center justify-between pb-1">
-                              <CardDescription className="flex items-center gap-1 text-xs font-medium text-ink-secondary">
-                                {range === '24h'
-                                  ? '近 24 小时访客'
-                                  : `${RANGE_DISPLAY_LABEL[range]}访客`}
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <button
-                                      type="button"
-                                      aria-label="独立访客口径说明"
-                                      className="inline-flex text-ink-secondary hover:text-ink cursor-help"
-                                    >
-                                      <Info className="size-3.5" />
-                                    </button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    每日按独立访客匿名去重后累加（已自动排除爬虫访问）；同一访客在不同
-                                    UTC 日期访问会分别计入。
-                                  </TooltipContent>
-                                </Tooltip>
-                              </CardDescription>
-                              <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-peach/70 text-ink">
-                                <Users className="size-3.5" />
-                              </span>
-                            </CardHeader>
-                            <CardContent>
-                              <span className="hl-swipe-peach inline-block px-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                                {formatNumber(stats.unique_visitors)}
-                              </span>
-                            </CardContent>
-                          </Card>
-                        </div>
-
-                        <Card className="min-w-0">
-                          <CardHeader className="flex-row flex-wrap items-center justify-between gap-4">
-                            <CardTitle className="flex items-center gap-1.5">
-                              访问趋势
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <button
-                                    type="button"
-                                    aria-label="趋势统计口径说明"
-                                    className="inline-flex text-ink-secondary hover:text-ink cursor-help"
-                                  >
-                                    <Info className="size-3.5" />
-                                  </button>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  {stats.granularity === 'hour'
-                                    ? '趋势图按本地整点小时统计；访客数、来源、国家/地区与访问环境按所覆盖 UTC 自然日口径聚合（已自动排除爬虫，设备栏单独统计）。'
-                                    : '按每日零点（UTC）统计；独立访客、来源、国家/地区与系统/浏览器/访问方式口径已自动排除爬虫，设备栏单独统计。'}
-                                </TooltipContent>
-                              </Tooltip>
-                            </CardTitle>
-                            <CourierCat
-                              pose="analytics"
-                              className="hidden h-11 w-14 shrink-0 sm:block"
-                            />
-                          </CardHeader>
-                          <CardContent>
-                            <AreaTrendChart
-                              shortUrl={fullShortUrl}
-                              granularity={stats.granularity}
-                              clicks={chartDailyClicks}
-                              hourlyClicks={chartHourlyClicks}
-                              visitors={stats.daily_visitors}
-                            />
-                          </CardContent>
-                        </Card>
-
-                        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                          <Card className="min-w-0">
-                            <CardHeader>
-                              <CardTitle>主要来源网站</CardTitle>
-                            </CardHeader>
-                            <CardContent>
-                              <BreakdownBarList
-                                tone="mint"
-                                emptyText="该时间范围内暂无来源记录。"
-                                items={stats.referrers.map((r) => ({
-                                  key: r.referrer,
-                                  label: formatReferrerLabel(r.referrer),
-                                  count: r.clicks,
-                                  icon: Globe,
-                                }))}
-                              />
-                            </CardContent>
-                          </Card>
-
-                          <Card className="min-w-0">
-                            <CardHeader>
-                              <CardTitle>主要国家 / 地区</CardTitle>
-                            </CardHeader>
-                            <CardContent>
-                              <CountryStampGrid
-                                columns={2}
-                                emptyText="该时间范围内暂无国家或地区记录。"
-                                items={stats.countries.map((c) => ({
-                                  code: c.country,
-                                  label: formatCountryLabel(c.country),
-                                  clicks: c.clicks,
-                                }))}
-                              />
-                            </CardContent>
-                          </Card>
-                        </div>
-
-                        <Card>
-                          <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-                            <CardTitle>访问环境分布</CardTitle>
-                            <SegmentedControl<EnvDimTab>
-                              ariaLabel="切换访问环境维度"
-                              value={dimTab}
-                              onChange={setDimTab}
-                              options={[
-                                { value: 'devices', label: '设备' },
-                                { value: 'os', label: '系统' },
-                                { value: 'browsers', label: '浏览器' },
-                                { value: 'triggers', label: '访问方式' },
-                              ]}
-                            />
-                          </CardHeader>
-                          <CardContent>
-                            {dimTab === 'devices' ? (
-                              <PaperDonutChart
-                                centerLabel="分布合计"
-                                emptyText="该时间范围内暂无设备分布数据。"
-                                items={visibleDevices.map((d) => ({
-                                  key: d.device,
-                                  label: formatDeviceLabel(d.device),
-                                  value: d.clicks,
-                                  icon: getDeviceIcon(d.device),
-                                }))}
-                              />
-                            ) : dimTab === 'os' ? (
-                              <PaperDonutChart
-                                centerLabel="分布合计"
-                                emptyText="该时间范围内暂无操作系统分布数据。"
-                                items={stats.os
-                                  .slice()
-                                  .sort((a, b) => b.clicks - a.clicks)
-                                  .map((item) => ({
-                                    key: item.os,
-                                    label: formatOSLabel(item.os),
-                                    value: item.clicks,
-                                    icon: getOSIcon(item.os),
-                                  }))}
-                              />
-                            ) : dimTab === 'browsers' ? (
-                              <PaperDonutChart
-                                centerLabel="分布合计"
-                                emptyText="该时间范围内暂无浏览器分布数据。"
-                                items={stats.browsers.map((b) => ({
-                                  key: b.browser,
-                                  label: formatBrowserLabel(b.browser),
-                                  value: b.clicks,
-                                  icon: getBrowserIcon(b.browser),
-                                }))}
-                              />
-                            ) : (
-                              <TriggerSplitCard
-                                emptyText="该时间范围内暂无访问方式数据。"
-                                items={stats.triggers
-                                  .slice()
-                                  .sort((a, b) => b.clicks - a.clicks)
-                                  .map((tr) => ({
-                                    key: tr.trigger,
-                                    label: formatTriggerLabel(tr.trigger),
-                                    clicks: tr.clicks,
-                                  }))}
-                              />
-                            )}
-                          </CardContent>
-                        </Card>
-                      </>
-                    );
-                  })()
-                ) : null}
-              </>
-            )}
+            <LinkStatsTab
+              capabilitiesQuery={capabilitiesQuery}
+              statsQuery={statsQuery}
+              analyticsDisabledByServer={analyticsDisabledByServer}
+              range={range}
+              hideBots={hideBots}
+              fullShortUrl={fullShortUrl}
+            />
           </TabsContent>
 
           <TabsContent value="history" className="space-y-4">
-            {!auditAllowed ? (
-              <EmptyState
-                icon={Lock}
-                illustration={<CourierCat pose="shield" />}
-                title="仅所有者与管理员可查看操作历史"
-                description={`你在「${org.name}」的当前角色是 ${ROLE_LABELS[org.role]}，无权查看该短链的审计操作轨迹。`}
-              />
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-paper-warm/50 px-3.5 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <SegmentedControl<HistoryWindow>
-                      ariaLabel="操作历史时间范围"
-                      size="sm"
-                      value={historyRange}
-                      onChange={setHistoryRange}
-                      options={[
-                        { value: '30d', label: '近 30 天' },
-                        { value: '90d', label: '近 90 天' },
-                        { value: '180d', label: '近 180 天' },
-                      ]}
-                    />
-
-                    <Select
-                      value={historyAction}
-                      onValueChange={(next) => setHistoryAction(next as AuditAction | '')}
-                    >
-                      <SelectTrigger aria-label="筛选短链操作">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="">全部短链操作</SelectItem>
-                        {LINK_ACTIONS.map((act) => (
-                          <SelectItem key={act} value={act}>
-                            {ACTION_META[act].label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-label="刷新操作历史"
-                          disabled={historyQuery.isFetching}
-                          onClick={() => void historyQuery.refetch()}
-                          className="px-2.5"
-                        >
-                          <RefreshCw
-                            className={cn('size-3.5', historyQuery.isFetching && 'animate-spin')}
-                          />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>刷新操作历史</TooltipContent>
-                    </Tooltip>
-                    <Link
-                      to={fullAuditHref}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border-[1.25px] border-ink/85 bg-card px-3 text-xs font-medium text-ink transition-all hover:border-ink hover:bg-paper-warm"
-                    >
-                      在审计日志中查看
-                      <ExternalLink className="size-3" />
-                    </Link>
-                  </div>
-                </div>
-
-                {historyQuery.isError && (
-                  <ErrorAlert
-                    message={`加载操作历史失败：${getErrorMessage(historyQuery.error)}`}
-                    error={historyQuery.error}
-                    onRetry={() => void historyQuery.refetch()}
-                  />
-                )}
-
-                {historyQuery.isPending ? (
-                  <div className="space-y-2.5">
-                    <Skeleton className="h-[74px] w-full rounded-2xl" />
-                    <Skeleton className="h-[74px] w-full rounded-2xl" />
-                  </div>
-                ) : !historyQuery.isError && historyEvents.length === 0 ? (
-                  <EmptyState
-                    icon={ScrollText}
-                    illustration={<CourierCat pose="empty" />}
-                    title="该时间窗内暂无操作记录"
-                    description="可尝试切换到近 90 天 / 近 180 天，或前往完整审计日志页自定义更早时间段。"
-                    action={
-                      historyAction ? (
-                        <Button variant="outline" onClick={() => setHistoryAction('')}>
-                          清除操作筛选
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                ) : (
-                  <AuditTimeline
-                    orgId={org.id}
-                    events={historyEvents}
-                    hideTarget
-                    hasNextPage={historyQuery.hasNextPage}
-                    isFetchingNextPage={historyQuery.isFetchingNextPage}
-                    onLoadMore={() => void historyQuery.fetchNextPage()}
-                  />
-                )}
-              </>
-            )}
+            <LinkHistoryTab
+              orgId={org.id}
+              orgName={org.name}
+              orgRole={org.role}
+              code={code}
+              auditAllowed={auditAllowed}
+            />
           </TabsContent>
         </Tabs>
       )}

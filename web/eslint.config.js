@@ -132,4 +132,15 @@ export default tseslint.config(
       ],
     },
   })),
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/**/*.test.{ts,tsx}', 'src/test/**'],
+    rules: {
+      'max-lines': ['error', { max: 900, skipBlankLines: true, skipComments: true }],
+      'max-lines-per-function': [
+        'error',
+        { max: 650, skipBlankLines: true, skipComments: true, IIFEs: true },
+      ],
+    },
+  },
 );

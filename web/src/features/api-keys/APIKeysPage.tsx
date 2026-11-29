@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { KeyRound, Lock, Plus, RefreshCw, Terminal, Trash2 } from 'lucide-react';
+import { KeyRound, Lock, Plus, Terminal, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCurrentOrg } from '@/app/org-context';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -124,27 +124,10 @@ export function APIKeysPage() {
       <PageHeader
         title="API Keys"
         actions={
-          <>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label="刷新列表"
-                  disabled={keysQuery.isFetching}
-                  onClick={() => void keysQuery.refetch()}
-                  className="px-2.5"
-                >
-                  <RefreshCw className={cn('size-3.5', keysQuery.isFetching && 'animate-spin')} />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>刷新列表</TooltipContent>
-            </Tooltip>
-            <Button size="sm" variant="highlight" onClick={() => setIssueOpen(true)}>
-              <Plus className="size-4" />
-              创建 API Key
-            </Button>
-          </>
+          <Button size="sm" variant="highlight" onClick={() => setIssueOpen(true)}>
+            <Plus className="size-4" />
+            创建 API Key
+          </Button>
         }
       />
 

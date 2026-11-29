@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react';
 import {
   BarChart3,
+  Check,
   Clock,
   Copy,
   CornerDownRight,
@@ -55,12 +56,12 @@ interface LinkCardProps {
   writable: boolean;
   trashed?: boolean;
   mutating?: boolean;
-  focused?: boolean;
   selectable?: boolean;
+  selectionMode?: boolean;
   selected?: boolean;
   selectionDisabled?: boolean;
   selectedTagIds?: number[];
-  onToggleSelect?: (code: string) => void;
+  onToggleSelect?: (code: string, shiftKey?: boolean) => void;
   onTagClick?: (tagId: number) => void;
   onEdit: (link: AdminLink) => void;
   onShowQRCode: (link: AdminLink) => void;
@@ -80,8 +81,8 @@ export function LinkCard({
   writable,
   trashed = false,
   mutating = false,
-  focused = false,
   selectable = false,
+  selectionMode = false,
   selected = false,
   selectionDisabled = false,
   selectedTagIds = [],
@@ -115,11 +116,10 @@ export function LinkCard({
   }
 
   function handleCardClick(e: MouseEvent<HTMLDivElement>) {
-    if (!canOpenDetail) return;
     const target = e.target as HTMLElement | null;
     if (
       target?.closest(
-        'a, button, input, textarea, select, [role="button"], [role="menuitem"], [data-no-card-nav]',
+        'a, button, input, textarea, select, [role="button"], [role="checkbox"], [role="menuitem"], [data-no-card-nav]',
       )
     ) {
       return;
@@ -127,6 +127,13 @@ export function LinkCard({
     if (typeof window.getSelection === 'function' && window.getSelection()?.toString().trim()) {
       return;
     }
+    if (selectable && selectionMode) {
+      if (!selectionDisabled || selected) {
+        onToggleSelect?.(link.code, e.shiftKey);
+      }
+      return;
+    }
+    if (!canOpenDetail) return;
     void navigate(statsPath, { state: { from: fromPath } });
   }
 
@@ -136,13 +143,54 @@ export function LinkCard({
       label={isBanned ? '!' : host}
       size={compact ? 'sm' : 'md'}
       statusDot={
-        trashed ? undefined : isBanned ? 'banned' : link.status === 'active' ? 'active' : undefined
+        selected || selectionMode || trashed
+          ? undefined
+          : isBanned
+            ? 'banned'
+            : link.status === 'active'
+              ? 'active'
+              : undefined
       }
       className={cn(
         trashed && 'opacity-75 grayscale-[35%]',
         isDisabled && !trashed && 'opacity-80',
       )}
     />
+  );
+
+  const stampNode = selectable ? (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={selected}
+      aria-label={`选择短链 ${link.code}`}
+      data-no-card-nav
+      disabled={selectionDisabled && !selected}
+      title={selected ? '取消选择' : '点击多选（按住 Shift 可区间连选）'}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggleSelect?.(link.code, e.shiftKey);
+      }}
+      className="group/stamp relative inline-flex shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+    >
+      {stampAvatar}
+      <span
+        aria-hidden="true"
+        className={cn(
+          'pointer-events-none absolute z-20 flex items-center justify-center rounded-[2px] transition-all duration-150',
+          compact ? 'size-[22px]' : 'size-[26px]',
+          selected
+            ? 'opacity-100 border-[1.25px] border-ink bg-hl-yellow text-ink'
+            : selectionMode
+              ? 'opacity-100 border-[1.5px] border-dashed border-ink/75 bg-card/95 text-transparent group-hover/stamp:border-solid group-hover/stamp:border-ink group-hover/stamp:bg-hl-yellow/35 group-hover/stamp:text-ink/50'
+              : 'opacity-0 border-[1.5px] border-dashed border-ink bg-card/95 text-ink/40 group-hover/stamp:opacity-100 group-focus-visible/stamp:opacity-100',
+        )}
+      >
+        <Check className={compact ? 'size-3 stroke-[2.75]' : 'size-3.5 stroke-[2.75]'} />
+      </span>
+    </button>
+  ) : (
+    stampAvatar
   );
 
   const shortUrlNode =
@@ -221,19 +269,6 @@ export function LinkCard({
       已归档
     </span>
   );
-
-  const selectionCheckbox = selectable ? (
-    <input
-      type="checkbox"
-      data-no-card-nav
-      aria-label={`选择短链 ${link.code}`}
-      checked={selected}
-      disabled={selectionDisabled && !selected}
-      onClick={(e) => e.stopPropagation()}
-      onChange={() => onToggleSelect?.(link.code)}
-      className="size-4 shrink-0 rounded border-ink text-ink accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-    />
-  ) : null;
 
   function renderTrashedActions() {
     if (!writable) return null;
@@ -398,8 +433,7 @@ export function LinkCard({
 
     return (
       <div
-        data-focused={focused || undefined}
-        onClick={canOpenDetail ? handleCardClick : undefined}
+        onClick={canOpenDetail || (selectable && selectionMode) ? handleCardClick : undefined}
         onMouseEnter={canOpenDetail ? () => onPrefetch?.(link.code) : undefined}
         className={cn(
           'group relative flex flex-col gap-2 border-b border-border-soft px-3.5 py-2.5 last:border-b-0 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-3',
@@ -410,16 +444,15 @@ export function LinkCard({
               : isDisabled
                 ? 'bg-paper-warm/25 hover:bg-paper-warm/55'
                 : 'bg-card hover:bg-paper-warm/45',
-          focused && 'bg-paper-warm/70 ring-1 ring-inset ring-ink/35',
           selected && 'bg-hl-yellow/25',
-          canOpenDetail && 'cursor-pointer',
+          selectable && selectionMode && 'select-none',
+          (canOpenDetail || (selectable && selectionMode)) && 'cursor-pointer',
         )}
       >
         <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          {/* 左区：可选复选框 + 固定宽邮票 + 完整短链 + 复制按钮 */}
-          <div className="flex min-w-0 items-center gap-2.5 sm:w-[292px] sm:shrink-0 lg:w-[334px]">
-            {selectionCheckbox}
-            {stampAvatar}
+          {/* 左区：邮票选框 + 固定宽对齐 + 完整短链 + 复制按钮 */}
+          <div className="flex min-w-0 items-center gap-2.5 sm:w-[270px] sm:shrink-0 lg:w-[312px]">
+            {stampNode}
             <div className="flex min-w-0 items-center gap-1.5">
               {shortUrlNode}
               {!trashed && (
@@ -513,43 +546,36 @@ export function LinkCard({
 
   return (
     <div
-      data-focused={focused || undefined}
-      onClick={canOpenDetail ? handleCardClick : undefined}
+      onClick={canOpenDetail || (selectable && selectionMode) ? handleCardClick : undefined}
       onMouseEnter={canOpenDetail ? () => onPrefetch?.(link.code) : undefined}
       className={cn(
         'group relative flex flex-col gap-2.5 rounded-2xl border-[1.25px] px-4 py-3.5 transition-[background-color,border-color,box-shadow] sm:flex-row sm:items-center sm:justify-between sm:gap-3',
         trashed
           ? 'border-dashed border-ink/65 bg-card/85 hover:border-solid hover:border-ink hover:bg-card hover:shadow-[2px_2px_0_#1F1E1B]'
           : isBanned
-            ? focused
-              ? 'border-stamp-red bg-red-50/45 shadow-[3px_3px_0_#DC2626]'
-              : 'border-stamp-red/75 bg-red-50/40 hover:border-stamp-red hover:shadow-[3px_3px_0_#DC2626]'
+            ? 'border-stamp-red/75 bg-red-50/40 hover:border-stamp-red hover:shadow-[3px_3px_0_#DC2626]'
             : isDisabled
-              ? focused
-                ? 'border-ink bg-paper-warm/50 shadow-[3px_3px_0_#1F1E1B]'
-                : 'border-ink/55 bg-paper-warm/45 hover:border-ink hover:bg-card hover:shadow-[3px_3px_0_#1F1E1B]'
-              : focused
-                ? 'border-ink bg-card shadow-[3px_3px_0_#1F1E1B]'
-                : 'border-ink/75 bg-card hover:border-ink hover:shadow-[3px_3px_0_#1F1E1B]',
+              ? 'border-ink/55 bg-paper-warm/45 hover:border-ink hover:bg-card hover:shadow-[3px_3px_0_#1F1E1B]'
+              : 'border-ink/75 bg-card hover:border-ink hover:shadow-[3px_3px_0_#1F1E1B]',
         selected && 'border-ink bg-hl-yellow/20',
-        canOpenDetail && 'cursor-pointer',
+        selectable && selectionMode && 'select-none',
+        (canOpenDetail || (selectable && selectionMode)) && 'cursor-pointer',
       )}
     >
-      {/* 悬停或键盘选中时的左侧装订高亮条 */}
+      {/* 悬停或选中时的左侧装订高亮条 */}
       {!trashed && (
         <span
           aria-hidden="true"
           className={cn(
             'pointer-events-none absolute inset-y-2.5 left-1 w-1 rounded-full transition-opacity',
             isBanned ? 'bg-stamp-red/80' : 'bg-hl-yellow',
-            focused ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+            selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
           )}
         />
       )}
 
       <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-3.5">
-        {selectionCheckbox}
-        {stampAvatar}
+        {stampNode}
 
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
