@@ -28,6 +28,7 @@ import (
 	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 	"ori/internal/platform/pgdb"
+	"ori/internal/platform/redisdb"
 	"ori/internal/platform/tracex"
 	"ori/internal/redirector"
 )
@@ -144,7 +145,7 @@ func run(configPath string) error {
 	var store redirector.LinkStore = linkmetrics.NewReader(pgStore, registry)
 	if cfg.RedisURL != "" {
 		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-		rdb, err := linkcache.Open(ctx, cfg.RedisURL)
+		rdb, err := redisdb.Open(ctx, cfg.RedisURL)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("connect redis: %w", err)

@@ -1,9 +1,5 @@
-/*
-Package linkcache 持有 Redis 客户端和短链的读缓存。
-
-读缓存包在 storemetrics 外面，命中不再进入存储耗时。
-*/
-package linkcache
+// Package redisdb 提供统一超时与重试参数的 Redis 客户端构造与探活，供缓存、限流与事件总线复用。
+package redisdb
 
 import (
 	"context"

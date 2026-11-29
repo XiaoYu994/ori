@@ -52,6 +52,7 @@ ori/
 │   │   ├── mailer/      # 零第三方依赖标准库 SMTP 与开发 LogSender
 │   │   ├── pgdb/        # 连接池打开、pgx.QueryTracer 追踪、事务辅助与批量留存清理
 │   │   ├── ratelimit/   # 零外部依赖进程内 LRU 令牌桶；子包 redisrl/ 实现 Redis Lua GCRA 与自动降级
+│   │   ├── redisdb/     # 统一超时与重试参数的 Redis 客户端构造与探活（零业务依赖）
 │   │   ├── safehttp/    # 防 SSRF 拨号校验、禁重定向客户端与按 host 限速
 │   │   ├── sms/         # 短信通道抽象（WebhookSender + LogSender）
 │   │   └── tracex/      # 全仓唯一持有 OpenTelemetry SDK 与 OTLP/HTTP 导出器
@@ -75,7 +76,7 @@ ori/
 
 ```txt
 platform/*            -> 仅允许标准库、第三方库与 platform/* 内部单向依赖（严格零业务包依赖）
-cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/click
+cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,redisdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/click
 cmd/console           -> console(/consolepg), platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/linkcache,/linkmetrics), analytics, risk, webhook, sse
 platform/buildinfo    -> 标准库
 audit/link/tenant     -> 标准库（零 OTel）
@@ -93,6 +94,7 @@ platform/safehttp     -> platform/ratelimit, 标准库（零业务/存储/config
 platform/mailer       -> 标准库（零 internal/* 与第三方）
 platform/sms          -> platform/(safehttp,ratelimit,logx)（零 PG/Redis/OAuth 与直接 OTel）
 platform/pgdb         -> 标准库, pgx, OTel API
+platform/redisdb      -> 标准库, go-redis（零 internal/* 与 OTel）
 pgtx                  -> platform/pgdb, audit, OTel API
 analytics/click       -> link, prometheus, OTel API, 标准库
 link/redirect         -> platform/pgdb, link, analytics/click

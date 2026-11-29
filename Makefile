@@ -232,6 +232,13 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/prometheus/' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/platform/redisdb; \
+	check_absent ./internal/platform/redisdb \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/prometheus/' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2' \
+		'^go\.opentelemetry\.io/'; \
 	check_internal_allow ./internal/analytics/click \
 		ori/internal/link; \
 	check_absent ./internal/analytics/click \

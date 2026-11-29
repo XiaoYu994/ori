@@ -1,3 +1,8 @@
+/*
+Package linkcache 提供短链公开跳转与管理写穿的 Redis 读缓存装饰器。
+
+读缓存包在 linkmetrics 外面，命中不再进入存储耗时。
+*/
 package linkcache
 
 import (

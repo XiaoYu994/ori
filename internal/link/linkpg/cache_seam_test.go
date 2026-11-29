@@ -13,6 +13,7 @@ import (
 
 	"ori/internal/link"
 	"ori/internal/link/linkcache"
+	"ori/internal/platform/redisdb"
 )
 
 /*
@@ -60,7 +61,7 @@ func TestCacheOriginWriteKeepsPostgresUpdate(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	rdb, err := linkcache.Open(ctx, redisURL)
+	rdb, err := redisdb.Open(ctx, redisURL)
 	if err != nil {
 		t.Fatalf("open redis: %v", err)
 	}

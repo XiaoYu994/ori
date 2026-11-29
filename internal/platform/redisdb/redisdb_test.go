@@ -1,4 +1,4 @@
-package linkcache
+package redisdb
 
 import (
 	"testing"

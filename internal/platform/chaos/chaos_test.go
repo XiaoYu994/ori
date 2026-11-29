@@ -31,6 +31,7 @@ import (
 	"ori/internal/link/linkmem"
 	"ori/internal/platform/job"
 	"ori/internal/platform/pgdb"
+	"ori/internal/platform/redisdb"
 	"ori/internal/platform/safehttp"
 	"ori/internal/tenant"
 	"ori/internal/webhook"
@@ -213,7 +214,7 @@ func TestChaosRedisSlowRateLimitFallback(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rdb, err := linkcache.Open(ctx, proxiedURL)
+	rdb, err := redisdb.Open(ctx, proxiedURL)
 	if err != nil {
 		t.Fatalf("open proxied redis: %v", err)
 	}
@@ -364,7 +365,7 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 		t.Fatalf("rewrite redis url: %v", err)
 	}
 
-	rdb, err := linkcache.Open(context.Background(), proxiedURL)
+	rdb, err := redisdb.Open(context.Background(), proxiedURL)
 	if err != nil {
 		t.Fatalf("open proxied redis: %v", err)
 	}

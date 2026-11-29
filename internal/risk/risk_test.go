@@ -30,6 +30,7 @@ import (
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/events"
 	"ori/internal/platform/job"
+	"ori/internal/platform/redisdb"
 	"ori/internal/platform/safehttp"
 )
 
@@ -384,7 +385,7 @@ func TestVerdictCacheRedisAndFailOpen(t *testing.T) {
 			t.Skip("TEST_REDIS_URL is not set")
 		}
 		ctx := context.Background()
-		rdb, err := linkcache.Open(ctx, redisURL)
+		rdb, err := redisdb.Open(ctx, redisURL)
 		if err != nil {
 			t.Fatalf("open redis: %v", err)
 		}

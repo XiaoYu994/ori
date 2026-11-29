@@ -29,6 +29,7 @@ import (
 	"ori/internal/platform/config"
 	"ori/internal/platform/logx"
 	"ori/internal/platform/pgdb"
+	"ori/internal/platform/redisdb"
 )
 
 func main() {
@@ -242,7 +243,7 @@ func openLinkStore(ctx context.Context, configPath string) (linkStore, io.Closer
 		}
 		return newConfiguredPostgresStore(db, features), db, nil
 	}
-	rdb, err := linkcache.NewClient(redisURL)
+	rdb, err := redisdb.NewClient(redisURL)
 	if err != nil {
 		return nil, nil, err
 	}

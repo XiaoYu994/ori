@@ -50,5 +50,5 @@
 
 ## 6. 关键源码
 
-- HTTP 与底座：[internal/platform/httpx/](../../internal/platform/httpx)、[internal/platform/logx/](../../internal/platform/logx)、[internal/platform/tracex/](../../internal/platform/tracex)、[internal/platform/config/](../../internal/platform/config)、[internal/platform/events/](../../internal/platform/events)
+- HTTP 与底座：[internal/platform/httpx/](../../internal/platform/httpx)、[internal/platform/logx/](../../internal/platform/logx)、[internal/platform/tracex/](../../internal/platform/tracex)、[internal/platform/config/](../../internal/platform/config)、[internal/platform/pgdb/](../../internal/platform/pgdb)、[internal/platform/redisdb/](../../internal/platform/redisdb)、[internal/platform/events/](../../internal/platform/events)
 - 限流、幂等、SSE 与契约：[internal/platform/ratelimit/](../../internal/platform/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/consolepg/store.go](../../internal/console/consolepg/store.go)、[internal/sse/api.go](../../internal/sse/api.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/console/openapi_routes_test.go](../../internal/console/openapi_routes_test.go)、[internal/platform/chaos/](../../internal/platform/chaos)

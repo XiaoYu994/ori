@@ -19,6 +19,7 @@ import (
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/job"
 	"ori/internal/platform/job/jobpg"
+	"ori/internal/platform/redisdb"
 	"ori/internal/platform/safehttp"
 	"ori/internal/risk"
 )
@@ -107,7 +108,7 @@ func BenchmarkRiskScanEndToEnd(b *testing.B) {
 			jobStore := jobpg.NewStore(store.db)
 			ctx := testAuditCtx(context.Background())
 
-			rdb, err := linkcache.Open(ctx, redisURL)
+			rdb, err := redisdb.Open(ctx, redisURL)
 			if err != nil {
 				b.Fatalf("open redis: %v", err)
 			}

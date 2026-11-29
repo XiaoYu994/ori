@@ -11,6 +11,7 @@ import (
 
 	"ori/internal/link/linkcache"
 	"ori/internal/link/linkmetrics"
+	"ori/internal/platform/redisdb"
 )
 
 /*
@@ -31,7 +32,7 @@ func openRedisCache(
 		return nil, nil, func() {}, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	rdb, err := linkcache.Open(ctx, redisURL)
+	rdb, err := redisdb.Open(ctx, redisURL)
 	cancel()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("connect redis: %w", err)

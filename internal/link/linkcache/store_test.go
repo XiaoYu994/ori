@@ -20,6 +20,7 @@ import (
 
 	"ori/internal/link"
 	"ori/internal/platform/logx"
+	"ori/internal/platform/redisdb"
 )
 
 /*
@@ -134,7 +135,7 @@ func newTestRedis(t *testing.T) *redis.Client {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	rdb, err := Open(ctx, redisURL)
+	rdb, err := redisdb.Open(ctx, redisURL)
 	if err != nil {
 		t.Fatalf("open redis: %v", err)
 	}

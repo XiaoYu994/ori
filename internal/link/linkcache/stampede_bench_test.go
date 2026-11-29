@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"ori/internal/link"
+	"ori/internal/platform/redisdb"
 )
 
 var stampedeUnlockScript = redis.NewScript(`
@@ -54,11 +55,10 @@ func newCountingTestRedis(t testing.TB) (*redis.Client, *cmdCountingHook) {
 	if redisURL == "" {
 		t.Skip("TEST_REDIS_URL is not set")
 	}
-	opts, err := newOptions(redisURL)
+	rdb, err := redisdb.NewClient(redisURL)
 	if err != nil {
-		t.Fatalf("newOptions: %v", err)
+		t.Fatalf("redisdb.NewClient: %v", err)
 	}
-	rdb := redis.NewClient(opts)
 	hook := &cmdCountingHook{}
 	rdb.AddHook(hook)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -50,7 +50,7 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 - **自动化护栏分工**：能用工具拦住的约束尽量下沉到检查脚本，而不是堆在文档里：
   - `make fmt-check`：`gofmt` 格式检查。
   - `make vet` & `make lint`：`go vet` 与 `.golangci.yml`（启用 `standard` 及 `errorlint`、`nilerr`、`bodyclose`、`sqlclosecheck`、`rowserrcheck`、`copyloopvar`、`misspell`、`durationcheck`、`nolintlint`、`noctx`、`fatcontext`）。
-  - `make arch-check`：校验 `internal/platform/...` 零业务依赖、`cmd/redirector` 与核心底座包（`buildinfo`、`logx`、`httpx`、`tracex`、`config`、`safehttp`、`pgdb`、`ratelimit`、`mailer`、`sms`、`job`、`events`）及业务域包的单向静态依赖边界，以及全仓 `otel/sdk` 与导出器的隔离边界。
+  - `make arch-check`：校验 `internal/platform/...` 零业务依赖、`cmd/redirector` 与核心底座包（`buildinfo`、`logx`、`httpx`、`tracex`、`config`、`safehttp`、`pgdb`、`redisdb`、`ratelimit`、`mailer`、`sms`、`job`、`events`）及业务域包的单向静态依赖边界，以及全仓 `otel/sdk` 与导出器的隔离边界。
   - `make mod-check` & `make docker-version-check`：校验 `go.mod`/`go.sum` 已 tidy，且 `Dockerfile` 与 `go.mod` 的 Go 主版本一致。
   - `make shellcheck` & `make vulncheck`：检查 `scripts/*.sh`（警告零容忍）并用官方 `govulncheck` 扫描 Go 依赖与标准库可达漏洞。
   - 本地 Git Hooks（`lefthook.yml`，`make install-hooks`）：`pre-commit` 检查 Go/前端格式与 Shell 脚本，`commit-msg` 校验提交标题格式。
