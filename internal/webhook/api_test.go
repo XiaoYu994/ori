@@ -79,13 +79,14 @@ func (a apiTestAPIKeyAuth) Authenticate(context.Context, string) (identity.Princ
 }
 
 type stubWebhookStore struct {
-	calls      int
-	items      []Subscription
-	deliveries []Delivery
-	createErr  error
-	rotateErr  error
-	deleteErr  error
-	testResult TestEnqueueResult
+	calls       int
+	updateCalls int
+	items       []Subscription
+	deliveries  []Delivery
+	createErr   error
+	rotateErr   error
+	deleteErr   error
+	testResult  TestEnqueueResult
 
 	gotCreate  *CreateParams
 	gotUpdate  *UpdateParams
@@ -120,6 +121,7 @@ func (s *stubWebhookStore) CreateWebhook(_ context.Context, p CreateParams) (Sub
 
 func (s *stubWebhookStore) UpdateWebhook(_ context.Context, p UpdateParams) (Subscription, error) {
 	s.calls++
+	s.updateCalls++
 	s.gotUpdate = &p
 	now := time.Now().UTC()
 	return Subscription{
@@ -436,5 +438,61 @@ func TestWebhookRoutesRBACValidationAndLifecycle(t *testing.T) {
 	srvDev.Routes().ServeHTTP(recDev, reqDev)
 	if recDev.Code != http.StatusCreated {
 		t.Fatalf("admin devtest POST /webhooks = %d, want 201 (%s)", recDev.Code, recDev.Body.String())
+	}
+}
+
+func TestHandleUpdateRejectsExplicitNullFields(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cipher := newTestWebhookCipher(t)
+	whStore := &stubWebhookStore{}
+	sessToken := "oris_" + strings.Repeat("cc", 32)
+	h := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   &apiTestSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1},
+		Modules:    []console.Module{NewConsoleModule(whStore, cipher, safehttp.URLValidationOptions{})},
+	}).Routes()
+
+	tests := []struct {
+		name      string
+		body      string
+		wantCode  string
+		wantField string
+	}{
+		{name: "empty object", body: `{}`, wantCode: console.CodeInvalidRequest},
+		{name: "null url", body: `{"url":null}`, wantCode: CodeInvalidURL, wantField: "url"},
+		{name: "null description", body: `{"description":null}`, wantCode: CodeInvalidDescription, wantField: "description"},
+		{name: "null events", body: `{"events":null}`, wantCode: CodeInvalidEvents, wantField: "events"},
+		{name: "null enabled", body: `{"enabled":null}`, wantCode: console.CodeInvalidRequest, wantField: "enabled"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPatch, "/api/v1/webhooks/1", strings.NewReader(tt.body))
+			req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessToken})
+			req.Header.Set("X-Org-ID", "1")
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("PATCH %s = %d, want 400 (%s)", tt.body, rec.Code, rec.Body.String())
+			}
+			var errResp struct {
+				Code    string         `json:"code"`
+				Details map[string]any `json:"details"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+				t.Fatalf("decode error response: %v", err)
+			}
+			if errResp.Code != tt.wantCode {
+				t.Errorf("code = %q, want %q", errResp.Code, tt.wantCode)
+			}
+			gotField, _ := errResp.Details["field"].(string)
+			if gotField != tt.wantField {
+				t.Errorf("details.field = %q, want %q", gotField, tt.wantField)
+			}
+		})
+	}
+	if whStore.updateCalls != 0 {
+		t.Fatalf("UpdateWebhook calls = %d, want 0", whStore.updateCalls)
 	}
 }

@@ -166,7 +166,7 @@ func newServer(d serverDeps) *Server {
 
 	var web http.Handler
 	if d.webDistDir != "" {
-		web = newWebSPAHandler(d.webDistDir)
+		web = newWebSPAHandler(d.webDistDir, logger)
 	}
 	rateLimitFallback := newRateLimitFallbackCounter(d.registry)
 	rateLimitRedisDuration := newRateLimitRedisDurationHistogram(d.registry)

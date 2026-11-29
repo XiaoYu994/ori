@@ -244,7 +244,7 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 	if r.Header.Get("Authorization") == "" && h.sessions != nil {
 		cookies := console.SessionCookies(r)
 		if len(cookies) == 1 && identity.SessionToken.Valid(cookies[0].Value) {
-			info, err := h.sessions.GetSessionInfo(r.Context(), cookies[0].Value)
+			info, err := h.sessions.GetSessionInfo(console.WithRequestSessionMeta(r), cookies[0].Value)
 			if err == nil {
 				viewerUserID = info.User.ID
 			} else if !errors.Is(err, identity.ErrUnauthenticated) {

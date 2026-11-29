@@ -2,30 +2,37 @@ package console
 
 import (
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
 	"strings"
+
+	"ori/internal/platform/httpx"
 )
 
 const webContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 /*
 newWebSPAHandler 托管前端构建产物目录（WEB_DIST_DIR）。
-- 只接受 GET/HEAD；
 - 严格放行 /api、/r、/healthz、/readyz、/metrics 的 404 语义，绝不把不存在的 API 或短链路径回退到 index.html；
-- 命中真实静态文件直接返回，否则回退 index.html 支撑前端路由。
+- 命中 /api/* 未知端点时统一返回 JSON {code: "NOT_FOUND", message: "not found"}（含非 GET/HEAD 请求）；
+- 非 API 路径只接受 GET/HEAD，命中真实静态文件直接返回，否则回退 index.html 支撑前端路由。
 */
-func newWebSPAHandler(distDir string) http.Handler {
+func newWebSPAHandler(distDir string, logger *slog.Logger) http.Handler {
 	fsys := os.DirFS(distDir)
 	fileServer := http.FileServerFS(fsys)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cleanPath := path.Clean("/" + r.URL.Path)
+		if isReservedAPIPath(cleanPath) {
+			httpx.WriteError(logger, r.Context(), w, http.StatusNotFound, CodeNotFound, "not found")
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.NotFound(w, r)
 			return
 		}
-		cleanPath := path.Clean("/" + r.URL.Path)
 		if isReservedBackendPath(cleanPath) {
 			http.NotFound(w, r)
 			return
@@ -67,8 +74,11 @@ func setWebSecurityHeaders(w http.ResponseWriter) {
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 }
 
+func isReservedAPIPath(cleanPath string) bool {
+	return cleanPath == "/api" || strings.HasPrefix(cleanPath, "/api/")
+}
+
 func isReservedBackendPath(cleanPath string) bool {
-	return cleanPath == "/api" || strings.HasPrefix(cleanPath, "/api/") ||
-		cleanPath == "/r" || strings.HasPrefix(cleanPath, "/r/") ||
+	return cleanPath == "/r" || strings.HasPrefix(cleanPath, "/r/") ||
 		cleanPath == "/healthz" || cleanPath == "/readyz" || cleanPath == "/metrics"
 }

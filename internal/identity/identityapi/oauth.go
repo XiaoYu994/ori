@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -259,14 +260,14 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 	w.Header().Set("Cache-Control", "no-store")
 	flow, ok := m.readFlowCookie(r, spec)
 	if !ok {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidLoginState, "invalid login state")
+		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, console.CodeInvalidLoginState, "invalid login state", "invalid_state", "")
 		return
 	}
 
 	q := r.URL.Query()
 	state := q.Get("state")
 	if subtle.ConstantTimeCompare([]byte(state), []byte(flow.State)) != 1 {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidLoginState, "invalid login state")
+		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, console.CodeInvalidLoginState, "invalid login state", "invalid_state", "")
 		return
 	}
 	// state 已经对上，这次回调消费掉流程 Cookie。对不上的请求不能删，否则跨站访问会清掉正在进行的登录。
@@ -279,18 +280,29 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 
 	if authErr := q.Get("error"); authErr != "" {
 		logger.WarnContext(r.Context(), "identity provider returned error", "provider", m.id, "provider_error", authErr)
-		httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, console.CodeAuthenticationFailed, "authentication failed")
+		redirectErrCode := "auth_failed"
+		if authErr == "access_denied" {
+			redirectErrCode = "cancelled"
+		}
+		m.writeLoginCallbackError(w, r, logger, http.StatusUnauthorized, console.CodeAuthenticationFailed, "authentication failed", redirectErrCode, flow.ReturnTo)
 		return
 	}
 
 	code := q.Get("code")
 	if code == "" {
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, console.CodeMissingAuthorizationCode, "missing authorization code")
+		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, console.CodeMissingAuthorizationCode, "missing authorization code", "auth_failed", flow.ReturnTo)
 		return
 	}
 
 	id, err := m.client.Exchange(r.Context(), code, flow.CodeVerifier, flow.Nonce)
 	if err != nil {
+		if httpx.IsClientGone(logger, r) {
+			return
+		}
+		if acceptsHTML(r) {
+			http.Redirect(w, r, loginErrorRedirectURL(m.id, oauthErrorCodeFromExchange(logger, r, err), flow.ReturnTo), http.StatusFound)
+			return
+		}
 		handleProviderError(logger, w, r, err)
 		return
 	}
@@ -353,7 +365,7 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 		if httpx.IsClientGone(logger, r) {
 			return
 		}
-		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", bindErrorCodeFromExchange(logger, r, err), false), http.StatusFound)
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", oauthErrorCodeFromExchange(logger, r, err), false), http.StatusFound)
 		return
 	}
 
@@ -385,21 +397,66 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 	http.Redirect(w, r, accountBindRedirectURL(m.id, "success", "", res.AlreadyBound), http.StatusFound)
 }
 
-func bindErrorCodeFromExchange(logger *slog.Logger, r *http.Request, err error) string {
+func oauthErrorCodeFromExchange(logger *slog.Logger, r *http.Request, err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		logger.WarnContext(r.Context(), "auth link callback timed out", "err", err)
+		logger.WarnContext(r.Context(), "auth callback timed out", "err", err)
 		return "timeout"
 	case errors.Is(err, identity.ErrProviderUnavailable):
-		logger.ErrorContext(r.Context(), "identity provider unavailable during bind", "err", err)
+		logger.ErrorContext(r.Context(), "identity provider unavailable during auth callback", "err", err)
 		return "provider_unavailable"
 	case errors.Is(err, identity.ErrAuthFailed):
-		logger.WarnContext(r.Context(), "external authentication failed during bind", "err", err)
+		logger.WarnContext(r.Context(), "external authentication failed during auth callback", "err", err)
 		return "auth_failed"
 	default:
-		logger.ErrorContext(r.Context(), "auth link callback error", "err", err)
+		logger.ErrorContext(r.Context(), "auth callback error", "err", err)
 		return "internal"
 	}
+}
+
+func (m *OAuthAuthMethod) writeLoginCallbackError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, status int, apiCode, apiMsg, redirectErrCode, returnTo string) {
+	if acceptsHTML(r) {
+		http.Redirect(w, r, loginErrorRedirectURL(m.id, redirectErrCode, returnTo), http.StatusFound)
+		return
+	}
+	httpx.WriteError(logger, r.Context(), w, status, apiCode, apiMsg)
+}
+
+func loginErrorRedirectURL(providerID, errCode, returnTo string) string {
+	v := url.Values{}
+	v.Set("auth_error", errCode)
+	v.Set("provider", providerID)
+	if safeReturnTo, ok := console.ValidateReturnTo(returnTo); ok && safeReturnTo != "" {
+		v.Set("return_to", safeReturnTo)
+	}
+	return (&url.URL{
+		Path:     "/login",
+		RawQuery: v.Encode(),
+	}).String()
+}
+
+func acceptsHTML(r *http.Request) bool {
+	for _, rawRange := range strings.Split(r.Header.Get("Accept"), ",") {
+		parts := strings.Split(rawRange, ";")
+		mediaType := strings.ToLower(strings.TrimSpace(parts[0]))
+		if mediaType != "text/html" {
+			continue
+		}
+		rejected := false
+		for _, param := range parts[1:] {
+			k, v, ok := strings.Cut(param, "=")
+			if !ok || strings.ToLower(strings.TrimSpace(k)) != "q" {
+				continue
+			}
+			if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q == 0 {
+				rejected = true
+			}
+		}
+		if !rejected {
+			return true
+		}
+	}
+	return false
 }
 
 func accountBindRedirectURL(providerID, status, errCode string, alreadyBound bool) string {

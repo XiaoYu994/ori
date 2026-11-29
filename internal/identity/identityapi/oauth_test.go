@@ -585,3 +585,118 @@ func TestOAuthAuthMethodIsolatesFlowCookieByID(t *testing.T) {
 		t.Fatalf("unexpected side effects on cross-method cookie replay: exchange=%d sessions=%d", sharedClient.exchangeCalls, sessions.calls)
 	}
 }
+
+func TestOIDCCallbackBrowserRedirectsErrorsToLogin(t *testing.T) {
+	t.Run("missing flow cookie redirects to /login with invalid_state", func(t *testing.T) {
+		sessions := &stubSessionStore{}
+		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+
+		req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state=xyz", nil)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302 (%s)", rec.Code, rec.Body.String())
+		}
+		loc, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse Location: %v", err)
+		}
+		if loc.Path != "/login" || loc.Query().Get("auth_error") != "invalid_state" || loc.Query().Get("provider") != "oidc" {
+			t.Fatalf("Location = %q, want /login?auth_error=invalid_state&provider=oidc", rec.Header().Get("Location"))
+		}
+		if sessions.calls != 0 {
+			t.Fatalf("sessions.calls = %d, want 0", sessions.calls)
+		}
+	})
+
+	t.Run("state mismatch redirects without clearing active flow cookie", func(t *testing.T) {
+		sessions := &stubSessionStore{}
+		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		h := srv.Routes()
+
+		loginRec := httptest.NewRecorder()
+		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
+		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+
+		req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state=wrong-state", nil)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml")
+		req.AddCookie(flowCookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302", rec.Code)
+		}
+		loc, _ := url.Parse(rec.Header().Get("Location"))
+		if loc.Path != "/login" || loc.Query().Get("auth_error") != "invalid_state" || loc.Query().Get("provider") != "oidc" {
+			t.Fatalf("Location = %q, want invalid_state redirect", rec.Header().Get("Location"))
+		}
+		if cleared := findCookie(rec.Result().Cookies(), OIDCFlowCookieName); cleared != nil {
+			t.Fatalf("state mismatch unexpectedly cleared flow cookie: %+v", cleared)
+		}
+		if sessions.calls != 0 {
+			t.Fatalf("sessions.calls = %d, want 0", sessions.calls)
+		}
+	})
+
+	t.Run("provider error preserves return_to in login redirect", func(t *testing.T) {
+		sessions := &stubSessionStore{}
+		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		h := srv.Routes()
+
+		const returnTo = "/invitations/accept?token=orii_x"
+		loginRec := httptest.NewRecorder()
+		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath+"?return_to="+url.QueryEscape(returnTo), nil))
+		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		locAuth, _ := url.Parse(loginRec.Header().Get("Location"))
+		state := locAuth.Query().Get("state")
+
+		cbReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s?error=access_denied&state=%s", oidcCallbackPath, url.QueryEscape(state)), nil)
+		cbReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+		cbReq.AddCookie(flowCookie)
+		cbRec := httptest.NewRecorder()
+		h.ServeHTTP(cbRec, cbReq)
+
+		if cbRec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302", cbRec.Code)
+		}
+		loc, _ := url.Parse(cbRec.Header().Get("Location"))
+		if loc.Path != "/login" || loc.Query().Get("auth_error") != "cancelled" || loc.Query().Get("provider") != "oidc" || loc.Query().Get("return_to") != returnTo {
+			t.Fatalf("Location = %q, want cancelled redirect with return_to", cbRec.Header().Get("Location"))
+		}
+		if sessions.calls != 0 {
+			t.Fatalf("sessions.calls = %d, want 0", sessions.calls)
+		}
+	})
+
+	t.Run("jwks failure redirects browser to /login with provider_unavailable", func(t *testing.T) {
+		sessions := &stubSessionStore{}
+		srv, fake := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
+		h := srv.Routes()
+
+		loginRec := httptest.NewRecorder()
+		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
+		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
+		fake.SetTamper(fakeoidc.Tamper{JWKSFailure: true})
+
+		cbReq := httptest.NewRequest(http.MethodGet, callbackURL.RequestURI(), nil)
+		cbReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+		cbReq.AddCookie(flowCookie)
+		cbRec := httptest.NewRecorder()
+		h.ServeHTTP(cbRec, cbReq)
+
+		if cbRec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302", cbRec.Code)
+		}
+		loc, _ := url.Parse(cbRec.Header().Get("Location"))
+		if loc.Path != "/login" || loc.Query().Get("auth_error") != "provider_unavailable" || loc.Query().Get("provider") != "oidc" {
+			t.Fatalf("Location = %q, want provider_unavailable redirect", cbRec.Header().Get("Location"))
+		}
+		if sessions.calls != 0 {
+			t.Fatalf("sessions.calls = %d, want 0", sessions.calls)
+		}
+	})
+}
