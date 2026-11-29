@@ -58,7 +58,7 @@ jobs:
             BUILD_TIME=${{ steps.info.outputs.build_time }}
       - name: Attest build provenance
         if: github.event_name == 'push'
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.info.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
