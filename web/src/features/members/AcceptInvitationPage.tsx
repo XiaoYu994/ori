@@ -202,7 +202,7 @@ export function AcceptInvitationPage() {
               <div className="flex items-center gap-3">
                 <CourierCat pose="empty" className="size-14 shrink-0" />
                 <div className="space-y-1">
-                  <Badge variant="warning" className="w-fit text-[11px]">
+                  <Badge variant="warning" className="w-fit text-xs">
                     <Clock className="mr-1 size-3" />
                     邀请已过期
                   </Badge>
@@ -246,7 +246,7 @@ export function AcceptInvitationPage() {
               <div className="space-y-2 rounded-xl border-[1.25px] border-ink/75 bg-paper-warm/55 px-3.5 py-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">授予角色</span>
-                  <Badge variant="outline" className="text-[11px]">
+                  <Badge variant="outline" className="text-xs">
                     {ROLE_LABELS[preview.role]}
                   </Badge>
                 </div>

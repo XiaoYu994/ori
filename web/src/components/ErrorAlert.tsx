@@ -67,7 +67,7 @@ function RateLimitCountdownAlert({
             </div>
           )}
           {requestId && (
-            <div className="flex items-center gap-1 font-mono text-[11px] text-amber-900/80">
+            <div className="flex items-center gap-1 font-mono text-xs text-amber-900/80">
               <span className="truncate">请求编号：{requestId}</span>
               <CopyButton
                 value={requestId}
@@ -140,7 +140,7 @@ export function ErrorAlert({
         <div className="min-w-0 space-y-1">
           <div className="break-words">{message}</div>
           {resolvedRequestId && (
-            <div className="flex items-center gap-1 font-mono text-[11px] text-[#7f1d1d]">
+            <div className="flex items-center gap-1 font-mono text-xs text-[#7f1d1d]">
               <span className="truncate">请求编号：{resolvedRequestId}</span>
               <CopyButton
                 value={resolvedRequestId}

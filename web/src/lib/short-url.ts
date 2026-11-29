@@ -21,17 +21,26 @@ export function appendQRMarker(shortUrl: string): string {
   }
 }
 
-// 短链展示文案：若配置了独立的公开域名，展示 host/r/code 让用户一眼看清最终发出去的域名。
-export function formatShortLabel(code: string, publicBaseUrl?: string): string {
+// 拆分短链展示文案为「弱化域名前缀 + 突出短码」，便于列表中高对比扫描短码同时保留完整环境信息。
+export function splitShortLabel(
+  code: string,
+  publicBaseUrl?: string,
+): { prefix: string; code: string } {
   if (!publicBaseUrl?.trim()) {
-    return `/r/${code}`;
+    return { prefix: '/r/', code };
   }
   try {
     const u = new URL(publicBaseUrl);
-    return `${u.host}/r/${code}`;
+    return { prefix: `${u.host}/r/`, code };
   } catch {
-    return `/r/${code}`;
+    return { prefix: '/r/', code };
   }
+}
+
+// 短链展示文案：若配置了独立的公开域名，展示 host/r/code 让用户一眼看清最终发出去的域名。
+export function formatShortLabel(code: string, publicBaseUrl?: string): string {
+  const { prefix } = splitShortLabel(code, publicBaseUrl);
+  return `${prefix}${code}`;
 }
 
 export function isExactShortCode(raw: string): boolean {

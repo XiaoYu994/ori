@@ -129,10 +129,12 @@ describe('AuditLogsPage', () => {
     expect(screen.getByText('钓鱼风险')).toBeInTheDocument();
     expect(screen.getByText('自动风控')).toBeInTheDocument();
 
-    const actionSelect = screen.getByLabelText('按操作筛选');
+    const actionSelect = screen.getByRole('combobox', { name: '按操作筛选' });
+    await user.click(actionSelect);
     await waitFor(() => {
-      expect(actionSelect.querySelector('optgroup[label="Webhooks"]')).toBeNull();
+      expect(screen.queryByText('Webhooks')).not.toBeInTheDocument();
     });
+    await user.keyboard('{Escape}');
 
     const targetLinks = screen.getAllByRole('link', { name: 'AbC12345' });
     expect(targetLinks[0]).toHaveAttribute('href', '/orgs/5/links/AbC12345');
@@ -146,7 +148,8 @@ describe('AuditLogsPage', () => {
       ),
     ).toBe(true);
 
-    await user.selectOptions(screen.getByLabelText('按操作筛选'), 'link.ban');
+    await user.click(screen.getByRole('combobox', { name: '按操作筛选' }));
+    await user.click(await screen.findByRole('option', { name: '封禁短链' }));
     await waitFor(() => {
       expect(
         fetchSpy.mock.calls.some(
@@ -200,21 +203,25 @@ describe('AuditLogsPage', () => {
       expect(params.get('meta_value')).toBe('https://old.example.com');
     });
 
-    expect(screen.getByLabelText('时间范围')).toHaveValue('90d');
-    expect(screen.getByLabelText('目标类型')).toHaveValue('link');
+    expect(screen.getByRole('combobox', { name: '时间范围' })).toHaveTextContent('近 90 天');
+    expect(screen.getByRole('combobox', { name: '目标类型' })).toHaveTextContent('短链');
     expect(screen.getByLabelText('目标 ID')).toHaveValue('AbC12345');
-    expect(screen.getByLabelText('元数据键')).toHaveValue('previous_url');
+    expect(screen.getByRole('combobox', { name: '元数据键' })).toHaveTextContent(
+      '变更前地址（previous_url）',
+    );
     expect(screen.getByLabelText('元数据值')).toHaveValue('https://old.example.com');
 
     // 元数据键必须成对填写，未成对时本地阻断提交。
-    await user.selectOptions(screen.getByLabelText('元数据键'), '');
+    await user.click(screen.getByRole('combobox', { name: '元数据键' }));
+    await user.click(await screen.findByRole('option', { name: '元数据键（可选）' }));
     await user.click(screen.getByRole('button', { name: '应用筛选' }));
     expect(screen.getByRole('alert')).toHaveTextContent('元数据筛选必须同时填写元数据键和匹配值');
 
     // 清空元数据值后提交 request_id 与 180d 时间窗。
     await user.clear(screen.getByLabelText('元数据值'));
     await user.type(screen.getByLabelText('请求编号'), 'job:42');
-    await user.selectOptions(screen.getByLabelText('时间范围'), '180d');
+    await user.click(screen.getByRole('combobox', { name: '时间范围' }));
+    await user.click(await screen.findByRole('option', { name: '近 180 天' }));
     await user.click(screen.getByRole('button', { name: '应用筛选' }));
 
     await waitFor(() => {
@@ -227,7 +234,8 @@ describe('AuditLogsPage', () => {
     });
 
     // 自定义时间段 from > to 本地拒绝，不触发无效 400 请求。
-    await user.selectOptions(screen.getByLabelText('时间范围'), 'custom');
+    await user.click(screen.getByRole('combobox', { name: '时间范围' }));
+    await user.click(await screen.findByRole('option', { name: '自定义时间段' }));
     const auditCallCountBeforeBadRange = fetchSpy.mock.calls.filter(([input]) =>
       String(input).startsWith('/api/v1/audit-logs'),
     ).length;
@@ -246,6 +254,7 @@ describe('AuditLogsPage', () => {
   });
 
   it('includes Webhooks action group when features.webhooks is true', async () => {
+    const user = userEvent.setup();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/v1/capabilities') {
@@ -262,10 +271,9 @@ describe('AuditLogsPage', () => {
 
     renderWithOrg(<AuditLogsPage />, { orgId: 5, role: 'owner' });
 
-    const actionSelect = await screen.findByLabelText('按操作筛选');
-    await waitFor(() => {
-      expect(actionSelect.querySelector('optgroup[label="Webhooks"]')).not.toBeNull();
-    });
+    const actionSelect = await screen.findByRole('combobox', { name: '按操作筛选' });
+    await user.click(actionSelect);
+    expect(await screen.findByText('Webhooks')).toBeInTheDocument();
   });
 
   it('uses local day bounds for custom range and clears stale target_id when switching target_type after clearing input', async () => {
@@ -314,7 +322,8 @@ describe('AuditLogsPage', () => {
     expect(targetIdInput).toHaveValue('AbC12345');
 
     await user.clear(targetIdInput);
-    await user.selectOptions(screen.getByLabelText('目标类型'), 'tag');
+    await user.click(screen.getByRole('combobox', { name: '目标类型' }));
+    await user.click(await screen.findByRole('option', { name: '标签' }));
 
     await waitFor(() => {
       const tagCalls = fetchSpy.mock.calls.filter(([input]) => {

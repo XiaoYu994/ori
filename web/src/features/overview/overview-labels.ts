@@ -4,7 +4,7 @@ const DEVICE_LABELS: Record<string, string> = {
   desktop: '桌面端',
   mobile: '移动端',
   tablet: '平板',
-  bot: '机器人 / 爬虫',
+  bot: '爬虫',
   other: '其他设备',
 };
 
@@ -88,7 +88,7 @@ try {
 }
 
 export function formatReferrerLabel(referrer: string): string {
-  if (referrer === 'direct') return '直接访问 (direct)';
+  if (referrer === 'direct') return '直接访问';
   return referrer;
 }
 

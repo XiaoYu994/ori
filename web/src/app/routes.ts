@@ -1,12 +1,11 @@
 import { MAX_RETURN_TO_BYTES } from '@/lib/constants';
+import { utf8ByteLength } from '@/lib/form-helpers';
 
 /*
   前端路由表与类型安全的路径构造函数（Single Source of Truth）。
   路由注册（router.tsx）和所有跳转/链接（NavLink / navigate / Link）共用这一处定义，
   避免路径模板散落在多个页面里或用 pathname.split('/') 魔法下标解析路由。
 */
-
-const utf8Encoder = new TextEncoder();
 
 export const ROUTE_PATTERNS = {
   root: '/',
@@ -36,7 +35,7 @@ export const routes = {
       returnTo.startsWith(`${ROUTE_PATTERNS.login}/`) ||
       returnTo.startsWith(`${ROUTE_PATTERNS.login}?`) ||
       returnTo.startsWith(`${ROUTE_PATTERNS.login}#`) ||
-      utf8Encoder.encode(returnTo).length > MAX_RETURN_TO_BYTES
+      utf8ByteLength(returnTo) > MAX_RETURN_TO_BYTES
     ) {
       return ROUTE_PATTERNS.login;
     }

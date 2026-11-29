@@ -171,7 +171,7 @@ export function WebhookDeliveriesDialog({
                   <div key={d.id} className="space-y-1.5 px-4 py-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant={statusMeta.variant} className="text-[11px]">
+                        <Badge variant={statusMeta.variant} className="text-xs">
                           {statusMeta.label}
                         </Badge>
                         <span className="rounded border border-ink/25 bg-paper-warm px-1.5 py-0.5 font-mono font-medium text-ink">
@@ -196,17 +196,17 @@ export function WebhookDeliveriesDialog({
                       </Tooltip>
                     </div>
 
-                    <div className="font-mono text-[11px] text-muted-foreground">
+                    <div className="font-mono text-xs text-muted-foreground">
                       投递编号：{d.delivery_id}
                     </div>
 
                     {d.error_message && (
-                      <div className="rounded-lg border border-stamp-red/40 bg-red-50/75 px-2.5 py-1.5 font-mono text-[11px] text-[#991b1b]">
+                      <div className="rounded-lg border border-stamp-red/40 bg-red-50/75 px-2.5 py-1.5 font-mono text-xs text-[#991b1b]">
                         {d.error_message}
                       </div>
                     )}
                     {d.response_snippet && (
-                      <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-paper-warm/70 px-2.5 py-1.5 font-mono text-[11px] text-ink">
+                      <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border-soft bg-paper-warm/70 px-2.5 py-1.5 font-mono text-xs text-ink">
                         {d.response_snippet}
                       </pre>
                     )}

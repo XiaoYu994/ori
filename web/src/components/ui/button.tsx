@@ -14,12 +14,14 @@ const buttonVariants = cva(
         default:
           'border-[1.5px] border-ink bg-ink text-primary-foreground ink-shadow-sm ink-pressable hover:bg-ink/90',
         brand:
-          'border-[1.5px] border-ink bg-hl-yellow text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047]',
+          'border-[1.5px] border-ink bg-hl-yellow text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047] disabled:border-border-soft disabled:bg-paper-warm disabled:text-muted-foreground disabled:shadow-none disabled:opacity-80',
         highlight:
-          'border-[1.5px] border-ink bg-hl-yellow text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047]',
-        mint: 'border-[1.5px] border-ink bg-hl-mint text-ink ink-shadow-sm ink-pressable hover:bg-[#86efac]',
+          'border-[1.5px] border-ink bg-hl-yellow text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047] disabled:border-border-soft disabled:bg-paper-warm disabled:text-muted-foreground disabled:shadow-none disabled:opacity-80',
+        mint: 'border-[1.5px] border-ink bg-hl-mint text-ink ink-shadow-sm ink-pressable hover:bg-[#86efac] disabled:border-border-soft disabled:bg-paper-warm disabled:text-muted-foreground disabled:shadow-none disabled:opacity-80',
         destructive:
           'border-[1.5px] border-ink bg-stamp-red text-destructive-foreground ink-shadow-sm ink-pressable hover:bg-[#b91c1c]',
+        destructiveOutline:
+          'border-[1.25px] border-stamp-red/75 bg-card text-stamp-red hover:border-stamp-red hover:bg-red-50',
         outline:
           'border-[1.25px] border-ink/85 bg-card text-ink hover:border-ink hover:bg-paper-warm',
         secondary:

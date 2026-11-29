@@ -66,7 +66,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 查看技术详情
               </summary>
               <div className="mt-2 flex items-start justify-between gap-2">
-                <code className="break-all font-mono text-[11px] text-ink-secondary">{detail}</code>
+                <code className="break-all font-mono text-xs text-ink-secondary">{detail}</code>
                 <CopyButton value={detail} label="复制错误详情" toastMessage="已复制错误详情" />
               </div>
             </details>

@@ -7,8 +7,18 @@ import { EmptyState } from '@/components/EmptyState';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { Button } from '@/components/ui/button';
-import { Input, Select } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useWebhooksEnabled } from '@/features/auth/api';
 import { canReadAuditLogs, ROLE_LABELS } from '@/features/auth/permissions';
 import { getErrorMessage } from '@/lib/api-client';
@@ -19,6 +29,7 @@ import {
   MAX_AUDIT_REQUEST_ID_BYTES,
   MAX_AUDIT_TARGET_ID_BYTES,
 } from '@/lib/constants';
+import { utf8ByteLength } from '@/lib/form-helpers';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
   type AuditAction,
@@ -43,8 +54,6 @@ import {
   TARGET_TYPES,
 } from './audit-display';
 import { AuditTimeline } from './AuditTimeline';
-
-const utf8Encoder = new TextEncoder();
 
 function toDateInputValue(raw: string): string {
   if (!raw) return '';
@@ -75,10 +84,10 @@ function validateAuditFilters(input: FilterValidationInput): string | null {
   if (input.targetId && !input.targetType) {
     return '按目标 ID 筛选时须先选择目标类型';
   }
-  if (utf8Encoder.encode(input.targetId).length > MAX_AUDIT_TARGET_ID_BYTES) {
+  if (utf8ByteLength(input.targetId) > MAX_AUDIT_TARGET_ID_BYTES) {
     return `目标 ID 不能超过 ${MAX_AUDIT_TARGET_ID_BYTES} 字节`;
   }
-  if (utf8Encoder.encode(input.requestId).length > MAX_AUDIT_REQUEST_ID_BYTES) {
+  if (utf8ByteLength(input.requestId) > MAX_AUDIT_REQUEST_ID_BYTES) {
     return `请求编号不能超过 ${MAX_AUDIT_REQUEST_ID_BYTES} 字节`;
   }
   if (Boolean(input.metaKey) !== Boolean(input.metaValue)) {
@@ -87,7 +96,7 @@ function validateAuditFilters(input: FilterValidationInput): string | null {
   if (input.metaKey && !isAuditMetaFilterKey(input.metaKey)) {
     return '不支持的元数据检索键';
   }
-  if (utf8Encoder.encode(input.metaValue).length > MAX_AUDIT_META_VALUE_BYTES) {
+  if (utf8ByteLength(input.metaValue) > MAX_AUDIT_META_VALUE_BYTES) {
     return `元数据值不能超过 ${MAX_AUDIT_META_VALUE_BYTES} 字节`;
   }
   if (input.range === 'custom') {
@@ -381,15 +390,21 @@ export function AuditLogsPage() {
       <PageHeader
         title="审计日志"
         actions={
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={logsQuery.isFetching || Boolean(urlValidationError)}
-            onClick={() => void logsQuery.refetch()}
-          >
-            <RefreshCw className={cn('size-3.5', logsQuery.isFetching && 'animate-spin')} />
-            刷新
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="刷新审计日志"
+                disabled={logsQuery.isFetching || Boolean(urlValidationError)}
+                onClick={() => void logsQuery.refetch()}
+                className="px-2.5"
+              >
+                <RefreshCw className={cn('size-3.5', logsQuery.isFetching && 'animate-spin')} />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>刷新审计日志</TooltipContent>
+          </Tooltip>
         }
       />
 
@@ -401,17 +416,20 @@ export function AuditLogsPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <Select
-              id="audit-range-filter"
               name="range"
-              aria-label="时间范围"
               value={rangeFilter}
-              onChange={(e) => handleRangeChange(e.target.value as AuditTimeRange)}
+              onValueChange={(next) => handleRangeChange(next as AuditTimeRange)}
             >
-              <option value="7d">近 7 天</option>
-              <option value="30d">近 30 天（默认）</option>
-              <option value="90d">近 90 天</option>
-              <option value="180d">近 180 天</option>
-              <option value="custom">自定义时间段</option>
+              <SelectTrigger id="audit-range-filter" aria-label="时间范围">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="7d">近 7 天</SelectItem>
+                <SelectItem value="30d">近 30 天（默认）</SelectItem>
+                <SelectItem value="90d">近 90 天</SelectItem>
+                <SelectItem value="180d">近 180 天</SelectItem>
+                <SelectItem value="custom">自定义时间段</SelectItem>
+              </SelectContent>
             </Select>
 
             {rangeFilter === 'custom' && (
@@ -441,41 +459,46 @@ export function AuditLogsPage() {
             )}
 
             <Select
-              id="audit-action-filter"
               name="action"
-              aria-label="按操作筛选"
               value={actionFilter}
-              onChange={(e) => handleActionFilterChange(e.target.value as AuditAction | '')}
+              onValueChange={(next) => handleActionFilterChange(next as AuditAction | '')}
             >
-              <option value="">全部操作</option>
-              {visibleActionGroups.map((group) => (
-                <optgroup key={group.label} label={group.label}>
-                  {group.actions.map((act) => (
-                    <option key={act} value={act}>
-                      {ACTION_META[act].label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
+              <SelectTrigger id="audit-action-filter" aria-label="按操作筛选">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">全部操作</SelectItem>
+                {visibleActionGroups.map((group) => (
+                  <SelectGroup key={group.label}>
+                    <SelectLabel>{group.label}</SelectLabel>
+                    {group.actions.map((act) => (
+                      <SelectItem key={act} value={act}>
+                        {ACTION_META[act].label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                ))}
+              </SelectContent>
             </Select>
 
             <Select
-              id="audit-target-type-filter"
               name="target_type"
-              aria-label="目标类型"
               value={targetTypeFilter}
-              onChange={(e) => handleTargetTypeChange(e.target.value as AuditTargetType | '')}
+              onValueChange={(next) => handleTargetTypeChange(next as AuditTargetType | '')}
             >
-              <option value="">全部对象类型</option>
-              {TARGET_TYPES.map((tt) => (
-                <option key={tt} value={tt}>
-                  {TARGET_TYPE_LABELS[tt]}
-                </option>
-              ))}
+              <SelectTrigger id="audit-target-type-filter" aria-label="目标类型">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">全部对象类型</SelectItem>
+                {TARGET_TYPES.map((tt) => (
+                  <SelectItem key={tt} value={tt}>
+                    {TARGET_TYPE_LABELS[tt]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
             </Select>
           </div>
-
-          <span className="text-xs text-muted-foreground">已加载 {events.length} 条记录</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -502,21 +525,24 @@ export function AuditLogsPage() {
           />
 
           <Select
-            id="audit-meta-key-filter"
             name="meta_key"
-            aria-label="元数据键"
             value={metaKeyDraft}
-            onChange={(e) => {
-              setMetaKeyDraft(e.target.value as AuditMetaFilterKey | '');
+            onValueChange={(next) => {
+              setMetaKeyDraft(next as AuditMetaFilterKey | '');
               setDraftError(null);
             }}
           >
-            <option value="">元数据键（可选）</option>
-            {META_FILTER_KEYS.map((mk) => (
-              <option key={mk} value={mk}>
-                {META_FILTER_KEY_LABELS[mk]}（{mk}）
-              </option>
-            ))}
+            <SelectTrigger id="audit-meta-key-filter" aria-label="元数据键">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="">元数据键（可选）</SelectItem>
+              {META_FILTER_KEYS.map((mk) => (
+                <SelectItem key={mk} value={mk}>
+                  {META_FILTER_KEY_LABELS[mk]}（{mk}）
+                </SelectItem>
+              ))}
+            </SelectContent>
           </Select>
 
           <Input

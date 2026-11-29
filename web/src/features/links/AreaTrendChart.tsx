@@ -77,14 +77,38 @@ function computeNiceAxis(maxVal: number): { ceiling: number; ticks: number[] } {
   if (maxVal <= 0) {
     return { ceiling: 4, ticks: [0, 1, 2, 3, 4] };
   }
-  const rawStep = Math.max(1, Math.ceil((maxVal * 1.1) / 4));
-  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const norm = rawStep / mag;
-  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
-  const step = niceNorm * mag;
+  const targetMin = maxVal * 1.08;
+  if (maxVal <= 4) {
+    const top = Math.max(2, Math.ceil(targetMin));
+    return {
+      ceiling: top,
+      ticks: Array.from({ length: top + 1 }, (_, i) => i),
+    };
+  }
+  let best: { ceiling: number; ticks: number[] } | null = null;
+  const minExp = Math.max(0, Math.floor(Math.log10(maxVal)) - 1);
+  const maxExp = Math.floor(Math.log10(maxVal)) + 1;
+  for (let exp = minExp; exp <= maxExp; exp++) {
+    const base = Math.pow(10, exp);
+    for (const mult of [1, 2, 2.5, 5]) {
+      const step = base * mult;
+      if (!Number.isInteger(step) || step <= 0) continue;
+      const count = Math.ceil(targetMin / step);
+      if (count < 3 || count > 5) continue;
+      const ceiling = step * count;
+      if (!best || ceiling < best.ceiling) {
+        best = {
+          ceiling,
+          ticks: Array.from({ length: count + 1 }, (_, i) => i * step),
+        };
+      }
+    }
+  }
+  if (best) return best;
+  const fallbackStep = Math.max(1, Math.ceil(targetMin / 4));
   return {
-    ceiling: step * 4,
-    ticks: [0, step, step * 2, step * 3, step * 4],
+    ceiling: fallbackStep * 4,
+    ticks: [0, fallbackStep, fallbackStep * 2, fallbackStep * 3, fallbackStep * 4],
   };
 }
 
@@ -123,7 +147,7 @@ export function AreaTrendChart({
   const padTop = 20;
   const padRight = width < 480 ? 14 : 22;
   const padBottom = 30;
-  const padLeft = width < 480 ? 36 : 46;
+  const padLeft = width < 480 ? 40 : 50;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
   const baseY = padTop + plotH;
@@ -169,22 +193,44 @@ export function AreaTrendChart({
   const showClicks = effectiveMode === 'both' || effectiveMode === 'clicks';
   const showVisitors = !isHourly && (effectiveMode === 'both' || effectiveMode === 'visitors');
 
-  const clicksLine = showClicks
-    ? buildSmoothLinePath(points.map((p) => ({ x: p.x, y: p.yClicks })))
-    : '';
-  const visitorsLine = showVisitors
-    ? buildSmoothLinePath(points.map((p) => ({ x: p.x, y: p.yVisitors })))
-    : '';
-
   const firstPt = points[0];
   const lastPt = points[points.length - 1];
+  const utcToday = new Date().toISOString().slice(0, 10);
+  const hasIncompleteLastDay = !isHourly && points.length >= 2 && lastPt?.key === utcToday;
+  const solidPoints = hasIncompleteLastDay ? points.slice(0, -1) : points;
+  const solidLastPt = solidPoints[solidPoints.length - 1];
+  const tailPoints = hasIncompleteLastDay ? points.slice(-2) : [];
+
+  const clicksLine = showClicks
+    ? buildSmoothLinePath(solidPoints.map((p) => ({ x: p.x, y: p.yClicks })))
+    : '';
+  const clicksTailLine =
+    showClicks && hasIncompleteLastDay
+      ? buildSmoothLinePath(tailPoints.map((p) => ({ x: p.x, y: p.yClicks })))
+      : '';
+  const visitorsLine = showVisitors
+    ? buildSmoothLinePath(solidPoints.map((p) => ({ x: p.x, y: p.yVisitors })))
+    : '';
+  const visitorsTailLine =
+    showVisitors && hasIncompleteLastDay
+      ? buildSmoothLinePath(tailPoints.map((p) => ({ x: p.x, y: p.yVisitors })))
+      : '';
+
   const clicksArea =
-    clicksLine && firstPt && lastPt
-      ? `${clicksLine} L ${lastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
+    clicksLine && firstPt && solidLastPt
+      ? `${clicksLine} L ${solidLastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
+      : '';
+  const clicksTailArea =
+    clicksTailLine && solidLastPt && lastPt
+      ? `${clicksTailLine} L ${lastPt.x} ${baseY} L ${solidLastPt.x} ${baseY} Z`
       : '';
   const visitorsArea =
-    effectiveMode === 'visitors' && visitorsLine && firstPt && lastPt
-      ? `${visitorsLine} L ${lastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
+    effectiveMode === 'visitors' && visitorsLine && firstPt && solidLastPt
+      ? `${visitorsLine} L ${solidLastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
+      : '';
+  const visitorsTailArea =
+    effectiveMode === 'visitors' && visitorsTailLine && solidLastPt && lastPt
+      ? `${visitorsTailLine} L ${lastPt.x} ${baseY} L ${solidLastPt.x} ${baseY} Z`
       : '';
 
   const yTicks = niceAxis.ticks.map((value) => ({
@@ -254,9 +300,6 @@ export function AreaTrendChart({
               独立访客 (UV)
             </span>
           )}
-          <span className="text-muted-foreground">
-            {isHourly ? '按整点小时统计（本地时间）' : '按每日零点（UTC）统计'}
-          </span>
         </div>
 
         {!isHourly && (
@@ -325,7 +368,7 @@ export function AreaTrendChart({
                 x={padLeft - 8}
                 y={tick.y + 4}
                 textAnchor="end"
-                className="fill-muted-foreground font-mono text-[10px]"
+                className="fill-muted-foreground font-mono text-xs"
               >
                 {formatCompactNumber(tick.value)}
               </text>
@@ -334,9 +377,15 @@ export function AreaTrendChart({
 
           {/* 手绘斜线面积填充 */}
           {clicksArea && <path d={clicksArea} fill={`url(#${hatchId})`} />}
+          {clicksTailArea && (
+            <path d={clicksTailArea} fill={`url(#${hatchId})`} fillOpacity="0.45" />
+          )}
           {visitorsArea && <path d={visitorsArea} fill={`url(#${hatchId})`} />}
+          {visitorsTailArea && (
+            <path d={visitorsTailArea} fill={`url(#${hatchId})`} fillOpacity="0.45" />
+          )}
 
-          {/* 点击实线 + UV 虚线 */}
+          {/* 点击实线 + UV 虚线（当日未完结时末端改为虚线 + 空心圆点） */}
           {visitorsLine && (
             <path
               d={visitorsLine}
@@ -344,6 +393,18 @@ export function AreaTrendChart({
               stroke="#059669"
               strokeWidth="2.2"
               strokeDasharray="5 4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          {visitorsTailLine && (
+            <path
+              d={visitorsTailLine}
+              fill="none"
+              stroke="#059669"
+              strokeWidth="2"
+              strokeDasharray="3 4"
+              strokeOpacity="0.65"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -358,6 +419,28 @@ export function AreaTrendChart({
               strokeLinejoin="round"
             />
           )}
+          {clicksTailLine && (
+            <path
+              d={clicksTailLine}
+              fill="none"
+              stroke="#1F1E1B"
+              strokeWidth="2.2"
+              strokeDasharray="5 4"
+              strokeOpacity="0.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          {hasIncompleteLastDay && lastPt && activeIdx !== points.length - 1 && (
+            <circle
+              cx={lastPt.x}
+              cy={effectiveMode === 'visitors' ? lastPt.yVisitors : lastPt.yClicks}
+              r="3.8"
+              fill="#FDFBF6"
+              stroke={effectiveMode === 'visitors' ? '#059669' : '#1F1E1B'}
+              strokeWidth="1.9"
+            />
+          )}
 
           {/* X 轴时间刻度 */}
           {xLabels.map((pt, idx) => (
@@ -366,7 +449,7 @@ export function AreaTrendChart({
               x={pt.x}
               y={height - 8}
               textAnchor="middle"
-              className="fill-muted-foreground font-mono text-[10px]"
+              className="fill-muted-foreground font-mono text-xs"
             >
               {isHourly ? formatLocalHourTick(pt.key, xLabels[idx - 1]?.key) : pt.key.slice(5)}
             </text>
@@ -441,8 +524,13 @@ export function AreaTrendChart({
             }}
             className="pointer-events-none absolute z-10 whitespace-nowrap rounded-xl border-[1.5px] border-ink bg-card px-3 py-2 text-xs text-ink ink-shadow-sm"
           >
-            <div className="font-mono text-[11px] font-semibold text-muted-foreground">
-              {activePoint.tooltipLabel}
+            <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-muted-foreground">
+              <span>{activePoint.tooltipLabel}</span>
+              {hasIncompleteLastDay && activeIdx === points.length - 1 && (
+                <span className="rounded bg-hl-peach/70 px-1.5 py-0.5 font-sans text-xs font-medium text-ink">
+                  今日统计中
+                </span>
+              )}
             </div>
             <div className="mt-1 flex items-center gap-2.5 whitespace-nowrap font-mono font-bold tabular-nums">
               <span className="hl-swipe-yellow px-1">{formatNumber(activePoint.clicks)} 点击</span>

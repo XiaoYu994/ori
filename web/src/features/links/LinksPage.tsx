@@ -1,8 +1,11 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Check,
+  ChevronDown,
   CornerDownLeft,
   Eye,
+  Keyboard,
   LayoutList,
   Link2,
   Plus,
@@ -10,6 +13,7 @@ import {
   Rows3,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Tag as TagIcon,
   Trash2,
@@ -27,8 +31,37 @@ import { ErrorAlert } from '@/components/ErrorAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { QRCodeDialog } from '@/components/QRCodeDialog';
 import { Button } from '@/components/ui/button';
-import { Input, Select } from '@/components/ui/input';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAnalyticsEnabled, usePublicBaseUrl } from '@/features/auth/api';
@@ -36,7 +69,8 @@ import { canWriteLinks } from '@/features/auth/permissions';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_LINK_SEARCH_BYTES, MAX_TAG_FILTER_IDS } from '@/lib/constants';
-import { formatNumber } from '@/lib/format';
+import { utf8ByteLength } from '@/lib/form-helpers';
+import { copyToClipboard } from '@/lib/format';
 import { buildShortUrl, isExactShortCode } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
@@ -58,7 +92,6 @@ import { LinkFormDialog } from './LinkFormDialog';
 import { TagBadge } from './TagBadge';
 import { TagManagerDialog } from './TagManagerDialog';
 
-const utf8Encoder = new TextEncoder();
 const VIEW_STORAGE_KEY = 'ori:links-view';
 
 const STATUS_TABS: ReadonlyArray<{ value: LinkStatusFilter; label: string }> = [
@@ -163,12 +196,15 @@ export function LinksPage() {
 
   // 弹窗与行级操作状态
   const [formOpen, setFormOpen] = useState(false);
+  const [quickDialogUrl, setQuickDialogUrl] = useState('');
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [editingLink, setEditingLink] = useState<AdminLink | null>(null);
   const [qrLink, setQrLink] = useState<AdminLink | null>(null);
-  const [deletingLink, setDeletingLink] = useState<AdminLink | null>(null);
   const [purgingLink, setPurgingLink] = useState<AdminLink | null>(null);
   const [mutatingCode, setMutatingCode] = useState<string | null>(null);
+  const [focusedCode, setFocusedCode] = useState<string | null>(null);
 
   function updateQueryParams(updates: {
     trashed?: boolean;
@@ -227,7 +263,7 @@ export function LinksPage() {
       debounceTimerRef.current = null;
     }
     const trimmed = nextValue.trim();
-    if (utf8Encoder.encode(trimmed).length > MAX_LINK_SEARCH_BYTES) return;
+    if (utf8ByteLength(trimmed) > MAX_LINK_SEARCH_BYTES) return;
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
       updateQueryParams({ q: trimmed });
@@ -244,7 +280,7 @@ export function LinksPage() {
   }, [urlQuery]);
 
   const tagsQuery = useTags(org.id);
-  const orgTags = tagsQuery.data ?? [];
+  const orgTags = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data]);
   const linksQuery = useInfiniteLinks(
     org.id,
     effectiveSort,
@@ -261,54 +297,6 @@ export function LinksPage() {
   const restoreLink = useRestoreLink(org.id);
   const permanentDeleteLink = usePermanentDeleteLink(org.id);
 
-  // 非输入态下按 C 快速打开「创建短链」弹窗，按 / 聚焦搜索框。
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === '/') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        return;
-      }
-      if (
-        writable &&
-        !trashed &&
-        !quotaUnavailable &&
-        e.key.toLowerCase() === 'c' &&
-        !formOpen &&
-        !tagManagerOpen &&
-        deletingLink === null &&
-        purgingLink === null &&
-        qrLink === null
-      ) {
-        e.preventDefault();
-        setEditingLink(null);
-        setFormOpen(true);
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    writable,
-    trashed,
-    quotaUnavailable,
-    formOpen,
-    tagManagerOpen,
-    deletingLink,
-    purgingLink,
-    qrLink,
-  ]);
-
   const allLinks = useMemo(() => {
     const pages = linksQuery.data?.pages;
     if (!pages) return [];
@@ -324,10 +312,189 @@ export function LinksPage() {
     return deduped;
   }, [linksQuery.data]);
 
+  const focusedLink = useMemo(
+    () => (focusedCode ? (allLinks.find((item) => item.code === focusedCode) ?? null) : null),
+    [allLinks, focusedCode],
+  );
+
+  // 非输入态下支持 C 创建、/ 搜索、J/K 或方向键导航、Enter/E/Q 快捷操作与 ? 查看说明。
+  useEffect(() => {
+    const anyModalOpen =
+      formOpen || tagManagerOpen || mobileFiltersOpen || purgingLink !== null || qrLink !== null;
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape') {
+        if (shortcutHelpOpen) {
+          e.preventDefault();
+          setShortcutHelpOpen(false);
+        } else if (focusedCode !== null && !anyModalOpen) {
+          setFocusedCode(null);
+        }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]'))
+      ) {
+        return;
+      }
+
+      if (anyModalOpen || shortcutHelpOpen) return;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutHelpOpen(true);
+        return;
+      }
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (writable && !trashed && !quotaUnavailable && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        setQuickDialogUrl('');
+        setEditingLink(null);
+        setFormOpen(true);
+        return;
+      }
+
+      if (allLinks.length === 0) return;
+
+      if (e.key === 'j' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const curIdx = focusedCode ? allLinks.findIndex((item) => item.code === focusedCode) : -1;
+        const nextItem = allLinks[Math.min(allLinks.length - 1, curIdx + 1)];
+        if (nextItem) setFocusedCode(nextItem.code);
+        return;
+      }
+      if (e.key === 'k' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const curIdx = focusedCode ? allLinks.findIndex((item) => item.code === focusedCode) : -1;
+        const prevItem = allLinks[Math.max(0, curIdx <= 0 ? 0 : curIdx - 1)];
+        if (prevItem) setFocusedCode(prevItem.code);
+        return;
+      }
+
+      if (!focusedLink) return;
+
+      if (e.key === 'Enter') {
+        if (target && (target.tagName === 'A' || target.tagName === 'BUTTON')) return;
+        if (!trashed && analyticsEnabled) {
+          e.preventDefault();
+          void navigate(routes.linkStats(org.id, focusedLink.code), {
+            state: { from: `${routes.orgLinks(org.id)}?${searchParams.toString()}` },
+          });
+        }
+        return;
+      }
+      if (e.key.toLowerCase() === 'e') {
+        if (writable && !trashed && focusedLink.status !== 'banned') {
+          e.preventDefault();
+          setEditingLink(focusedLink);
+          setFormOpen(true);
+        }
+        return;
+      }
+      if (e.key.toLowerCase() === 'q') {
+        if (!trashed) {
+          e.preventDefault();
+          setQrLink(focusedLink);
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    allLinks,
+    analyticsEnabled,
+    focusedCode,
+    focusedLink,
+    formOpen,
+    mobileFiltersOpen,
+    navigate,
+    org.id,
+    purgingLink,
+    qrLink,
+    quotaUnavailable,
+    searchParams,
+    shortcutHelpOpen,
+    tagManagerOpen,
+    trashed,
+    writable,
+  ]);
+
+  // Omni-Paste：非输入态粘贴完整 http(s) URL 时，桌面端填入极速输入框、移动端直接弹出创建窗。
+  useEffect(() => {
+    const anyModalOpen =
+      formOpen ||
+      tagManagerOpen ||
+      mobileFiltersOpen ||
+      shortcutHelpOpen ||
+      purgingLink !== null ||
+      qrLink !== null;
+
+    function onPaste(e: ClipboardEvent) {
+      if (!writable || trashed || quotaUnavailable || anyModalOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const text = e.clipboardData?.getData('text')?.trim() ?? '';
+      if (!/^https?:\/\/\S+$/i.test(text)) return;
+
+      e.preventDefault();
+      const isMobile =
+        typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 639px)').matches;
+      if (isMobile) {
+        setQuickDialogUrl(text);
+        setEditingLink(null);
+        setFormOpen(true);
+      } else {
+        setQuickUrl(text);
+        setQuickError(null);
+        document.getElementById('quick-shorten-url')?.focus();
+        toast.info('已识别剪贴板网址，按 Enter 立即生成');
+      }
+    }
+
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [
+    formOpen,
+    mobileFiltersOpen,
+    purgingLink,
+    qrLink,
+    quotaUnavailable,
+    shortcutHelpOpen,
+    tagManagerOpen,
+    trashed,
+    writable,
+  ]);
+
   const trimmedSearch = search.trim();
-  const searchTooLong = utf8Encoder.encode(trimmedSearch).length > MAX_LINK_SEARCH_BYTES;
+  const searchTooLong = utf8ByteLength(trimmedSearch) > MAX_LINK_SEARCH_BYTES;
   const hasActiveFilters =
     (!trashed && statusFilter !== '') || urlQuery !== '' || selectedTagIds.length > 0;
+  const tagMap = useMemo(() => new Map(orgTags.map((t) => [t.id, t])), [orgTags]);
+  const mobileFilterCount =
+    (!trashed && statusFilter !== '' ? 1 : 0) +
+    (!trashed ? selectedTagIds.length : 0) +
+    (!trashed && effectiveSort !== 'id' ? 1 : 0);
 
   function handleClearFilters() {
     if (debounceTimerRef.current !== null) {
@@ -354,18 +521,6 @@ export function LinksPage() {
     persistView(nextView);
   }
 
-  const summary = useMemo(() => {
-    let active = 0;
-    let banned = 0;
-    let todayClicks = 0;
-    for (const item of allLinks) {
-      if (item.status === 'active') active += 1;
-      if (item.status === 'banned') banned += 1;
-      todayClicks += item.clicks_today ?? 0;
-    }
-    return { total: allLinks.length, active, banned, todayClicks };
-  }, [allLinks]);
-
   const canDirectLookup = isExactShortCode(trimmedSearch);
 
   async function handleQuickShorten(e: FormEvent) {
@@ -389,7 +544,14 @@ export function LinksPage() {
       });
       setQuickUrl('');
       setQuickCreated(created);
-      toast.success(`纸飞机已折叠！生成 /r/${created.code}`);
+      const shortUrl = buildShortUrl(created.code, publicBaseUrl);
+      const copied = await copyToClipboard(shortUrl);
+      toast.success(copied ? `已生成并复制 /r/${created.code}` : `已生成 /r/${created.code}`, {
+        action: {
+          label: '二维码',
+          onClick: () => setQrLink(created),
+        },
+      });
     } catch (err) {
       setQuickError(getErrorMessage(err));
     }
@@ -416,14 +578,20 @@ export function LinksPage() {
     }
   }
 
-  async function handleConfirmDelete() {
-    if (!deletingLink) return;
+  async function handleSoftDelete(link: AdminLink) {
+    setMutatingCode(link.code);
     try {
-      await deleteLink.mutateAsync(deletingLink.code);
-      toast.success(`已将 /r/${deletingLink.code} 移入回收站`);
-      setDeletingLink(null);
+      await deleteLink.mutateAsync(link.code);
+      toast.success(`已移入回收站 /r/${link.code}`, {
+        action: {
+          label: '撤销',
+          onClick: () => void handleRestore(link),
+        },
+      });
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setMutatingCode(null);
     }
   }
 
@@ -479,13 +647,14 @@ export function LinksPage() {
           size="sm"
           variant="highlight"
           onClick={() => {
+            setQuickDialogUrl('');
             setEditingLink(null);
             setFormOpen(true);
           }}
         >
           <Plus className="size-4" />
           创建短链
-          <kbd className="ml-0.5 hidden rounded border border-ink/40 bg-card/70 px-1.5 py-0.5 font-mono text-[10px] text-ink sm:inline">
+          <kbd className="ml-0.5 hidden rounded border border-ink/40 bg-card/70 px-1.5 py-0.5 font-mono text-xs text-ink sm:inline">
             C
           </kbd>
         </Button>
@@ -498,43 +667,6 @@ export function LinksPage() {
         title="短链管理"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {!trashed && allLinks.length > 0 && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <div className="hidden items-center gap-1.5 rounded-xl border border-dashed border-ink/45 bg-card/80 px-2.5 py-1 text-xs text-ink-secondary md:inline-flex">
-                    <span className="text-muted-foreground">已加载</span>
-                    <span>
-                      活跃 <strong className="font-mono text-ink">{summary.active}</strong>
-                    </span>
-                    {analyticsEnabled && (
-                      <>
-                        <span className="text-ink/30">·</span>
-                        <span>
-                          今日点击{' '}
-                          <strong className="font-mono text-emerald-700">
-                            +{formatNumber(summary.todayClicks)}
-                          </strong>
-                        </span>
-                      </>
-                    )}
-                    {summary.banned > 0 && (
-                      <>
-                        <span className="text-ink/30">·</span>
-                        <button
-                          type="button"
-                          onClick={() => updateQueryParams({ status: 'banned' })}
-                          className="rounded-md bg-red-100 px-1.5 py-0.5 font-medium text-[#991b1b] hover:bg-red-200/80 cursor-pointer"
-                        >
-                          风控拦截 {summary.banned}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </TooltipTrigger>
-                <TooltipContent>仅统计当前已加载的列表记录</TooltipContent>
-              </Tooltip>
-            )}
-
             <SegmentedControl<'active' | 'trashed'>
               ariaLabel="短链范围"
               value={trashed ? 'trashed' : 'active'}
@@ -555,16 +687,39 @@ export function LinksPage() {
               ]}
             />
 
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="刷新列表"
-              disabled={linksQuery.isFetching}
-              onClick={() => void linksQuery.refetch()}
-            >
-              <RefreshCw className={cn('size-3.5', linksQuery.isFetching && 'animate-spin')} />
-              刷新
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="刷新列表"
+                  disabled={linksQuery.isFetching}
+                  onClick={() => void linksQuery.refetch()}
+                  className="px-2.5"
+                >
+                  <RefreshCw className={cn('size-3.5', linksQuery.isFetching && 'animate-spin')} />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>刷新列表</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="键盘快捷键"
+                  onClick={() => setShortcutHelpOpen(true)}
+                  className="hidden px-2.5 sm:inline-flex"
+                >
+                  <Keyboard className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>键盘快捷键 (?)</TooltipContent>
+            </Tooltip>
+
             {createBtn}
           </div>
         }
@@ -577,9 +732,9 @@ export function LinksPage() {
         </div>
       )}
 
-      {/* 顶部一体化「极速缩短路由框」 */}
+      {/* 顶部一体化极速缩短框（桌面端） */}
       {writable && !trashed && (
-        <div className="space-y-2">
+        <div className="hidden space-y-2 sm:block">
           <form
             onSubmit={handleQuickShorten}
             noValidate
@@ -598,8 +753,8 @@ export function LinksPage() {
                 disabled={quotaUnavailable || createLink.isPending}
                 placeholder={
                   quotaUnavailable
-                    ? '本月创建配额已不可用，暂无法创建新短链'
-                    : '粘贴任意长链接，回车瞬间折叠成短链…'
+                    ? '本月创建配额已不可用，暂无法创建'
+                    : '粘贴长链接，按 Enter 立即生成…'
                 }
                 value={quickUrl}
                 onChange={(e) => {
@@ -614,7 +769,7 @@ export function LinksPage() {
               <div
                 role="group"
                 aria-label="快捷有效期"
-                className="inline-flex items-center rounded-lg border border-ink/40 bg-paper-warm/70 p-0.5 text-[11px]"
+                className="inline-flex items-center rounded-lg border border-ink/40 bg-paper-warm/70 p-0.5 text-xs"
               >
                 {(
                   [
@@ -646,7 +801,7 @@ export function LinksPage() {
                 variant="highlight"
                 disabled={quotaUnavailable || createLink.isPending}
               >
-                {createLink.isPending ? '折叠中…' : '立即折叠'}
+                {createLink.isPending ? '生成中…' : '立即缩短'}
                 <CornerDownLeft className="size-3.5" />
               </Button>
             </div>
@@ -672,7 +827,7 @@ export function LinksPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-[1.25px] border-ink bg-hl-mint/45 px-3.5 py-2 text-xs">
               <div className="flex min-w-0 items-center gap-2">
                 <CourierCat pose="toast" />
-                <span className="font-medium text-ink">刚刚折好：</span>
+                <span className="font-medium text-ink">已生成：</span>
                 <a
                   href={quickShortUrl}
                   target="_blank"
@@ -712,15 +867,36 @@ export function LinksPage() {
         </div>
       )}
 
-      {/* 工具栏：状态荧光胶囊（或回收站提示）+ 搜索（支持 / 聚焦）+ 排序 + 视图切换 */}
+      {/* 回收站提示横幅：契合 Ori 邮局退件暂存风格 */}
+      {trashed && (
+        <div className="flex flex-col gap-3 rounded-2xl border-[1.25px] border-dashed border-ink/70 bg-paper-warm/75 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3.5">
+            <CourierCat pose="stamp" className="h-14 w-18 shrink-0" />
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="hl-swipe-peach inline-block px-1.5 py-0.5 text-sm font-bold text-ink">
+                  退件暂存箱
+                </span>
+                <span className="stamp-archived inline-flex items-center rounded px-1.5 py-0.5 font-mono text-xs font-semibold">
+                  保留 30 天
+                </span>
+              </div>
+              <p className="text-xs leading-relaxed text-ink-secondary">
+                软删除短链已暂停跳转，30 天内可随时一键恢复且历史统计不丢失，到期后自动清理。
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 工具栏：状态筛选（桌面端）+ 搜索 + 标签/排序/视图（桌面端）+ 移动端筛选抽屉 */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        {trashed ? (
-          <p className="text-xs text-ink-secondary">
-            回收站保留 30 天内软删除的短链：恢复后保留历史统计并重新复检 URL 安全，超过 30
-            天将由后台自动物理清理。
-          </p>
-        ) : (
-          <div role="group" aria-label="状态筛选" className="flex flex-wrap items-center gap-1">
+        {!trashed && (
+          <div
+            role="group"
+            aria-label="状态筛选"
+            className="hidden flex-wrap items-center gap-1 sm:flex"
+          >
             {STATUS_TABS.map((tab) => {
               const active = statusFilter === tab.value;
               return (
@@ -743,8 +919,10 @@ export function LinksPage() {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-64">
+        <div className={cn('flex items-center gap-2', trashed && 'w-full justify-between')}>
+          <div
+            className={cn('relative min-w-0 flex-1 sm:flex-none', trashed ? 'sm:w-72' : 'sm:w-64')}
+          >
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-secondary" />
             <Input
               ref={searchInputRef}
@@ -762,7 +940,7 @@ export function LinksPage() {
                     debounceTimerRef.current = null;
                   }
                   const trimmed = search.trim();
-                  if (utf8Encoder.encode(trimmed).length <= MAX_LINK_SEARCH_BYTES) {
+                  if (utf8ByteLength(trimmed) <= MAX_LINK_SEARCH_BYTES) {
                     updateQueryParams({ q: trimmed });
                   }
                 }
@@ -788,24 +966,103 @@ export function LinksPage() {
           </div>
 
           {!trashed && (
-            <Select
-              id="links-sort"
-              name="sort"
-              aria-label="排序方式"
-              value={effectiveSort}
-              onChange={(e) => updateQueryParams({ sort: e.target.value as LinkSort })}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setMobileFiltersOpen(true)}
+              className="shrink-0 sm:hidden"
             >
-              <option value="id">按最新创建</option>
-              {analyticsEnabled && <option value="clicks">按累计点击</option>}
-              {analyticsEnabled && <option value="clicks_today">按今日点击</option>}
-            </Select>
+              <SlidersHorizontal className="size-3.5" />
+              筛选
+              {mobileFilterCount > 0 && (
+                <span className="rounded-full bg-hl-yellow px-1.5 text-xs font-bold text-ink tabular-nums">
+                  {mobileFilterCount}
+                </span>
+              )}
+            </Button>
+          )}
+
+          {!trashed && (orgTags.length > 0 || selectedTagIds.length > 0 || writable) && (
+            <div className="hidden sm:block">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="标签筛选"
+                    className={cn(selectedTagIds.length > 0 && 'border-ink bg-hl-yellow/40')}
+                  >
+                    <TagIcon className="size-3.5" />
+                    <span>
+                      {selectedTagIds.length > 0 ? `标签 (${selectedTagIds.length})` : '标签'}
+                    </span>
+                    <ChevronDown className="size-3.5 opacity-60" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  <DropdownMenuLabel>按标签筛选（最多 {MAX_TAG_FILTER_IDS} 个）</DropdownMenuLabel>
+                  {orgTags.length > 0 ? (
+                    orgTags.map((tag) => {
+                      const active = selectedTagIds.includes(tag.id);
+                      return (
+                        <DropdownMenuItem
+                          key={tag.id}
+                          onSelect={(e) => {
+                            e.preventDefault();
+                            handleToggleTagFilter(tag.id);
+                          }}
+                          className="justify-between"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <TagBadge tag={tag} size="xs" />
+                          </span>
+                          {active && <Check className="size-4 shrink-0 text-ink" />}
+                        </DropdownMenuItem>
+                      );
+                    })
+                  ) : (
+                    <div className="px-2.5 py-2 text-xs text-muted-foreground">暂无标签</div>
+                  )}
+                  {writable && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={() => setTagManagerOpen(true)}>
+                        <TagIcon className="size-3.5 text-ink-secondary" />
+                        管理标签…
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
+
+          {!trashed && (
+            <div className="hidden sm:block">
+              <Select
+                name="sort"
+                value={effectiveSort}
+                onValueChange={(next) => updateQueryParams({ sort: next as LinkSort })}
+              >
+                <SelectTrigger id="links-sort" aria-label="排序方式">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="id">按最新创建</SelectItem>
+                  {analyticsEnabled && <SelectItem value="clicks">按累计点击</SelectItem>}
+                  {analyticsEnabled && <SelectItem value="clicks_today">按今日点击</SelectItem>}
+                </SelectContent>
+              </Select>
+            </div>
           )}
 
           <SegmentedControl<LinksViewMode>
             ariaLabel="切换列表视图"
             value={view}
             onChange={handleChangeView}
-            className="h-9"
+            className="hidden h-9 sm:inline-flex"
             options={[
               {
                 value: 'cards',
@@ -824,67 +1081,46 @@ export function LinksPage() {
         </div>
       </div>
 
-      {/* 标签筛选栏与组织标签管理入口 */}
-      {(orgTags.length > 0 || selectedTagIds.length > 0 || writable) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-paper-warm/45 px-3 py-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            {orgTags.length > 0 || selectedTagIds.length > 0 ? (
-              <>
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary">
-                  <TagIcon className="size-3.5" />
-                  标签筛选
-                </span>
-                {orgTags.map((tag) => (
-                  <TagBadge
-                    key={tag.id}
-                    tag={tag}
-                    active={selectedTagIds.includes(tag.id)}
-                    onClick={() => handleToggleTagFilter(tag.id)}
-                  />
-                ))}
-                {selectedTagIds.length >= 2 && (
-                  <SegmentedControl<TagMatchMode>
-                    ariaLabel="多标签匹配方式"
-                    size="sm"
-                    value={tagMode}
-                    onChange={(next) => updateQueryParams({ tagMode: next })}
-                    options={[
-                      { value: 'all', label: '全部匹配' },
-                      { value: 'any', label: '任一匹配' },
-                    ]}
-                  />
-                )}
-                {selectedTagIds.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => updateQueryParams({ tags: [], tagMode: 'all' })}
-                    className="h-6 px-2 text-xs text-ink-secondary"
-                  >
-                    清空标签
-                  </Button>
-                )}
-              </>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <TagIcon className="size-3.5" />
-                尚无标签，点击右侧管理或创建标签给短链分类
-              </span>
-            )}
-          </div>
-          {writable && (
-            <Button
-              type="button"
-              variant="outline"
+      {/* 已选标签条（仅当实际选中标签且非回收站时展示） */}
+      {!trashed && selectedTagIds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border-soft bg-paper-warm/45 px-3 py-2">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary">
+            <TagIcon className="size-3.5" />
+            已选标签：
+          </span>
+          {selectedTagIds.map((tagId) => {
+            const tag = tagMap.get(tagId);
+            if (!tag) return null;
+            return (
+              <TagBadge
+                key={tag.id}
+                tag={tag}
+                active
+                onClick={() => handleToggleTagFilter(tag.id)}
+              />
+            );
+          })}
+          {selectedTagIds.length >= 2 && (
+            <SegmentedControl<TagMatchMode>
+              ariaLabel="多标签匹配方式"
               size="sm"
-              onClick={() => setTagManagerOpen(true)}
-              className="h-7 shrink-0 px-2.5 text-xs"
-            >
-              <TagIcon className="size-3" />
-              管理标签
-            </Button>
+              value={tagMode}
+              onChange={(next) => updateQueryParams({ tagMode: next })}
+              options={[
+                { value: 'all', label: '全部匹配' },
+                { value: 'any', label: '任一匹配' },
+              ]}
+            />
           )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => updateQueryParams({ tags: [], tagMode: 'all' })}
+            className="h-6 px-2 text-xs text-ink-secondary"
+          >
+            清空标签
+          </Button>
         </div>
       )}
 
@@ -927,7 +1163,8 @@ export function LinksPage() {
           <Skeleton className="h-[74px] w-full rounded-2xl" />
           <Skeleton className="h-[74px] w-full rounded-2xl" />
         </div>
-      ) : allLinks.length === 0 && !hasActiveFilters ? (
+      ) : linksQuery.isError && allLinks.length === 0 ? null : allLinks.length === 0 &&
+        !hasActiveFilters ? (
         <EmptyState
           icon={trashed ? Trash2 : Link2}
           illustration={<CourierCat pose="empty" />}
@@ -984,13 +1221,7 @@ export function LinksPage() {
         />
       ) : (
         <div className="space-y-4">
-          <div
-            className={cn(
-              view === 'cards'
-                ? 'space-y-2.5'
-                : 'overflow-hidden rounded-2xl border-[1.25px] border-ink bg-card',
-            )}
-          >
+          <div className={cn(view === 'cards' ? 'space-y-2.5' : 'ink-box overflow-hidden')}>
             {allLinks.map((link) => (
               <LinkCard
                 key={link.code}
@@ -1002,15 +1233,17 @@ export function LinksPage() {
                 writable={writable}
                 trashed={trashed}
                 mutating={mutatingCode === link.code}
+                focused={focusedCode === link.code}
                 selectedTagIds={selectedTagIds}
                 onTagClick={handleToggleTagFilter}
                 onEdit={(item) => {
+                  setQuickDialogUrl('');
                   setEditingLink(item);
                   setFormOpen(true);
                 }}
                 onShowQRCode={(item) => setQrLink(item)}
                 onToggleDisable={(item) => void handleToggleDisable(item)}
-                onDelete={(item) => setDeletingLink(item)}
+                onDelete={(item) => void handleSoftDelete(item)}
                 onRestore={(item) => void handleRestore(item)}
                 onPermanentDelete={(item) => setPurgingLink(item)}
                 onPrefetch={prefetchDetail}
@@ -1036,8 +1269,12 @@ export function LinksPage() {
       <LinkFormDialog
         orgId={org.id}
         open={formOpen}
-        onOpenChange={setFormOpen}
+        onOpenChange={(nextOpen) => {
+          setFormOpen(nextOpen);
+          if (!nextOpen) setQuickDialogUrl('');
+        }}
         editingLink={editingLink}
+        initialUrl={editingLink ? undefined : quickDialogUrl || undefined}
       />
 
       <TagManagerDialog
@@ -1064,17 +1301,142 @@ export function LinksPage() {
         />
       )}
 
-      <ConfirmDialog
-        open={deletingLink !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeletingLink(null);
-        }}
-        title={`移入回收站 /r/${deletingLink?.code ?? ''}？`}
-        description="移入回收站后该短链将立即停止跳转并保留 30 天，期间可随时恢复且历史统计不会丢失（不返还本月创建配额）。"
-        confirmLabel="移入回收站"
-        pending={deleteLink.isPending}
-        onConfirm={handleConfirmDelete}
-      />
+      {/* 移动端筛选抽屉 */}
+      <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
+        <SheetContent side="right" className="max-w-sm">
+          <SheetHeader>
+            <SheetTitle>筛选与排序</SheetTitle>
+            <SheetDescription>按状态、标签与排序条件筛选组织短链</SheetDescription>
+          </SheetHeader>
+          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+            {!trashed && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-ink-secondary">短链状态</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {STATUS_TABS.map((tab) => {
+                    const active = statusFilter === tab.value;
+                    return (
+                      <button
+                        key={tab.value || 'all'}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => updateQueryParams({ status: tab.value })}
+                        className={cn(
+                          'rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                          active
+                            ? 'border-ink bg-hl-yellow font-bold text-ink'
+                            : 'border-border-soft bg-card text-ink-secondary hover:text-ink',
+                        )}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {!trashed && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-ink-secondary">排序方式</p>
+                <Select
+                  value={effectiveSort}
+                  onValueChange={(next) => updateQueryParams({ sort: next as LinkSort })}
+                >
+                  <SelectTrigger className="w-full" aria-label="移动端排序方式">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="id">按最新创建</SelectItem>
+                    {analyticsEnabled && <SelectItem value="clicks">按累计点击</SelectItem>}
+                    {analyticsEnabled && <SelectItem value="clicks_today">按今日点击</SelectItem>}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            {!trashed && (orgTags.length > 0 || writable) && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-ink-secondary">标签筛选</p>
+                  {writable && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => {
+                        setMobileFiltersOpen(false);
+                        setTagManagerOpen(true);
+                      }}
+                    >
+                      管理标签
+                    </Button>
+                  )}
+                </div>
+                {orgTags.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {orgTags.map((tag) => (
+                      <TagBadge
+                        key={tag.id}
+                        tag={tag}
+                        active={selectedTagIds.includes(tag.id)}
+                        onClick={() => handleToggleTagFilter(tag.id)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">暂无标签</p>
+                )}
+              </div>
+            )}
+
+            {hasActiveFilters && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="w-full"
+                onClick={() => {
+                  handleClearFilters();
+                  setMobileFiltersOpen(false);
+                }}
+              >
+                重置筛选条件
+              </Button>
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* 键盘快捷键帮助弹窗 */}
+      <Dialog open={shortcutHelpOpen} onOpenChange={setShortcutHelpOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>键盘快捷键</DialogTitle>
+            <DialogDescription>在非输入状态下使用以下快捷键快速操作短链</DialogDescription>
+          </DialogHeader>
+          <div className="divide-y divide-border-soft text-xs">
+            {[
+              { key: 'C', desc: '创建新短链' },
+              { key: '/', desc: '聚焦搜索框' },
+              { key: 'Ctrl/Cmd + V', desc: '页面空白处粘贴链接自动填入' },
+              { key: 'J / K / ↑ / ↓', desc: '上下移动列表选中焦点' },
+              { key: 'Enter', desc: '打开当前选中短链统计详情' },
+              { key: 'E', desc: '编辑当前选中短链' },
+              { key: 'Q', desc: '查看当前选中短链二维码' },
+              { key: 'Esc', desc: '取消焦点或关闭弹窗' },
+            ].map((item) => (
+              <div key={item.key} className="flex items-center justify-between py-2">
+                <span className="text-ink-secondary">{item.desc}</span>
+                <kbd className="rounded border border-ink/30 bg-paper-warm px-2 py-0.5 font-mono text-xs font-semibold text-ink">
+                  {item.key}
+                </kbd>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={purgingLink !== null}

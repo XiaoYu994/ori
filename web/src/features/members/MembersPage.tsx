@@ -13,7 +13,13 @@ import { PageHeader } from '@/components/PageHeader';
 import { StampAvatar } from '@/components/StampAvatar';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Select } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -147,18 +153,24 @@ export function MembersPage() {
         title="成员与邀请"
         actions={
           <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={isRefreshing}
-              onClick={() => {
-                void membersQuery.refetch();
-                void invitationsQuery.refetch();
-              }}
-            >
-              <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
-              刷新
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label="刷新列表"
+                  disabled={isRefreshing}
+                  onClick={() => {
+                    void membersQuery.refetch();
+                    void invitationsQuery.refetch();
+                  }}
+                  className="px-2.5"
+                >
+                  <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>刷新列表</TooltipContent>
+            </Tooltip>
             {canManage && (
               <Button size="sm" variant="highlight" onClick={() => setInviteOpen(true)}>
                 <UserPlus className="size-4" />
@@ -175,7 +187,7 @@ export function MembersPage() {
             <TabsTrigger value="members">
               <Users className="size-4" />
               组织成员
-              <span className="rounded-full border border-ink/30 bg-card px-2 py-0.5 font-mono text-[11px] text-ink">
+              <span className="rounded-full border border-ink/25 bg-card px-2 py-0.5 font-mono text-xs text-ink">
                 {membersQuery.data?.length ?? 0}
               </span>
             </TabsTrigger>
@@ -184,21 +196,16 @@ export function MembersPage() {
               <Mail className="size-4" />
               邀请记录
               {pendingInvCount > 0 ? (
-                <span className="rounded-full border border-ink bg-hl-peach/75 px-2 py-0.5 font-mono text-[11px] font-bold text-ink">
+                <span className="rounded-full border border-ink bg-hl-peach/75 px-2 py-0.5 font-mono text-xs font-bold text-ink">
                   {pendingInvCount} 待加入
                 </span>
               ) : (
-                <span className="rounded-full border border-ink/25 bg-paper-warm px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <span className="rounded-full border border-ink/25 bg-paper-warm px-2 py-0.5 font-mono text-xs text-muted-foreground">
                   {invitationsQuery.data?.length ?? 0}
                 </span>
               )}
             </TabsTrigger>
           </TabsList>
-
-          <span className="hidden pb-2 text-xs text-muted-foreground sm:inline">
-            你的当前角色：
-            <strong className="font-semibold text-ink">{ROLE_LABELS[org.role]}</strong>
-          </span>
         </div>
 
         <TabsContent value="members">
@@ -222,19 +229,25 @@ export function MembersPage() {
                 const subtitleEmail = member.name && member.email ? member.email : null;
                 const roleSelect = (
                   <Select
-                    id={`member-role-${member.user_id}`}
                     name="role"
-                    aria-label={`修改 ${member.email || member.user_id} 的角色`}
-                    className="h-8 text-xs"
                     value={member.role}
                     disabled={updateRole.isPending || isSoleOwner}
-                    onChange={(e) => handleRoleSelect(member, e.target.value as Role)}
+                    onValueChange={(next) => handleRoleSelect(member, next as Role)}
                   >
-                    {assignableRoles.map((r) => (
-                      <option key={r} value={r}>
-                        {ROLE_LABELS[r]}
-                      </option>
-                    ))}
+                    <SelectTrigger
+                      id={`member-role-${member.user_id}`}
+                      aria-label={`修改 ${member.email || member.user_id} 的角色`}
+                      className="h-8 text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {assignableRoles.map((r) => (
+                        <SelectItem key={r} value={r}>
+                          {ROLE_LABELS[r]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
                   </Select>
                 );
                 return (
@@ -253,7 +266,7 @@ export function MembersPage() {
                             {displayName}
                           </span>
                           {member.user_id === user.id && (
-                            <Badge variant="yellow" className="px-1.5 py-0 text-[10px]">
+                            <Badge variant="secondary" className="px-2 py-0.5 text-xs">
                               我
                             </Badge>
                           )}
@@ -295,9 +308,9 @@ export function MembersPage() {
 
                       {canManage && canEditTarget && member.user_id !== user.id && (
                         <Button
-                          variant="ghost"
+                          variant="destructiveOutline"
                           size="sm"
-                          className="h-8 text-ink-secondary hover:bg-red-50 hover:text-stamp-red"
+                          className="h-8"
                           onClick={() => setRemovingMember(member)}
                         >
                           <Trash2 className="size-3.5" />
@@ -370,14 +383,14 @@ export function MembersPage() {
                             {inviteLabel}
                           </span>
                           {!hasEmail && (
-                            <Badge variant="secondary" className="text-[11px]">
+                            <Badge variant="secondary" className="text-xs">
                               不限邮箱
                             </Badge>
                           )}
-                          <Badge variant={statusMeta.variant} className="text-[11px]">
+                          <Badge variant={statusMeta.variant} className="text-xs">
                             {statusMeta.label}
                           </Badge>
-                          <Badge variant="outline" className="text-[11px]">
+                          <Badge variant="outline" className="text-xs">
                             {ROLE_LABELS[inv.role]}
                           </Badge>
                         </div>

@@ -180,8 +180,8 @@ export function IssueAPIKeyDialog({ orgId, open, onOpenChange, onIssued }: Issue
                         }
                         className={
                           isActive
-                            ? 'cursor-pointer rounded-md border border-ink bg-hl-yellow px-2 py-0.5 text-[11px] font-semibold text-ink'
-                            : 'cursor-pointer rounded-md border border-ink/40 bg-paper-warm px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-ink hover:text-ink'
+                            ? 'cursor-pointer rounded-md border border-ink bg-hl-yellow px-2 py-0.5 text-xs font-semibold text-ink'
+                            : 'cursor-pointer rounded-md border border-ink/40 bg-paper-warm px-2 py-0.5 text-xs font-medium text-ink-secondary hover:border-ink hover:text-ink'
                         }
                       >
                         {tpl.label}

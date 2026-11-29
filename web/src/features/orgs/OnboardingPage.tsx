@@ -15,10 +15,9 @@ import { isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api'
 import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
 import { subscribeAuthLogout } from '@/lib/auth-broadcast';
 import { MAX_ORG_NAME_BYTES } from '@/lib/constants';
+import { utf8ByteLength } from '@/lib/form-helpers';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { useCreateOrg } from './api';
-
-const utf8Encoder = new TextEncoder();
 
 export function OnboardingPage() {
   useDocumentTitle('初始化组织');
@@ -90,7 +89,7 @@ export function OnboardingPage() {
       setFormError('请输入组织名称');
       return;
     }
-    if (utf8Encoder.encode(trimmed).length > MAX_ORG_NAME_BYTES) {
+    if (utf8ByteLength(trimmed) > MAX_ORG_NAME_BYTES) {
       setFormError('组织名称过长，请精简后再试');
       return;
     }

@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ENDPOINTS } from '@/lib/endpoints';
@@ -74,11 +74,15 @@ describe('MembersPage', () => {
     // Admin 不能修改 Owner 的角色，所以 Owner 这一行只渲染只读徽章而非下拉框。
     expect(screen.queryByLabelText('修改 owner@example.com 的角色')).not.toBeInTheDocument();
 
-    const bobSelect = screen.getByLabelText('修改 bob@example.com 的角色');
-    const optionValues = Array.from(bobSelect.querySelectorAll('option')).map((opt) => opt.value);
-    expect(optionValues).toEqual(['admin', 'member', 'viewer']);
+    const bobSelect = screen.getByRole('combobox', { name: '修改 bob@example.com 的角色' });
+    await user.click(bobSelect);
+    const listbox = await screen.findByRole('listbox');
+    const optionLabels = within(listbox)
+      .getAllByRole('option')
+      .map((opt) => opt.textContent);
+    expect(optionLabels).toEqual(['管理员', '成员', '只读成员']);
 
-    await user.selectOptions(bobSelect, 'viewer');
+    await user.click(within(listbox).getByRole('option', { name: '只读成员' }));
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -92,8 +96,9 @@ describe('MembersPage', () => {
     });
 
     // 管理员调整自己角色时先弹出确认框，取消后不发 PATCH 请求。
-    const aliceSelect = screen.getByLabelText('修改 alice@example.com 的角色');
-    await user.selectOptions(aliceSelect, 'viewer');
+    const aliceSelect = screen.getByRole('combobox', { name: '修改 alice@example.com 的角色' });
+    await user.click(aliceSelect);
+    await user.click(await screen.findByRole('option', { name: '只读成员' }));
     expect(await screen.findByText(/确认将自己的角色改为/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '取消' }));
 

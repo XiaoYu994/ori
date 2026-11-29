@@ -1,4 +1,4 @@
-import { Suspense, useState } from 'react';
+import { type ReactNode, Suspense, useState } from 'react';
 import {
   BarChart3,
   Check,
@@ -20,7 +20,6 @@ import { BrandLogo } from '@/components/BrandLogo';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { RateLimitBanner } from '@/components/RateLimitBanner';
 import { StampAvatar } from '@/components/StampAvatar';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -34,9 +33,11 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
+  type OrgMembership,
   useAnalyticsEnabled,
   useEventsEnabled,
   useLogout,
+  type UserSummary,
   useWebhooksEnabled,
 } from '@/features/auth/api';
 import {
@@ -61,8 +62,15 @@ interface NavEntry {
   locked: boolean;
 }
 
-export function ConsoleLayout() {
-  const { user, org, organizations } = useCurrentOrg();
+interface ConsoleShellProps {
+  user: UserSummary;
+  org: OrgMembership;
+  organizations: OrgMembership[];
+  subscribeEvents: boolean;
+  children: ReactNode;
+}
+
+function ConsoleShell({ user, org, organizations, subscribeEvents, children }: ConsoleShellProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isOverviewRoute = Boolean(useMatch(ROUTE_PATTERNS.orgOverview));
@@ -70,6 +78,7 @@ export function ConsoleLayout() {
   const isAPIKeysRoute = Boolean(useMatch(ROUTE_PATTERNS.orgAPIKeys));
   const isWebhooksRoute = Boolean(useMatch(ROUTE_PATTERNS.orgWebhooks));
   const isAuditLogsRoute = Boolean(useMatch(ROUTE_PATTERNS.orgAuditLogs));
+  const isAccountSettingsRoute = Boolean(useMatch(ROUTE_PATTERNS.accountSettings));
   const logout = useLogout();
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -77,7 +86,7 @@ export function ConsoleLayout() {
   const analyticsEnabled = useAnalyticsEnabled();
   const webhooksEnabled = useWebhooksEnabled();
   const eventsEnabled = useEventsEnabled();
-  useOrgEvents(org.id, eventsEnabled);
+  useOrgEvents(org.id, subscribeEvents && eventsEnabled);
   const keysLocked = !canManageAPIKeys(org.role);
   const webhooksLocked = !canManageWebhooks(org.role);
   const auditLocked = !canReadAuditLogs(org.role);
@@ -111,9 +120,16 @@ export function ConsoleLayout() {
     ? 100
     : Math.min(100, Math.round((org.link_usage / org.link_quota) * 100));
   const quotaNearLimit = !quotaDisabled && !quotaExceeded && quotaPct >= 80;
+  const quotaCaption = quotaDisabled
+    ? '当前组织未开放创建额度，请联系管理员调整'
+    : quotaExceeded
+      ? '本月配额已用完，下月 1 日自动重置'
+      : quotaNearLimit
+        ? '本月配额即将用尽，下月 1 日重置'
+        : '按每月创建条数计算，删除不返还';
 
   function handleSwitchOrg(nextOrgId: number) {
-    if (nextOrgId === org.id) return;
+    if (nextOrgId === org.id && !isAccountSettingsRoute) return;
     setLastOrgId(nextOrgId);
     const section: OrgSection =
       isOverviewRoute && analyticsEnabled
@@ -146,7 +162,7 @@ export function ConsoleLayout() {
   function renderNavGroup(title: string, items: NavEntry[]) {
     return (
       <div className="space-y-1">
-        <div className="px-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground">
+        <div className="px-3 pb-1 text-xs font-semibold tracking-wider text-muted-foreground">
           {title}
         </div>
         {items.map((item) => {
@@ -200,6 +216,35 @@ export function ConsoleLayout() {
     );
   }
 
+  function renderOrgMenuContent(align: 'start' | 'end' = 'start') {
+    return (
+      <DropdownMenuContent align={align} className="w-60">
+        <DropdownMenuLabel>切换组织工作区</DropdownMenuLabel>
+        {organizations.map((item) => (
+          <DropdownMenuItem
+            key={item.id}
+            onSelect={() => handleSwitchOrg(item.id)}
+            className="justify-between gap-2 py-2"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <StampAvatar seed={`org-${item.id}-${item.name}`} label={item.name} size="sm" />
+              <span className="truncate font-medium text-ink">{item.name}</span>
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              <span className="text-xs text-muted-foreground">{ROLE_LABELS[item.role]}</span>
+              {item.id === org.id && <Check className="size-3.5 text-ink" />}
+            </span>
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => setCreateOrgOpen(true)} className="font-medium">
+          <Plus className="size-4" />
+          新建组织
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    );
+  }
+
   const sidebarContent = (
     <div className="flex h-full flex-col bg-paper">
       <div className="flex h-16 items-center px-4">
@@ -217,39 +262,14 @@ export function ConsoleLayout() {
               <StampAvatar seed={`org-${org.id}-${org.name}`} label={org.name} size="sm" />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-semibold text-ink">{org.name}</div>
-                <div className="text-[11px] font-medium text-muted-foreground">
+                <div className="text-xs font-medium text-muted-foreground">
                   {ROLE_LABELS[org.role]}
                 </div>
               </div>
               <ChevronsUpDown className="size-3.5 shrink-0 text-ink-secondary" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-60">
-            <DropdownMenuLabel>切换组织工作区</DropdownMenuLabel>
-            {organizations.map((item) => (
-              <DropdownMenuItem
-                key={item.id}
-                onSelect={() => handleSwitchOrg(item.id)}
-                className="justify-between gap-2 py-2"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <StampAvatar seed={`org-${item.id}-${item.name}`} label={item.name} size="sm" />
-                  <span className="truncate font-medium text-ink">{item.name}</span>
-                </span>
-                <span className="flex shrink-0 items-center gap-1.5">
-                  <span className="text-[11px] text-muted-foreground">
-                    {ROLE_LABELS[item.role]}
-                  </span>
-                  {item.id === org.id && <Check className="size-3.5 text-ink" />}
-                </span>
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setCreateOrgOpen(true)} className="font-medium">
-              <Plus className="size-4" />
-              新建组织
-            </DropdownMenuItem>
-          </DropdownMenuContent>
+          {renderOrgMenuContent('start')}
         </DropdownMenu>
       </div>
 
@@ -258,44 +278,86 @@ export function ConsoleLayout() {
         {renderNavGroup('组织与集成', governanceNav)}
       </nav>
 
-      {/* 月度短链配额手绘进度卡 */}
+      {/* 月度短链配额：Ori 折羽纸票根进度卡 */}
       <div className="px-3 pb-2.5">
-        <div className="rounded-xl border-[1.25px] border-ink/85 bg-card p-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-ink">本月配额</span>
+        <div className="rounded-xl border-[1.25px] border-ink bg-card p-3 ink-shadow-sm">
+          <div className="flex items-center justify-between gap-2 border-b border-dashed border-ink/35 pb-2">
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+              <svg viewBox="0 0 20 20" className="size-3.5 shrink-0" fill="none" aria-hidden="true">
+                <path
+                  d="M17.5 3.5L2.5 9.8L8.2 12.2L10.4 17.5L17.5 3.5Z"
+                  fill="#FEF08A"
+                  stroke="#1F1E1B"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M17.5 3.5L8.2 12.2"
+                  stroke="#1F1E1B"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                />
+              </svg>
+              本月配额
+            </span>
             <span
               className={cn(
-                'font-mono font-semibold tabular-nums',
+                'inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-xs font-bold tabular-nums leading-none',
+                quotaDisabled || quotaExceeded
+                  ? 'border-stamp-red/80 bg-red-100 text-stamp-red'
+                  : quotaNearLimit
+                    ? 'border-ink/75 bg-hl-peach/75 text-amber-900'
+                    : 'border-ink/75 bg-hl-mint/65 text-ink',
+              )}
+            >
+              {quotaDisabled ? '未开放' : quotaExceeded ? '已满' : `${quotaPct}%`}
+            </span>
+          </div>
+
+          <div className="pt-2">
+            <div className="flex items-baseline justify-between font-mono tabular-nums">
+              <span
+                className={cn(
+                  'text-sm font-bold',
+                  quotaDisabled || quotaExceeded
+                    ? 'text-stamp-red'
+                    : quotaNearLimit
+                      ? 'text-amber-800'
+                      : 'text-ink',
+                )}
+              >
+                {formatNumber(org.link_usage)}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                / {formatNumber(org.link_quota)} 条
+              </span>
+            </div>
+            <div className="mt-1.5 h-2.5 overflow-hidden rounded-full border-[1.25px] border-ink bg-paper-warm">
+              <div
+                className={cn(
+                  'h-full transition-all',
+                  quotaDisabled || quotaExceeded
+                    ? 'hachure-red'
+                    : quotaNearLimit
+                      ? 'hachure-amber'
+                      : 'hachure-mint',
+                )}
+                style={{ width: `${quotaPct}%` }}
+              />
+            </div>
+            <p
+              className={cn(
+                'mt-1.5 text-xs leading-snug',
                 quotaDisabled || quotaExceeded
                   ? 'text-stamp-red'
                   : quotaNearLimit
                     ? 'text-amber-800'
-                    : 'text-ink',
+                    : 'text-muted-foreground',
               )}
             >
-              {formatNumber(org.link_usage)} / {formatNumber(org.link_quota)}
-            </span>
+              {quotaCaption}
+            </p>
           </div>
-          <div className="mt-2 h-2.5 overflow-hidden rounded-full border border-ink bg-paper-warm">
-            <div
-              className={cn(
-                'h-full transition-all',
-                quotaDisabled || quotaExceeded
-                  ? 'hachure-red'
-                  : quotaNearLimit
-                    ? 'hachure-amber'
-                    : 'hachure-mint',
-              )}
-              style={{ width: `${quotaPct}%` }}
-            />
-          </div>
-          <p className="mt-1.5 text-[11px] leading-snug text-muted-foreground">
-            {quotaDisabled
-              ? '当前组织未开放创建额度，请联系管理员调整'
-              : quotaExceeded
-                ? '本月配额已用完，将于下月 1 日自动重置'
-                : '按每月创建条数计算，删除不返还'}
-          </p>
         </div>
       </div>
 
@@ -304,9 +366,13 @@ export function ConsoleLayout() {
         <div className="flex items-center gap-2.5 rounded-xl border-[1.25px] border-border-soft bg-card/90 px-2.5 py-2">
           <StampAvatar seed={user.email || `user-${user.id}`} label={userDisplayName} size="sm" />
           <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-ink">{userDisplayName}</div>
+            <div className="truncate text-xs font-semibold text-ink" title={userDisplayName}>
+              {userDisplayName}
+            </div>
             {user.email && user.name && (
-              <div className="truncate text-[11px] text-muted-foreground">{user.email}</div>
+              <div className="truncate text-xs text-muted-foreground" title={user.email}>
+                {user.email}
+              </div>
             )}
           </div>
           <Tooltip>
@@ -315,12 +381,17 @@ export function ConsoleLayout() {
                 to={routes.accountSettings()}
                 aria-label="账号设置"
                 onClick={() => setMobileMenuOpen(false)}
-                className="inline-flex size-7 items-center justify-center rounded-lg text-ink-secondary transition-colors hover:bg-paper-warm hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+                className={cn(
+                  'inline-flex size-7 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
+                  isAccountSettingsRoute
+                    ? 'border border-ink bg-hl-yellow/90 text-ink'
+                    : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
+                )}
               >
                 <Settings className="size-3.5" />
               </Link>
             </TooltipTrigger>
-            <TooltipContent side="top">账号与设备安全</TooltipContent>
+            <TooltipContent side="top">账号设置</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
@@ -351,7 +422,7 @@ export function ConsoleLayout() {
         跳至主内容
       </a>
 
-      <aside className="hidden w-60 shrink-0 border-r-[1.25px] border-ink/80 lg:block">
+      <aside className="hidden w-56 shrink-0 border-r-[1.25px] border-ink/80 md:block lg:w-60">
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
@@ -365,19 +436,33 @@ export function ConsoleLayout() {
       </Sheet>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 grid h-14 grid-cols-[minmax(2.5rem,1fr)_minmax(0,auto)_minmax(2.5rem,1fr)] items-center gap-2 border-b-[1.25px] border-ink/80 bg-paper/95 px-4 backdrop-blur-xs lg:hidden">
-          <button
-            type="button"
-            aria-label="打开菜单"
-            className="inline-flex size-8 justify-self-start items-center justify-center rounded-lg border border-ink/40 bg-card text-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
-            onClick={() => setMobileMenuOpen(true)}
-          >
-            <Menu className="size-4" />
-          </button>
-          <span className="truncate text-center text-sm font-bold text-ink">{org.name}</span>
-          <Badge variant="outline" className="justify-self-end">
-            {ROLE_LABELS[org.role]}
-          </Badge>
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border-soft bg-paper/95 px-3.5 backdrop-blur-xs md:hidden">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              aria-label="打开菜单"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border-[1.25px] border-ink/60 bg-card text-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
+              onClick={() => setMobileMenuOpen(true)}
+            >
+              <Menu className="size-4" />
+            </button>
+            <BrandLogo size="sm" />
+          </div>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`当前组织 ${org.name}，点击切换`}
+                className="flex max-w-[165px] items-center gap-1.5 rounded-xl border-[1.25px] border-ink/75 bg-card px-2 py-1 text-left transition-colors hover:bg-paper-warm/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
+              >
+                <StampAvatar seed={`org-${org.id}-${org.name}`} label={org.name} size="sm" />
+                <span className="min-w-0 truncate text-xs font-semibold text-ink">{org.name}</span>
+                <ChevronsUpDown className="size-3 shrink-0 text-ink-secondary" />
+              </button>
+            </DropdownMenuTrigger>
+            {renderOrgMenuContent('end')}
+          </DropdownMenu>
         </header>
 
         <main
@@ -396,7 +481,7 @@ export function ConsoleLayout() {
                 </div>
               }
             >
-              <Outlet key={org.id} />
+              {children}
             </Suspense>
           </ErrorBoundary>
         </main>
@@ -410,5 +495,30 @@ export function ConsoleLayout() {
         }}
       />
     </div>
+  );
+}
+
+export function ConsoleLayout() {
+  const { user, org, organizations } = useCurrentOrg();
+  return (
+    <ConsoleShell user={user} org={org} organizations={organizations} subscribeEvents>
+      <Outlet key={org.id} />
+    </ConsoleShell>
+  );
+}
+
+export function UserConsoleLayout({
+  user,
+  org,
+  organizations,
+}: {
+  user: UserSummary;
+  org: OrgMembership;
+  organizations: OrgMembership[];
+}) {
+  return (
+    <ConsoleShell user={user} org={org} organizations={organizations} subscribeEvents={false}>
+      <Outlet />
+    </ConsoleShell>
   );
 }

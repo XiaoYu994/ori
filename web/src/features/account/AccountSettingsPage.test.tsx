@@ -321,7 +321,7 @@ describe('AccountSettingsPage', () => {
     // 5. 踢出单个会话 #502 与下线其他所有设备。
     await user.click(screen.getByRole('button', { name: '踢出会话 #502' }));
     const kickConfirm = await screen.findByRole('alertdialog');
-    await user.click(within(kickConfirm).getByRole('button', { name: '踢出下线' }));
+    await user.click(within(kickConfirm).getByRole('button', { name: '确认下线' }));
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: '踢出会话 #502' })).not.toBeInTheDocument();
     });

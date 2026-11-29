@@ -159,20 +159,20 @@ describe('LinkStatsPage', () => {
     expect(screen.getByText(/最近访问/)).toBeInTheDocument();
     expect(screen.getByText('18')).toBeInTheDocument();
     expect(screen.getByText('15')).toBeInTheDocument();
-    expect(screen.getByText('含 2 次机器人访问')).toBeInTheDocument();
-    expect(screen.getByText('直接访问 (direct)')).toBeInTheDocument();
+    expect(screen.getByText('含 2 次爬虫访问')).toBeInTheDocument();
+    expect(screen.getByText('直接访问')).toBeInTheDocument();
     expect(screen.getByText('美国 (US)')).toBeInTheDocument();
     expect(screen.getByText('未知地区')).toBeInTheDocument();
     expect(screen.getByText('桌面端')).toBeInTheDocument();
-    expect(screen.getByText('机器人 / 爬虫')).toBeInTheDocument();
+    expect(screen.getByText('爬虫')).toBeInTheDocument();
     expect(screen.queryByText('移动端')).not.toBeInTheDocument();
 
-    // 切换“隐藏机器人”开关：实时扣除 bot_clicks 并隐藏机器人设备行。
-    const botSwitch = screen.getByRole('switch', { name: '隐藏机器人' });
+    // 切换“隐藏爬虫”开关：实时扣除 bot_clicks 并隐藏爬虫设备行。
+    const botSwitch = screen.getByRole('switch', { name: '隐藏爬虫' });
     await user.click(botSwitch);
     expect(screen.getByText('13')).toBeInTheDocument();
-    expect(screen.getByText('已过滤 2 次机器人访问')).toBeInTheDocument();
-    expect(screen.queryByText('机器人 / 爬虫')).not.toBeInTheDocument();
+    expect(screen.getByText('已过滤 2 次爬虫访问')).toBeInTheDocument();
+    expect(screen.queryByText('爬虫')).not.toBeInTheDocument();
 
     // 切换访问环境 4 个维度 Tab：系统 / 浏览器 / 访问方式。
     await user.click(screen.getByRole('button', { name: '系统' }));
@@ -184,18 +184,17 @@ describe('LinkStatsPage', () => {
     expect(screen.getByText('Chrome')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '访问方式' }));
-    expect(screen.getByText('直接访问')).toBeInTheDocument();
+    expect(screen.getAllByText('直接访问')).toHaveLength(2);
     expect(screen.getByText('二维码扫码')).toBeInTheDocument();
 
-    // 切换到 24 小时视图：请求 granularity=hour，展示小时说明并隐藏 UV 切换。
+    // 切换到 24 小时视图：请求 granularity=hour，在趋势说明 Tooltip 中保留口径并隐藏 UV 切换。
     await user.click(screen.getByRole('button', { name: '24 小时' }));
     await waitFor(() => {
       expect(
         fetchSpy.mock.calls.some(([input]) => String(input).includes('granularity=hour')),
       ).toBe(true);
     });
-    expect(await screen.findByText('按整点小时统计（本地时间）')).toBeInTheDocument();
-    expect(screen.getByText(/24 小时视图下趋势图按整点小时统计/)).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '趋势统计口径说明' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '双线对比' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '近 90 天' }));

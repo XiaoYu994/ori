@@ -1,21 +1,26 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
+import { LogOut } from 'lucide-react';
+import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
+import { BrandLogo } from '@/components/BrandLogo';
 import { ErrorAlert } from '@/components/ErrorAlert';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { RateLimitBanner } from '@/components/RateLimitBanner';
+import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { isMeUnauthenticatedError, useMe } from '@/features/auth/api';
+import { isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
 import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
 import { subscribeAuthLogout } from '@/lib/auth-broadcast';
 import { getLastOrgId, setLastOrgId } from '@/lib/last-org';
-import { ConsoleLayout } from './ConsoleLayout';
+import { ConsoleLayout, UserConsoleLayout } from './ConsoleLayout';
 import { OrgContext } from './org-context';
 import { routes } from './routes';
 
 function FullPageLoading() {
   return (
     <div className="flex min-h-screen bg-paper">
-      <aside className="hidden w-56 shrink-0 border-r-[1.25px] border-border-soft p-4 lg:flex lg:flex-col lg:justify-between">
+      <aside className="hidden w-56 shrink-0 border-r-[1.25px] border-border-soft p-4 md:flex md:flex-col md:justify-between lg:w-60">
         <div className="space-y-4">
           <Skeleton className="h-8 w-28" />
           <Skeleton className="h-12 w-full rounded-xl" />
@@ -108,12 +113,14 @@ function useUserSessionEffects(returnTo: string) {
   UserRouteGuard 保护无需 X-Org-ID 的纯用户级页面（如 /settings/account）：
   1. 校验登录会话（未登录带 return_to 跳登录）；
   2. 注册全局 401 监听与跨标签页登出订阅；
-  3. 即使当前账号尚未加入任何组织也正常放行，5xx 时提供可重试的 ErrorAlert。
+  3. 已有组织时复用 ConsoleLayout 侧边栏主壳层保持一致体验，无组织时回退极简顶栏壳层。
 */
 export function UserRouteGuard() {
   const location = useLocation();
+  const navigate = useNavigate();
   const returnTo = location.pathname + location.search;
   const meQuery = useMe();
+  const logout = useLogout();
 
   useUserSessionEffects(returnTo);
 
@@ -135,7 +142,61 @@ export function UserRouteGuard() {
     );
   }
 
-  return <Outlet />;
+  const { user, organizations } = meQuery.data;
+  if (organizations.length > 0) {
+    const lastId = getLastOrgId();
+    const preferredOrg = organizations.find((o) => o.id === lastId) ?? organizations[0];
+    if (preferredOrg) {
+      return <UserConsoleLayout user={user} org={preferredOrg} organizations={organizations} />;
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logout.mutateAsync();
+      toast.success('已退出登录');
+      void navigate(routes.login(), { replace: true });
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-paper">
+      <header className="sticky top-0 z-30 border-b-[1.25px] border-ink/80 bg-paper/95 backdrop-blur-xs">
+        <div className="mx-auto flex h-16 max-w-4xl items-center justify-between gap-3 px-4 sm:px-8">
+          <BrandLogo />
+          <div className="flex items-center gap-2">
+            <Link
+              to={routes.onboarding()}
+              className="inline-flex h-8 items-center justify-center rounded-lg border-[1.25px] border-ink/85 bg-card px-3 text-xs font-medium text-ink transition-colors hover:border-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
+            >
+              返回引导页
+            </Link>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={logout.isPending}
+              onClick={() => void handleLogout()}
+            >
+              <LogOut className="size-3.5" />
+              {logout.isPending ? '退出中…' : '退出登录'}
+            </Button>
+          </div>
+        </div>
+      </header>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="mx-auto max-w-3xl px-4 py-8 outline-none sm:px-8"
+      >
+        <RateLimitBanner className="mb-4" />
+        <ErrorBoundary variant="section" resetKey={location.pathname}>
+          <Outlet />
+        </ErrorBoundary>
+      </main>
+    </div>
+  );
 }
 
 /*

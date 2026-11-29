@@ -112,7 +112,7 @@ export function EmailOTPLoginForm({
         <div className="flex items-center justify-between gap-2">
           <Label htmlFor={codeInputId}>邮箱验证码</Label>
           {expiresInSec !== null && (
-            <span className="text-[11px] font-medium text-ink-secondary">
+            <span className="text-xs font-medium text-ink-secondary">
               约 {Math.max(1, Math.round(expiresInSec / 60))} 分钟内有效
             </span>
           )}

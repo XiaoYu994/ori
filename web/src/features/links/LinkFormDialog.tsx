@@ -108,6 +108,7 @@ interface LinkFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editingLink?: AdminLink | null;
+  initialUrl?: string;
 }
 
 function needsHttpsPrefix(raw: string): boolean {
@@ -121,7 +122,13 @@ function needsHttpsPrefix(raw: string): boolean {
   保证每次打开弹窗都有干净初始值。新建成功后直接切换到「生成成功态」，
   让用户零跳转完成复制短链与保存二维码。
 */
-export function LinkFormDialog({ orgId, open, onOpenChange, editingLink }: LinkFormDialogProps) {
+export function LinkFormDialog({
+  orgId,
+  open,
+  onOpenChange,
+  editingLink,
+  initialUrl,
+}: LinkFormDialogProps) {
   const createLink = useCreateLink(orgId);
   const updateLink = useUpdateLink(orgId);
   const isPending = createLink.isPending || updateLink.isPending;
@@ -146,9 +153,10 @@ export function LinkFormDialog({ orgId, open, onOpenChange, editingLink }: LinkF
         <DialogContent>
           {open && (
             <LinkFormInner
-              key={editingLink ? `edit-${editingLink.code}` : 'create-new'}
+              key={editingLink ? `edit-${editingLink.code}` : `create-${initialUrl ?? ''}`}
               orgId={orgId}
               editingLink={editingLink ?? null}
+              initialUrl={initialUrl}
               createLink={createLink}
               updateLink={updateLink}
               isPending={isPending}
@@ -184,6 +192,7 @@ export function LinkFormDialog({ orgId, open, onOpenChange, editingLink }: LinkF
 interface LinkFormInnerProps {
   orgId: number;
   editingLink: AdminLink | null;
+  initialUrl?: string;
   createLink: ReturnType<typeof useCreateLink>;
   updateLink: ReturnType<typeof useUpdateLink>;
   isPending: boolean;
@@ -202,6 +211,7 @@ interface ConflictDraft {
 function LinkFormInner({
   orgId,
   editingLink,
+  initialUrl,
   createLink,
   updateLink,
   isPending,
@@ -250,7 +260,7 @@ function LinkFormInner({
   } = useForm<LinkFormValues>({
     resolver: zodResolver(linkFormSchema),
     defaultValues: {
-      url: editingLink?.url ?? '',
+      url: editingLink?.url ?? initialUrl ?? '',
       title: editingLink?.title ?? '',
       tag_ids: (editingLink?.tags ?? []).map((t) => t.id),
     },
@@ -578,7 +588,7 @@ function LinkFormInner({
         </DialogTitle>
         <DialogDescription className={isEdit ? undefined : 'sr-only'}>
           {isEdit && baseLink
-            ? `当前版本 v${baseLink.version ?? 1} · 保存后新网址立即生效，系统将自动复检安全性。`
+            ? '保存后新网址立即生效，系统将自动复检安全性。'
             : '填写目标网址、可选标题、标签与有效期。'}
         </DialogDescription>
       </DialogHeader>

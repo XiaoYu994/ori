@@ -219,15 +219,23 @@ export function WebhooksPage() {
                 {count} / {MAX_WEBHOOKS_PER_TENANT}
               </Badge>
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!webhooksEnabled || webhooksQuery.isFetching}
-              onClick={() => void webhooksQuery.refetch()}
-            >
-              <RefreshCw className={cn('size-3.5', webhooksQuery.isFetching && 'animate-spin')} />
-              刷新
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label="刷新列表"
+                  disabled={!webhooksEnabled || webhooksQuery.isFetching}
+                  onClick={() => void webhooksQuery.refetch()}
+                  className="px-2.5"
+                >
+                  <RefreshCw
+                    className={cn('size-3.5', webhooksQuery.isFetching && 'animate-spin')}
+                  />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>刷新列表</TooltipContent>
+            </Tooltip>
             {addBtn}
           </>
         }
@@ -298,20 +306,21 @@ export function WebhooksPage() {
                         {sub.url}
                       </span>
                       {sub.enabled ? (
-                        <Badge variant="success" className="text-[11px]">
+                        <Badge variant="success" className="text-xs">
                           已启用
                         </Badge>
                       ) : circuitBroken ? (
-                        <Badge variant="destructive" className="text-[11px]">
-                          连续失败已暂停
+                        <Badge variant="destructive" className="text-xs">
+                          {sub.consecutive_failures > 0
+                            ? `连续失败 ${sub.consecutive_failures} 次 · 已自动暂停`
+                            : '连续失败已暂停'}
                         </Badge>
                       ) : (
-                        <Badge variant="secondary" className="text-[11px]">
+                        <Badge variant="secondary" className="text-xs">
                           已手动停用
                         </Badge>
                       )}
-                      <span className="font-mono text-xs text-muted-foreground">#{sub.id}</span>
-                      {sub.consecutive_failures > 0 && (
+                      {!circuitBroken && sub.consecutive_failures > 0 && (
                         <span className="rounded bg-hl-peach/55 px-1.5 py-0.5 text-xs font-medium text-ink">
                           连续失败 {sub.consecutive_failures} 次
                         </span>
@@ -324,11 +333,11 @@ export function WebhooksPage() {
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {sub.events.map((ev) => (
-                        <Badge key={ev} variant="outline" className="font-mono text-[11px]">
+                        <Badge key={ev} variant="outline" className="font-mono text-xs">
                           {ev}
                         </Badge>
                       ))}
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="font-mono text-xs text-muted-foreground">
                         密钥前缀 {sub.secret_prefix}…
                       </span>
                       <span className="text-ink/30">·</span>
@@ -412,8 +421,8 @@ export function WebhooksPage() {
 
                 {circuitBroken && (
                   <div className="rounded-xl border border-stamp-red/45 bg-red-50/70 px-3 py-2 text-xs text-[#991b1b]">
-                    恢复指引：1. 点「投递记录」排查最近失败原因 → 2. 确认接收服务恢复正常 → 3.
-                    打开右侧开关并在抽屉内点「发送测试请求」验证连通性。
+                    恢复步骤：查看「投递记录」排查失败原因 → 确认接收端恢复 →
+                    重新打开开关并发送测试请求。
                   </div>
                 )}
               </div>

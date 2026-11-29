@@ -215,7 +215,7 @@ describe('AuthGuard', () => {
     );
   });
 
-  it('allows authenticated user without organizations to enter UserRouteGuard routes', async () => {
+  it('allows authenticated user without organizations to enter UserRouteGuard routes without org sidebar', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       jsonResponse({
         user: { id: 1, email: '', name: '+86****8000' },
@@ -227,6 +227,34 @@ describe('AuthGuard', () => {
     renderWithGuard(ROUTE_PATTERNS.accountSettings);
 
     expect(await screen.findByTestId('account-settings-page')).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: '主导航' })).not.toBeInTheDocument();
+  });
+
+  it('renders shared org sidebar layout inside UserRouteGuard when user has organizations', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.auth.me) {
+        return jsonResponse({
+          user: { id: 7, email: 'alice@example.com', name: 'Alice' },
+          expires_at: '2026-12-01T00:00:00Z',
+          organizations: [
+            { id: 3, name: 'Beta Org', role: 'owner', link_usage: 5, link_quota: 1000 },
+          ],
+        });
+      }
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: true, risk_scan: true, email: false },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithGuard(ROUTE_PATTERNS.accountSettings);
+
+    expect(await screen.findByTestId('account-settings-page')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '短链管理' })).toHaveAttribute('href', '/orgs/3/links');
   });
 
   it('redirects unauthenticated UserRouteGuard route to /login with return_to', async () => {

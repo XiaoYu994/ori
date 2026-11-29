@@ -15,7 +15,7 @@ export function TagBadge({ tag, active = false, onClick, onRemove, size = 'xs' }
   const meta = TAG_COLOR_META[tag.color] ?? TAG_COLOR_META.slate;
   const baseClass = cn(
     'inline-flex max-w-full items-center gap-1 rounded-md border font-medium leading-none transition-all',
-    size === 'xs' ? 'px-1.5 py-0.5 text-[11px]' : 'px-2 py-1 text-xs',
+    size === 'xs' ? 'px-1.5 py-0.5 text-xs' : 'px-2 py-1 text-xs',
     meta.badgeClass,
     active && 'ring-2 ring-ink font-bold',
   );

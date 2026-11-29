@@ -118,7 +118,7 @@ describe('APIKeysPage', () => {
     expect(dismissBtn).toBeEnabled();
 
     expect(await screen.findByText('ci-reader')).toBeInTheDocument();
-    expect(screen.getByText('#11')).toBeInTheDocument();
+    expect(screen.queryByText('#11')).not.toBeInTheDocument();
     expect(screen.getByText(/最近使用/)).toBeInTheDocument();
     expect(await screen.findByText('由 Alice 创建')).toBeInTheDocument();
   });

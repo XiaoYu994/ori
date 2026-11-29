@@ -1,32 +1,33 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
   Bot,
   Compass,
-  Gauge,
   Globe,
   HelpCircle,
   Info,
   Link2,
-  MapPin,
   Monitor,
   MousePointerClick,
-  QrCode,
   RefreshCw,
   Smartphone,
   Tablet,
   Terminal,
   TrendingDown,
   TrendingUp,
+  UserCheck,
   Users,
 } from 'lucide-react';
 import { useSearchParams } from 'react-router';
 import { useCurrentOrg } from '@/app/org-context';
+import { CountryStampGrid } from '@/components/CountryStampGrid';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { PageHeader } from '@/components/PageHeader';
+import { PaperDonutChart } from '@/components/PaperDonutChart';
+import { TriggerSplitCard } from '@/components/TriggerSplitCard';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -55,7 +56,7 @@ import {
 import { TagAnalyticsCard } from './TagAnalyticsCard';
 import { TopLinksCard } from './TopLinksCard';
 
-type EnvDimTab = 'devices' | 'browsers' | 'os' | 'triggers';
+type EnvDimTab = 'devices' | 'browsers' | 'os';
 
 const RANGE_LABELS: Record<OverviewRange, string> = {
   '7d': '近 7 天',
@@ -105,14 +106,10 @@ function getBrowserIcon(browser: string) {
   }
 }
 
-function getTriggerIcon(trigger: string) {
-  return trigger === 'qr' ? QrCode : MousePointerClick;
-}
-
 function GrowthPill({ pct }: { pct: number | undefined }) {
   if (pct === undefined) {
     return (
-      <Badge variant="secondary" className="text-[11px] font-normal">
+      <Badge variant="secondary" className="text-xs font-normal">
         暂无上期基线
       </Badge>
     );
@@ -122,7 +119,7 @@ function GrowthPill({ pct }: { pct: number | undefined }) {
   return (
     <Badge
       variant={positive ? 'success' : 'destructive'}
-      className="gap-1 font-mono text-[11px] tabular-nums"
+      className="gap-1 font-mono text-xs tabular-nums"
     >
       <Icon className="size-3" />
       {formatChangePct(pct)}
@@ -151,6 +148,40 @@ export function OverviewPage() {
   const isRefreshing =
     capabilitiesQuery.isFetching || (analyticsEnabled && overviewQuery.isFetching);
 
+  // 支持数字键 1 / 2 / 3 快速切换 7 天 / 30 天 / 90 天窗口。
+  useEffect(() => {
+    if (analyticsDisabledByServer || capabilitiesQuery.isError) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]'))
+      ) {
+        return;
+      }
+      const next: OverviewRange | null =
+        e.key === '1' ? '7d' : e.key === '2' ? '30d' : e.key === '3' ? '90d' : null;
+      if (!next) return;
+      e.preventDefault();
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev);
+          if (next === '7d') params.delete('range');
+          else params.set('range', next);
+          return params;
+        },
+        { replace: true },
+      );
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [analyticsDisabledByServer, capabilitiesQuery.isError, setSearchParams]);
+
   function handleChangeRange(nextRange: OverviewRange) {
     setSearchParams(
       (prev) => {
@@ -167,36 +198,53 @@ export function OverviewPage() {
     <div className="space-y-6">
       <PageHeader
         title="数据概览"
-        description={`查看「${org.name}」在${RANGE_LABELS[range]}的点击走势、热门短链、标签效果与访客来源分布。`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="刷新概览数据"
-              disabled={isRefreshing}
-              onClick={() => {
-                void capabilitiesQuery.refetch();
-                if (analyticsEnabled) {
-                  void overviewQuery.refetch();
-                }
-              }}
-            >
-              <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
-              刷新
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label="刷新概览数据"
+                  disabled={isRefreshing}
+                  onClick={() => {
+                    void capabilitiesQuery.refetch();
+                    if (analyticsEnabled) {
+                      void overviewQuery.refetch();
+                    }
+                  }}
+                  className="px-2.5"
+                >
+                  <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>刷新概览数据</TooltipContent>
+            </Tooltip>
             {!analyticsDisabledByServer && !capabilitiesQuery.isError && (
-              <SegmentedControl<OverviewRange>
-                ariaLabel="概览统计时间窗口"
-                size="md"
-                value={range}
-                onChange={handleChangeRange}
-                options={[
-                  { value: '7d', label: '近 7 天' },
-                  { value: '30d', label: '近 30 天' },
-                  { value: '90d', label: '近 90 天' },
-                ]}
-              />
+              <>
+                <label
+                  htmlFor="overview-hide-bots"
+                  className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border-[1.25px] border-ink/80 bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:bg-paper-warm/50 select-none"
+                >
+                  <Switch
+                    id="overview-hide-bots"
+                    checked={hideBots}
+                    onCheckedChange={setHideBots}
+                  />
+                  <span>隐藏爬虫</span>
+                </label>
+                <SegmentedControl<OverviewRange>
+                  ariaLabel="概览统计时间窗口"
+                  size="md"
+                  value={range}
+                  onChange={handleChangeRange}
+                  options={[
+                    { value: '7d', label: '近 7 天' },
+                    { value: '30d', label: '近 30 天' },
+                    { value: '90d', label: '近 90 天' },
+                  ]}
+                />
+              </>
             )}
           </div>
         }
@@ -213,7 +261,7 @@ export function OverviewPage() {
           icon={BarChart3}
           illustration={<CourierCat pose="shield" />}
           title="访问统计暂未开启"
-          description="当前工作空间尚未开启访问统计功能，如需启用请联系管理员开启 FEATURE_ANALYTICS。"
+          description="当前工作空间尚未开启访问统计功能，如需启用请联系管理员在服务端开启。"
         />
       ) : (
         <>
@@ -227,14 +275,14 @@ export function OverviewPage() {
 
           {overviewQuery.isPending ? (
             <div className="space-y-5" aria-label="正在加载组织数据概览">
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <Skeleton className="h-32 rounded-2xl" />
                 <Skeleton className="h-32 rounded-2xl" />
                 <Skeleton className="h-32 rounded-2xl" />
                 <Skeleton className="h-32 rounded-2xl" />
               </div>
               <Skeleton className="h-80 rounded-2xl" />
-              <div className="grid gap-6 lg:grid-cols-2">
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <Skeleton className="h-72 rounded-2xl" />
                 <Skeleton className="h-72 rounded-2xl" />
               </div>
@@ -254,12 +302,14 @@ export function OverviewPage() {
                   computeChangePct(displayedClicks, displayedPrevClicks))
                 : sum.clicks_change_pct;
 
-              const quotaDisabled = sum.link_quota === 0;
-              const quotaExceeded = !quotaDisabled && sum.link_usage >= sum.link_quota;
-              const quotaPct = quotaDisabled
-                ? 100
-                : Math.min(100, Math.round((sum.link_usage / sum.link_quota) * 100));
-              const quotaNearLimit = !quotaDisabled && !quotaExceeded && quotaPct >= 80;
+              const humanClicks = Math.max(0, sum.clicks - sum.bot_clicks);
+              const humanPct =
+                sum.clicks > 0 ? Math.round((humanClicks / sum.clicks) * 1000) / 10 : null;
+              const prevHumanClicks = Math.max(0, sum.previous_clicks - sum.previous_bot_clicks);
+              const prevHumanPct =
+                sum.previous_clicks > 0
+                  ? Math.round((prevHumanClicks / sum.previous_clicks) * 1000) / 10
+                  : null;
 
               const visibleDevices = ov.dimensions.devices.filter(
                 (d) => !(hideBots && d.value === 'bot'),
@@ -273,8 +323,8 @@ export function OverviewPage() {
               return (
                 <>
                   {/* 四大核心 KPI 卡 */}
-                  <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                    <Card>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                    <Card className="min-w-0">
                       <CardHeader className="flex-row items-center justify-between pb-1">
                         <CardDescription className="text-xs font-medium text-ink-secondary">
                           {hideBots
@@ -292,7 +342,7 @@ export function OverviewPage() {
                           </span>
                           <GrowthPill pct={clicksChangePct} />
                         </div>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           上期 {formatNumber(displayedPrevClicks)}
                           {sum.bot_clicks > 0
                             ? hideBots
@@ -303,7 +353,7 @@ export function OverviewPage() {
                       </CardContent>
                     </Card>
 
-                    <Card>
+                    <Card className="min-w-0">
                       <CardHeader className="flex-row items-center justify-between pb-1">
                         <CardDescription className="flex items-center gap-1 text-xs font-medium text-ink-secondary">
                           {RANGE_LABELS[range]}独立访客 (UV)
@@ -318,7 +368,7 @@ export function OverviewPage() {
                               </button>
                             </TooltipTrigger>
                             <TooltipContent>
-                              每日按访客在全组织内跨短链去重后按天累加（已自动排除机器人流量）。
+                              每日按访客在全组织内跨短链去重后按天累加（已自动排除爬虫流量）。
                             </TooltipContent>
                           </Tooltip>
                         </CardDescription>
@@ -333,14 +383,14 @@ export function OverviewPage() {
                           </span>
                           <GrowthPill pct={sum.unique_visitors_change_pct} />
                         </div>
-                        <p className="text-[11px] text-muted-foreground">
-                          对比上期（{ov.previous_from.slice(5)} ~ {ov.previous_to.slice(5)}）：
+                        <p className="text-xs text-muted-foreground">
+                          上期（{ov.previous_from.slice(5)} ~ {ov.previous_to.slice(5)}）：
                           {formatNumber(sum.previous_unique_visitors)}
                         </p>
                       </CardContent>
                     </Card>
 
-                    <Card>
+                    <Card className="min-w-0">
                       <CardHeader className="flex-row items-center justify-between pb-1">
                         <CardDescription className="text-xs font-medium text-ink-secondary">
                           活跃短链数
@@ -358,131 +408,140 @@ export function OverviewPage() {
                             / {formatNumber(sum.total_links)} 条在库
                           </span>
                         </div>
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           停用 {formatNumber(sum.disabled_links)} · 过期{' '}
                           {formatNumber(sum.expired_links)} · 封禁 {formatNumber(sum.banned_links)}
                         </p>
                       </CardContent>
                     </Card>
 
-                    <Card>
+                    <Card className="min-w-0">
                       <CardHeader className="flex-row items-center justify-between pb-1">
-                        <CardDescription className="text-xs font-medium text-ink-secondary">
-                          本月配额水位
+                        <CardDescription className="flex items-center gap-1 text-xs font-medium text-ink-secondary">
+                          真人访问占比
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="真人访问占比说明"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              {RANGE_LABELS[range]}
+                              内真实访客（薄荷绿）与已知爬虫/抓取器（蜜桃橘）点击占比。
+                            </TooltipContent>
+                          </Tooltip>
                         </CardDescription>
                         <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-paper-warm text-ink">
-                          <Gauge className="size-3.5" />
+                          <UserCheck className="size-3.5" />
                         </span>
                       </CardHeader>
                       <CardContent className="space-y-2">
                         <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums">
-                          <span className="text-lg font-bold text-ink">
-                            {formatNumber(sum.link_usage)} / {formatNumber(sum.link_quota)}
+                          <span className="text-2xl font-bold leading-none text-ink">
+                            {humanPct !== null ? `${humanPct}%` : '—'}
                           </span>
-                          <span
-                            className={cn(
-                              'text-xs font-bold',
-                              quotaDisabled || quotaExceeded
-                                ? 'text-stamp-red'
-                                : quotaNearLimit
-                                  ? 'text-amber-800'
-                                  : 'text-emerald-700',
-                            )}
-                          >
-                            {quotaDisabled ? '未开放' : `${quotaPct}%`}
-                          </span>
+                          {prevHumanPct !== null && (
+                            <span className="text-xs text-muted-foreground">
+                              上期 {prevHumanPct}%
+                            </span>
+                          )}
                         </div>
-                        <div className="h-2.5 overflow-hidden rounded-full border border-ink bg-paper-warm">
-                          <div
-                            className={cn(
-                              'h-full transition-all',
-                              quotaDisabled || quotaExceeded
-                                ? 'hachure-red'
-                                : quotaNearLimit
-                                  ? 'hachure-amber'
-                                  : 'hachure-mint',
-                            )}
-                            style={{ width: `${quotaPct}%` }}
-                          />
+                        <div className="flex h-2.5 overflow-hidden rounded-full border border-ink bg-paper-warm">
+                          {sum.clicks > 0 && (
+                            <>
+                              <div
+                                className="h-full hachure-mint transition-all"
+                                style={{ width: `${humanPct ?? 0}%` }}
+                              />
+                              {sum.bot_clicks > 0 && (
+                                <div className="h-full flex-1 hachure-amber border-l border-ink/70 transition-all" />
+                              )}
+                            </>
+                          )}
                         </div>
-                        <p className="text-[11px] text-muted-foreground">
-                          {quotaDisabled
-                            ? '创建配额为 0，请联系平台管理员调整'
-                            : quotaExceeded
-                              ? '本月创建配额已满，下月 1 日 UTC 重置'
-                              : '按 UTC 自然月创建条数计算，删除不返还'}
+                        <p className="text-xs text-muted-foreground">
+                          {sum.clicks > 0
+                            ? `真人 ${formatNumber(humanClicks)} · 爬虫 ${formatNumber(sum.bot_clicks)}`
+                            : '暂无点击记录'}
                         </p>
                       </CardContent>
                     </Card>
                   </div>
 
                   {/* 组织级对比趋势图 */}
-                  <Card>
+                  <Card className="min-w-0">
                     <CardHeader className="flex-row flex-wrap items-center justify-between gap-4">
                       <div>
                         <CardTitle className="flex items-center gap-2">
                           <Activity className="size-4 text-ink-secondary" />
                           组织访问趋势对比
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="组织趋势图统计口径"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              按 UTC 自然日对齐（虚线末端表示当日统计中）；开启 90 天窗口时，90
+                              天前的对比周期若已过期淘汰则自然按 0 展示。
+                            </TooltipContent>
+                          </Tooltip>
                         </CardTitle>
                         <CardDescription className="text-xs">
-                          当期（{ov.from} ~ {ov.to}）对比上期（{ov.previous_from} ~ {ov.previous_to}
-                          ）
+                          {ov.from} ~ {ov.to}（对比 {ov.previous_from} ~ {ov.previous_to}）
                         </CardDescription>
                       </div>
-                      <div className="flex items-center gap-4">
-                        <label
-                          htmlFor="overview-hide-bots"
-                          className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink-secondary select-none"
-                        >
-                          <Switch
-                            id="overview-hide-bots"
-                            checked={hideBots}
-                            onCheckedChange={setHideBots}
-                          />
-                          <span>隐藏机器人</span>
-                        </label>
-                        <CourierCat
-                          pose="analytics"
-                          className="hidden h-11 w-14 shrink-0 sm:block"
-                        />
-                      </div>
+                      <CourierCat pose="analytics" className="hidden h-11 w-14 shrink-0 sm:block" />
                     </CardHeader>
-                    <CardContent className="space-y-3">
+                    <CardContent>
                       <ComparisonTrendChart orgId={org.id} daily={ov.daily} hideBots={hideBots} />
-                      {ov.days === 90 && (
-                        <p className="text-xs text-muted-foreground">
-                          注：系统默认保留最近 90 天日统计分区；查看 90 天窗口时，90
-                          天前的对比上期分区若已过期淘汰则自然按 0 展示。
-                        </p>
-                      )}
                     </CardContent>
                   </Card>
 
-                  {/* Top 热门短链 + 标签维度聚合 */}
-                  <div className="grid gap-6 lg:grid-cols-2">
-                    <Card>
+                  {/* Top 5 热门短链 + 标签维度聚合（顶部对齐） */}
+                  <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+                    <Card className="min-w-0">
                       <CardHeader>
                         <CardTitle>Top 热门短链</CardTitle>
-                        <CardDescription className="text-xs">
-                          按{RANGE_LABELS[range]}点击降序排名（不含回收站短链，点击查看单链详情）
-                        </CardDescription>
                       </CardHeader>
                       <CardContent>
                         <TopLinksCard
                           orgId={org.id}
                           items={ov.top_links}
                           hideBots={hideBots}
+                          totalClicks={displayedClicks}
                           publicBaseUrl={publicBaseUrl}
                         />
                       </CardContent>
                     </Card>
 
-                    <Card>
+                    <Card className="min-w-0">
                       <CardHeader>
-                        <CardTitle>按标签聚合表现</CardTitle>
-                        <CardDescription className="text-xs">
-                          结合短链标签统计点击贡献与活跃数量（点击标签可筛选对应短链）
-                        </CardDescription>
+                        <CardTitle className="flex items-center gap-1.5">
+                          按标签聚合表现
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="标签聚合说明"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              单条短链可绑定多个标签，点击会同时计入所属标签；点击条目可跳转到对应筛选列表。
+                            </TooltipContent>
+                          </Tooltip>
+                        </CardTitle>
                       </CardHeader>
                       <CardContent>
                         <TagAnalyticsCard
@@ -495,14 +554,27 @@ export function OverviewPage() {
                     </Card>
                   </div>
 
-                  {/* 来源域名 + 设备/客户端分布 */}
-                  <div className="grid gap-6 lg:grid-cols-2">
-                    <Card>
+                  {/* 来源域名（轨道条） + 设备/客户端分布（纸墨环形图） */}
+                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                    <Card className="min-w-0">
                       <CardHeader>
-                        <CardTitle>Top 来源域名</CardTitle>
-                        <CardDescription className="text-xs">
-                          已自动排除爬虫流量，以组织全部来源点击为占比分母
-                        </CardDescription>
+                        <CardTitle className="flex items-center gap-1.5">
+                          Top 来源域名
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="来源域名统计口径"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              已自动排除爬虫流量，以组织全部来源点击为占比分母。
+                            </TooltipContent>
+                          </Tooltip>
+                        </CardTitle>
                       </CardHeader>
                       <CardContent>
                         <DimensionBreakdownCard
@@ -520,14 +592,9 @@ export function OverviewPage() {
                       </CardContent>
                     </Card>
 
-                    <Card>
+                    <Card className="min-w-0">
                       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <CardTitle>设备与客户端分布</CardTitle>
-                          <CardDescription className="text-xs">
-                            支持切换设备、浏览器、系统与访问方式
-                          </CardDescription>
-                        </div>
+                        <CardTitle>设备与客户端分布</CardTitle>
                         <SegmentedControl<EnvDimTab>
                           ariaLabel="切换设备与客户端维度"
                           value={dimTab}
@@ -536,14 +603,13 @@ export function OverviewPage() {
                             { value: 'devices', label: '设备' },
                             { value: 'browsers', label: '浏览器' },
                             { value: 'os', label: '系统' },
-                            { value: 'triggers', label: '方式' },
                           ]}
                         />
                       </CardHeader>
                       <CardContent>
                         {dimTab === 'devices' ? (
-                          <DimensionBreakdownCard
-                            tone="peach"
+                          <PaperDonutChart
+                            centerLabel="分布合计"
                             emptyText="该时间范围内暂无设备分布数据。"
                             total={visibleDevicesTotal}
                             items={visibleDevices
@@ -552,27 +618,27 @@ export function OverviewPage() {
                               .map((d) => ({
                                 key: d.value,
                                 label: formatDeviceLabel(d.value),
-                                clicks: d.clicks,
-                                previousClicks: d.previous_clicks,
+                                value: d.clicks,
+                                previousValue: d.previous_clicks,
                                 icon: getDeviceIcon(d.value),
                               }))}
                           />
                         ) : dimTab === 'browsers' ? (
-                          <DimensionBreakdownCard
-                            tone="mint"
+                          <PaperDonutChart
+                            centerLabel="分布合计"
                             emptyText="该时间范围内暂无浏览器分布数据。"
                             total={ov.dimensions.browsers_total}
                             items={ov.dimensions.browsers.map((b) => ({
                               key: b.value,
                               label: formatBrowserLabel(b.value),
-                              clicks: b.clicks,
-                              previousClicks: b.previous_clicks,
+                              value: b.clicks,
+                              previousValue: b.previous_clicks,
                               icon: getBrowserIcon(b.value),
                             }))}
                           />
-                        ) : dimTab === 'os' ? (
-                          <DimensionBreakdownCard
-                            tone="yellow"
+                        ) : (
+                          <PaperDonutChart
+                            centerLabel="分布合计"
                             emptyText="该时间范围内暂无操作系统分布数据。"
                             total={ov.dimensions.os_total}
                             items={ov.dimensions.os
@@ -581,25 +647,9 @@ export function OverviewPage() {
                               .map((item) => ({
                                 key: item.value,
                                 label: formatOSLabel(item.value),
-                                clicks: item.clicks,
-                                previousClicks: item.previous_clicks,
+                                value: item.clicks,
+                                previousValue: item.previous_clicks,
                                 icon: getOSIcon(item.value),
-                              }))}
-                          />
-                        ) : (
-                          <DimensionBreakdownCard
-                            tone="peach"
-                            emptyText="该时间范围内暂无访问方式数据。"
-                            total={ov.dimensions.triggers_total}
-                            items={ov.dimensions.triggers
-                              .slice()
-                              .sort((a, b) => b.clicks - a.clicks)
-                              .map((tr) => ({
-                                key: tr.value,
-                                label: formatTriggerLabel(tr.value),
-                                clicks: tr.clicks,
-                                previousClicks: tr.previous_clicks,
-                                icon: getTriggerIcon(tr.value),
                               }))}
                           />
                         )}
@@ -607,26 +657,65 @@ export function OverviewPage() {
                     </Card>
                   </div>
 
-                  {/* 国家/地区分布 */}
-                  <Card>
-                    <CardHeader>
-                      <CardTitle>主要国家 / 地区分布</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <DimensionBreakdownCard
-                        tone="yellow"
-                        emptyText="该时间范围内暂无国家或地区记录。"
-                        total={ov.dimensions.countries_total}
-                        items={ov.dimensions.countries.map((c) => ({
-                          key: c.value,
-                          label: formatCountryLabel(c.value),
-                          clicks: c.clicks,
-                          previousClicks: c.previous_clicks,
-                          icon: MapPin,
-                        }))}
-                      />
-                    </CardContent>
-                  </Card>
+                  {/* 国家/地区分布（左 2 列邮戳格） + 访问方式分布（右直达 vs 扫码） */}
+                  <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+                    <Card className="min-w-0">
+                      <CardHeader>
+                        <CardTitle>主要国家 / 地区分布</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <CountryStampGrid
+                          columns={2}
+                          emptyText="该时间范围内暂无国家或地区记录。"
+                          total={ov.dimensions.countries_total}
+                          items={ov.dimensions.countries.map((c) => ({
+                            code: c.value,
+                            label: formatCountryLabel(c.value),
+                            clicks: c.clicks,
+                            previousClicks: c.previous_clicks,
+                          }))}
+                        />
+                      </CardContent>
+                    </Card>
+
+                    <Card className="min-w-0">
+                      <CardHeader>
+                        <CardTitle className="flex items-center gap-1.5">
+                          访问方式分布
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label="访问方式统计口径"
+                                className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                              >
+                                <Info className="size-3.5" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              对比直接访问短链与扫描 Ori
+                              生成二维码（?qr=1）的流量来源（已排除爬虫）。
+                            </TooltipContent>
+                          </Tooltip>
+                        </CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <TriggerSplitCard
+                          total={ov.dimensions.triggers_total}
+                          emptyText="该时间范围内暂无访问方式数据。"
+                          items={ov.dimensions.triggers
+                            .slice()
+                            .sort((a, b) => b.clicks - a.clicks)
+                            .map((tr) => ({
+                              key: tr.value,
+                              label: formatTriggerLabel(tr.value),
+                              clicks: tr.clicks,
+                              previousClicks: tr.previous_clicks,
+                            }))}
+                        />
+                      </CardContent>
+                    </Card>
+                  </div>
                 </>
               );
             })()

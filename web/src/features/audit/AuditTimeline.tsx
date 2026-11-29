@@ -98,7 +98,7 @@ export function AuditTimeline({
                         <ActorIcon kind={ev.actor_kind} />
                       </span>
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <Badge variant={actionMeta.variant} className="px-2 py-0.5 text-[11px]">
+                        <Badge variant={actionMeta.variant} className="px-2 py-0.5 text-xs">
                           {actionMeta.label}
                         </Badge>
                         <span className="truncate text-sm font-semibold text-ink">
@@ -139,8 +139,11 @@ export function AuditTimeline({
                       {ev.request_id && (
                         <Tooltip>
                           <TooltipTrigger asChild>
-                            <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground opacity-80 transition-opacity group-hover:opacity-100">
-                              <span className="hidden max-w-[110px] truncate md:inline">
+                            <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-xs text-muted-foreground opacity-80 transition-opacity group-hover:opacity-100">
+                              <span
+                                title={ev.request_id}
+                                className="hidden max-w-[110px] truncate md:inline"
+                              >
                                 {ev.request_id}
                               </span>
                               <span className="font-sans md:hidden">请求编号</span>
@@ -172,7 +175,7 @@ export function AuditTimeline({
                           key={entry.key}
                           title={`${entry.label}: ${entry.value}`}
                           className={cn(
-                            'inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px]',
+                            'inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-xs',
                             entry.isDiff
                               ? 'border border-ink/40 bg-hl-yellow/45 font-medium text-ink'
                               : 'bg-paper-warm text-ink-secondary',

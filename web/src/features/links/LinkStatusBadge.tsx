@@ -30,13 +30,7 @@ export function LinkStatusBadge({
   const meta = STATUS_META[status];
 
   if (compact && status === 'active') {
-    return (
-      <span
-        title="正常可跳转"
-        aria-label="状态：正常"
-        className="inline-flex size-2.5 shrink-0 rounded-full border border-ink/50 bg-emerald-500 ring-2 ring-hl-mint"
-      />
-    );
+    return null;
   }
 
   const localizedReason = formatBanReason(banReason);
@@ -47,7 +41,7 @@ export function LinkStatusBadge({
       className="inline-flex shrink-0 items-center"
       title={hideBanReason && localizedReason ? `封禁原因：${localizedReason}` : undefined}
     >
-      <Badge variant={meta.variant} className="gap-1.5 whitespace-nowrap px-2 py-0.5 text-[11px]">
+      <Badge variant={meta.variant} className="gap-1.5 whitespace-nowrap px-2 py-0.5 text-xs">
         {status !== 'banned' && <span className={`size-1.5 rounded-full ${meta.dotClass}`} />}
         {meta.label}
         {inlineReason}

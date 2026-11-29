@@ -5,7 +5,7 @@ import { ROUTE_PATTERNS } from '@/app/routes';
 import { BrandLogo } from '@/components/BrandLogo';
 import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getErrorMessage } from '@/lib/api-client';
@@ -121,20 +121,16 @@ export function LoginPage() {
 
       {/* 右侧手绘偏移登录区 */}
       <div className="flex flex-col items-center justify-center max-lg:bg-paper-dots px-6 py-12 lg:bg-paper">
-        <div className="w-full max-w-sm space-y-6">
+        <div className="w-full max-w-[420px] space-y-6">
           <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
             <div className="mb-4 lg:hidden">
               <BrandLogo size="md" />
             </div>
             <h2 className="text-2xl font-bold tracking-tight text-ink">欢迎回来</h2>
-            <p className="mt-1 text-sm text-ink-secondary">选择一种方式登录</p>
           </div>
 
           <Card className="border-[1.5px] border-ink ink-shadow">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-semibold text-ink">登录方式</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
+            <CardContent className="space-y-3 pt-6">
               {returnTo.startsWith(ROUTE_PATTERNS.invitationAccept) && (
                 <div className="flex items-start gap-2 rounded-xl border-[1.25px] border-ink bg-hl-mint/35 px-3 py-2.5 text-xs font-medium text-ink">
                   <MailCheck className="mt-0.5 size-3.5 shrink-0" />
@@ -257,18 +253,13 @@ export function LoginPage() {
                 ) : (
                   <p className="pt-1 text-xs text-muted-foreground">
                     另有暂不支持在当前网页直接使用的登录方式：
-                    <code className="ml-1 font-mono text-[11px] text-ink-secondary">
+                    <code className="ml-1 font-mono text-xs text-ink-secondary">
                       {unsupportedMethods.map((m) => m.id).join('、')}
                     </code>
                   </p>
                 ))}
             </CardContent>
           </Card>
-
-          <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground lg:justify-start">
-            <KeyRound className="size-3.5" />
-            全站加密传输与账号安全保护
-          </p>
         </div>
       </div>
     </div>

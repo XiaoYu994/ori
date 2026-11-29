@@ -46,23 +46,28 @@ web/src/
 │   ├── chunk-reload.ts     # 发布期过期 Chunk 404 的 30 秒冷却自动刷新自愈
 │   ├── last-org.ts         # 最近访问组织 ID 的本地持久化读写
 │   ├── error-messages.ts   # 编译期穷举 Record<ErrorCode, string> 错误文案映射
-│   ├── form-helpers.ts     # Zod + React Hook Form 公共校验与服务端字段回填辅助
+│   ├── form-helpers.ts     # Zod + React Hook Form 公共校验、UTF-8 字节/控制字符校验与字段回填辅助
 │   ├── openapi.generated.ts # 由 api/openapi.yaml 经 make web-gen-api 生成的契约类型（勿手改）
 │   ├── rate-limit.ts       # 全局 429 限流窗口状态与 Retry-After 实时倒计时
-│   ├── short-url.ts        # 公开短链 URL 拼接、展示裁剪、二维码 ?qr=1 标记与短码校验
+│   ├── short-url.ts        # 公开短链 URL 拼接、splitShortLabel 展示拆分、二维码 ?qr=1 标记与短码校验
 │   ├── use-document-title.ts # 浏览器标签页标题 Hook
 │   ├── use-idempotency-key.ts # 草稿级 Idempotency-Key 复用与轮换 Hook
 │   ├── cn.ts               # clsx + tailwind-merge 样式合并
 │   └── format.ts           # 时间/数字格式化与剪贴板辅助
 ├── components/             # 零业务 UI 原语与通用组件（不 import features/）
-│   ├── ui/                 # shadcn/ui 风格原语（Button/Badge/Card/Dialog/SegmentedControl...）
+│   ├── ui/                 # shadcn/ui 风格原语（Button/Badge/Card/Dialog/Select/SegmentedControl...）
 │   ├── ErrorBoundary.tsx   # 渲染期异常与 Chunk 失败兜底（类似 Go recoverer 中间件）
 │   ├── ErrorAlert.tsx      # 统一错误横幅（含 429 倒计时冷却）与 X-Request-ID 展示
 │   ├── RateLimitBanner.tsx # 全局顶部限流冷却横幅
 │   ├── ConfirmDialog.tsx   # 通用二次确认弹窗（替代 window.confirm）
 │   ├── CopyButton.tsx      # 一键复制按钮 + 状态反馈
+│   ├── CountryStampGrid.tsx # 国家/地区邮戳明信片网格
+│   ├── PaperDonutChart.tsx # 纸墨手绘交互环形分布图
 │   ├── QRCodeCard.tsx      # 本地离线二维码渲染与 PNG 下载
 │   ├── QRCodeDialog.tsx    # 二维码独立预览弹窗
+│   ├── ShortLinkLabel.tsx  # 短链域名弱化与短码突出展示组件
+│   ├── StampAvatar.tsx     # 锯齿邮票徽标（域名 / 组织 / 用户头像）
+│   ├── TriggerSplitCard.tsx # 直接访问与二维码扫码分流对比卡
 │   ├── EmptyState.tsx      # 统一空状态
 │   └── PageHeader.tsx      # 页面标题与操作区
 ├── app/                    # 应用壳层：路由表、鉴权守卫、侧边栏布局与 OrgContext
@@ -70,7 +75,7 @@ web/src/
 │   ├── router.tsx          # React.lazy + Suspense 路由级按需拆包声明（/login、/onboarding、/settings/account、/orgs/:orgId/*）
 │   ├── AuthGuard.tsx       # 会话守卫、全局 401 回跳与租户/纯用户级路由校验
 │   ├── org-context.ts      # 当前组织上下文（类似 Go request context 中的 Principal）
-│   └── ConsoleLayout.tsx   # 侧边栏、组织切换下拉、月度配额条、移动端抽屉
+│   └── ConsoleLayout.tsx   # 侧边栏、组织切换下拉、月度配额条、移动端抽屉与用户级外壳 UserConsoleLayout
 └── features/               # 按业务领域分包（对齐 Go internal/{identity,link,console}）
     ├── account/            # 个人账号设置、多身份绑定/解绑与多设备活跃会话治理
     ├── auth/               # 登录页（OIDC/GitHub/Phone & Email OTP）、/me 与 /capabilities、角色权限辅助
@@ -114,3 +119,18 @@ web/src/
 2. 新建 `src/features/<domain>/`（参考 `src/features/webhooks/` 或 `src/features/audit/`），放 `api.ts`（query keys + hooks）、页面/弹窗组件与对应测试，并将 `<domain>` 同步登记到 `web/eslint.config.js` 的 `FEATURE_DOMAINS`；
 3. 在 `src/app/router.tsx` 的 `/orgs/:orgId` 下挂载路由，并在 `src/app/ConsoleLayout.tsx` 的 `navItems` 数组里加导航入口（若是可开关的外围特性，同步在导航与页面内接入 `features/auth/api.ts` 的 `capabilities` hook 控制显隐）；
 4. 运行 `make web-check` 校验格式、类型、Lint、测试与构建。
+
+---
+
+## UI / UX 上线自检清单
+
+新增页面或改版既有视图时，对照以下 8 条逐一自检（完整规则见 [web/AGENTS.md](AGENTS.md) 第 5 节）：
+
+1. **下拉控件**：全部使用 `src/components/ui/select.tsx`，无原生 `<select>`。
+2. **纸墨视觉统一**：内容卡片、列表容器与页头保持 `ink-box` / `border-ink` 墨线与荧光笔点缀统一，行内危险操作用 `destructiveOutline`，确认弹窗才用 `destructive`。
+3. **不暴露主键**：个人资料、有名称的 API Key 与 Webhook 标题行不展示数据库自增 `#id`。
+4. **字号与数字**：正文、徽章、图表坐标与说明文字不小于 `text-xs`（12px），数字带 `tabular-nums`。
+5. **文案降噪**：不保留「已加载 N 条」统计条、复述标题的副标题，不平铺冗长脚注，不向用户暴露 `FEATURE_*` 等环境变量名；刷新按钮仅保留图标 + `<Tooltip>`。
+6. **错误态互斥**：接口请求失败且尚无数据时，只显示 `<ErrorAlert>`（保留 `X-Request-ID` 展示），不同时渲染 `<EmptyState>`。
+7. **窄屏安全**：多列网格显式含 `grid-cols-1`，直接子卡片带 `min-w-0`，在 390px 宽度无横向溢出。
+8. **高效交互**：可逆操作支持即点执行 + `toast` 撤销；支持快捷键的页面在输入框与弹窗打开时自动退让。

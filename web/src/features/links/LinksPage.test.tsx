@@ -1,6 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NavLink } from 'react-router';
+import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '@/app/routes';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
@@ -193,11 +194,11 @@ describe('LinksPage', () => {
     await user.click(screen.getByRole('button', { name: '完成' }));
     expect(await screen.findByText('127.0.0.1:8080/r/New12345')).toBeInTheDocument();
 
-    // 使用顶部极速缩短框快速折叠
+    // 使用顶部极速缩短框快速缩短
     await user.type(screen.getByLabelText('极速缩短长链接'), 'https://example.com/quick');
-    await user.click(screen.getByRole('button', { name: /立即折叠/ }));
+    await user.click(screen.getByRole('button', { name: /立即缩短/ }));
 
-    expect(await screen.findByText('刚刚折好：')).toBeInTheDocument();
+    expect(await screen.findByText('已生成：')).toBeInTheDocument();
     expect(
       screen.getByRole('link', { name: 'http://127.0.0.1:8080/r/Qck67890' }),
     ).toBeInTheDocument();
@@ -383,9 +384,10 @@ describe('LinksPage', () => {
       expect(screen.queryByText(/今日点击/)).not.toBeInTheDocument();
     });
     expect(screen.queryByText('次点击')).not.toBeInTheDocument();
-    const sortSelect = screen.getByLabelText('排序方式');
-    expect(sortSelect.querySelector('option[value="clicks"]')).toBeNull();
-    expect(sortSelect.querySelector('option[value="clicks_today"]')).toBeNull();
+    await user.click(screen.getByRole('combobox', { name: '排序方式' }));
+    expect(screen.queryByRole('option', { name: '按累计点击' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '按今日点击' })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: '操作 Lite1234' }));
     expect(await screen.findByRole('menuitem', { name: /查看二维码/ })).toBeInTheDocument();
@@ -418,9 +420,10 @@ describe('LinksPage', () => {
     expect(await screen.findByText('/r/Pend1234')).toBeInTheDocument();
     expect(screen.queryByText(/今日点击/)).not.toBeInTheDocument();
     expect(screen.queryByText('次点击')).not.toBeInTheDocument();
-    const sortSelect = screen.getByLabelText('排序方式');
-    expect(sortSelect.querySelector('option[value="clicks"]')).toBeNull();
-    expect(sortSelect.querySelector('option[value="clicks_today"]')).toBeNull();
+    await user.click(screen.getByRole('combobox', { name: '排序方式' }));
+    expect(screen.queryByRole('option', { name: '按累计点击' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '按今日点击' })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: '操作 Pend1234' }));
     expect(await screen.findByRole('menuitem', { name: /查看二维码/ })).toBeInTheDocument();
@@ -834,16 +837,9 @@ describe('LinksPage', () => {
     renderWithOrg(<LinksPage />, { orgId: 7, role: 'owner' });
     expect(await screen.findByText('/r/Home1111')).toBeInTheDocument();
 
-    // 1. 多标签交集与并集筛选
-    const filterGroup = screen.getByText('标签筛选').parentElement!;
-    const saleChip = Array.from(filterGroup.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('#促销'),
-    )!;
-    const siteChip = Array.from(filterGroup.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('#官网'),
-    )!;
-
-    await user.click(saleChip);
+    // 1. 打开标签筛选下拉菜单并执行多标签交集/并集筛选
+    await user.click(screen.getByRole('button', { name: '标签筛选' }));
+    await user.click(await screen.findByRole('menuitem', { name: /#促销/ }));
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
         '/api/v1/links?limit=20&sort=id&tag_id=1',
@@ -851,13 +847,14 @@ describe('LinksPage', () => {
       );
     });
 
-    await user.click(siteChip);
+    await user.click(await screen.findByRole('menuitem', { name: /#官网/ }));
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
         '/api/v1/links?limit=20&sort=id&tag_id=1%2C2',
         expect.anything(),
       );
     });
+    await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: '任一匹配' }));
     await waitFor(() => {
@@ -895,8 +892,9 @@ describe('LinksPage', () => {
     expect(await screen.findByText('短链已生成')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '完成' }));
 
-    // 3. 选中 #官网 筛选后打开管理标签弹窗删除，URL 筛选应自动剔除已删标签
-    await user.click(siteChip);
+    // 3. 选中 #官网 筛选后通过菜单打开管理标签弹窗删除，URL 筛选应自动剔除已删标签
+    await user.click(screen.getByRole('button', { name: '标签筛选' }));
+    await user.click(await screen.findByRole('menuitem', { name: /#官网/ }));
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
         '/api/v1/links?limit=20&sort=id&tag_id=2',
@@ -905,7 +903,7 @@ describe('LinksPage', () => {
     });
     fetchSpy.mockClear();
 
-    await user.click(screen.getByRole('button', { name: '管理标签' }));
+    await user.click(await screen.findByRole('menuitem', { name: /管理标签/ }));
     expect(await screen.findByText('管理组织标签')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '删除标签 官网' }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
@@ -916,5 +914,227 @@ describe('LinksPage', () => {
       );
       expect(fetchSpy).toHaveBeenCalledWith('/api/v1/links?limit=20&sort=id', expect.anything());
     });
+  });
+
+  it('does not render empty state alongside error alert when links query fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({ code: 'INTERNAL_ERROR', message: 'search failed' }, 500);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 2, role: 'owner' });
+
+    expect(await screen.findByText(/加载短链失败/)).toBeInTheDocument();
+    expect(screen.queryByText('当前组织还没有短链')).not.toBeInTheDocument();
+    expect(screen.queryByText('未找到匹配的短链')).not.toBeInTheDocument();
+  });
+
+  it('soft-deletes immediately without confirm dialog and supports toast undo restore', async () => {
+    const user = userEvent.setup();
+    const toastSpy = vi.spyOn(toast, 'success');
+    let deleted = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/links/Soft1111' && init?.method === 'DELETE') {
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+      if (url === '/api/v1/links/Soft1111/restore' && init?.method === 'POST') {
+        deleted = false;
+        return jsonResponse({
+          code: 'Soft1111',
+          url: 'https://example.com/soft',
+          version: 2,
+          status: 'active',
+          created_at: '2026-11-28T08:00:00Z',
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: deleted
+            ? []
+            : [
+                {
+                  code: 'Soft1111',
+                  url: 'https://example.com/soft',
+                  version: 1,
+                  status: 'active',
+                  created_at: '2026-11-28T08:00:00Z',
+                  clicks: 0,
+                  clicks_today: 0,
+                },
+              ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 4, role: 'owner' });
+    expect(await screen.findByText('/r/Soft1111')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '操作 Soft1111' }));
+    await user.click(await screen.findByRole('menuitem', { name: /移入回收站/ }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/Soft1111',
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+    });
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+    const deleteToastCall = toastSpy.mock.calls.find(
+      ([msg]) => typeof msg === 'string' && msg.includes('/r/Soft1111'),
+    );
+    expect(deleteToastCall).toBeDefined();
+    const toastOpts = deleteToastCall?.[1] as {
+      action?: { label?: string; onClick?: () => void };
+    };
+    expect(toastOpts?.action?.label).toBe('撤销');
+    toastOpts?.action?.onClick?.();
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/links/Soft1111/restore',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+  });
+
+  it('fills quick-shorten input via window Omni-Paste for http(s) URL', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 2, role: 'owner' });
+    expect(await screen.findByText('当前组织还没有短链')).toBeInTheDocument();
+
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        getData: (type: string) => (type === 'text' ? 'https://paste.example.com/promo' : ''),
+      },
+    });
+    window.dispatchEvent(pasteEvent);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('极速缩短长链接')).toHaveValue(
+        'https://paste.example.com/promo',
+      );
+    });
+  });
+
+  it('navigates to link detail when clicking card body while ignoring inner buttons/tags and disabling click in recycle bin', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({
+          items: [
+            {
+              id: 4,
+              name: '文档',
+              color: 'mint',
+              link_count: 1,
+              created_at: '2026-11-28T08:00:00Z',
+              updated_at: '2026-11-28T08:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.includes('trashed=1')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'Del99999',
+              url: 'https://example.com/deleted',
+              title: '已归档文档',
+              status: 'active',
+              deleted_at: '2026-11-28T09:00:00Z',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      return jsonResponse({
+        items: [
+          {
+            code: 'Nav11111',
+            url: 'https://docs.example.com/guide',
+            title: '设计系统规范',
+            status: 'active',
+            created_at: '2026-11-28T08:00:00Z',
+            tags: [{ id: 4, name: '文档', color: 'mint' }],
+            clicks: 9,
+            clicks_today: 2,
+          },
+        ],
+      });
+    });
+
+    const { Route, Routes } = await import('react-router');
+    renderWithOrg(
+      <Routes>
+        <Route path="/orgs/:orgId/links" element={<LinksPage />} />
+        <Route
+          path="/orgs/:orgId/links/:code"
+          element={<div data-testid="detail-route">detail ok</div>}
+        />
+      </Routes>,
+      { orgId: 2, role: 'owner', route: routes.orgLinks(2) },
+    );
+
+    expect(await screen.findByText('设计系统规范')).toBeInTheDocument();
+
+    // 点击卡片内部复制按钮或操作菜单不应触发整卡跳转。
+    await user.click(screen.getByRole('button', { name: '复制短链 Nav11111' }));
+    expect(screen.queryByTestId('detail-route')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '操作 Nav11111' }));
+    expect(await screen.findByRole('menuitem', { name: /查看点击统计/ })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('detail-route')).not.toBeInTheDocument();
+
+    // 切入回收站查看退件暂存横幅与邮戳，点击已归档卡片标题不跳详情。
+    await user.click(screen.getByRole('button', { name: '回收站' }));
+    expect(await screen.findByText('退件暂存箱')).toBeInTheDocument();
+    expect(screen.getByText('已归档')).toBeInTheDocument();
+    await user.click(screen.getByText('已归档文档'));
+    expect(screen.queryByTestId('detail-route')).not.toBeInTheDocument();
+
+    // 切回正常列表后点击卡片标题区，整卡跳转至详情路由。
+    await user.click(screen.getByRole('button', { name: '短链列表' }));
+    await user.click(await screen.findByText('设计系统规范'));
+    expect(await screen.findByTestId('detail-route')).toBeInTheDocument();
   });
 });

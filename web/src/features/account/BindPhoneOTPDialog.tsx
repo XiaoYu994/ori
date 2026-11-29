@@ -11,7 +11,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Input, Label, Select } from '@/components/ui/input';
+import { Input, Label } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useSendPhoneOTP } from '@/features/auth/api';
 import { DIAL_CODES, normalizePhoneInput } from '@/features/auth/otp-helpers';
 import { APIError, getErrorMessage } from '@/lib/api-client';
@@ -128,19 +135,21 @@ export function BindPhoneOTPDialog({
           <div className="space-y-1.5">
             <Label htmlFor="bind-phone-number">手机号</Label>
             <div className="flex gap-2">
-              <Select
-                id="bind-phone-dial"
-                name="dialCode"
-                aria-label="国家区号"
-                className="w-[78px] shrink-0 font-mono text-xs"
-                value={dialCode}
-                onChange={(e) => setDialCode(e.target.value)}
-              >
-                {DIAL_CODES.map((dc) => (
-                  <option key={dc.value} value={dc.value}>
-                    {dc.label}
-                  </option>
-                ))}
+              <Select name="dialCode" value={dialCode} onValueChange={setDialCode}>
+                <SelectTrigger
+                  id="bind-phone-dial"
+                  aria-label="国家区号"
+                  className="w-[82px] shrink-0 px-2.5 font-mono text-xs"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DIAL_CODES.map((dc) => (
+                    <SelectItem key={dc.value} value={dc.value} className="font-mono text-xs">
+                      {dc.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
               </Select>
               <Input
                 id="bind-phone-number"
@@ -160,7 +169,7 @@ export function BindPhoneOTPDialog({
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor="bind-phone-code">短信验证码</Label>
               {expiresInSec !== null && (
-                <span className="text-[11px] font-medium text-ink-secondary">
+                <span className="text-xs font-medium text-ink-secondary">
                   约 {Math.max(1, Math.round(expiresInSec / 60))} 分钟内有效
                 </span>
               )}

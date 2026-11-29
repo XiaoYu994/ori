@@ -44,9 +44,7 @@ export function BrandLogo({ showSubtitle = true, size = 'sm', className }: Brand
       <div className="flex items-baseline gap-1.5">
         <span className={cn('font-bold tracking-tight text-ink', titleSize)}>Ori</span>
         {showSubtitle && (
-          <span className="hl-swipe-yellow px-1.5 py-0.5 text-[11px] font-semibold text-ink">
-            折羽
-          </span>
+          <span className="hl-swipe-yellow px-1.5 py-0.5 text-xs font-semibold text-ink">折羽</span>
         )}
       </div>
     </div>

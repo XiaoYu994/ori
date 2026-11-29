@@ -191,9 +191,26 @@ describe('OverviewPage', () => {
     expect(await screen.findByText('320')).toBeInTheDocument();
     expect(requestedDays).toContain('30');
     expect(screen.getByText('64')).toBeInTheDocument();
-    expect(screen.getByText('12 / 100')).toBeInTheDocument();
+    expect(screen.getByText('真人访问占比')).toBeInTheDocument();
+    expect(screen.getByText('93.8%')).toBeInTheDocument();
+    expect(screen.getByText('真人 300 · 爬虫 20')).toBeInTheDocument();
     expect(screen.getByText('s.example.com/r/AbC123xy')).toBeInTheDocument();
     expect(screen.getByText('news.ycombinator.com')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /查看全部短链排行/ })).toHaveAttribute(
+      'href',
+      '/orgs/1/links?sort=clicks',
+    );
+    const triggerCard = screen.getByText('访问方式分布').closest<HTMLElement>('.ink-box');
+    expect(triggerCard).toBeTruthy();
+    if (triggerCard) {
+      expect(
+        within(triggerCard).getByRole('img', { name: /直接访问 70%.*二维码扫码 30%/ }),
+      ).toBeInTheDocument();
+      expect(within(triggerCard).getByText('直接访问')).toBeInTheDocument();
+      expect(within(triggerCard).getByText('二维码扫码')).toBeInTheDocument();
+      expect(within(triggerCard).getByText('70')).toBeInTheDocument();
+      expect(within(triggerCard).getByText('30')).toBeInTheDocument();
+    }
     expect(screen.getByText('未打标短链')).toBeInTheDocument();
     expect(screen.getByText('3 / 4 条活跃')).toBeInTheDocument();
 
@@ -201,8 +218,8 @@ describe('OverviewPage', () => {
     await user.click(screen.getByRole('button', { name: '浏览器' }));
     expect(screen.getByText('微信内浏览')).toBeInTheDocument();
 
-    // 开启「隐藏机器人」：320 - 20 = 300 真人点击。
-    await user.click(screen.getByRole('switch', { name: '隐藏机器人' }));
+    // 开启「隐藏爬虫」：320 - 20 = 300 真人点击。
+    await user.click(screen.getByRole('switch', { name: '隐藏爬虫' }));
     expect(screen.getByText('300')).toBeInTheDocument();
 
     // 切换时间窗口到近 90 天并同步 URL Query。
@@ -211,7 +228,7 @@ describe('OverviewPage', () => {
       expect(screen.getByTestId('location-probe')).toHaveTextContent('/orgs/1/overview?range=90d');
     });
     expect(requestedDays).toContain('90');
-    expect(screen.getByText(/默认保留最近 90 天日统计分区/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '组织趋势图统计口径' })).toBeInTheDocument();
 
     // 切回默认近 7 天应清理 URL range 参数。
     await user.click(screen.getByRole('button', { name: '近 7 天' }));
@@ -247,7 +264,12 @@ describe('OverviewPage', () => {
     expect(await screen.findByText(/加载组织数据概览失败/)).toBeInTheDocument();
     fail = false;
     await user.click(screen.getByRole('button', { name: '重试' }));
-    expect(await screen.findByText('120')).toBeInTheDocument();
+    const totalHeading = await screen.findByText('近 7 天总点击');
+    const totalCard = totalHeading.closest<HTMLElement>('.ink-box');
+    expect(totalCard).toBeTruthy();
+    if (totalCard) {
+      expect(within(totalCard).getByText('120')).toBeInTheDocument();
+    }
   });
 
   it('re-sorts top links and tags by human clicks when hideBots is toggled and avoids bogus device long-tail', async () => {
@@ -358,16 +380,68 @@ describe('OverviewPage', () => {
     const getTagOrder = () => screen.getAllByText(/标签$/).map((el) => el.textContent);
     expect(getTagOrder()).toEqual(['爬虫居多标签', '真人主流标签']);
 
-    await user.click(screen.getByRole('switch', { name: '隐藏机器人' }));
+    await user.click(screen.getByRole('switch', { name: '隐藏爬虫' }));
 
     expect(getLinkOrder()).toEqual(['/orgs/1/links/HumanTop2', '/orgs/1/links/BotHeavy1']);
     expect(getTagOrder()).toEqual(['真人主流标签', '爬虫居多标签']);
     const devicesHeading = screen.getByText('设备与客户端分布');
-    const devicesCard = devicesHeading.closest('div')?.parentElement?.parentElement;
+    const devicesCard = devicesHeading.closest<HTMLElement>('.ink-box');
     expect(devicesCard).toBeTruthy();
     if (devicesCard) {
       expect(within(devicesCard).queryByText(/长尾归类/)).not.toBeInTheDocument();
       expect(within(devicesCard).getByText('70')).toBeInTheDocument();
     }
+  });
+
+  it('folds tag tiles beyond 6 by default and reveals remaining tags on expand', async () => {
+    const user = userEvent.setup();
+    const base = makeSampleOverview(7);
+    const data: OrgOverview = {
+      ...base,
+      tags: Array.from({ length: 7 }, (_, idx) => ({
+        rank: idx + 1,
+        id: idx + 1,
+        name: `业务标签${idx + 1}`,
+        color: 'mint' as const,
+        link_count: 2,
+        active_link_count: 2,
+        clicks: 100 - idx * 10,
+        bot_clicks: 0,
+        previous_clicks: 80,
+        previous_bot_clicks: 0,
+        clicks_change_pct: 10,
+      })),
+      untagged: {
+        link_count: 0,
+        active_link_count: 0,
+        clicks: 0,
+        bot_clicks: 0,
+        previous_clicks: 0,
+        previous_bot_clicks: 0,
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (url.startsWith('/api/v1/analytics/overview')) {
+        return jsonResponse(data);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderOverviewPage(1);
+
+    expect(await screen.findByText('业务标签1')).toBeInTheDocument();
+    expect(screen.getByText('业务标签6')).toBeInTheDocument();
+    expect(screen.queryByText('业务标签7')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /展开其余 1 项/ }));
+    expect(screen.getByText('业务标签7')).toBeInTheDocument();
   });
 });

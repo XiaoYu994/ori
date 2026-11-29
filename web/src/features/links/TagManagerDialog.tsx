@@ -471,7 +471,7 @@ function TagManagerInner({
                   <>
                     <div className="flex min-w-0 items-center gap-2">
                       <TagBadge tag={tag} size="sm" />
-                      <span className="text-[11px] text-muted-foreground tabular-nums">
+                      <span className="text-xs text-muted-foreground tabular-nums">
                         {tag.link_count} 条短链
                       </span>
                     </div>

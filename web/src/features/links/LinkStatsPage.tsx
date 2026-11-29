@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -10,7 +10,6 @@ import {
   Info,
   Link2,
   Lock,
-  MapPin,
   Monitor,
   MousePointerClick,
   Pencil,
@@ -32,14 +31,23 @@ import { useCurrentOrg } from '@/app/org-context';
 import { routes } from '@/app/routes';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CopyButton } from '@/components/CopyButton';
+import { CountryStampGrid } from '@/components/CountryStampGrid';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorAlert } from '@/components/ErrorAlert';
+import { PaperDonutChart } from '@/components/PaperDonutChart';
 import { QRCodeDialog } from '@/components/QRCodeDialog';
+import { ShortLinkLabel } from '@/components/ShortLinkLabel';
 import { StampAvatar } from '@/components/StampAvatar';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Select } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
@@ -53,7 +61,7 @@ import { canReadAuditLogs, canWriteLinks, ROLE_LABELS } from '@/features/auth/pe
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { extractHost, formatDateTime, formatNumber } from '@/lib/format';
-import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
+import { buildShortUrl } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { type StatsRange, useDeleteLink, useLinkDetail, useLinkStats, useUpdateLink } from './api';
 import { AreaTrendChart } from './AreaTrendChart';
@@ -226,12 +234,53 @@ export function LinkStatsPage() {
 
   const backTarget = readReturnFromState(location.state) ?? routes.orgLinks(org.id);
   const fullShortUrl = buildShortUrl(code, publicBaseUrl);
-  const shortLabel = formatShortLabel(code, publicBaseUrl);
   const link = detailQuery.data;
   const lastClickedAt = link?.last_clicked_at ?? statsQuery.data?.last_clicked_at;
   const host = link ? extractHost(link.url) : code;
   const isBanned = link?.status === 'banned';
   const isRefreshing = detailQuery.isFetching || (analyticsEnabled && statsQuery.isFetching);
+
+  // 统计视图下支持数字键 1-4 快速切换时间窗。
+  useEffect(() => {
+    if (activeTab !== 'stats' || analyticsDisabledByServer || capabilitiesQuery.isError) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]'))
+      ) {
+        return;
+      }
+      const next: StatsRange | null =
+        e.key === '1'
+          ? '24h'
+          : e.key === '2'
+            ? '7d'
+            : e.key === '3'
+              ? '30d'
+              : e.key === '4'
+                ? '90d'
+                : null;
+      if (!next) return;
+      e.preventDefault();
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev);
+          if (next === '7d') params.delete('range');
+          else params.set('range', next);
+          return params;
+        },
+        { replace: true },
+      );
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, analyticsDisabledByServer, capabilitiesQuery.isError, setSearchParams]);
 
   function handleChangeRange(nextRange: StatsRange) {
     setSearchParams(
@@ -330,8 +379,8 @@ export function LinkStatsPage() {
                 />
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="font-mono text-xl font-bold tracking-tight text-ink">
-                      {shortLabel}
+                    <h1 className="min-w-0 text-xl tracking-tight">
+                      <ShortLinkLabel code={code} publicBaseUrl={publicBaseUrl} />
                     </h1>
                     {link && <LinkStatusBadge status={link.status} banReason={link.ban_reason} />}
                   </div>
@@ -432,9 +481,9 @@ export function LinkStatsPage() {
                               {link.status === 'disabled' ? '启用' : '停用'}
                             </Button>
                             <Button
-                              variant="ghost"
+                              variant="destructiveOutline"
                               size="sm"
-                              className="h-7 px-2 text-xs text-stamp-red hover:bg-red-50 hover:text-stamp-red"
+                              className="h-7 px-2.5 text-xs"
                               onClick={() => setDeleteOpen(true)}
                             >
                               <Trash2 className="size-3" />
@@ -450,21 +499,26 @@ export function LinkStatsPage() {
 
               {activeTab === 'stats' && (
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-label="刷新统计"
-                    disabled={isRefreshing}
-                    onClick={() => {
-                      void detailQuery.refetch();
-                      if (analyticsEnabled) {
-                        void statsQuery.refetch();
-                      }
-                    }}
-                  >
-                    <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
-                    刷新
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label="刷新统计"
+                        disabled={isRefreshing}
+                        onClick={() => {
+                          void detailQuery.refetch();
+                          if (analyticsEnabled) {
+                            void statsQuery.refetch();
+                          }
+                        }}
+                        className="px-2.5"
+                      >
+                        <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>刷新统计</TooltipContent>
+                  </Tooltip>
                   {!analyticsDisabledByServer && !capabilitiesQuery.isError && (
                     <SegmentedControl<StatsRange>
                       ariaLabel="统计时间窗口"
@@ -556,7 +610,7 @@ export function LinkStatsPage() {
 
                 {statsQuery.isPending ? (
                   <div className="space-y-4">
-                    <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                       <Skeleton className="h-24 rounded-2xl" />
                       <Skeleton className="h-24 rounded-2xl" />
                       <Skeleton className="h-24 rounded-2xl" />
@@ -584,8 +638,8 @@ export function LinkStatsPage() {
 
                     return (
                       <>
-                        <div className="grid gap-4 sm:grid-cols-3">
-                          <Card>
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                          <Card className="min-w-0">
                             <CardHeader className="flex-row items-center justify-between pb-1">
                               <CardDescription className="text-xs font-medium text-ink-secondary">
                                 历史总点击
@@ -600,7 +654,7 @@ export function LinkStatsPage() {
                               </span>
                             </CardContent>
                           </Card>
-                          <Card>
+                          <Card className="min-w-0">
                             <CardHeader className="flex-row items-center justify-between pb-1">
                               <CardDescription className="text-xs font-medium text-ink-secondary">
                                 {RANGE_DISPLAY_LABEL[range]}点击
@@ -614,20 +668,20 @@ export function LinkStatsPage() {
                                 {formatNumber(displayedRangeClicks)}
                               </span>
                               {stats.range_bot_clicks > 0 && (
-                                <p className="mt-1 text-[11px] text-muted-foreground">
+                                <p className="mt-1 text-xs text-muted-foreground">
                                   {hideBots
-                                    ? `已过滤 ${formatNumber(stats.range_bot_clicks)} 次机器人访问`
-                                    : `含 ${formatNumber(stats.range_bot_clicks)} 次机器人访问`}
+                                    ? `已过滤 ${formatNumber(stats.range_bot_clicks)} 次爬虫访问`
+                                    : `含 ${formatNumber(stats.range_bot_clicks)} 次爬虫访问`}
                                 </p>
                               )}
                             </CardContent>
                           </Card>
-                          <Card>
+                          <Card className="min-w-0">
                             <CardHeader className="flex-row items-center justify-between pb-1">
                               <CardDescription className="flex items-center gap-1 text-xs font-medium text-ink-secondary">
                                 {range === '24h'
-                                  ? '近 24 小时访客（按 UTC 日汇总）'
-                                  : `${RANGE_DISPLAY_LABEL[range]}访客（日去重累计）`}
+                                  ? '近 24 小时访客'
+                                  : `${RANGE_DISPLAY_LABEL[range]}访客`}
                                 <Tooltip>
                                   <TooltipTrigger asChild>
                                     <button
@@ -639,7 +693,7 @@ export function LinkStatsPage() {
                                     </button>
                                   </TooltipTrigger>
                                   <TooltipContent>
-                                    每日按独立访客匿名去重后累计（自动排除已知爬虫与预览机器人）；同一访客在不同
+                                    每日按独立访客匿名去重后累加（已自动排除爬虫访问）；同一访客在不同
                                     UTC 日期访问会分别计入。
                                   </TooltipContent>
                                 </Tooltip>
@@ -656,9 +710,27 @@ export function LinkStatsPage() {
                           </Card>
                         </div>
 
-                        <Card>
+                        <Card className="min-w-0">
                           <CardHeader className="flex-row flex-wrap items-center justify-between gap-4">
-                            <CardTitle>访问趋势</CardTitle>
+                            <CardTitle className="flex items-center gap-1.5">
+                              访问趋势
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <button
+                                    type="button"
+                                    aria-label="趋势统计口径说明"
+                                    className="inline-flex text-ink-secondary hover:text-ink cursor-help"
+                                  >
+                                    <Info className="size-3.5" />
+                                  </button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                  {stats.granularity === 'hour'
+                                    ? '趋势图按本地整点小时统计；访客数、来源、国家/地区与访问环境按所覆盖 UTC 自然日口径聚合（已自动排除爬虫，设备栏单独统计）。'
+                                    : '按每日零点（UTC）统计。'}
+                                </TooltipContent>
+                              </Tooltip>
+                            </CardTitle>
                             <div className="flex items-center gap-4">
                               <label
                                 htmlFor="hide-bots-switch"
@@ -669,7 +741,7 @@ export function LinkStatsPage() {
                                   checked={hideBots}
                                   onCheckedChange={setHideBots}
                                 />
-                                <span>隐藏机器人</span>
+                                <span>隐藏爬虫</span>
                               </label>
                               <CourierCat
                                 pose="analytics"
@@ -688,16 +760,8 @@ export function LinkStatsPage() {
                           </CardContent>
                         </Card>
 
-                        {stats.granularity === 'hour' && (
-                          <p className="text-xs text-muted-foreground">
-                            注：24
-                            小时视图下趋势图按整点小时统计；下方访客数与来源、国家/地区、访问环境分布按所覆盖的
-                            UTC 自然日口径聚合，且已自动排除机器人（设备栏单独统计）。
-                          </p>
-                        )}
-
-                        <div className="grid gap-6 lg:grid-cols-2">
-                          <Card>
+                        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                          <Card className="min-w-0">
                             <CardHeader>
                               <CardTitle>主要来源网站</CardTitle>
                             </CardHeader>
@@ -715,19 +779,18 @@ export function LinkStatsPage() {
                             </CardContent>
                           </Card>
 
-                          <Card>
+                          <Card className="min-w-0">
                             <CardHeader>
                               <CardTitle>主要国家 / 地区</CardTitle>
                             </CardHeader>
                             <CardContent>
-                              <BreakdownBarList
-                                tone="yellow"
+                              <CountryStampGrid
+                                columns={2}
                                 emptyText="该时间范围内暂无国家或地区记录。"
                                 items={stats.countries.map((c) => ({
-                                  key: c.country,
+                                  code: c.country,
                                   label: formatCountryLabel(c.country),
-                                  count: c.clicks,
-                                  icon: MapPin,
+                                  clicks: c.clicks,
                                 }))}
                               />
                             </CardContent>
@@ -751,19 +814,19 @@ export function LinkStatsPage() {
                           </CardHeader>
                           <CardContent>
                             {dimTab === 'devices' ? (
-                              <BreakdownBarList
-                                tone="peach"
+                              <PaperDonutChart
+                                centerLabel="分布合计"
                                 emptyText="该时间范围内暂无设备分布数据。"
                                 items={visibleDevices.map((d) => ({
                                   key: d.device,
                                   label: formatDeviceLabel(d.device),
-                                  count: d.clicks,
+                                  value: d.clicks,
                                   icon: getDeviceIcon(d.device),
                                 }))}
                               />
                             ) : dimTab === 'os' ? (
-                              <BreakdownBarList
-                                tone="yellow"
+                              <PaperDonutChart
+                                centerLabel="分布合计"
                                 emptyText="该时间范围内暂无操作系统分布数据。"
                                 items={stats.os
                                   .slice()
@@ -771,24 +834,24 @@ export function LinkStatsPage() {
                                   .map((item) => ({
                                     key: item.os,
                                     label: formatOSLabel(item.os),
-                                    count: item.clicks,
+                                    value: item.clicks,
                                     icon: getOSIcon(item.os),
                                   }))}
                               />
                             ) : dimTab === 'browsers' ? (
-                              <BreakdownBarList
-                                tone="mint"
+                              <PaperDonutChart
+                                centerLabel="分布合计"
                                 emptyText="该时间范围内暂无浏览器分布数据。"
                                 items={stats.browsers.map((b) => ({
                                   key: b.browser,
                                   label: formatBrowserLabel(b.browser),
-                                  count: b.clicks,
+                                  value: b.clicks,
                                   icon: getBrowserIcon(b.browser),
                                 }))}
                               />
                             ) : (
-                              <BreakdownBarList
-                                tone="peach"
+                              <PaperDonutChart
+                                centerLabel="分布合计"
                                 emptyText="该时间范围内暂无访问方式数据。"
                                 items={stats.triggers
                                   .slice()
@@ -796,7 +859,7 @@ export function LinkStatsPage() {
                                   .map((tr) => ({
                                     key: tr.trigger,
                                     label: formatTriggerLabel(tr.trigger),
-                                    count: tr.clicks,
+                                    value: tr.clicks,
                                     icon: getTriggerIcon(tr.trigger),
                                   }))}
                               />
@@ -836,32 +899,41 @@ export function LinkStatsPage() {
                     />
 
                     <Select
-                      aria-label="筛选短链操作"
                       value={historyAction}
-                      onChange={(e) => setHistoryAction(e.target.value as AuditAction | '')}
+                      onValueChange={(next) => setHistoryAction(next as AuditAction | '')}
                     >
-                      <option value="">全部短链操作</option>
-                      {LINK_ACTIONS.map((act) => (
-                        <option key={act} value={act}>
-                          {ACTION_META[act].label}
-                        </option>
-                      ))}
+                      <SelectTrigger aria-label="筛选短链操作">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="">全部短链操作</SelectItem>
+                        {LINK_ACTIONS.map((act) => (
+                          <SelectItem key={act} value={act}>
+                            {ACTION_META[act].label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
                     </Select>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      aria-label="刷新操作历史"
-                      disabled={historyQuery.isFetching}
-                      onClick={() => void historyQuery.refetch()}
-                    >
-                      <RefreshCw
-                        className={cn('size-3.5', historyQuery.isFetching && 'animate-spin')}
-                      />
-                      刷新
-                    </Button>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          aria-label="刷新操作历史"
+                          disabled={historyQuery.isFetching}
+                          onClick={() => void historyQuery.refetch()}
+                          className="px-2.5"
+                        >
+                          <RefreshCw
+                            className={cn('size-3.5', historyQuery.isFetching && 'animate-spin')}
+                          />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>刷新操作历史</TooltipContent>
+                    </Tooltip>
                     <Link
                       to={fullAuditHref}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border-[1.25px] border-ink/85 bg-card px-3 text-xs font-medium text-ink transition-all hover:border-ink hover:bg-paper-warm"

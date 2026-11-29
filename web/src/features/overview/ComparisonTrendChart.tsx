@@ -48,14 +48,38 @@ function computeNiceAxis(maxVal: number): { ceiling: number; ticks: number[] } {
   if (maxVal <= 0) {
     return { ceiling: 4, ticks: [0, 1, 2, 3, 4] };
   }
-  const rawStep = Math.max(1, Math.ceil((maxVal * 1.1) / 4));
-  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
-  const norm = rawStep / mag;
-  const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
-  const step = niceNorm * mag;
+  const targetMin = maxVal * 1.08;
+  if (maxVal <= 4) {
+    const top = Math.max(2, Math.ceil(targetMin));
+    return {
+      ceiling: top,
+      ticks: Array.from({ length: top + 1 }, (_, i) => i),
+    };
+  }
+  let best: { ceiling: number; ticks: number[] } | null = null;
+  const minExp = Math.max(0, Math.floor(Math.log10(maxVal)) - 1);
+  const maxExp = Math.floor(Math.log10(maxVal)) + 1;
+  for (let exp = minExp; exp <= maxExp; exp++) {
+    const base = Math.pow(10, exp);
+    for (const mult of [1, 2, 2.5, 5]) {
+      const step = base * mult;
+      if (!Number.isInteger(step) || step <= 0) continue;
+      const count = Math.ceil(targetMin / step);
+      if (count < 3 || count > 5) continue;
+      const ceiling = step * count;
+      if (!best || ceiling < best.ceiling) {
+        best = {
+          ceiling,
+          ticks: Array.from({ length: count + 1 }, (_, i) => i * step),
+        };
+      }
+    }
+  }
+  if (best) return best;
+  const fallbackStep = Math.max(1, Math.ceil(targetMin / 4));
   return {
-    ceiling: step * 4,
-    ticks: [0, step, step * 2, step * 3, step * 4],
+    ceiling: fallbackStep * 4,
+    ticks: [0, fallbackStep, fallbackStep * 2, fallbackStep * 3, fallbackStep * 4],
   };
 }
 
@@ -89,7 +113,7 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
   const padTop = 22;
   const padRight = width < 480 ? 14 : 22;
   const padBottom = 30;
-  const padLeft = width < 480 ? 36 : 46;
+  const padLeft = width < 480 ? 40 : 50;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
   const baseY = padTop + plotH;
@@ -138,15 +162,28 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
     return { ...item, x, yCurrent, yPrevious, yMA7 };
   });
 
-  const currentLine = buildSmoothLinePath(points.map((p) => ({ x: p.x, y: p.yCurrent })));
+  const firstPt = points[0];
+  const lastPt = points[points.length - 1];
+  const utcToday = new Date().toISOString().slice(0, 10);
+  const hasIncompleteLastDay = points.length >= 2 && lastPt?.day === utcToday;
+  const solidPoints = hasIncompleteLastDay ? points.slice(0, -1) : points;
+  const solidLastPt = solidPoints[solidPoints.length - 1];
+  const tailPoints = hasIncompleteLastDay ? points.slice(-2) : [];
+
+  const currentLine = buildSmoothLinePath(solidPoints.map((p) => ({ x: p.x, y: p.yCurrent })));
+  const currentTailLine = hasIncompleteLastDay
+    ? buildSmoothLinePath(tailPoints.map((p) => ({ x: p.x, y: p.yCurrent })))
+    : '';
   const previousLine = buildSmoothLinePath(points.map((p) => ({ x: p.x, y: p.yPrevious })));
   const ma7Line = renderMA7 ? buildSmoothLinePath(points.map((p) => ({ x: p.x, y: p.yMA7 }))) : '';
 
-  const firstPt = points[0];
-  const lastPt = points[points.length - 1];
   const currentArea =
-    currentLine && firstPt && lastPt
-      ? `${currentLine} L ${lastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
+    currentLine && firstPt && solidLastPt
+      ? `${currentLine} L ${solidLastPt.x} ${baseY} L ${firstPt.x} ${baseY} Z`
+      : '';
+  const currentTailArea =
+    currentTailLine && solidLastPt && lastPt
+      ? `${currentTailLine} L ${lastPt.x} ${baseY} L ${solidLastPt.x} ${baseY} Z`
       : '';
 
   const yTicks = niceAxis.ticks.map((value) => ({
@@ -226,7 +263,6 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
               <span className="inline-block h-0.5 w-3.5 rounded bg-emerald-600" />7 日均线 (MA7)
             </button>
           )}
-          <span className="text-muted-foreground">按 UTC 自然日对齐</span>
         </div>
 
         <SegmentedControl<TrendMetric>
@@ -286,7 +322,7 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
                 x={padLeft - 8}
                 y={tick.y + 4}
                 textAnchor="end"
-                className="fill-muted-foreground font-mono text-[10px]"
+                className="fill-muted-foreground font-mono text-xs"
               >
                 {formatCompactNumber(tick.value)}
               </text>
@@ -294,6 +330,9 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
           ))}
 
           {currentArea && <path d={currentArea} fill={`url(#${hatchId})`} />}
+          {currentTailArea && (
+            <path d={currentTailArea} fill={`url(#${hatchId})`} fillOpacity="0.45" />
+          )}
 
           {previousLine && (
             <path
@@ -329,13 +368,37 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
             />
           )}
 
+          {currentTailLine && (
+            <path
+              d={currentTailLine}
+              fill="none"
+              stroke="#1F1E1B"
+              strokeWidth="2.2"
+              strokeDasharray="5 4"
+              strokeOpacity="0.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+
+          {hasIncompleteLastDay && lastPt && activeIdx !== points.length - 1 && (
+            <circle
+              cx={lastPt.x}
+              cy={lastPt.yCurrent}
+              r="3.8"
+              fill="#FDFBF6"
+              stroke="#1F1E1B"
+              strokeWidth="1.9"
+            />
+          )}
+
           {xLabels.map((pt) => (
             <text
               key={pt.day}
               x={pt.x}
               y={height - 8}
               textAnchor="middle"
-              className="fill-muted-foreground font-mono text-[10px]"
+              className="fill-muted-foreground font-mono text-xs"
             >
               {pt.day.slice(5)}
             </text>
@@ -413,8 +476,15 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
             }}
             className="pointer-events-none absolute z-10 whitespace-nowrap rounded-xl border-[1.5px] border-ink bg-card px-3 py-2 text-xs text-ink ink-shadow-sm"
           >
-            <div className="flex items-center justify-between gap-3 font-mono text-[11px] font-semibold text-muted-foreground">
-              <span>{activePoint.day}</span>
+            <div className="flex items-center justify-between gap-2 font-mono text-xs font-semibold text-muted-foreground">
+              <span className="flex items-center gap-1.5">
+                <span>{activePoint.day}</span>
+                {hasIncompleteLastDay && activeIdx === points.length - 1 && (
+                  <span className="rounded bg-hl-peach/70 px-1.5 py-0.5 font-sans text-xs font-medium text-ink">
+                    今日统计中
+                  </span>
+                )}
+              </span>
               {activeDeltaPct !== undefined && (
                 <span className={activeDeltaPct >= 0 ? 'text-emerald-700' : 'text-stamp-red'}>
                   {formatChangePct(activeDeltaPct)}
@@ -429,7 +499,7 @@ export function ComparisonTrendChart({ orgId, daily, hideBots }: ComparisonTrend
               </span>
             </div>
             {renderMA7 && (
-              <div className="mt-1 font-mono text-[11px] text-emerald-700 tabular-nums">
+              <div className="mt-1 font-mono text-xs text-emerald-700 tabular-nums">
                 7 日均线：{activePoint.ma7.toFixed(1)} 次/天
               </div>
             )}
