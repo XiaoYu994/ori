@@ -136,7 +136,18 @@
   border-radius: 6px 9px 7px 8px;
 }
 
-/* 彩铅斜线填充纹理：用于月度配额进度条与状态强调。 */
+/* 彩铅斜线填充纹理：用于月度配额进度条、明信片装饰边与状态强调。 */
+.hachure-yellow {
+  background-color: #fef08a;
+  background-image: repeating-linear-gradient(
+    -55deg,
+    rgba(31, 30, 27, 0.14) 0,
+    rgba(31, 30, 27, 0.14) 1.5px,
+    transparent 1.5px,
+    transparent 5.5px
+  );
+}
+
 .hachure-mint {
   background-color: #a7f3d0;
   background-image: repeating-linear-gradient(
@@ -248,12 +259,189 @@
   animation: ori-slide-left 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* 登录明信片入场、邮票落印、荧光笔刷、纸飞机巡航与步进交互微动效。 */
+@keyframes ori-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ori-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ori-stamp-land {
+  0% {
+    opacity: 0;
+    transform: rotate(-12deg) scale(1.22);
+  }
+  65% {
+    opacity: 1;
+    transform: rotate(-2.5deg) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(-4deg) scale(1);
+  }
+}
+
+@keyframes ori-brush-swipe {
+  from {
+    transform: scaleX(0);
+    opacity: 0.4;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+@keyframes ori-plane-float {
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate(3px, -5px) rotate(-2deg);
+  }
+}
+
+@keyframes ori-dash-flow {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -40;
+  }
+}
+
+@keyframes ori-step-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ori-step-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ori-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-5px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(3px);
+  }
+}
+
+.ori-card-enter {
+  animation: ori-card-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ori-fade-up {
+  animation: ori-fade-up 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ori-stamp-land {
+  animation: ori-stamp-land 420ms cubic-bezier(0.16, 1, 0.3, 1) 140ms both;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ori-stamp-land:hover {
+  transform: rotate(2deg) scale(1.06);
+}
+
+.ori-hl-brush {
+  position: relative;
+  display: inline-block;
+  z-index: 0;
+}
+
+.ori-hl-brush::after {
+  content: '';
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  bottom: 2px;
+  height: 7px;
+  border-radius: 3px 6px 4px 5px;
+  background-color: var(--color-hl-yellow);
+  z-index: -1;
+  transform-origin: left center;
+  animation: ori-brush-swipe 420ms cubic-bezier(0.22, 1, 0.36, 1) 150ms both;
+}
+
+.ori-plane-float {
+  animation: ori-plane-float 5.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ori-dash-flow {
+  animation: ori-dash-flow 4.5s linear infinite;
+}
+
+.ori-step-forward {
+  animation: ori-step-in-right 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ori-step-back {
+  animation: ori-step-in-left 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ori-shake {
+  animation: ori-shake 280ms ease-in-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ink-pressable,
   .ori-dialog-animate,
   .ori-popover-animate,
   .ori-sheet-right,
-  .ori-sheet-left {
+  .ori-sheet-left,
+  .ori-card-enter,
+  .ori-fade-up,
+  .ori-stamp-land,
+  .ori-hl-brush::after,
+  .ori-plane-float,
+  .ori-dash-flow,
+  .ori-step-forward,
+  .ori-step-back,
+  .ori-shake {
     animation: none !important;
     transition: none !important;
   }

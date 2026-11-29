@@ -1,14 +1,13 @@
 import { useState } from 'react';
-import { Activity, Github, KeyRound, MailCheck, ShieldCheck, Users } from 'lucide-react';
+import { Github, KeyRound, MailCheck, ShieldCheck } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router';
 import { ROUTE_PATTERNS } from '@/app/routes';
 import { BrandLogo } from '@/components/BrandLogo';
-import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Card, CardContent } from '@/components/ui/card';
-import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getErrorMessage } from '@/lib/api-client';
+import { cn } from '@/lib/cn';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { type AuthMethodDescriptor, useCapabilities, useMe } from './api';
@@ -35,20 +34,72 @@ function isEmailOTPMethod(
 }
 
 type OTPChannelTab = 'email_otp' | 'phone_otp';
+type TabTransition = 'none' | 'forward' | 'back';
 
 const REDIRECT_METHOD_META: Record<
   string,
-  { label: string; icon: typeof ShieldCheck; primary?: boolean }
+  { label: string; compactLabel: string; icon: typeof ShieldCheck; primary?: boolean }
 > = {
-  oidc: { label: '使用单点登录（SSO）', icon: ShieldCheck, primary: true },
-  github: { label: '使用 GitHub 账号登录', icon: Github },
+  oidc: {
+    label: '使用单点登录（SSO）',
+    compactLabel: '单点登录 SSO',
+    icon: ShieldCheck,
+    primary: true,
+  },
+  github: {
+    label: '使用 GitHub 账号登录',
+    compactLabel: 'GitHub',
+    icon: Github,
+  },
 };
+
+/*
+  明信片右上角斜贴齿孔纸飞机邮票：
+  复用全站 StampAvatar 的锯齿邮票轮廓与折羽纸飞机母题，
+  作为登录页轻盈的品牌视觉锚点。
+*/
+function PostagePlaneStamp() {
+  return (
+    <span
+      aria-hidden="true"
+      className="ori-stamp-land relative inline-flex size-11 shrink-0 select-none items-center justify-center"
+    >
+      <svg viewBox="0 0 40 40" className="absolute inset-0 size-full" fill="none">
+        <path
+          d="M4 2H9A2.2 2.2 0 0 0 13 2H18A2.2 2.2 0 0 0 22 2H27A2.2 2.2 0 0 0 31 2H36A2 2 0 0 1 38 4V9A2.2 2.2 0 0 0 38 13V18A2.2 2.2 0 0 0 38 22V27A2.2 2.2 0 0 0 38 31V36A2 2 0 0 1 36 38H31A2.2 2.2 0 0 0 27 38H22A2.2 2.2 0 0 0 18 38H13A2.2 2.2 0 0 0 9 38H4A2 2 0 0 1 2 36V31A2.2 2.2 0 0 0 2 27V22A2.2 2.2 0 0 0 2 18V13A2.2 2.2 0 0 0 2 9V4A2 2 0 0 1 4 2Z"
+          fill="#FFFFFF"
+          stroke="#1F1E1B"
+          strokeWidth="1.4"
+        />
+      </svg>
+      <span className="relative z-10 flex size-7 items-center justify-center rounded-[2px] border border-ink/80 bg-hl-yellow/75">
+        <svg viewBox="0 0 28 28" className="size-4" fill="none">
+          <path
+            d="M23.5 5.5L5.2 13.1L12.1 16L14.8 22.8L23.5 5.5Z"
+            fill="#FFFFFF"
+            stroke="#1F1E1B"
+            strokeWidth="1.7"
+            strokeLinejoin="round"
+          />
+          <path d="M23.5 5.5L12.1 16" stroke="#1F1E1B" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </span>
+    </span>
+  );
+}
+
+const PRIMARY_REDIRECT_LINK_CLASS =
+  'inline-flex h-10 w-full min-w-0 items-center justify-center gap-2 rounded-lg border-[1.5px] border-ink bg-hl-yellow px-4 text-sm font-semibold text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-paper';
+
+const OUTLINE_REDIRECT_LINK_CLASS =
+  'inline-flex h-10 w-full min-w-0 items-center justify-center gap-2 rounded-lg border-[1.25px] border-ink/85 bg-card px-3 text-sm font-medium text-ink ink-pressable hover:border-ink hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-paper';
 
 export function LoginPage() {
   useDocumentTitle('登录');
   const [searchParams] = useSearchParams();
   const returnTo = sanitizeReturnTo(searchParams.get('return_to'));
   const [selectedOTPTab, setSelectedOTPTab] = useState<OTPChannelTab | null>(null);
+  const [tabTransition, setTabTransition] = useState<TabTransition>('none');
 
   const meQuery = useMe();
   const capabilitiesQuery = useCapabilities();
@@ -77,70 +128,74 @@ export function LoginPage() {
   const hasOTPMethod = hasEmailOTP || hasPhoneOTP;
   const hasInteractiveMethod = redirectMethods.length > 0 || hasOTPMethod;
   const checkingSession = meQuery.isPending;
+  const useCompactRedirectGrid = hasOTPMethod && redirectMethods.length >= 2;
+
+  function handleSelectOTPTab(next: OTPChannelTab) {
+    if (next === activeOTPTab) return;
+    setTabTransition(next === 'phone_otp' ? 'forward' : 'back');
+    setSelectedOTPTab(next);
+  }
 
   return (
-    <div className="grid min-h-screen bg-paper lg:grid-cols-2">
-      {/* 左侧品牌插画与产品叙事区（宽屏展示） */}
-      <div className="relative hidden flex-col justify-between overflow-hidden border-r-[1.25px] border-ink/80 bg-paper-dots p-10 lg:flex">
-        <BrandLogo size="md" />
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-paper-dots px-4 py-10 sm:px-6">
+      <div className="relative z-10 w-full max-w-[420px]">
+        {/* 锚定在卡片右上肩起飞的折纸纸飞机，宽屏始终与主卡保持近景联动 */}
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-24 -top-11 hidden w-36 select-none md:block"
+          viewBox="0 0 160 110"
+          fill="none"
+        >
+          <path
+            className="ori-dash-flow"
+            d="M12 92C42 82 64 46 108 32"
+            stroke="#1F1E1B"
+            strokeOpacity="0.45"
+            strokeWidth="1.6"
+            strokeDasharray="4 5"
+            strokeLinecap="round"
+          />
+          <g className="ori-plane-float">
+            <path
+              d="M144 16L104 30L118 38L124 52L144 16Z"
+              fill="#FEF08A"
+              stroke="#1F1E1B"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+            <path d="M144 16L118 38" stroke="#1F1E1B" strokeWidth="1.5" strokeLinecap="round" />
+            <path d="M118 38L129 44" stroke="#1F1E1B" strokeWidth="1.2" strokeLinecap="round" />
+          </g>
+        </svg>
 
-        <div className="relative max-w-md space-y-6">
-          <div className="space-y-3">
-            <h1 className="text-3xl font-bold leading-tight tracking-tight text-ink">
-              把长链接，
-              <br />
-              <span className="hl-swipe-yellow px-1.5">折叠成轻巧的纸飞机</span>
-            </h1>
-            <p className="text-sm leading-relaxed text-ink-secondary">
-              多团队空间隔离、实时点击归因与自动安全风控，让每一条发出去的短链都清晰可控。
-            </p>
+        <div className="relative z-10 space-y-4">
+          <div className="ori-fade-up flex items-center justify-between px-0.5">
+            <BrandLogo size="sm" />
+            <span className="text-xs font-medium text-muted-foreground">短链工作台</span>
           </div>
 
-          <div className="rounded-2xl border-[1.25px] border-dashed border-ink/35 bg-card/70 px-4 py-3">
-            <CourierCat pose="hero" />
-          </div>
+          <Card className="ori-card-enter overflow-hidden border-[1.5px] border-ink ink-shadow">
+            <div className="hachure-yellow h-1.5 w-full border-b border-ink" aria-hidden="true" />
 
-          <div className="grid grid-cols-3 gap-3 text-xs font-medium text-ink-secondary">
-            <div className="flex items-center gap-1.5">
-              <Users className="size-3.5 text-ink" />
-              团队空间隔离
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Activity className="size-3.5 text-ink" />
-              实时点击归因
-            </div>
-            <div className="flex items-center gap-1.5">
-              <ShieldCheck className="size-3.5 text-ink" />
-              自动安全风控
-            </div>
-          </div>
-        </div>
+            <CardContent className="space-y-5 p-6">
+              <div className="flex items-center justify-between gap-3">
+                <h1 className="text-xl font-bold tracking-tight text-ink">
+                  <span className="ori-hl-brush">登录工作台</span>
+                </h1>
+                <PostagePlaneStamp />
+              </div>
 
-        <div className="text-xs text-muted-foreground">Ori · 折羽短链工作台</div>
-      </div>
-
-      {/* 右侧手绘偏移登录区 */}
-      <div className="flex flex-col items-center justify-center max-lg:bg-paper-dots px-6 py-12 lg:bg-paper">
-        <div className="w-full max-w-[420px] space-y-6">
-          <div className="flex flex-col items-center text-center lg:items-start lg:text-left">
-            <div className="mb-4 lg:hidden">
-              <BrandLogo size="md" />
-            </div>
-            <h2 className="text-2xl font-bold tracking-tight text-ink">欢迎回来</h2>
-          </div>
-
-          <Card className="border-[1.5px] border-ink ink-shadow">
-            <CardContent className="space-y-3 pt-6">
               {returnTo.startsWith(ROUTE_PATTERNS.invitationAccept) && (
-                <div className="flex items-start gap-2 rounded-xl border-[1.25px] border-ink bg-hl-mint/35 px-3 py-2.5 text-xs font-medium text-ink">
+                <div className="flex items-start gap-2 rounded-lg border-[1.25px] border-ink bg-hl-mint/40 px-3 py-2.5 text-xs font-medium text-ink">
                   <MailCheck className="mt-0.5 size-3.5 shrink-0" />
                   <span>登录后将自动返回继续处理你的组织邀请。</span>
                 </div>
               )}
+
               {(checkingSession || capabilitiesQuery.isPending) && (
-                <div className="space-y-2.5" aria-label="正在检查登录状态">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
+                <div className="space-y-3" aria-label="正在检查登录状态">
+                  <Skeleton className="h-10 w-full rounded-lg" />
+                  <Skeleton className="h-10 w-full rounded-lg" />
                 </div>
               )}
 
@@ -154,97 +209,144 @@ export function LoginPage() {
               )}
 
               {!checkingSession && capabilities && !hasAnyMethod && (
-                <div className="rounded-xl border-[1.25px] border-ink/70 bg-hl-peach/35 px-3.5 py-3 text-sm text-ink">
+                <div className="rounded-lg border-[1.25px] border-ink/70 bg-hl-peach/35 px-3.5 py-3 text-sm text-ink">
                   暂未开放任何登录方式，请联系工作台管理员检查登录配置。
                 </div>
               )}
 
-              {!checkingSession &&
-                redirectMethods.map((method, index) => {
-                  const meta = REDIRECT_METHOD_META[method.id] ?? {
-                    label: `使用 ${method.id.toUpperCase()} 登录`,
-                    icon: KeyRound,
-                  };
-                  const Icon = meta.icon;
-                  const isPrimary = meta.primary ?? index === 0;
-                  return (
-                    <a
-                      key={method.id}
-                      href={ENDPOINTS.auth.redirectLogin(method.login_url, returnTo)}
-                      className={
-                        isPrimary
-                          ? 'inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border-[1.5px] border-ink bg-ink px-4 text-sm font-medium text-primary-foreground ink-shadow-sm ink-pressable hover:bg-ink/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2'
-                          : 'inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border-[1.25px] border-ink bg-card px-4 text-sm font-medium text-ink transition-colors hover:bg-paper-warm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2'
-                      }
+              {!checkingSession && hasInteractiveMethod && (
+                <div className="space-y-4">
+                  {hasOTPMethod && (
+                    <div className="space-y-4">
+                      {hasBothOTP && (
+                        <div
+                          role="group"
+                          aria-label="选择验证码登录方式"
+                          className="relative isolate grid grid-cols-2 border-b border-border-soft"
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={activeOTPTab === 'email_otp'}
+                            onClick={() => handleSelectOTPTab('email_otp')}
+                            className={cn(
+                              'relative z-10 cursor-pointer pb-2.5 text-center text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
+                              activeOTPTab === 'email_otp'
+                                ? 'text-ink'
+                                : 'text-muted-foreground hover:text-ink',
+                            )}
+                          >
+                            邮箱验证码
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={activeOTPTab === 'phone_otp'}
+                            onClick={() => handleSelectOTPTab('phone_otp')}
+                            className={cn(
+                              'relative z-10 cursor-pointer pb-2.5 text-center text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
+                              activeOTPTab === 'phone_otp'
+                                ? 'text-ink'
+                                : 'text-muted-foreground hover:text-ink',
+                            )}
+                          >
+                            手机验证码
+                          </button>
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'pointer-events-none absolute -bottom-[1.5px] left-0 z-0 h-[3px] w-1/2 rounded-full bg-ink transition-transform duration-200 ease-out before:absolute before:inset-x-0 before:-top-1 before:bottom-[2px] before:-z-10 before:rounded-sm before:bg-hl-yellow',
+                              activeOTPTab === 'phone_otp' ? 'translate-x-full' : 'translate-x-0',
+                            )}
+                          />
+                        </div>
+                      )}
+
+                      <div
+                        key={activeOTPTab}
+                        className={cn(
+                          tabTransition === 'forward' && 'ori-step-forward',
+                          tabTransition === 'back' && 'ori-step-back',
+                        )}
+                      >
+                        {hasEmailOTP &&
+                          (!hasBothOTP || activeOTPTab === 'email_otp') &&
+                          emailOTPMethods.map((method) => (
+                            <EmailOTPLoginForm
+                              key={method.id}
+                              id={method.id}
+                              sendCodeUrl={method.send_code_url}
+                              verifyCodeUrl={method.verify_code_url}
+                              returnTo={returnTo}
+                            />
+                          ))}
+
+                        {hasPhoneOTP &&
+                          (!hasBothOTP || activeOTPTab === 'phone_otp') &&
+                          phoneOTPMethods.map((method) => (
+                            <PhoneOTPLoginForm
+                              key={method.id}
+                              id={method.id}
+                              sendCodeUrl={method.send_code_url}
+                              verifyCodeUrl={method.verify_code_url}
+                              returnTo={returnTo}
+                            />
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {hasOTPMethod && redirectMethods.length > 0 && (
+                    <div className="relative py-0.5">
+                      <div className="absolute inset-0 flex items-center" aria-hidden="true">
+                        <span className="w-full border-t border-dashed border-ink/30" />
+                      </div>
+                      <div className="relative flex justify-center text-xs">
+                        <span className="bg-card px-2.5 text-muted-foreground">
+                          或通过第三方账号继续
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {redirectMethods.length > 0 && (
+                    <div
+                      className={cn(
+                        useCompactRedirectGrid ? 'grid grid-cols-2 gap-2.5' : 'space-y-2.5',
+                      )}
                     >
-                      <Icon className="size-4" />
-                      {meta.label}
-                    </a>
-                  );
-                })}
-
-              {!checkingSession && redirectMethods.length > 0 && hasOTPMethod && (
-                <div className="relative py-1">
-                  <div className="absolute inset-0 flex items-center" aria-hidden="true">
-                    <span className="w-full border-t border-dashed border-ink/35" />
-                  </div>
-                  <div className="relative flex justify-center text-xs">
-                    <span className="bg-card px-2 text-muted-foreground">
-                      {hasBothOTP
-                        ? '或使用验证码登录'
-                        : hasEmailOTP
-                          ? '或使用邮箱验证码'
-                          : '或使用手机号验证码'}
-                    </span>
-                  </div>
+                      {redirectMethods.map((method, index) => {
+                        const meta = REDIRECT_METHOD_META[method.id] ?? {
+                          label: `使用 ${method.id.toUpperCase()} 登录`,
+                          compactLabel: method.id.toUpperCase(),
+                          icon: KeyRound,
+                        };
+                        const Icon = meta.icon;
+                        // 仅当未开启 OTP 时才把主外部登录升格为荧光黄，保证整张卡片始终只有一个主 CTA 焦点。
+                        const isPrimary = !hasOTPMethod && (meta.primary ?? index === 0);
+                        return (
+                          <a
+                            key={method.id}
+                            href={ENDPOINTS.auth.redirectLogin(method.login_url, returnTo)}
+                            className={cn(
+                              isPrimary ? PRIMARY_REDIRECT_LINK_CLASS : OUTLINE_REDIRECT_LINK_CLASS,
+                              useCompactRedirectGrid && 'text-xs',
+                            )}
+                          >
+                            <Icon className="size-4 shrink-0" />
+                            <span className="truncate">
+                              {useCompactRedirectGrid ? meta.compactLabel : meta.label}
+                            </span>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
-
-              {!checkingSession && hasBothOTP && (
-                <div className="flex justify-center">
-                  <SegmentedControl
-                    value={activeOTPTab}
-                    onChange={setSelectedOTPTab}
-                    ariaLabel="选择验证码登录方式"
-                    className="w-full grid grid-cols-2"
-                    options={[
-                      { value: 'email_otp', label: '邮箱验证码' },
-                      { value: 'phone_otp', label: '手机验证码' },
-                    ]}
-                  />
-                </div>
-              )}
-
-              {!checkingSession &&
-                hasEmailOTP &&
-                (!hasBothOTP || activeOTPTab === 'email_otp') &&
-                emailOTPMethods.map((method) => (
-                  <EmailOTPLoginForm
-                    key={method.id}
-                    id={method.id}
-                    sendCodeUrl={method.send_code_url}
-                    verifyCodeUrl={method.verify_code_url}
-                    returnTo={returnTo}
-                  />
-                ))}
-
-              {!checkingSession &&
-                hasPhoneOTP &&
-                (!hasBothOTP || activeOTPTab === 'phone_otp') &&
-                phoneOTPMethods.map((method) => (
-                  <PhoneOTPLoginForm
-                    key={method.id}
-                    id={method.id}
-                    sendCodeUrl={method.send_code_url}
-                    verifyCodeUrl={method.verify_code_url}
-                    returnTo={returnTo}
-                  />
-                ))}
 
               {!checkingSession &&
                 unsupportedMethods.length > 0 &&
                 (!hasInteractiveMethod ? (
-                  <div className="rounded-xl border-[1.25px] border-ink/70 bg-hl-peach/35 px-3.5 py-3 text-sm text-ink">
+                  <div className="rounded-lg border-[1.25px] border-ink/70 bg-hl-peach/35 px-3.5 py-3 text-sm text-ink">
                     以下登录方式暂不支持在当前网页直接使用：
                     <code className="ml-1 font-mono text-xs">
                       {unsupportedMethods.map((m) => m.id).join('、')}
@@ -260,6 +362,10 @@ export function LoginPage() {
                 ))}
             </CardContent>
           </Card>
+
+          <p className="ori-fade-up text-center text-xs text-muted-foreground">
+            Ori · 折羽短链工作台
+          </p>
         </div>
       </div>
     </div>

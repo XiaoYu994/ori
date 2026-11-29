@@ -150,6 +150,7 @@ describe('LoginPage', () => {
 
     const sendBtn = await screen.findByRole('button', { name: '获取验证码' });
     expect(sendBtn).toBeDisabled();
+    expect(screen.queryByLabelText('短信验证码')).not.toBeInTheDocument();
 
     const phoneInput = screen.getByLabelText('手机号');
     await user.type(phoneInput, '13800138000');
@@ -158,10 +159,11 @@ describe('LoginPage', () => {
 
     expect(await screen.findByRole('button', { name: /60s 后重试/ })).toBeDisabled();
     expect(screen.getByText('约 5 分钟内有效')).toBeInTheDocument();
+    expect(screen.getByText('+8613800138000')).toBeInTheDocument();
 
     const codeInput = screen.getByLabelText('短信验证码');
     expect(codeInput).toHaveFocus();
-    const submitBtn = screen.getByRole('button', { name: /使用手机号登录/ });
+    const submitBtn = screen.getByRole('button', { name: /验证并登录/ });
     expect(submitBtn).toBeDisabled();
     await user.type(codeInput, '123456');
     expect(submitBtn).toBeEnabled();
@@ -265,6 +267,7 @@ describe('LoginPage', () => {
 
     const sendBtn = await screen.findByRole('button', { name: '获取验证码' });
     expect(sendBtn).toBeDisabled();
+    expect(screen.queryByLabelText('邮箱验证码')).not.toBeInTheDocument();
 
     await user.type(screen.getByLabelText('邮箱地址'), '  Alice@Example.COM ');
     expect(sendBtn).toBeEnabled();
@@ -272,10 +275,11 @@ describe('LoginPage', () => {
 
     expect(await screen.findByRole('button', { name: /60s 后重试/ })).toBeDisabled();
     expect(screen.getByText('约 5 分钟内有效')).toBeInTheDocument();
+    expect(screen.getByText('alice@example.com')).toBeInTheDocument();
 
     const codeInput = screen.getByLabelText('邮箱验证码');
     expect(codeInput).toHaveFocus();
-    const submitBtn = screen.getByRole('button', { name: /使用邮箱登录/ });
+    const submitBtn = screen.getByRole('button', { name: /验证并登录/ });
     expect(submitBtn).toBeDisabled();
     await user.type(codeInput, '654321');
     expect(submitBtn).toBeEnabled();
@@ -369,5 +373,96 @@ describe('LoginPage', () => {
     fail = false;
     await user.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByRole('link', { name: /使用单点登录（SSO）/ })).toBeInTheDocument();
+  });
+
+  it('uses compact side-by-side redirect labels when paired with OTP methods', async () => {
+    renderLoginPage(
+      [
+        { id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' },
+        { id: 'github', kind: 'redirect', login_url: '/api/v1/auth/github/login' },
+        {
+          id: 'email',
+          kind: 'email_otp',
+          send_code_url: '/api/v1/auth/email/send-code',
+          verify_code_url: '/api/v1/auth/email/verify',
+        },
+      ],
+      '/login?return_to=/orgs/1/links',
+    );
+
+    expect(await screen.findByLabelText('邮箱地址')).toBeInTheDocument();
+    expect(screen.getByText('或通过第三方账号继续')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '单点登录 SSO' })).toHaveAttribute(
+      'href',
+      '/api/v1/auth/oidc/login?return_to=%2Forgs%2F1%2Flinks',
+    );
+    expect(screen.getByRole('link', { name: 'GitHub' })).toHaveAttribute(
+      'href',
+      '/api/v1/auth/github/login?return_to=%2Forgs%2F1%2Flinks',
+    );
+  });
+
+  it('allows changing email after send without carrying cooldown to a different recipient', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [
+            {
+              id: 'email',
+              kind: 'email_otp',
+              send_code_url: '/api/v1/auth/email/send-code',
+              verify_code_url: '/api/v1/auth/email/verify',
+            },
+          ],
+          features: { analytics: true, webhooks: false, risk_scan: true, email: true },
+        });
+      }
+      if (url === '/api/v1/auth/email/send-code' && init?.method === 'POST') {
+        return jsonResponse({ expires_in: 300, cooldown_seconds: 60 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await user.type(await screen.findByLabelText('邮箱地址'), 'alice@example.com');
+    await user.click(screen.getByRole('button', { name: '获取验证码' }));
+    expect(await screen.findByLabelText('邮箱验证码')).toBeInTheDocument();
+
+    // 返回第一步：对同一邮箱仍保持冷却且可直接回到验证码填写步骤
+    await user.click(screen.getByRole('button', { name: '更换' }));
+    expect(screen.getByRole('button', { name: /60s 后重试/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '已有验证码？直接填写' })).toBeInTheDocument();
+
+    // 修改为新邮箱后立即解除冷却，不再展示原邮箱的「直接填写」入口
+    const emailInput = screen.getByLabelText('邮箱地址');
+    await user.clear(emailInput);
+    await user.type(emailInput, 'bob@example.com');
+    expect(screen.getByRole('button', { name: '获取验证码' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '已有验证码？直接填写' })).not.toBeInTheDocument();
+  });
+
+  it('shows empty config warning when backend enables no auth methods', async () => {
+    renderLoginPage([]);
+
+    expect(
+      await screen.findByText('暂未开放任何登录方式，请联系工作台管理员检查登录配置。'),
+    ).toBeInTheDocument();
   });
 });
