@@ -53,6 +53,11 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeNotFound(r *http.Request, w http.ResponseWriter) {
+	w.Header().Add("Vary", "Accept")
+	if acceptsHTML(r.Header.Get("Accept")) {
+		s.writeNotFoundHTML(r, w)
+		return
+	}
 	httpx.WriteError(s.logger, r.Context(), w, http.StatusNotFound, "LINK_NOT_FOUND", "link not found")
 }
 

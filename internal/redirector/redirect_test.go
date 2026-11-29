@@ -613,3 +613,130 @@ func TestRedirectVisitorHashAndAccessLogShareClientIP(t *testing.T) {
 		t.Errorf("VisitorHash = %x, want %x (for client IP 203.0.113.9)", got.VisitorHash, want.VisitorHash)
 	}
 }
+
+func TestRedirectNotFoundHTMLNegotiation(t *testing.T) {
+	var logBuf bytes.Buffer
+	store := &stubStore{links: map[string]*link.Link{}}
+	srv := New(slog.New(slog.NewJSONHandler(&logBuf, nil)), store, 5*time.Second, newTestRegistry(), Options{})
+	handler := srv.Routes()
+
+	t.Run("browser Accept returns Ori HTML 404 page with security headers and wide-event error code", func(t *testing.T) {
+		logBuf.Reset()
+		req := httptest.NewRequest(http.MethodGet, "/r/AbC123xy", nil)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+			t.Errorf("Content-Type = %q, want text/html; charset=utf-8", ct)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", cc)
+		}
+		if vary := rec.Header().Get("Vary"); !strings.Contains(vary, "Accept") {
+			t.Errorf("Vary = %q, want contains Accept", vary)
+		}
+		if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+			t.Errorf("CSP = %q, want default-src 'none'", csp)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{"短链接无法访问", "该短链接不存在或已失效。", "/r/AbC123xy"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("HTML body missing %q", want)
+			}
+		}
+
+		var entry map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &entry); err != nil {
+			t.Fatalf("decode access log: %v\n%s", err, logBuf.String())
+		}
+		if entry["err_msg"] != "LINK_NOT_FOUND" {
+			t.Errorf("access log err_msg = %v, want LINK_NOT_FOUND", entry["err_msg"])
+		}
+	})
+
+	t.Run("HEAD with browser Accept returns 404 HTML headers without body", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodHead, "/r/AbC123xy", nil)
+		req.Header.Set("Accept", "text/html")
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+			t.Errorf("Content-Type = %q, want text/html; charset=utf-8", ct)
+		}
+		if rec.Body.Len() != 0 {
+			t.Errorf("HEAD body length = %d, want 0", rec.Body.Len())
+		}
+	})
+
+	t.Run("invalid HTML-like or overlong code is escaped, truncated, and bypasses store", func(t *testing.T) {
+		store.calls = 0
+		req := httptest.NewRequest(http.MethodGet, "/r/%3Cscript%3Ealert(1)%3C%2Fscript%3E", nil)
+		req.Header.Set("Accept", "text/html")
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rec.Code)
+		}
+		if store.calls != 0 {
+			t.Errorf("store calls = %d, want 0", store.calls)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "<script>") {
+			t.Errorf("HTML body contains unescaped <script> tag")
+		}
+		if !strings.Contains(body, "&lt;script&gt;") {
+			t.Errorf("HTML body missing escaped path")
+		}
+
+		longReq := httptest.NewRequest(http.MethodGet, "/r/"+strings.Repeat("A", 512), nil)
+		longReq.Header.Set("Accept", "text/html")
+		longRec := httptest.NewRecorder()
+		handler.ServeHTTP(longRec, longReq)
+		if longRec.Code != http.StatusNotFound {
+			t.Fatalf("long status = %d, want 404", longRec.Code)
+		}
+		if strings.Contains(longRec.Body.String(), strings.Repeat("A", 100)) {
+			t.Errorf("overlong path was not truncated in HTML body")
+		}
+	})
+
+	t.Run("non-HTML or JSON-preferred Accept keeps JSON error contract", func(t *testing.T) {
+		cases := []string{
+			"",
+			"*/*",
+			"application/json",
+			"application/json, text/html;q=0.5",
+			"text/html;q=0",
+		}
+		for _, accept := range cases {
+			req := httptest.NewRequest(http.MethodGet, "/r/AbC123xy", nil)
+			if accept != "" {
+				req.Header.Set("Accept", accept)
+			}
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("Accept=%q status = %d, want 404", accept, rec.Code)
+			}
+			if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+				t.Errorf("Accept=%q Content-Type = %q, want application/json", accept, ct)
+			}
+			if got, want := rec.Body.String(), `{"code":"LINK_NOT_FOUND","message":"link not found"}`; got != want {
+				t.Errorf("Accept=%q body = %q, want %q", accept, got, want)
+			}
+		}
+	})
+}

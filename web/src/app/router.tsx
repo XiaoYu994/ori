@@ -3,9 +3,12 @@ import { Navigate, Route, Routes } from 'react-router';
 import { Skeleton } from '@/components/ui/skeleton';
 import { isChunkLoadError, reloadOnceForChunkError } from '@/lib/chunk-reload';
 import { OrgRouteGuard, RootRedirect, UserRouteGuard } from './AuthGuard';
-import { ROUTE_PATTERNS, routes } from './routes';
+import { ROUTE_PATTERNS } from './routes';
 
-function lazyPage<TModule>(loader: () => Promise<TModule>, pick: (mod: TModule) => ComponentType) {
+function lazyPage<TModule, TProps>(
+  loader: () => Promise<TModule>,
+  pick: (mod: TModule) => ComponentType<TProps>,
+) {
   return lazy(async () => {
     try {
       const mod = await loader();
@@ -13,7 +16,7 @@ function lazyPage<TModule>(loader: () => Promise<TModule>, pick: (mod: TModule) 
     } catch (err) {
       if (isChunkLoadError(err) && reloadOnceForChunkError()) {
         // 触发单次整页刷新，保持 pending 以避免闪烁旧错误卡片。
-        return new Promise<{ default: ComponentType }>(() => {});
+        return new Promise<{ default: ComponentType<TProps> }>(() => {});
       }
       throw err;
     }
@@ -60,6 +63,10 @@ const OnboardingPage = lazyPage(
   () => import('@/features/orgs/OnboardingPage'),
   (m) => m.OnboardingPage,
 );
+const NotFoundPage = lazyPage(
+  () => import('./NotFoundPage'),
+  (m) => m.NotFoundPage,
+);
 const WebhooksPage = lazyPage(
   () => import('@/features/webhooks/WebhooksPage'),
   (m) => m.WebhooksPage,
@@ -97,9 +104,10 @@ export function AppRouter() {
           <Route path="api-keys" element={<APIKeysPage />} />
           <Route path="webhooks" element={<WebhooksPage />} />
           <Route path="audit-logs" element={<AuditLogsPage />} />
+          <Route path="*" element={<NotFoundPage embedded />} />
         </Route>
 
-        <Route path="*" element={<Navigate to={routes.root()} replace />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </Suspense>
   );
