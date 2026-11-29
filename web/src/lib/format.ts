@@ -66,11 +66,54 @@ export function isoToLocalDatetime(iso?: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/*
+  复制到剪贴板：
+  1. 安全上下文（HTTPS / localhost / 127.0.0.1）优先走现代异步 Clipboard API；
+  2. 非安全上下文（如本地/内网明文 HTTP 自定义域名）或权限被拒时降级为离屏 textarea + execCommand('copy')；
+  3. 优先挂载在当前弹窗容器（[role="dialog"]）内以避开 Radix FocusScope 焦点陷阱，用完即清空并移除节点。
+*/
 export async function copyToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 继续尝试同步 DOM 复制降级。
+    }
+  }
+
+  if (
+    typeof document === 'undefined' ||
+    !document.body ||
+    typeof document.execCommand !== 'function'
+  ) {
+    return false;
+  }
+
+  const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const container =
+    prevFocused?.closest<HTMLElement>('[role="dialog"], [role="alertdialog"]') ?? document.body;
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.setAttribute('aria-hidden', 'true');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '0';
+  textarea.style.left = '-9999px';
+  textarea.style.opacity = '0';
+  textarea.style.pointerEvents = 'none';
+
+  container.appendChild(textarea);
   try {
-    await navigator.clipboard.writeText(text);
-    return true;
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
   } catch {
     return false;
+  } finally {
+    textarea.value = '';
+    textarea.remove();
+    prevFocused?.focus({ preventScroll: true });
   }
 }
