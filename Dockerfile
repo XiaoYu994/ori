@@ -2,7 +2,7 @@
 # 部署清单用命令选进程，默认是 redirector。
 # migrate 通过 go:embed 内嵌 migrations/*.sql，不依赖容器内工作目录。
 
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.4
 FROM golang:${GO_VERSION}-alpine AS build
 
 WORKDIR /src
@@ -23,7 +23,8 @@ FROM alpine:3.22
 
 LABEL org.opencontainers.image.source="https://github.com/XiaoYu994/ori"
 
-RUN apk add --no-cache ca-certificates \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates \
     && adduser -D -H -u 65532 nonroot
 WORKDIR /app
 COPY --from=build /out/redirector /out/console /out/migrate /usr/local/bin/
