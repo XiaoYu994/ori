@@ -216,8 +216,11 @@ export function useLinksQueryParams(analyticsEnabled: boolean) {
 
   const trimmedSearch = search.trim();
   const searchTooLong = utf8ByteLength(trimmedSearch) > MAX_LINK_SEARCH_BYTES;
-  const hasActiveFilters =
-    (!trashed && statusFilter !== '') || urlQuery !== '' || selectedTagIds.length > 0;
+  const activeFilterCount =
+    (!trashed && statusFilter !== '' ? 1 : 0) +
+    (urlQuery !== '' ? 1 : 0) +
+    (!trashed && selectedTagIds.length > 0 ? 1 : 0);
+  const hasActiveFilters = activeFilterCount > 0;
   const canDirectLookup = isExactShortCode(trimmedSearch);
 
   return {
@@ -233,6 +236,7 @@ export function useLinksQueryParams(analyticsEnabled: boolean) {
     trimmedSearch,
     searchTooLong,
     canDirectLookup,
+    activeFilterCount,
     hasActiveFilters,
     view,
     updateQueryParams,

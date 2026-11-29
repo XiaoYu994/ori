@@ -1137,6 +1137,60 @@ describe('LinksPage', () => {
     await user.click(await screen.findByText('设计系统规范'));
     expect(await screen.findByTestId('detail-route')).toBeInTheDocument();
   });
+
+  it('shows 重置筛选 button only when two or more filters are active and clears all filters on click', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({
+          items: [{ id: 1, name: '促销', color: 'yellow' }],
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'Dis11111',
+              url: 'https://example.com/disabled',
+              version: 1,
+              status: 'disabled',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, {
+      orgId: 13,
+      role: 'owner',
+      route: `${routes.orgLinks(13)}?status=disabled`,
+    });
+
+    expect(await screen.findByText('/r/Dis11111')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重置筛选' })).not.toBeInTheDocument();
+
+    // 叠加第二个筛选条件（标签）后应出现「重置筛选」
+    await user.click(screen.getByRole('button', { name: '标签筛选' }));
+    await user.click(await screen.findByRole('menuitem', { name: /#促销/ }));
+    await user.keyboard('{Escape}');
+
+    const resetBtn = await screen.findByRole('button', { name: '重置筛选' });
+    await user.click(resetBtn);
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith('/api/v1/links?limit=20&sort=id', expect.anything());
+    });
+    expect(screen.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('button', { name: '重置筛选' })).not.toBeInTheDocument();
+  });
 });
 
 describe('LinksPage C3 features', () => {

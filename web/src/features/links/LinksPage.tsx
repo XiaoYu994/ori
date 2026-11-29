@@ -492,6 +492,7 @@ export function LinksPage() {
         trimmedSearch={query.trimmedSearch}
         searchTooLong={query.searchTooLong}
         canDirectLookup={query.canDirectLookup}
+        activeFilterCount={query.activeFilterCount}
         hasActiveFilters={query.hasActiveFilters}
         selectedTagIds={query.selectedTagIds}
         tagMode={query.tagMode}

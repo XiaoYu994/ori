@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   LayoutList,
+  RotateCcw,
   Rows3,
   Search,
   SlidersHorizontal,
@@ -58,6 +59,7 @@ interface LinksFilterToolbarProps {
   trimmedSearch: string;
   searchTooLong: boolean;
   canDirectLookup: boolean;
+  activeFilterCount: number;
   hasActiveFilters: boolean;
   selectedTagIds: number[];
   tagMode: TagMatchMode;
@@ -98,6 +100,7 @@ export function LinksFilterToolbar({
   trimmedSearch,
   searchTooLong,
   canDirectLookup,
+  activeFilterCount,
   hasActiveFilters,
   selectedTagIds,
   tagMode,
@@ -127,30 +130,40 @@ export function LinksFilterToolbar({
       {/* 工具栏：状态筛选（桌面端）+ 搜索 + 标签/排序/视图（桌面端）+ 移动端筛选抽屉 */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         {!trashed && (
-          <div
-            role="group"
-            aria-label="状态筛选"
-            className="hidden flex-wrap items-center gap-1 sm:flex"
-          >
-            {STATUS_TABS.map((tab) => {
-              const active = statusFilter === tab.value;
-              return (
-                <button
-                  key={tab.value || 'all'}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onUpdateQueryParams({ status: tab.value })}
-                  className={cn(
-                    'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
-                    active
-                      ? 'hl-swipe-mint font-bold text-ink'
-                      : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
-                  )}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+          <div className="hidden flex-wrap items-center gap-1.5 sm:flex">
+            <div role="group" aria-label="状态筛选" className="flex flex-wrap items-center gap-1">
+              {STATUS_TABS.map((tab) => {
+                const active = statusFilter === tab.value;
+                return (
+                  <button
+                    key={tab.value || 'all'}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdateQueryParams({ status: tab.value })}
+                    className={cn(
+                      'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
+                      active
+                        ? 'hl-swipe-mint font-bold text-ink'
+                        : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            {activeFilterCount >= 2 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onClearFilters}
+                className="h-7 px-2 text-xs text-ink-secondary hover:text-ink"
+              >
+                <RotateCcw className="size-3" />
+                重置筛选
+              </Button>
+            )}
           </div>
         )}
 
