@@ -152,6 +152,9 @@ func (s *chaosLinkStore) Restore(context.Context, int64, string) (*link.AdminLin
 func (s *chaosLinkStore) PermanentDelete(context.Context, int64, string) error {
 	return link.ErrNotFound
 }
+func (s *chaosLinkStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
+	return &link.BulkActionResult{}, nil
+}
 
 func readMetricValue(t *testing.T, reg *prometheus.Registry, metricName string, wantLabels map[string]string) (float64, bool) {
 	t.Helper()

@@ -2,7 +2,9 @@ package auditapi
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,8 +85,14 @@ type fixedAuditModule struct {
 
 func (m fixedAuditModule) Name() string { return console.ModuleAudit }
 
+func (m fixedAuditModule) StreamRoutes() []string {
+	return []string{"GET " + console.APIV1Prefix + "/audit-logs/export"}
+}
+
 func (m fixedAuditModule) RegisterRoutes(r console.RouteRegistrar) {
+	m.handler.shutdownCh = r.ShutdownCh
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, m.handler.handleList))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/audit-logs/export", r.StreamUserConsole(identity.PermAuditRead, m.handler.handleExport))
 }
 
 func newTestRegistry() *prometheus.Registry {
@@ -324,4 +333,244 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 	if auditStore.calls != callsBeforeInvalid {
 		t.Errorf("auditStore.calls increased on canceled request: before=%d after=%d", callsBeforeInvalid, auditStore.calls)
 	}
+}
+
+func TestAuditLogsExport(t *testing.T) {
+	sessionTok, _, _ := identity.SessionToken.Generate()
+	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
+	fixedNow := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+	t.Run("multipage_keyset_snapshot_and_formula_sanitization", func(t *testing.T) {
+		actorID := int64(9)
+		var capturedOpts []audit.ListOptions
+		auditStore := &fakeAuditLogStore{
+			listFn: func(_ context.Context, opts audit.ListOptions) ([]audit.Event, error) {
+				capturedOpts = append(capturedOpts, opts)
+				if opts.Limit != auditExportBatchSize+1 {
+					return nil, fmt.Errorf("unexpected limit %d", opts.Limit)
+				}
+				if opts.Cursor == nil {
+					batch := make([]audit.Event, 0, auditExportBatchSize+1)
+					for i := range auditExportBatchSize + 1 {
+						id := int64(3000 - i)
+						batch = append(batch, audit.Event{
+							ID:         id,
+							TenantID:   opts.TenantID,
+							ActorKind:  audit.ActorUser,
+							ActorID:    &actorID,
+							ActorEmail: "+evil@example.com",
+							ActorName:  "=cmd|' /C calc'!A0",
+							Action:     audit.ActionLinkBulkImport,
+							TargetType: audit.TargetImportJob,
+							TargetID:   "-42",
+							RequestID:  "@req-1",
+							Metadata:   json.RawMessage("{\n  \"summary\": \"=1+1\"\n}"),
+							CreatedAt:  fixedNow.Add(-time.Duration(i) * time.Second),
+						})
+					}
+					return batch, nil
+				}
+				return []audit.Event{
+					{
+						ID:         2499,
+						TenantID:   opts.TenantID,
+						ActorKind:  audit.ActorSystem,
+						Action:     audit.ActionLinkUpdate,
+						TargetType: audit.TargetLink,
+						TargetID:   "abc123",
+						CreatedAt:  fixedNow.Add(-10 * time.Minute),
+					},
+				}, nil
+			},
+		}
+
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		h := newAuditHandler(logger, auditStore)
+		h.now = func() time.Time { return fixedNow }
+		srv := console.New(logger, 2*time.Second, newTestRegistry(), console.Options{
+			Keys:       allowAPIKeyAuth{},
+			Authorizer: permissiveAuthorizer{},
+			Sessions:   &stubSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1},
+			Modules:    []console.Module{fixedAuditModule{handler: h}},
+		})
+
+		req := httptest.NewRequest(http.MethodGet, console.APIV1Prefix+"/audit-logs/export", nil)
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
+		req.Header.Set("X-Org-ID", "1")
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "text/csv; charset=utf-8" {
+			t.Fatalf("Content-Type = %q", ct)
+		}
+		if cd := rec.Header().Get("Content-Disposition"); cd != `attachment; filename="audit-logs.csv"` {
+			t.Fatalf("Content-Disposition = %q", cd)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("Cache-Control = %q", cc)
+		}
+
+		if len(capturedOpts) != 2 || capturedOpts[0].To == nil || !capturedOpts[0].To.Equal(fixedNow) {
+			t.Fatalf("expected To anchored to %v across pages, got %+v", fixedNow, capturedOpts)
+		}
+		expectedCursorTime := fixedNow.Add(-time.Duration(auditExportBatchSize-1) * time.Second)
+		if capturedOpts[1].Cursor == nil || capturedOpts[1].Cursor.ID != int64(3000-(auditExportBatchSize-1)) || !capturedOpts[1].Cursor.CreatedAt.Equal(expectedCursorTime) {
+			t.Fatalf("unexpected page 2 cursor: %+v", capturedOpts[1].Cursor)
+		}
+
+		records, err := csv.NewReader(strings.NewReader(rec.Body.String())).ReadAll()
+		if err != nil {
+			t.Fatalf("parse csv: %v", err)
+		}
+		if len(records) != auditExportBatchSize+2 {
+			t.Fatalf("rows = %d, want %d", len(records), auditExportBatchSize+2)
+		}
+		wantHeader := "id,created_at,actor_kind,actor_id,actor_email,actor_name,action,target_type,target_id,request_id,metadata"
+		if strings.Join(records[0], ",") != wantHeader {
+			t.Fatalf("header = %q, want %q", strings.Join(records[0], ","), wantHeader)
+		}
+		if records[1][4] != "'+evil@example.com" || records[1][5] != "'=cmd|' /C calc'!A0" || records[1][8] != "'-42" || records[1][9] != "'@req-1" {
+			t.Fatalf("sanitization failed on row 1: %v", records[1])
+		}
+		if records[1][10] != `{"summary":"=1+1"}` {
+			t.Fatalf("metadata = %q, want compact JSON", records[1][10])
+		}
+		lastRow := records[len(records)-1]
+		if lastRow[0] != "2499" || lastRow[10] != "" {
+			t.Fatalf("last row = %v", lastRow)
+		}
+	})
+
+	t.Run("api_key_rejected_and_invalid_query_returns_json", func(t *testing.T) {
+		auditStore := &fakeAuditLogStore{
+			listFn: func(context.Context, audit.ListOptions) ([]audit.Event, error) {
+				return nil, nil
+			},
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		h := newAuditHandler(logger, auditStore)
+		srv := console.New(logger, 2*time.Second, newTestRegistry(), console.Options{
+			Keys:       allowAPIKeyAuth{},
+			Authorizer: permissiveAuthorizer{},
+			Sessions:   &stubSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1},
+			Modules:    []console.Module{fixedAuditModule{handler: h}},
+		})
+
+		apiKeyReq := httptest.NewRequest(http.MethodGet, console.APIV1Prefix+"/audit-logs/export", nil)
+		apiKeyReq.Header.Set("Authorization", "Bearer "+apiKeyTok)
+		apiKeyRec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(apiKeyRec, apiKeyReq)
+		if apiKeyRec.Code != http.StatusForbidden {
+			t.Fatalf("API Key status = %d, want 403", apiKeyRec.Code)
+		}
+		if apiKeyRec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("Cache-Control = %q, want no-store", apiKeyRec.Header().Get("Cache-Control"))
+		}
+
+		badReq := httptest.NewRequest(http.MethodGet, console.APIV1Prefix+"/audit-logs/export?action=invalid.action", nil)
+		badReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
+		badReq.Header.Set("X-Org-ID", "1")
+		badRec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("bad query status = %d, want 400", badRec.Code)
+		}
+		if ct := badRec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Fatalf("Content-Type = %q, want JSON", ct)
+		}
+		if auditStore.calls != 0 {
+			t.Fatalf("auditStore.calls = %d, want 0", auditStore.calls)
+		}
+	})
+
+	t.Run("client_disconnect_stops_paging_and_exempts_short_timeout", func(t *testing.T) {
+		mod := NewModule(&fakeAuditLogStore{})
+		sr, ok := mod.(console.StreamRouteProvider)
+		if !ok {
+			t.Fatal("audit module does not implement StreamRouteProvider")
+		}
+		if routes := sr.StreamRoutes(); len(routes) != 1 || routes[0] != "GET "+console.APIV1Prefix+"/audit-logs/export" {
+			t.Fatalf("StreamRoutes = %v", routes)
+		}
+
+		var (
+			mu    sync.Mutex
+			calls int
+		)
+		pageTwoCanceled := make(chan struct{})
+		auditStore := &fakeAuditLogStore{
+			listFn: func(ctx context.Context, _ audit.ListOptions) ([]audit.Event, error) {
+				mu.Lock()
+				calls++
+				callNum := calls
+				mu.Unlock()
+				if callNum == 1 {
+					time.Sleep(60 * time.Millisecond)
+					batch := make([]audit.Event, 0, auditExportBatchSize+1)
+					for i := range auditExportBatchSize + 1 {
+						id := int64(5000 - i)
+						batch = append(batch, audit.Event{
+							ID:         id,
+							ActorKind:  audit.ActorSystem,
+							Action:     audit.ActionLinkCreate,
+							TargetType: audit.TargetLink,
+							TargetID:   strings.Repeat("x", 60),
+							CreatedAt:  fixedNow.Add(-time.Duration(i) * time.Second),
+						})
+					}
+					return batch, nil
+				}
+				<-ctx.Done()
+				close(pageTwoCanceled)
+				return nil, ctx.Err()
+			},
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		h := newAuditHandler(logger, auditStore)
+		h.now = func() time.Time { return fixedNow }
+		srv := console.New(logger, 40*time.Millisecond, newTestRegistry(), console.Options{
+			Keys:       allowAPIKeyAuth{},
+			Authorizer: permissiveAuthorizer{},
+			Sessions:   &stubSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1},
+			Modules:    []console.Module{fixedAuditModule{handler: h}},
+		})
+		ts := httptest.NewServer(srv.Routes())
+		defer ts.Close()
+
+		req, err := http.NewRequest(http.MethodGet, ts.URL+console.APIV1Prefix+"/audit-logs/export", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
+		req.Header.Set("X-Org-ID", "1")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatalf("do request: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		buf := make([]byte, 128)
+		if _, err := resp.Body.Read(buf); err != nil {
+			_ = resp.Body.Close()
+			t.Fatalf("read first chunk: %v", err)
+		}
+		_ = resp.Body.Close()
+
+		select {
+		case <-pageTwoCanceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for page 2 context cancellation")
+		}
+		mu.Lock()
+		gotCalls := calls
+		mu.Unlock()
+		if gotCalls != 2 {
+			t.Fatalf("ListAuditLogs calls = %d, want 2", gotCalls)
+		}
+	})
 }

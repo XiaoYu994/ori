@@ -144,3 +144,6 @@ func (seamLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, e
 	return nil, link.ErrNotFound
 }
 func (seamLinkStore) PermanentDelete(context.Context, int64, string) error { return link.ErrNotFound }
+func (seamLinkStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
+	return &link.BulkActionResult{}, nil
+}

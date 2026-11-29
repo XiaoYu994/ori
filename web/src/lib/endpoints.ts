@@ -28,10 +28,18 @@ export const ENDPOINTS = {
   },
   links: {
     listCreate: v1('/links'),
+    bulk: v1('/links/bulk'),
+    export: v1('/links/export'),
     detail: (code: string) => v1(`/links/${encodeURIComponent(code)}`),
     restore: (code: string) => v1(`/links/${encodeURIComponent(code)}/restore`),
     permanentDelete: (code: string) => v1(`/links/${encodeURIComponent(code)}/permanent`),
     stats: (code: string) => v1(`/links/${encodeURIComponent(code)}/stats`),
+  },
+  linkImports: {
+    listCreate: v1('/link-imports'),
+    detail: (id: number) => v1(`/link-imports/${id}`),
+    errors: (id: number) => v1(`/link-imports/${id}/errors`),
+    errorsCSV: (id: number) => v1(`/link-imports/${id}/errors.csv`),
   },
   analytics: {
     overview: v1('/analytics/overview'),
@@ -63,6 +71,7 @@ export const ENDPOINTS = {
   },
   auditLogs: {
     list: v1('/audit-logs'),
+    export: v1('/audit-logs/export'),
   },
   events: v1('/events'),
 } as const;

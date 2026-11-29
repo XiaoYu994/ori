@@ -1,6 +1,7 @@
 import { type FormEvent, useMemo, useState } from 'react';
-import { Lock, RefreshCw, ScrollText } from 'lucide-react';
+import { Download, Lock, RefreshCw, ScrollText } from 'lucide-react';
 import { useSearchParams } from 'react-router';
+import { toast } from 'sonner';
 import { useCurrentOrg } from '@/app/org-context';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
@@ -37,6 +38,7 @@ import {
   type AuditMetaFilterKey,
   type AuditTargetType,
   type AuditTimeRange,
+  exportAuditLogsCSV,
   formatLocalDateInput,
   resolveAuditTimeWindow,
   useInfiniteAuditLogs,
@@ -241,6 +243,20 @@ export function AuditLogsPage() {
   );
 
   const logsQuery = useInfiniteAuditLogs(org.id, activeFilters, allowed && !urlValidationError);
+  const [exporting, setExporting] = useState(false);
+
+  async function handleExportCSV() {
+    if (exporting || urlValidationError) return;
+    setExporting(true);
+    try {
+      const filename = await exportAuditLogsCSV(org.id, activeFilters);
+      toast.success(`已开始下载 ${filename}`);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   const events = useMemo(
     () => logsQuery.data?.pages.flatMap((page) => page.items) ?? [],
@@ -390,21 +406,32 @@ export function AuditLogsPage() {
       <PageHeader
         title="审计日志"
         actions={
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label="刷新审计日志"
-                disabled={logsQuery.isFetching || Boolean(urlValidationError)}
-                onClick={() => void logsQuery.refetch()}
-                className="px-2.5"
-              >
-                <RefreshCw className={cn('size-3.5', logsQuery.isFetching && 'animate-spin')} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>刷新审计日志</TooltipContent>
-          </Tooltip>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={exporting || Boolean(urlValidationError)}
+              onClick={() => void handleExportCSV()}
+            >
+              <Download className="size-3.5" />
+              {exporting ? '导出中...' : '导出 CSV'}
+            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label="刷新审计日志"
+                  disabled={logsQuery.isFetching || Boolean(urlValidationError)}
+                  onClick={() => void logsQuery.refetch()}
+                  className="px-2.5"
+                >
+                  <RefreshCw className={cn('size-3.5', logsQuery.isFetching && 'animate-spin')} />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>刷新审计日志</TooltipContent>
+            </Tooltip>
+          </div>
         }
       />
 

@@ -137,6 +137,17 @@ func requireIdempotency(
 	routePattern string,
 	next http.HandlerFunc,
 ) http.HandlerFunc {
+	return requireIdempotencyWithLimit(logger, store, scope, routePattern, int64(MaxRequestBodyBytes), next)
+}
+
+func requireIdempotencyWithLimit(
+	logger *slog.Logger,
+	store IdempotencyStore,
+	scope IdempotencyScope,
+	routePattern string,
+	maxBodyBytes int64,
+	next http.HandlerFunc,
+) http.HandlerFunc {
 	if store == nil {
 		return next
 	}
@@ -162,7 +173,7 @@ func requireIdempotency(
 		if r.Body == nil {
 			r.Body = http.NoBody
 		}
-		body, ok := ReadSmallRequestBody(logger, w, r)
+		body, ok := ReadRequestBodyWithLimit(logger, w, r, maxBodyBytes)
 		if !ok {
 			return
 		}

@@ -1,15 +1,20 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowRight,
+  Ban,
   Check,
+  CheckCircle2,
   ChevronDown,
   CornerDownLeft,
+  Download,
   Eye,
   Keyboard,
   LayoutList,
   Link2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Rows3,
   Search,
   Send,
@@ -17,6 +22,7 @@ import {
   Sparkles,
   Tag as TagIcon,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -69,15 +75,20 @@ import { canWriteLinks } from '@/features/auth/permissions';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_LINK_SEARCH_BYTES, MAX_TAG_FILTER_IDS } from '@/lib/constants';
+import { translateAPIError } from '@/lib/error-messages';
 import { utf8ByteLength } from '@/lib/form-helpers';
 import { copyToClipboard } from '@/lib/format';
 import { buildShortUrl, isExactShortCode } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
   type AdminLink,
+  type BulkLinkAction,
+  type BulkLinkActionResponse,
   type LinkSort,
   type LinkStatusFilter,
   type TagMatchMode,
+  exportLinksCSV,
+  useBulkLinkAction,
   useCreateLink,
   useDeleteLink,
   useInfiniteLinks,
@@ -87,6 +98,7 @@ import {
   useTags,
   useUpdateLink,
 } from './api';
+import { BulkImportDialog } from './BulkImportDialog';
 import { LinkCard, type LinksViewMode } from './LinkCard';
 import { LinkFormDialog } from './LinkFormDialog';
 import { TagBadge } from './TagBadge';
@@ -153,6 +165,25 @@ function persistView(view: LinksViewMode): void {
   }
 }
 
+const MAX_BULK_SELECTED = 100;
+
+const UNDO_ACTION_MAP: Partial<Record<BulkLinkAction, BulkLinkAction>> = {
+  enable: 'disable',
+  disable: 'enable',
+  delete: 'restore',
+  restore: 'delete',
+};
+
+const BULK_ACTION_LABELS: Record<BulkLinkAction, string> = {
+  enable: '启用',
+  disable: '停用',
+  delete: '移入回收站',
+  restore: '恢复',
+  permanent_delete: '彻底删除',
+  add_tags: '添加标签',
+  remove_tags: '移除标签',
+};
+
 export function LinksPage() {
   const { org } = useCurrentOrg();
   const navigate = useNavigate();
@@ -196,6 +227,9 @@ export function LinksPage() {
 
   // 弹窗与行级操作状态
   const [formOpen, setFormOpen] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [bulkPurging, setBulkPurging] = useState(false);
   const [quickDialogUrl, setQuickDialogUrl] = useState('');
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
@@ -205,6 +239,24 @@ export function LinksPage() {
   const [purgingLink, setPurgingLink] = useState<AdminLink | null>(null);
   const [mutatingCode, setMutatingCode] = useState<string | null>(null);
   const [focusedCode, setFocusedCode] = useState<string | null>(null);
+
+  const selectionScopeKey = `${org.id}|${trashed ? '1' : '0'}|${statusFilter}|${urlQuery}|${selectedTagIdsParam}|${tagMode}`;
+  const [prevSelectionScopeKey, setPrevSelectionScopeKey] = useState(selectionScopeKey);
+  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [bulkResult, setBulkResult] = useState<BulkLinkActionResponse | null>(null);
+  if (selectionScopeKey !== prevSelectionScopeKey) {
+    setPrevSelectionScopeKey(selectionScopeKey);
+    if (selectedCodes.length > 0) {
+      setSelectedCodes([]);
+    }
+    if (bulkResult !== null) {
+      setBulkResult(null);
+    }
+  }
+
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const [listScrollMargin, setListScrollMargin] = useState(0);
+  const listScrollMarginRef = useRef(0);
 
   function updateQueryParams(updates: {
     trashed?: boolean;
@@ -296,6 +348,7 @@ export function LinksPage() {
   const deleteLink = useDeleteLink(org.id);
   const restoreLink = useRestoreLink(org.id);
   const permanentDeleteLink = usePermanentDeleteLink(org.id);
+  const bulkLinkAction = useBulkLinkAction(org.id);
 
   const allLinks = useMemo(() => {
     const pages = linksQuery.data?.pages;
@@ -312,6 +365,28 @@ export function LinksPage() {
     return deduped;
   }, [linksQuery.data]);
 
+  const allLinksCodeSet = useMemo(() => new Set(allLinks.map((item) => item.code)), [allLinks]);
+  const effectiveSelectedCodes = useMemo(
+    () => selectedCodes.filter((code) => allLinksCodeSet.has(code)),
+    [allLinksCodeSet, selectedCodes],
+  );
+  const selectedCodeSet = useMemo(() => new Set(effectiveSelectedCodes), [effectiveSelectedCodes]);
+
+  const rowVirtualizer = useWindowVirtualizer({
+    count: allLinks.length,
+    estimateSize: () => (view === 'rows' ? 68 : 126),
+    overscan: 6,
+    scrollMargin: listScrollMargin,
+    initialRect: { width: 1024, height: 800 },
+    getItemKey: (index) => allLinks[index]?.code ?? index,
+    measureElement: (el, _entry, instance) => {
+      const height = el.getBoundingClientRect().height;
+      if (height > 0) return height;
+      const idx = Number(el.getAttribute('data-index'));
+      return instance.options.estimateSize(Number.isNaN(idx) ? 0 : idx);
+    },
+  });
+
   const focusedLink = useMemo(
     () => (focusedCode ? (allLinks.find((item) => item.code === focusedCode) ?? null) : null),
     [allLinks, focusedCode],
@@ -320,7 +395,13 @@ export function LinksPage() {
   // 非输入态下支持 C 创建、/ 搜索、J/K 或方向键导航、Enter/E/Q 快捷操作与 ? 查看说明。
   useEffect(() => {
     const anyModalOpen =
-      formOpen || tagManagerOpen || mobileFiltersOpen || purgingLink !== null || qrLink !== null;
+      formOpen ||
+      bulkImportOpen ||
+      bulkPurging ||
+      tagManagerOpen ||
+      mobileFiltersOpen ||
+      purgingLink !== null ||
+      qrLink !== null;
 
     function onKeyDown(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -371,15 +452,23 @@ export function LinksPage() {
       if (e.key === 'j' || e.key === 'ArrowDown') {
         e.preventDefault();
         const curIdx = focusedCode ? allLinks.findIndex((item) => item.code === focusedCode) : -1;
-        const nextItem = allLinks[Math.min(allLinks.length - 1, curIdx + 1)];
-        if (nextItem) setFocusedCode(nextItem.code);
+        const nextIdx = Math.min(allLinks.length - 1, curIdx + 1);
+        const nextItem = allLinks[nextIdx];
+        if (nextItem) {
+          setFocusedCode(nextItem.code);
+          rowVirtualizer.scrollToIndex(nextIdx, { align: 'auto' });
+        }
         return;
       }
       if (e.key === 'k' || e.key === 'ArrowUp') {
         e.preventDefault();
         const curIdx = focusedCode ? allLinks.findIndex((item) => item.code === focusedCode) : -1;
-        const prevItem = allLinks[Math.max(0, curIdx <= 0 ? 0 : curIdx - 1)];
-        if (prevItem) setFocusedCode(prevItem.code);
+        const prevIdx = Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+        const prevItem = allLinks[prevIdx];
+        if (prevItem) {
+          setFocusedCode(prevItem.code);
+          rowVirtualizer.scrollToIndex(prevIdx, { align: 'auto' });
+        }
         return;
       }
 
@@ -416,6 +505,8 @@ export function LinksPage() {
   }, [
     allLinks,
     analyticsEnabled,
+    bulkImportOpen,
+    bulkPurging,
     focusedCode,
     focusedLink,
     formOpen,
@@ -425,6 +516,7 @@ export function LinksPage() {
     purgingLink,
     qrLink,
     quotaUnavailable,
+    rowVirtualizer,
     searchParams,
     shortcutHelpOpen,
     tagManagerOpen,
@@ -436,6 +528,8 @@ export function LinksPage() {
   useEffect(() => {
     const anyModalOpen =
       formOpen ||
+      bulkImportOpen ||
+      bulkPurging ||
       tagManagerOpen ||
       mobileFiltersOpen ||
       shortcutHelpOpen ||
@@ -475,6 +569,8 @@ export function LinksPage() {
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, [
+    bulkImportOpen,
+    bulkPurging,
     formOpen,
     mobileFiltersOpen,
     purgingLink,
@@ -495,6 +591,36 @@ export function LinksPage() {
     (!trashed && statusFilter !== '' ? 1 : 0) +
     (!trashed ? selectedTagIds.length : 0) +
     (!trashed && effectiveSort !== 'id' ? 1 : 0);
+
+  useEffect(() => {
+    const el = listContainerRef.current;
+    if (!el) return;
+    let rafId: number | null = null;
+    const measureMargin = () => {
+      const next = el.offsetTop;
+      if (next !== listScrollMarginRef.current) {
+        listScrollMarginRef.current = next;
+        setListScrollMargin(next);
+      }
+    };
+    const scheduleMeasure = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        measureMargin();
+      });
+    };
+    scheduleMeasure();
+    window.addEventListener('resize', scheduleMeasure);
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null;
+    observer?.observe(el);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', scheduleMeasure);
+      observer?.disconnect();
+    };
+  }, [allLinks.length, view, trashed, writable, hasActiveFilters]);
 
   function handleClearFilters() {
     if (debounceTimerRef.current !== null) {
@@ -618,6 +744,101 @@ export function LinksPage() {
     }
   }
 
+  const allSelectedLoaded =
+    allLinks.length > 0 &&
+    allLinks.slice(0, MAX_BULK_SELECTED).every((link) => selectedCodeSet.has(link.code));
+
+  function handleToggleSelectCode(code: string) {
+    setSelectedCodes((prev) => {
+      if (prev.includes(code)) {
+        return prev.filter((item) => item !== code);
+      }
+      if (prev.length >= MAX_BULK_SELECTED) {
+        toast.error(`单次批量操作最多选择 ${MAX_BULK_SELECTED} 条短链`);
+        return prev;
+      }
+      return [...prev, code];
+    });
+  }
+
+  function handleToggleSelectAllLoaded() {
+    if (allSelectedLoaded) {
+      setSelectedCodes([]);
+      return;
+    }
+    const slice = allLinks.slice(0, MAX_BULK_SELECTED).map((item) => item.code);
+    if (allLinks.length > MAX_BULK_SELECTED) {
+      toast.info(`已选中前 ${MAX_BULK_SELECTED} 条短链（单次批量上限 ${MAX_BULK_SELECTED} 条）`);
+    }
+    setSelectedCodes(slice);
+  }
+
+  async function handleExportCSV() {
+    setExporting(true);
+    try {
+      await exportLinksCSV(org.id, {
+        status: trashed ? undefined : statusFilter || undefined,
+        q: urlQuery || undefined,
+        trashed,
+        tagIds: selectedTagIds,
+        tagMode,
+      });
+      toast.success('短链 CSV 导出已开始下载');
+    } catch (err) {
+      toast.error(`导出失败：${getErrorMessage(err)}`);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function executeBulkAction(
+    action: BulkLinkAction,
+    codes: string[],
+    tagIds?: number[],
+    isUndo = false,
+  ) {
+    if (codes.length === 0) return;
+    try {
+      const res = await bulkLinkAction.mutateAsync({
+        action,
+        codes,
+        ...(tagIds && tagIds.length > 0 ? { tag_ids: tagIds } : {}),
+      });
+      if (res.failed_count > 0) {
+        setBulkResult(res);
+        setSelectedCodes(res.failed.map((item) => item.code));
+      } else {
+        setBulkResult(null);
+        setSelectedCodes([]);
+      }
+
+      const actionLabel = BULK_ACTION_LABELS[action];
+      if (res.succeeded_count > 0) {
+        const summary = isUndo
+          ? `已撤销批量操作：已${actionLabel} ${res.succeeded_count} 条`
+          : res.failed_count > 0
+            ? `批量${actionLabel}完成：成功 ${res.succeeded_count} 条，失败 ${res.failed_count} 条`
+            : `已批量${actionLabel} ${res.succeeded_count} 条短链`;
+        const undoAction = !isUndo ? UNDO_ACTION_MAP[action] : undefined;
+        toast.success(summary, {
+          ...(undoAction && res.succeeded_codes.length > 0
+            ? {
+                action: {
+                  label: '撤销',
+                  onClick: () =>
+                    void executeBulkAction(undoAction, res.succeeded_codes, undefined, true),
+                },
+              }
+            : {}),
+        });
+      } else if (res.failed_count > 0) {
+        toast.error(`批量${actionLabel}失败：${res.failed_count} 条短链未处理`);
+      }
+    } catch (err) {
+      toast.error(`批量操作失败：${getErrorMessage(err)}`);
+    }
+  }
+
   const quickShortUrl = quickCreated ? buildShortUrl(quickCreated.code, publicBaseUrl) : '';
   const showQuickHttpsHint =
     Boolean(quickUrl.trim()) &&
@@ -719,6 +940,30 @@ export function LinksPage() {
               </TooltipTrigger>
               <TooltipContent>键盘快捷键 (?)</TooltipContent>
             </Tooltip>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={exporting || searchTooLong}
+              onClick={() => void handleExportCSV()}
+            >
+              <Download className="size-3.5" />
+              {exporting ? '导出中…' : '导出 CSV'}
+            </Button>
+
+            {writable && !trashed && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={quotaUnavailable}
+                onClick={() => setBulkImportOpen(true)}
+              >
+                <Upload className="size-3.5" />
+                批量导入
+              </Button>
+            )}
 
             {createBtn}
           </div>
@@ -1149,6 +1394,42 @@ export function LinksPage() {
 
       {searchTooLong && <ErrorAlert compact message="搜索关键词过长，请精简后再试" />}
 
+      {bulkResult && bulkResult.failed_count > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border-[1.25px] border-ink bg-hl-yellow/35 px-4 py-3 text-xs"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1.5">
+              <p className="font-semibold text-ink">
+                批量{BULK_ACTION_LABELS[bulkResult.action]}部分完成：成功{' '}
+                {bulkResult.succeeded_count} 条，失败 {bulkResult.failed_count} 条
+              </p>
+              <ul className="space-y-1 text-ink-secondary">
+                {bulkResult.failed.map((item) => (
+                  <li key={item.code} className="flex flex-wrap items-center gap-1.5">
+                    <code className="rounded bg-card px-1.5 py-0.5 font-mono font-semibold text-ink">
+                      /r/{item.code}
+                    </code>
+                    <span>{translateAPIError(item.message, undefined, item.error_code)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="关闭批量结果提示"
+              className="h-7 px-2 text-xs text-ink-secondary"
+              onClick={() => setBulkResult(null)}
+            >
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {linksQuery.isError && (
         <ErrorAlert
           message={`加载短链失败：${getErrorMessage(linksQuery.error)}`}
@@ -1221,35 +1502,259 @@ export function LinksPage() {
         />
       ) : (
         <div className="space-y-4">
-          <div className={cn(view === 'cards' ? 'space-y-2.5' : 'ink-box overflow-hidden')}>
-            {allLinks.map((link) => (
-              <LinkCard
-                key={link.code}
-                orgId={org.id}
-                link={link}
-                publicBaseUrl={publicBaseUrl}
-                analyticsEnabled={analyticsEnabled}
-                view={view}
-                writable={writable}
-                trashed={trashed}
-                mutating={mutatingCode === link.code}
-                focused={focusedCode === link.code}
-                selectedTagIds={selectedTagIds}
-                onTagClick={handleToggleTagFilter}
-                onEdit={(item) => {
-                  setQuickDialogUrl('');
-                  setEditingLink(item);
-                  setFormOpen(true);
-                }}
-                onShowQRCode={(item) => setQrLink(item)}
-                onToggleDisable={(item) => void handleToggleDisable(item)}
-                onDelete={(item) => void handleSoftDelete(item)}
-                onRestore={(item) => void handleRestore(item)}
-                onPermanentDelete={(item) => setPurgingLink(item)}
-                onPrefetch={prefetchDetail}
-              />
-            ))}
+          {writable && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-[1.25px] border-ink/35 bg-paper-warm/60 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={handleToggleSelectAllLoaded}
+                >
+                  {allSelectedLoaded ? '取消全选' : '全选已加载'}
+                </Button>
+                <span className="text-ink-secondary tabular-nums">
+                  已选{' '}
+                  <strong className="font-semibold text-ink">
+                    {effectiveSelectedCodes.length}
+                  </strong>{' '}
+                  / {MAX_BULK_SELECTED} 条（已加载 {allLinks.length} 条）
+                </span>
+              </div>
+              {effectiveSelectedCodes.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-ink-secondary"
+                  onClick={() => setSelectedCodes([])}
+                >
+                  清空选择
+                </Button>
+              )}
+            </div>
+          )}
+
+          <div
+            ref={listContainerRef}
+            className={cn('relative', view === 'rows' && 'ink-box overflow-hidden')}
+            style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+          >
+            {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+              const link = allLinks[virtualRow.index];
+              if (!link) return null;
+              const isSelected = selectedCodeSet.has(link.code);
+              return (
+                <div
+                  key={link.code}
+                  data-index={virtualRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  className={view === 'cards' ? 'pb-2.5' : undefined}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)`,
+                  }}
+                >
+                  <LinkCard
+                    orgId={org.id}
+                    link={link}
+                    publicBaseUrl={publicBaseUrl}
+                    analyticsEnabled={analyticsEnabled}
+                    view={view}
+                    writable={writable}
+                    trashed={trashed}
+                    selectable={writable}
+                    selected={isSelected}
+                    selectionDisabled={
+                      !isSelected && effectiveSelectedCodes.length >= MAX_BULK_SELECTED
+                    }
+                    onToggleSelect={handleToggleSelectCode}
+                    mutating={mutatingCode === link.code}
+                    focused={focusedCode === link.code}
+                    selectedTagIds={selectedTagIds}
+                    onTagClick={handleToggleTagFilter}
+                    onEdit={(item) => {
+                      setQuickDialogUrl('');
+                      setEditingLink(item);
+                      setFormOpen(true);
+                    }}
+                    onShowQRCode={(item) => setQrLink(item)}
+                    onToggleDisable={(item) => void handleToggleDisable(item)}
+                    onDelete={(item) => void handleSoftDelete(item)}
+                    onRestore={(item) => void handleRestore(item)}
+                    onPermanentDelete={(item) => setPurgingLink(item)}
+                    onPrefetch={prefetchDetail}
+                  />
+                </div>
+              );
+            })}
           </div>
+
+          {writable && effectiveSelectedCodes.length > 0 && (
+            <div
+              role="region"
+              aria-label="批量操作栏"
+              className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-[1.5px] border-ink bg-card px-4 py-2.5 shadow-[4px_4px_0_0_var(--color-ink)]"
+            >
+              <div className="flex items-center gap-2 text-xs font-medium text-ink">
+                <span className="rounded-full bg-hl-yellow px-2 py-0.5 font-bold tabular-nums">
+                  已选 {effectiveSelectedCodes.length} 条
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-ink-secondary"
+                  disabled={bulkLinkAction.isPending}
+                  onClick={() => setSelectedCodes([])}
+                >
+                  清空选择
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!trashed ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={bulkLinkAction.isPending}
+                      onClick={() => void executeBulkAction('enable', effectiveSelectedCodes)}
+                    >
+                      <CheckCircle2 className="size-3.5" />
+                      启用
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={bulkLinkAction.isPending}
+                      onClick={() => void executeBulkAction('disable', effectiveSelectedCodes)}
+                    >
+                      <Ban className="size-3.5" />
+                      停用
+                    </Button>
+                    {orgTags.length > 0 && (
+                      <>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-xs"
+                              disabled={bulkLinkAction.isPending}
+                            >
+                              <TagIcon className="size-3.5" />
+                              加标签
+                              <ChevronDown className="size-3.5" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="max-h-60 w-48 overflow-y-auto"
+                          >
+                            <DropdownMenuLabel>选择要添加的标签</DropdownMenuLabel>
+                            <DropdownMenuSeparator />
+                            {orgTags.map((tag) => (
+                              <DropdownMenuItem
+                                key={tag.id}
+                                onSelect={() =>
+                                  void executeBulkAction('add_tags', effectiveSelectedCodes, [
+                                    tag.id,
+                                  ])
+                                }
+                              >
+                                {tag.name}
+                              </DropdownMenuItem>
+                            ))}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-xs"
+                              disabled={bulkLinkAction.isPending}
+                            >
+                              <TagIcon className="size-3.5" />
+                              删标签
+                              <ChevronDown className="size-3.5" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="max-h-60 w-48 overflow-y-auto"
+                          >
+                            <DropdownMenuLabel>选择要移除的标签</DropdownMenuLabel>
+                            <DropdownMenuSeparator />
+                            {orgTags.map((tag) => (
+                              <DropdownMenuItem
+                                key={tag.id}
+                                onSelect={() =>
+                                  void executeBulkAction('remove_tags', effectiveSelectedCodes, [
+                                    tag.id,
+                                  ])
+                                }
+                              >
+                                {tag.name}
+                              </DropdownMenuItem>
+                            ))}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </>
+                    )}
+                    <Button
+                      type="button"
+                      variant="destructiveOutline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={bulkLinkAction.isPending}
+                      onClick={() => void executeBulkAction('delete', effectiveSelectedCodes)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      移入回收站
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={bulkLinkAction.isPending}
+                      onClick={() => void executeBulkAction('restore', effectiveSelectedCodes)}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      恢复
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={bulkLinkAction.isPending}
+                      onClick={() => setBulkPurging(true)}
+                    >
+                      <Trash2 className="size-3.5" />
+                      彻底删除
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
 
           {linksQuery.hasNextPage && (
             <div className="flex justify-center pt-1">
@@ -1449,6 +1954,23 @@ export function LinksPage() {
         pending={permanentDeleteLink.isPending}
         onConfirm={handleConfirmPermanentDelete}
       />
+
+      <ConfirmDialog
+        open={bulkPurging}
+        onOpenChange={(open) => {
+          if (!open) setBulkPurging(false);
+        }}
+        title={`彻底删除选中的 ${effectiveSelectedCodes.length} 条短链？`}
+        description="彻底删除后将永久销毁主记录并异步清除历史统计数据，无法恢复。"
+        confirmLabel="确认彻底删除"
+        pending={bulkLinkAction.isPending}
+        onConfirm={async () => {
+          await executeBulkAction('permanent_delete', effectiveSelectedCodes);
+          setBulkPurging(false);
+        }}
+      />
+
+      <BulkImportDialog orgId={org.id} open={bulkImportOpen} onOpenChange={setBulkImportOpen} />
     </div>
   );
 }

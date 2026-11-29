@@ -23,6 +23,7 @@
 | 2026-11-24 | [全量架构深度审查与四批次系统加固复盘](2026-11-24-full-architecture-audit.md) | 架构审查 | [ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md) |
 | 2026-11-28 | [10 万行合成数据验证短链 pg_trgm 检索、RLS 下推阻断与审计分区裁剪](2026-11-28-link-search-trgm-and-audit-partition-tuning.md) | 闭环 B2 | [links.md](../domains/links.md)、[jobs-integrations.md](../domains/jobs-integrations.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md) |
 | 2026-11-28 | [分布式 Redis Lua 限流、多副本缓存击穿对比、慢依赖混沌演练与 PG 诊断复盘](2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md) | 闭环 B3 演练与压测 | [ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)、[ADR 0006](../adr/0006-redis-cache-design.md) |
+| 2026-11-29 | [PostgreSQL RLS 禁用直接 COPY 实证、unnest 批量导入吞吐基线与流式 CSV 并发边界复盘](2026-11-29-c3-bulk-import-unnest-vs-copy-and-streaming-export.md) | 闭环 C3 压测与验证 | [links.md](../domains/links.md)、[platform.md](../domains/platform.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md) |
 
 ## 模板
 

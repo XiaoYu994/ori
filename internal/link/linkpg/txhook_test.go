@@ -117,6 +117,13 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 		if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
 			t.Fatalf("Update url: %v", err)
 		}
+		// 请求显式携带了相同 URL 时不视为目标变更，不得重复入队风控扫描。
+		if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+			t.Fatalf("Update same url: %v", err)
+		}
+		if got := countJobsByKind(t, store, job.KindLinkRiskScan); got != 2 {
+			t.Fatalf("risk_scan jobs after unchanged url update = %d, want 2", got)
+		}
 		if err := store.Delete(ctx, tenantID, l.Code); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}

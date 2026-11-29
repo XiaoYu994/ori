@@ -19,6 +19,19 @@ func ScanHook() pgtx.TxHook {
 				Code:   e.Link.Code,
 				URL:    e.Link.URL,
 			})
+		case link.BulkCreatedEvent:
+			if len(e.Links) == 0 {
+				return nil
+			}
+			payloads := make([]ScanPayload, 0, len(e.Links))
+			for _, l := range e.Links {
+				payloads = append(payloads, ScanPayload{
+					LinkID: l.ID,
+					Code:   l.Code,
+					URL:    l.URL,
+				})
+			}
+			return pgtx.EnqueueJobsBatch(ctx, tx, job.KindLinkRiskScan, e.TenantID, payloads)
 		case link.UpdatedEvent:
 			if !e.URLChanged {
 				return nil

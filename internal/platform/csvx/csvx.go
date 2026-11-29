@@ -1,0 +1,244 @@
+/*
+Package csvx 提供零业务依赖的 CSV 安全转义与基于 io.Pipe 的 HTTP 流式导出底座。
+
+1. 公式注入防护（SanitizeCell / SanitizeRow）：对以 =、+、-、@、\t、\r（含前置空白）开头的值前置单引号，并剥离 NUL 字节；
+2. HTTP 流式输出（StreamHTTP）：使用 io.Pipe 边生成边写出与分块 Flush，响应客户端断连与优雅关停立即取消上下文，防 OOM 与 WriteTimeout 截断。
+*/
+package csvx
+
+import (
+	"context"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const (
+	defaultFilename          = "export.csv"
+	defaultChunkWriteTimeout = 30 * time.Second
+	defaultMaxDuration       = 5 * time.Minute
+	pipeReadBufSize          = 32 * 1024
+	csvFlushIntervalRows     = 64
+)
+
+// StreamOptions 控制 HTTP 流式 CSV 导出的文件名、表头、单块写超时、总时长上限与关停退出信号。
+type StreamOptions struct {
+	Filename          string
+	Header            []string
+	ChunkWriteTimeout time.Duration
+	MaxDuration       time.Duration
+	ShutdownCh        <-chan struct{}
+	OnError           func(error)
+}
+
+/*
+SanitizeCell 对单个 CSV 单元格做公式注入防护：
+剥离 NUL 字节后，若首字符为 \t/\r 或忽略前置空白后首字符为 =/+/-/@，前置单引号 ' 防止电子表格软件当作公式执行。
+*/
+func SanitizeCell(s string) string {
+	if strings.ContainsRune(s, '\x00') {
+		s = strings.ReplaceAll(s, "\x00", "")
+	}
+	if s == "" {
+		return ""
+	}
+	if s[0] == '\t' || s[0] == '\r' {
+		return "'" + s
+	}
+	trimmed := strings.TrimLeft(s, " \t\r\n")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + s
+		}
+	}
+	return s
+}
+
+// SanitizeRow 返回对每列执行公式注入转义后的新切片，不修改入参。
+func SanitizeRow(row []string) []string {
+	if row == nil {
+		return nil
+	}
+	out := make([]string, len(row))
+	for i, cell := range row {
+		out[i] = SanitizeCell(cell)
+	}
+	return out
+}
+
+func sanitizeDownloadFilename(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		switch r {
+		case '"', '\\', '/', ';':
+			return -1
+		default:
+			return r
+		}
+	}, strings.TrimSpace(raw))
+	if cleaned == "" {
+		return defaultFilename
+	}
+	return cleaned
+}
+
+/*
+StreamHTTP 使用 io.Pipe 将 produce 产出的 CSV 行流式写往 HTTP 响应：
+1. 写响应头与 200 OK（HEAD 请求仅输出响应头）；
+2. 生产者通过 emit 逐行写入（自动公式注入转义并每 64 行 Flush 推动管道）；
+3. 主协程按 32 KiB 分块读取管道并利用 ResponseController.SetWriteDeadline 逐块续期写回；
+4. 客户端断开、写超时、MaxDuration 到期或 ShutdownCh 关闭均立即取消 streamCtx 终止下游数据库查询并等待生产者退出。
+*/
+func StreamHTTP(
+	w http.ResponseWriter,
+	r *http.Request,
+	opts StreamOptions,
+	produce func(ctx context.Context, emit func(row []string) error) error,
+) {
+	if r.Context().Err() != nil {
+		return
+	}
+
+	chunkWriteTimeout := opts.ChunkWriteTimeout
+	if chunkWriteTimeout <= 0 {
+		chunkWriteTimeout = defaultChunkWriteTimeout
+	}
+	maxDuration := opts.MaxDuration
+	if maxDuration <= 0 {
+		maxDuration = defaultMaxDuration
+	}
+	filename := sanitizeDownloadFilename(opts.Filename)
+
+	// LIFO：确保返回前先 cancel() 通知 watcher 与生产者，再 wg.Wait() 收敛全部后台协程。
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	streamCtx, cancel := context.WithTimeout(r.Context(), maxDuration)
+	defer cancel()
+
+	if opts.ShutdownCh != nil {
+		wg.Go(func() {
+			select {
+			case <-opts.ShutdownCh:
+				cancel()
+			case <-streamCtx.Done():
+			}
+		})
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	if r.Method == http.MethodHead {
+		return
+	}
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pr.Close() }()
+
+	var prodErr error
+	wg.Go(func() {
+		cw := csv.NewWriter(pw)
+		var err error
+		if len(opts.Header) > 0 {
+			if err = cw.Write(SanitizeRow(opts.Header)); err == nil {
+				cw.Flush()
+				err = cw.Error()
+			}
+		}
+		if err == nil {
+			pending := 0
+			emit := func(row []string) error {
+				if ctxErr := streamCtx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if wErr := cw.Write(SanitizeRow(row)); wErr != nil {
+					return wErr
+				}
+				pending++
+				if pending >= csvFlushIntervalRows {
+					pending = 0
+					cw.Flush()
+					if fErr := cw.Error(); fErr != nil {
+						return fErr
+					}
+				}
+				return nil
+			}
+			if produce != nil {
+				err = produce(streamCtx, emit)
+			}
+		}
+		cw.Flush()
+		if cwErr := cw.Error(); err == nil && cwErr != nil {
+			err = cwErr
+		}
+		prodErr = err
+		_ = pw.CloseWithError(err)
+	})
+
+	rc := http.NewResponseController(w)
+	buf := make([]byte, pipeReadBufSize)
+	var writeErr error
+	for {
+		n, readErr := pr.Read(buf)
+		if n > 0 {
+			if err := writeHTTPChunk(rc, w, chunkWriteTimeout, buf[:n]); err != nil {
+				writeErr = err
+				cancel()
+				_ = pr.CloseWithError(err)
+				break
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				cancel()
+			}
+			break
+		}
+	}
+	if writeErr == nil && chunkWriteTimeout > 0 {
+		if err := rc.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			writeErr = err
+		}
+	}
+
+	cancel()
+	wg.Wait()
+
+	if opts.OnError != nil {
+		if prodErr != nil && !errors.Is(prodErr, context.Canceled) && !errors.Is(prodErr, io.ErrClosedPipe) {
+			opts.OnError(prodErr)
+		} else if prodErr == nil && writeErr != nil && !errors.Is(writeErr, context.Canceled) {
+			opts.OnError(writeErr)
+		}
+	}
+}
+
+func writeHTTPChunk(rc *http.ResponseController, w http.ResponseWriter, timeout time.Duration, p []byte) error {
+	if timeout > 0 {
+		if err := rc.SetWriteDeadline(time.Now().Add(timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
+	}
+	if _, err := w.Write(p); err != nil {
+		return err
+	}
+	if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}

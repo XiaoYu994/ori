@@ -120,6 +120,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		keyAID, keyBID         int64
 		invAID, invBID         int64
 		webhookAID, webhookBID int64
+		importAID, importBID   int64
 	)
 	if err := store.db.QueryRowContext(ctx, `INSERT INTO tenants (name) VALUES ('tenant-b') RETURNING id`).Scan(&tenantB); err != nil {
 		t.Fatalf("insert tenantB: %v", err)
@@ -131,7 +132,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		t.Fatalf("insert userB: %v", err)
 	}
 
-	seedTenant := func(tid, uid int64, suffix string) (linkID, tagID, keyID, invID, whID int64) {
+	seedTenant := func(tid, uid int64, suffix string) (linkID, tagID, keyID, invID, whID, importID int64) {
 		if err := store.db.QueryRowContext(ctx,
 			`INSERT INTO links (code, url, tenant_id) VALUES ($1, $2, $3) RETURNING id`,
 			"rls000"+suffix, "https://example.com/"+suffix, tid,
@@ -199,11 +200,25 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		); err != nil {
 			t.Fatalf("seed idempotency_key %s: %v", suffix, err)
 		}
-		return linkID, tagID, keyID, invID, whID
+		if err := store.db.QueryRowContext(ctx,
+			`INSERT INTO import_jobs (tenant_id, created_by, actor_kind, actor_id, filename, status, total_rows, processed_rows, succeeded_rows, failed_rows)
+			 VALUES ($1, $2, 'user', $2, $3, 'pending', 1, 0, 0, 0) RETURNING id`,
+			tid, uid, "seed-"+suffix+".csv",
+		).Scan(&importID); err != nil {
+			t.Fatalf("seed import_job %s: %v", suffix, err)
+		}
+		if _, err := store.db.ExecContext(ctx,
+			`INSERT INTO import_job_errors (tenant_id, import_job_id, row_number, raw_url, error_code, error_message)
+			 VALUES ($1, $2, 1, 'bad-url', 'INVALID_URL', 'invalid url')`,
+			tid, importID,
+		); err != nil {
+			t.Fatalf("seed import_job_error %s: %v", suffix, err)
+		}
+		return linkID, tagID, keyID, invID, whID, importID
 	}
 
-	linkAID, tagAID, keyAID, invAID, webhookAID = seedTenant(tenantA, userA, "aa")
-	linkBID, tagBID, keyBID, invBID, webhookBID = seedTenant(tenantB, userB, "bb")
+	linkAID, tagAID, keyAID, invAID, webhookAID, importAID = seedTenant(tenantA, userA, "aa")
+	linkBID, tagBID, keyBID, invBID, webhookBID, importBID = seedTenant(tenantB, userB, "bb")
 	if _, err := store.db.ExecContext(ctx,
 		`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at)
 		 VALUES ('user', $1, NULL, 'POST /api/v1/orgs', decode(repeat('cc', 32), 'hex'), decode(repeat('cc', 32), 'hex'), 'in_progress', now() + interval '1 hour')`,
@@ -213,7 +228,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 	}
 
 	err := store.withTenantTx(ctx, tenantA, nil, func(tx *sql.Tx) error {
-		// 1. 故意不写 WHERE tenant_id：12 张受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
+		// 1. 故意不写 WHERE tenant_id：14 张受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
 		expectedCounts := map[string]int{
 			"tenants":            1,
 			"links":              1,
@@ -227,6 +242,8 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			"webhooks":           1,
 			"webhook_deliveries": 1,
 			"idempotency_keys":   1,
+			"import_jobs":        1,
+			"import_job_errors":  1,
 		}
 		for table, wantCount := range expectedCounts {
 			total, tenantsSeen := countTableRowsTx(t, ctx, tx, table)
@@ -250,6 +267,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			{"delete invitations B", `DELETE FROM invitations WHERE id = $1`, []any{invBID}},
 			{"update webhooks B", `UPDATE webhooks SET url = 'https://evil.example' WHERE id = $1`, []any{webhookBID}},
 			{"delete idempotency_keys B", `DELETE FROM idempotency_keys WHERE tenant_id = $1`, []any{tenantB}},
+			{"update import_jobs B", `UPDATE import_jobs SET filename = 'evil.csv' WHERE id = $1`, []any{importBID}},
 		}
 		for _, tc := range zeroUpdates {
 			res, err := tx.ExecContext(ctx, tc.sql, tc.args...)
@@ -284,6 +302,10 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at) VALUES ('tenant', $1, $1, 'POST /api/v1/links', decode(repeat('dd', 32), 'hex'), decode(repeat('dd', 32), 'hex'), 'in_progress', now() + interval '1 hour')`, tenantB)
 		execExpectDenied(t, ctx, tx, "insert user idempotency_key as tenant role",
 			`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at) VALUES ('user', $1, NULL, 'POST /api/v1/orgs', decode(repeat('ee', 32), 'hex'), decode(repeat('ee', 32), 'hex'), 'in_progress', now() + interval '1 hour')`, userA)
+		execExpectDenied(t, ctx, tx, "insert import_jobs B",
+			`INSERT INTO import_jobs (tenant_id, actor_kind, actor_id, filename) VALUES ($1, 'user', $2, 'evil.csv')`, tenantB, userA)
+		execExpectDenied(t, ctx, tx, "insert import_job_errors B",
+			`INSERT INTO import_job_errors (tenant_id, import_job_id, row_number, raw_url, error_code, error_message) VALUES ($1, $2, 2, 'bad', 'INVALID_URL', 'invalid')`, tenantB, importBID)
 
 		execExpectDenied(t, ctx, tx, "steal link tenant_id", `UPDATE links SET tenant_id = $1 WHERE id = $2`, tenantB, linkAID)
 		execExpectDenied(t, ctx, tx, "steal tag tenant_id", `UPDATE tags SET tenant_id = $1 WHERE id = $2`, tenantB, tagAID)
@@ -293,8 +315,10 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		execExpectDenied(t, ctx, tx, "steal invitation tenant_id", `UPDATE invitations SET tenant_id = $1 WHERE id = $2`, tenantB, invAID)
 		execExpectDenied(t, ctx, tx, "steal webhook tenant_id", `UPDATE webhooks SET tenant_id = $1 WHERE id = $2`, tenantB, webhookAID)
 		execExpectDenied(t, ctx, tx, "steal idempotency tenant_id", `UPDATE idempotency_keys SET scope_id = $1, tenant_id = $1 WHERE tenant_id = $2`, tenantB, tenantA)
+		execExpectDenied(t, ctx, tx, "steal import_jobs tenant_id", `UPDATE import_jobs SET tenant_id = $1 WHERE id = $2`, tenantB, importAID)
+		execExpectDenied(t, ctx, tx, "steal import_job_errors tenant_id", `UPDATE import_job_errors SET tenant_id = $1 WHERE import_job_id = $2`, tenantB, importAID)
 
-		// 4. 最小权限矩阵：audit_logs / webhook_deliveries 不可改删，sessions / user_identities 不可读，link_clicks_hourly / link_clicks_daily 只读。
+		// 4. 最小权限矩阵：audit_logs / webhook_deliveries / import_job_errors 不可改删，import_jobs 不可删，sessions / user_identities 不可读，link_clicks_hourly / link_clicks_daily 只读。
 		var hourlyCnt int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM link_clicks_hourly`).Scan(&hourlyCnt); err != nil {
 			t.Fatalf("select link_clicks_hourly as tenant role: %v", err)
@@ -305,6 +329,9 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			`INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 1)`, tenantA, linkAID)
 		execExpectDenied(t, ctx, tx, "update audit_logs", `UPDATE audit_logs SET target_id = 'tamper'`)
 		execExpectDenied(t, ctx, tx, "delete webhook_deliveries", `DELETE FROM webhook_deliveries`)
+		execExpectDenied(t, ctx, tx, "delete import_jobs", `DELETE FROM import_jobs`)
+		execExpectDenied(t, ctx, tx, "update import_job_errors", `UPDATE import_job_errors SET error_code = 'TAMPER'`)
+		execExpectDenied(t, ctx, tx, "delete import_job_errors", `DELETE FROM import_job_errors`)
 		queryExpectDenied(t, ctx, tx, "select sessions", `SELECT count(*) FROM sessions`)
 		queryExpectDenied(t, ctx, tx, "select user_identities", `SELECT count(*) FROM user_identities`)
 		return nil
@@ -346,6 +373,8 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		{"tenantB api_key intact", `SELECT count(*) FROM api_keys WHERE id = $1 AND tenant_id = $2`, []any{keyBID, tenantB}, 1},
 		{"tenantB membership intact", `SELECT count(*) FROM memberships WHERE user_id = $1 AND tenant_id = $2`, []any{userB, tenantB}, 1},
 		{"tenantB invitation intact", `SELECT count(*) FROM invitations WHERE id = $1 AND tenant_id = $2`, []any{invBID, tenantB}, 1},
+		{"tenantB import_job intact", `SELECT count(*) FROM import_jobs WHERE id = $1 AND tenant_id = $2 AND filename = 'seed-bb.csv'`, []any{importBID, tenantB}, 1},
+		{"tenantB import_job_error intact", `SELECT count(*) FROM import_job_errors WHERE import_job_id = $1 AND tenant_id = $2`, []any{importBID, tenantB}, 1},
 		{"no evil link inserted", `SELECT count(*) FROM links WHERE code = 'evilcode'`, nil, 0},
 		{"no evil webhook delivery inserted", `SELECT count(*) FROM webhook_deliveries WHERE delivery_id = 'dlv_evil'`, nil, 0},
 		{"no tampered audit log", `SELECT count(*) FROM audit_logs WHERE target_id = 'tamper'`, nil, 0},
@@ -386,6 +415,13 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at) VALUES ('user', 1, NULL, 'POST /api/v1/orgs', decode(repeat('ef', 32), 'hex'), decode(repeat('ef', 32), 'hex'), 'in_progress', now() + interval '1 hour')`); err != nil {
 		t.Fatalf("seed user idempotency_key: %v", err)
 	}
+	var failJobID int64
+	if err := store.db.QueryRowContext(ctx, `INSERT INTO import_jobs (tenant_id, actor_kind, actor_id, filename) VALUES ($1, 'user', 1, 'fail.csv') RETURNING id`, tenantA).Scan(&failJobID); err != nil {
+		t.Fatalf("seed import_job: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO import_job_errors (tenant_id, import_job_id, row_number, raw_url, error_code, error_message) VALUES ($1, $2, 1, 'bad', 'INVALID_URL', 'invalid')`, tenantA, failJobID); err != nil {
+		t.Fatalf("seed import_job_error: %v", err)
+	}
 
 	for _, emptyFirst := range []bool{false, true} {
 		tx, err := store.db.BeginTx(ctx, nil)
@@ -403,7 +439,7 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 			}
 		}
 
-		for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys"} {
+		for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors"} {
 			total, _ := countTableRowsTx(t, ctx, tx, table)
 			if total != 0 {
 				_ = tx.Rollback()
@@ -414,6 +450,8 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 			`INSERT INTO links (code, url, tenant_id) VALUES ('rlsfail2', 'https://example.com/2', $1)`, tenantA)
 		execExpectDenied(t, ctx, tx, "insert webhooks fail-closed",
 			`INSERT INTO webhooks (tenant_id, url, events, secret_ciphertext, secret_prefix) VALUES ($1, 'https://hooks.example.com/a', ARRAY['link.created'], decode(repeat('ab', 40), 'hex'), 'whsec_fail01')`, tenantA)
+		execExpectDenied(t, ctx, tx, "insert import_jobs fail-closed",
+			`INSERT INTO import_jobs (tenant_id, actor_kind, actor_id, filename) VALUES ($1, 'user', 1, 'fail2.csv')`, tenantA)
 
 		_ = tx.Rollback()
 	}
@@ -635,7 +673,7 @@ func TestWithTenantTxGuardrails(t *testing.T) {
 		t.Fatalf("withTenantTx(canceled) callback calls = %d, want 0", calls)
 	}
 
-	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys"} {
+	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors"} {
 		var rlsEnabled, rlsForced bool
 		if err := store.db.QueryRowContext(ctx,
 			`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)`,

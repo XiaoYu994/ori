@@ -24,6 +24,8 @@ const (
 	KindLinkRiskScan = "link.risk_scan"
 	// KindLinkPurgeStats 是删除短链后异步分批清理三张日聚合统计表的任务。
 	KindLinkPurgeStats = "link.purge_stats"
+	// KindLinkBulkImport 是异步分块校验、扣配额并批量创建短链的任务。
+	KindLinkBulkImport = "link.bulk_import"
 	// KindWebhookDeliver 是向租户订阅端点投递生命周期事件或 ping 的异步任务。
 	KindWebhookDeliver = "webhook.deliver"
 	// KindInvitationEmail 是创建组织成员邀请后异步发送通知邮件的任务。

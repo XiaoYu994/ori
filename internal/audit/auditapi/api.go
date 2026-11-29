@@ -2,6 +2,7 @@
 package auditapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/console"
 	"ori/internal/identity"
+	"ori/internal/platform/csvx"
 	"ori/internal/platform/httpx"
 )
 
@@ -37,20 +39,28 @@ func NewModule(logs Reader) console.Module {
 
 func (m *module) Name() string { return console.ModuleAudit }
 
+// StreamRoutes 声明需要豁免全局短超时的审计日志流式 CSV 导出路由。
+func (m *module) StreamRoutes() []string {
+	return []string{"GET " + console.APIV1Prefix + "/audit-logs/export"}
+}
+
 func (m *module) RegisterRoutes(r console.RouteRegistrar) {
 	h := newAuditHandler(r.Logger, m.logs)
+	h.shutdownCh = r.ShutdownCh
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/audit-logs", r.UserConsole(identity.PermAuditRead, h.handleList))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/audit-logs/export", r.StreamUserConsole(identity.PermAuditRead, h.handleExport))
 }
 
 /*
-auditHandler 独立承接 GET /api/v1/audit-logs。
+auditHandler 独立承接 GET /api/v1/audit-logs 与 /audit-logs/export。
 仅允许拥有 audit:read 的会话用户（owner、admin）调用，并在路由层做 ActorUser 纵深防御；
 响应一律带 Cache-Control: no-store。
 */
 type auditHandler struct {
-	logger *slog.Logger
-	logs   Reader
-	now    func() time.Time
+	logger     *slog.Logger
+	logs       Reader
+	now        func() time.Time
+	shutdownCh <-chan struct{}
 }
 
 func newAuditHandler(logger *slog.Logger, logs Reader) *auditHandler {
@@ -138,6 +148,112 @@ func (h *auditHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
+const auditExportBatchSize = 500
+
+/*
+handleExport 按当前筛选条件以 Keyset 游标分批流式导出组织审计日志 CSV：
+1. 未传 to 时在首包查询前锚定统一 nowUTC 上界，保障多批翻页期间快照一致且不丢分区裁剪条件；
+2. 先查首批再进入 csvx.StreamHTTP，使参数校验失败或首包查库失败仍能返回标准 JSON 错误响应。
+*/
+func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
+	if httpx.IsClientGone(h.logger, r) {
+		return
+	}
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	nowUTC := h.now().UTC()
+	opts, err := parseAuditFilterOptions(r, p.Tenant.ID, nowUTC)
+	if err != nil {
+		console.WriteMappedError(h.logger, w, r, "parse audit export", err)
+		return
+	}
+	opts.Limit = auditExportBatchSize + 1
+	opts.Cursor = nil
+	if opts.To == nil && opts.From != nil && !opts.From.After(nowUTC) {
+		toAnchor := nowUTC
+		opts.To = &toAnchor
+	}
+
+	firstBatch, err := h.logs.ListAuditLogs(r.Context(), opts)
+	if err != nil {
+		httpx.HandleStoreError(h.logger, w, r, "export audit logs", err)
+		return
+	}
+
+	streamOpts := csvx.StreamOptions{
+		Filename:   "audit-logs.csv",
+		Header:     []string{"id", "created_at", "actor_kind", "actor_id", "actor_email", "actor_name", "action", "target_type", "target_id", "request_id", "metadata"},
+		ShutdownCh: h.shutdownCh,
+		OnError: func(streamErr error) {
+			if h.logger != nil {
+				h.logger.WarnContext(r.Context(), "stream audit logs csv export", "err", streamErr)
+			}
+		},
+	}
+
+	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
+		batch := firstBatch
+		for {
+			hasMore := len(batch) > auditExportBatchSize
+			if hasMore {
+				batch = batch[:auditExportBatchSize]
+			}
+			for _, item := range batch {
+				if emitErr := emit(formatAuditCSVRow(item)); emitErr != nil {
+					return emitErr
+				}
+			}
+			if !hasMore || len(batch) == 0 || ctx.Err() != nil {
+				return ctx.Err()
+			}
+			last := batch[len(batch)-1]
+			opts.Cursor = &audit.ListCursor{
+				CreatedAt: last.CreatedAt.UTC(),
+				ID:        last.ID,
+			}
+			batch, err = h.logs.ListAuditLogs(ctx, opts)
+			if err != nil {
+				return err
+			}
+		}
+	})
+}
+
+func formatAuditCSVRow(ev audit.Event) []string {
+	actorID := ""
+	if ev.ActorID != nil {
+		actorID = strconv.FormatInt(*ev.ActorID, 10)
+	}
+	return []string{
+		strconv.FormatInt(ev.ID, 10),
+		ev.CreatedAt.UTC().Format(time.RFC3339),
+		string(ev.ActorKind),
+		actorID,
+		ev.ActorEmail,
+		ev.ActorName,
+		string(ev.Action),
+		string(ev.TargetType),
+		ev.TargetID,
+		ev.RequestID,
+		compactAuditMetadata(ev.Metadata),
+	}
+}
+
+func compactAuditMetadata(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err == nil {
+		return buf.String()
+	}
+	return string(trimmed)
+}
+
 func isValidAuditFilterText(s string, maxBytes int) bool {
 	return utf8.ValidString(s) && len(s) <= maxBytes && !strings.ContainsFunc(s, unicode.IsControl)
 }
@@ -170,8 +286,6 @@ func decodeAuditCursor(raw string) (*audit.ListCursor, error) {
 
 func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audit.ListOptions, error) {
 	query := r.URL.Query()
-	nowUTC := now.UTC()
-
 	pageLimit := console.DefaultListLimit
 	if raw := query.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -180,6 +294,24 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 		}
 		pageLimit = n
 	}
+
+	opts, err := parseAuditFilterOptions(r, tenantID, now)
+	if err != nil {
+		return audit.ListOptions{}, err
+	}
+
+	cursor, err := decodeAuditCursor(query.Get("cursor"))
+	if err != nil {
+		return audit.ListOptions{}, err
+	}
+	opts.Limit = pageLimit + 1
+	opts.Cursor = cursor
+	return opts, nil
+}
+
+func parseAuditFilterOptions(r *http.Request, tenantID int64, now time.Time) (audit.ListOptions, error) {
+	query := r.URL.Query()
+	nowUTC := now.UTC()
 
 	var action audit.Action
 	if raw := query.Get("action"); raw != "" {
@@ -268,11 +400,6 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 		}
 	}
 
-	cursor, err := decodeAuditCursor(query.Get("cursor"))
-	if err != nil {
-		return audit.ListOptions{}, err
-	}
-
 	return audit.ListOptions{
 		TenantID:   tenantID,
 		Action:     action,
@@ -283,7 +410,5 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 		RequestID:  requestID,
 		MetaKey:    metaKey,
 		MetaValue:  metaValue,
-		Limit:      pageLimit + 1,
-		Cursor:     cursor,
 	}, nil
 }

@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-28 -->
+<!-- last-reviewed: 2026-11-29 -->
 
 # 短链、标签、检索与跳转缓存域
 
@@ -39,10 +39,16 @@
   - 首屏（`cursor == nil`）且 `q` 符合 8 位 Base62（`link.ValidCode`）时，优先在同一事务内精确查 `l.code = $2` 直击 `links_code_key`；命中 1 条直接返回，未命中则回落模糊查询（避免漏召回 8 字母英文词）。
   - 模糊检索使用单表达式 GIN 索引 `idx_links_search_trgm`（`code || ' ' || url || ' ' || title`）并叠加精确三列 `ILIKE` 复核防跨列误匹配；因 PG 17 `ori_tenant` RLS 下 `||` / `~~*` 非 `LEAKPROOF` 阻止直推 GIN，迁移 `027` 提供窄只读、无 `tenant_id` 入参、默认拒绝的 `SECURITY DEFINER` 探针 `ori_search_link_ids`（最多返回 `1000` 条候选 ID，超限回退外层租户索引截断）。
 
-## 5. 关键源码与不可踩的坑
+## 5. 批量操作、流式 CSV 导出与异步批量导入（闭环 C3）
+
+- **单事务批量操作（`POST /api/v1/links/bulk`）**：支持对单次最多 `100` 个短码执行 `enable`、`disable`、`delete`、`restore`、`permanent_delete`、`add_tags`、`remove_tags`，返回逐条部分成功摘要（`succeeded_codes` + `failed[]`），对合规成功项递增 `version`、沿用 `link.update` / `link.delete` / `link.restore` / `link.permanent_delete` 审计（`metadata` 标明 `"bulk": true`）、按需入队 `link.risk_scan` / `link.purge_stats` 并触发同步覆盖缓存，遇到已封禁（`LINK_BANNED`）或状态不匹配行记录失败而不回滚其余合法项。
+- **流式导出（`GET /api/v1/links/export`）**：按活跃/回收站状态、标签组合与搜索筛选使用 Keyset 游标分批读取（禁用 `OFFSET`），经 [internal/platform/csvx/](../../internal/platform/csvx) 通过 `io.Pipe` 边查边写，响应客户端断连取消 DB 查询，并对 `=`、`+`、`-`、`@` 等公式触发前缀执行 CSV 注入转义；挂载 `StreamRouteProvider` 豁免全局 `5s` 短超时。
+- **异步 CSV 批量导入（`/api/v1/link-imports*`，`internal/bulkimport`）**：因 `GET /api/v1/links/imports/{id}` 与 `GET /api/v1/links/{code}/stats` 在 Go `net/http.ServeMux` 中存在路径模式冲突，导入集合独立挂载于 `/api/v1/link-imports`（支持 `Idempotency-Key`）。上传 `text/csv`（上限 `2 MiB` / `5000` 行）后同事务写入 `import_jobs`（开 RLS）与 `jobs`（`link.bulk_import`）即返 `202`；后台 `worker` 以每块 `200` 行通过 `unnest` 单往返批量落库（规避 PG RLS `SQLSTATE 0A000` 对直接 `COPY` 的禁用并实证优于 `TEMP TABLE`），支持错误明细查询与 `/errors.csv` 下载修正导回；控制台前端集成 `@tanstack/react-virtual`（`useWindowVirtualizer`）大列表虚拟滚动、多选批量操作栏及可逆操作 Toast 撤销。
+
+## 6. 关键源码与不可踩的坑
 
 - 领域校验、短码与状态机：[internal/link/link.go](../../internal/link/link.go)、[internal/link/code.go](../../internal/link/code.go)、[internal/link/tag.go](../../internal/link/tag.go)
-- 存储、缓存与 HTTP 模块：[internal/link/linkpg/store.go](../../internal/link/linkpg/store.go)、[internal/link/linkpg/admin.go](../../internal/link/linkpg/admin.go)、[internal/link/linkpg/tags.go](../../internal/link/linkpg/tags.go)、[internal/link/linkcache/store.go](../../internal/link/linkcache/store.go)、[internal/link/linkapi/module.go](../../internal/link/linkapi/module.go)
+- 存储、缓存、HTTP 模块与批量导入：[internal/link/linkpg/store.go](../../internal/link/linkpg/store.go)、[internal/link/linkpg/admin.go](../../internal/link/linkpg/admin.go)、[internal/link/linkpg/tags.go](../../internal/link/linkpg/tags.go)、[internal/link/linkcache/store.go](../../internal/link/linkcache/store.go)、[internal/link/linkapi/module.go](../../internal/link/linkapi/module.go)、[internal/link/linkapi/bulk.go](../../internal/link/linkapi/bulk.go)、[internal/link/linkapi/export.go](../../internal/link/linkapi/export.go)、[internal/bulkimport/](../../internal/bulkimport)
 - 常见雷区：
   - 不要把 `tags` 或点击计数放进公开跳转缓存，否则改标签/高频点击会制造大量 Redis 失效风暴；
   - `links.clicks` 与 `links.last_clicked_at` 不要对 `last_clicked_at` 建索引，`tenants.link_usage` 严禁建索引（保护 HOT Update）；

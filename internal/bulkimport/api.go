@@ -1,0 +1,392 @@
+package bulkimport
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"ori/internal/console"
+	"ori/internal/identity"
+	"ori/internal/platform/csvx"
+	"ori/internal/platform/httpx"
+)
+
+const importErrorsCSVBatchSize = 500
+
+// APIStore 定义 HTTP 控制面依赖的批量导入作业存储能力，由 *Store 实现。
+type APIStore interface {
+	CreateImportJob(ctx context.Context, tenantID int64, filename string, sourceCSV []byte, totalRows int) (ImportJob, error)
+	GetImportJob(ctx context.Context, tenantID, jobID int64) (ImportJob, error)
+	ListImportJobs(ctx context.Context, opts ListJobsOptions) ([]ImportJob, error)
+	ListImportJobErrors(ctx context.Context, tenantID, jobID int64, afterRow, limit int) ([]ImportJobError, error)
+}
+
+type consoleModule struct {
+	store APIStore
+}
+
+// NewConsoleModule 构造 CSV 批量导入短链管理 HTTP 模块（/api/v1/link-imports*）。
+func NewConsoleModule(store APIStore) console.Module {
+	if store == nil {
+		return nil
+	}
+	return &consoleModule{store: store}
+}
+
+func (m *consoleModule) Name() string { return console.ModuleBulkImport }
+
+// ErrorCodes 返回 bulkimport 模块向 OpenAPI 契约暴露的全部稳定错误码。
+func (m *consoleModule) ErrorCodes() []string { return ErrorCodes() }
+
+// StreamRoutes 声明需要豁免全局短超时的失败行流式 CSV 导出路由。
+func (m *consoleModule) StreamRoutes() []string {
+	return []string{"GET " + console.APIV1Prefix + "/link-imports/{id}/errors.csv"}
+}
+
+func (m *consoleModule) RegisterRoutes(r console.RouteRegistrar) {
+	h := &apiHandler{
+		logger:     r.Logger,
+		store:      m.store,
+		shutdownCh: r.ShutdownCh,
+	}
+	r.Mux.Handle("POST "+console.APIV1Prefix+"/link-imports",
+		r.Console(identity.PermLinksWrite, console.WrapModuleIdempotencyWithLimit(r, console.IdempotencyScopeTenant, "POST "+console.APIV1Prefix+"/link-imports", MaxCSVBytes, h.handleCreate)))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/link-imports", r.Console(identity.PermLinksRead, h.handleList))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/link-imports/{id}", r.Console(identity.PermLinksRead, h.handleGet))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/link-imports/{id}/errors", r.Console(identity.PermLinksRead, h.handleListErrors))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/link-imports/{id}/errors.csv", r.StreamConsole(identity.PermLinksRead, h.handleExportErrorsCSV))
+}
+
+type apiHandler struct {
+	logger     *slog.Logger
+	store      APIStore
+	shutdownCh <-chan struct{}
+}
+
+type importJobResponse struct {
+	ID               int64      `json:"id"`
+	Filename         string     `json:"filename"`
+	Status           string     `json:"status"`
+	TotalRows        int        `json:"total_rows"`
+	ProcessedRows    int        `json:"processed_rows"`
+	SucceededRows    int        `json:"succeeded_rows"`
+	FailedRows       int        `json:"failed_rows"`
+	LastProcessedRow int        `json:"last_processed_row"`
+	ErrorMessage     string     `json:"error_message,omitempty"`
+	CreatedBy        *int64     `json:"created_by,omitempty"`
+	ActorKind        string     `json:"actor_kind"`
+	ActorID          *int64     `json:"actor_id,omitempty"`
+	RequestID        string     `json:"request_id,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	FinishedAt       *time.Time `json:"finished_at,omitempty"`
+}
+
+type listImportJobsResponse struct {
+	Items      []importJobResponse `json:"items"`
+	NextCursor string              `json:"next_cursor,omitempty"`
+}
+
+type importJobErrorResponse struct {
+	RowNumber    int       `json:"row_number"`
+	RawURL       string    `json:"raw_url"`
+	RawTitle     string    `json:"raw_title,omitempty"`
+	RawExpires   string    `json:"raw_expires,omitempty"`
+	RawTags      string    `json:"raw_tags,omitempty"`
+	ErrorCode    string    `json:"error_code"`
+	ErrorMessage string    `json:"error_message"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type listImportJobErrorsResponse struct {
+	Items      []importJobErrorResponse `json:"items"`
+	NextCursor string                   `json:"next_cursor,omitempty"`
+}
+
+func newImportJobResponse(j ImportJob) importJobResponse {
+	return importJobResponse{
+		ID:               j.ID,
+		Filename:         j.Filename,
+		Status:           string(j.Status),
+		TotalRows:        j.TotalRows,
+		ProcessedRows:    j.ProcessedRows,
+		SucceededRows:    j.SucceededRows,
+		FailedRows:       j.FailedRows,
+		LastProcessedRow: j.LastProcessedRow,
+		ErrorMessage:     j.ErrorMessage,
+		CreatedBy:        j.CreatedBy,
+		ActorKind:        j.ActorKind,
+		ActorID:          j.ActorID,
+		RequestID:        j.RequestID,
+		CreatedAt:        j.CreatedAt.UTC(),
+		UpdatedAt:        j.UpdatedAt.UTC(),
+		StartedAt:        j.StartedAt,
+		FinishedAt:       j.FinishedAt,
+	}
+}
+
+func newImportJobErrorResponse(e ImportJobError) importJobErrorResponse {
+	return importJobErrorResponse{
+		RowNumber:    e.RowNumber,
+		RawURL:       e.RawURL,
+		RawTitle:     e.RawTitle,
+		RawExpires:   e.RawExpires,
+		RawTags:      e.RawTags,
+		ErrorCode:    e.ErrorCode,
+		ErrorMessage: e.ErrorMessage,
+		CreatedAt:    e.CreatedAt.UTC(),
+	}
+}
+
+func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
+	if httpx.IsClientGone(h.logger, r) {
+		return
+	}
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	ctHeader := strings.TrimSpace(r.Header.Get("Content-Type"))
+	mediaType, _, mediaErr := mime.ParseMediaType(ctHeader)
+	if mediaErr != nil || mediaType != "text/csv" {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidImportCSV, "Content-Type must be text/csv")
+		return
+	}
+
+	filename, fnErr := NormalizeFilename(r.URL.Query().Get("filename"))
+	if fnErr != nil {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, CodeInvalidImportCSV, "invalid filename")
+		return
+	}
+
+	body, ok := console.ReadRequestBodyWithLimit(h.logger, w, r, MaxCSVBytes)
+	if !ok {
+		return
+	}
+	rows, parseErr := ParseCSV(body)
+	if parseErr != nil {
+		writeImportError(h.logger, w, r, "parse import csv", parseErr)
+		return
+	}
+
+	created, err := h.store.CreateImportJob(r.Context(), p.Tenant.ID, filename, body, len(rows))
+	if err != nil {
+		writeImportError(h.logger, w, r, "create import job", err)
+		return
+	}
+	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusAccepted, newImportJobResponse(created))
+}
+
+func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
+	if httpx.IsClientGone(h.logger, r) {
+		return
+	}
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	pageLimit, cursorVal, ok := parsePaginationParams(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	items, err := h.store.ListImportJobs(r.Context(), ListJobsOptions{
+		TenantID: p.Tenant.ID,
+		Limit:    pageLimit + 1,
+		CursorID: cursorVal,
+	})
+	if err != nil {
+		writeImportError(h.logger, w, r, "list import jobs", err)
+		return
+	}
+
+	hasNext := len(items) > pageLimit
+	if hasNext {
+		items = items[:pageLimit]
+	}
+	resp := listImportJobsResponse{
+		Items: make([]importJobResponse, 0, len(items)),
+	}
+	for _, item := range items {
+		resp.Items = append(resp.Items, newImportJobResponse(item))
+	}
+	if hasNext {
+		resp.NextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
+	}
+	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
+}
+
+func (h *apiHandler) handleGet(w http.ResponseWriter, r *http.Request) {
+	if httpx.IsClientGone(h.logger, r) {
+		return
+	}
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	jobID, ok := console.ParsePositiveInt64(r.PathValue("id"))
+	if !ok {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid import job id")
+		return
+	}
+
+	item, err := h.store.GetImportJob(r.Context(), p.Tenant.ID, jobID)
+	if err != nil {
+		writeImportError(h.logger, w, r, "get import job", err)
+		return
+	}
+	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newImportJobResponse(item))
+}
+
+func (h *apiHandler) handleListErrors(w http.ResponseWriter, r *http.Request) {
+	if httpx.IsClientGone(h.logger, r) {
+		return
+	}
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	jobID, ok := console.ParsePositiveInt64(r.PathValue("id"))
+	if !ok {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid import job id")
+		return
+	}
+
+	pageLimit, cursorVal, ok := parsePaginationParams(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	items, err := h.store.ListImportJobErrors(r.Context(), p.Tenant.ID, jobID, int(cursorVal), pageLimit+1)
+	if err != nil {
+		writeImportError(h.logger, w, r, "list import job errors", err)
+		return
+	}
+
+	hasNext := len(items) > pageLimit
+	if hasNext {
+		items = items[:pageLimit]
+	}
+	resp := listImportJobErrorsResponse{
+		Items: make([]importJobErrorResponse, 0, len(items)),
+	}
+	for _, item := range items {
+		resp.Items = append(resp.Items, newImportJobErrorResponse(item))
+	}
+	if hasNext {
+		resp.NextCursor = strconv.Itoa(items[len(items)-1].RowNumber)
+	}
+	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
+}
+
+func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Request) {
+	if httpx.IsClientGone(h.logger, r) {
+		return
+	}
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
+	if !ok {
+		return
+	}
+
+	jobID, ok := console.ParsePositiveInt64(r.PathValue("id"))
+	if !ok {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid import job id")
+		return
+	}
+
+	firstBatch, err := h.store.ListImportJobErrors(r.Context(), p.Tenant.ID, jobID, 0, importErrorsCSVBatchSize+1)
+	if err != nil {
+		writeImportError(h.logger, w, r, "export import job errors csv", err)
+		return
+	}
+
+	streamOpts := csvx.StreamOptions{
+		Filename:   fmt.Sprintf("import-%d-errors.csv", jobID),
+		Header:     []string{"row_number", "url", "title", "expires_at", "tags", "error_code", "error_message"},
+		ShutdownCh: h.shutdownCh,
+		OnError: func(streamErr error) {
+			if h.logger != nil {
+				h.logger.WarnContext(r.Context(), "stream import job errors csv", "err", streamErr, "import_job_id", jobID)
+			}
+		},
+	}
+
+	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
+		batch := firstBatch
+		for {
+			hasMore := len(batch) > importErrorsCSVBatchSize
+			if hasMore {
+				batch = batch[:importErrorsCSVBatchSize]
+			}
+			for _, item := range batch {
+				if emitErr := emit([]string{
+					strconv.Itoa(item.RowNumber),
+					item.RawURL,
+					item.RawTitle,
+					item.RawExpires,
+					item.RawTags,
+					item.ErrorCode,
+					item.ErrorMessage,
+				}); emitErr != nil {
+					return emitErr
+				}
+			}
+			if !hasMore || len(batch) == 0 || ctx.Err() != nil {
+				return ctx.Err()
+			}
+			afterRow := batch[len(batch)-1].RowNumber
+			batch, err = h.store.ListImportJobErrors(ctx, p.Tenant.ID, jobID, afterRow, importErrorsCSVBatchSize+1)
+			if err != nil {
+				return err
+			}
+		}
+	})
+}
+
+func parsePaginationParams(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (pageLimit int, cursor int64, ok bool) {
+	query := r.URL.Query()
+	pageLimit = console.DefaultListLimit
+	if raw := query.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > console.MaxListLimit {
+			httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid limit")
+			return 0, 0, false
+		}
+		pageLimit = n
+	}
+	if raw := query.Get("cursor"); raw != "" {
+		c, valid := console.ParsePositiveInt64(raw)
+		if !valid {
+			httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid cursor")
+			return 0, 0, false
+		}
+		cursor = c
+	}
+	return pageLimit, cursor, true
+}
+
+func writeImportError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(logger, r.Context(), w, http.StatusNotFound, CodeImportJobNotFound, ErrNotFound.Error())
+	case errors.Is(err, ErrActiveLimitExceeded):
+		httpx.WriteError(logger, r.Context(), w, http.StatusTooManyRequests, CodeImportActiveLimitExceeded, ErrActiveLimitExceeded.Error())
+	case errors.Is(err, ErrRowLimitExceeded):
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeImportRowLimitExceeded, ErrRowLimitExceeded.Error())
+	case errors.Is(err, ErrInvalidCSV), errors.Is(err, ErrInvalidFilename):
+		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidImportCSV, err.Error())
+	default:
+		console.WriteMappedError(logger, w, r, op, err)
+	}
+}

@@ -724,7 +724,6 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 	}
 
 	var (
-		hasURL        bool
 		hasExpires    bool
 		newExpiry     any
 		hasDisabled   bool
@@ -735,7 +734,6 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 	metaFields := make([]string, 0, 5)
 	auditMeta := map[string]any{}
 	if u.URL != nil {
-		hasURL = true
 		metaFields = append(metaFields, "url")
 		auditMeta["url"] = *u.URL
 	}
@@ -829,7 +827,8 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 				return fmt.Errorf("update link: read today clicks: %w", err)
 			}
 		}
-		if u.URL != nil && *u.URL != curURL {
+		urlChanged := u.URL != nil && *u.URL != curURL
+		if urlChanged {
 			auditMeta["previous_url"] = curURL
 		}
 		auditMeta["version"] = scanned.Version
@@ -838,7 +837,7 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.UpdatedEvent{
 			Link:          scanned.Link,
-			URLChanged:    hasURL,
+			URLChanged:    urlChanged,
 			ChangedFields: metaFields,
 			UpdatedAt:     updatedAt,
 		}); err != nil {

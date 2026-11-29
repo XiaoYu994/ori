@@ -4,17 +4,9 @@
 
 ---
 
-## 一、待做演进规划（阶段 C 剩余 + 阶段 D）
+## 一、待做演进规划（阶段 D）
 
 每个需求开工前必须打通：**UI 入口（含能力降级） → `api/openapi.yaml` 契约 → 事务与 RLS/审计/缓存 → 异步清理 → 并发/异常/实证测试**，收尾运行 `make selfcheck` 与 `make web-check` 并 Upsert 对应域文档。
-
-### 闭环 C3：CSV 批量导入短链与流式导出报表闭环
-
-- **目标**：支撑租户批量迁入与合规导出大数据集不 OOM。
-- **核心设计**：
-  - **批量导入**：前端预览校验 → 服务端事务建 `import_jobs`（开 RLS）与 `jobs`（`link.bulk_import`）返回 `202` → `worker` 分块校验/生成短码/批量扣配额（对比 `unnest` vs `pgx.CopyFrom` 吞吐）并将失败明细写入 `import_job_errors`（开 RLS）→ 经 SSE 推进度并支持下载失败修正 CSV，超时记录周期清理；
-  - **流式导出**：短链与审计日志导出使用 `io.Pipe` + Keyset 游标流式输出（禁 `OFFSET`），响应客户端断开取消 DB 查询，**严格防御 CSV 公式注入**（对 `=`/`+`/`-`/`@` 等前置转义）；
-  - 前端接入 `@tanstack/react-virtual` 大列表虚拟滚动与多选批量操作栏（妥善展示部分成功反馈）。
 
 ### 闭环 D1：自定义品牌域名与自定义短码（Expand-Contract 零停机演进）
 
@@ -46,13 +38,13 @@
 | 想专项实战的 SQL / 建模技能 | 对应阶段或闭环 |
 | --- | --- |
 | 窗口函数、7 日均线、`GROUPING SETS` + `FILTER`、`generate_series` | 闭环 C1（已实现，见 [analytics.md](domains/analytics.md)） |
-| 批量写入吞吐（`unnest` vs `COPY`）与 Keyset 流式分页 | 闭环 C3（CSV 导入导出） |
+| 批量写入吞吐（`unnest` vs `COPY`）与 Keyset 流式分页 | 闭环 C3（已实现，见 [links.md](domains/links.md) 与 [C3 复盘](postmortems/2026-11-29-c3-bulk-import-unnest-vs-copy-and-streaming-export.md)） |
 | Expand-Contract 零停机迁移、`CONCURRENTLY`、`NOT VALID` / `VALIDATE` | 闭环 D1（多域名短码） |
 | `EXCLUDE USING gist` 时间区间排他约束与 Append-Only 账本流水 | 闭环 D2（订阅与额度账本） |
 
 ---
 
-## 三、已完成里程碑总览（阶段 1–16 & SaaS 闭环 A1–C1）
+## 三、已完成里程碑总览（阶段 1–16 & SaaS 闭环 A1–C3）
 
 ### 核心工程阶段（阶段 1–16）
 
@@ -65,7 +57,7 @@
 - [x] 架构审查加固 & 模块化插件演进：四批系统加固（`arch-check`、运维端口、可信代理、按月分区与 `DROP TABLE`）、`TxHook`/`AuthMethod`/`Module`/`WorkerModule` 插件架构、5 分钟短 TTL 减法、分层 YAML+Env 配置与分层 URL 风控漏斗（[ADR 0024](adr/0024-process-boundary-and-ops-isolation.md)、[ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)、[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0034](adr/0034-layered-risk-scan-and-ai-judge.md)、[ADR 0035](adr/0035-layered-config-and-secret-separation.md)）
 - [ ] （可选练习）将 `Authorizer` 替换为 Casbin 实现验证策略模式边界
 
-### SaaS 闭环演进（A1–C2）
+### SaaS 闭环演进（A1–C3）
 
 - [x] **闭环 A1 + 多通道 OTP**：全登录方式通用的直兑邀请链接（`orii_` 令牌 `token_hash`、终态剥离邮件载荷令牌）、Phone OTP 与 Email OTP 及统一 `otp_challenges` 模型（[auth-tenancy.md](domains/auth-tenancy.md)）
 - [x] **点击分析 V2**：Bot 去噪、6 维体系（淘汰 `client`）、零 I/O GeoIP、24h 小时分区表、扫码归因 `?qr=1` 与 PG UV 边界锁定（[ADR 0038](adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)、[analytics.md](domains/analytics.md)）
@@ -77,3 +69,4 @@
 - [x] **闭环 C1**：组织级宏观数据看板（`GET /api/v1/analytics/overview`，零迁移 `REPEATABLE READ` + 5 条分析 SQL + 10 万级跨分区实证 + `features/overview/` 手绘风 SVG 图表，[analytics.md](domains/analytics.md)）
 - [x] **闭环 C2**：SSE 跨副本实时事件推送（`worker -> Redis Pub/Sub -> console serve (GET /api/v1/events) -> web` 零迁移 Notify-then-Fetch、流式路由短超时豁免、单连接复用 Pub/Sub、停机广播与 `useEventSource` 缓存联动，[ADR 0047](adr/0047-sse-realtime-events.md)、[platform.md](domains/platform.md)）
 - [x] **垂直模块与底座分层重构**：抽离 `internal/pgtx` 并瘦身 `internal/console` 为纯控制面 HTTP 外壳，退役旧 `postgres` 包，按垂直域拆分 `webhook`/`analytics`/`risk`/`sse`/`audit`/`identity`/`link` 并将 14 个零业务依赖底座包统一归位至 `internal/platform/`（含 `pgdb`/`redisdb`），由 `make arch-check` 锁定单向 DAG 依赖（[ADR 0048](adr/0048-vertical-module-package-layout.md)、[architecture.md](architecture.md)）
+- [x] **闭环 C3**：CSV 批量导入与流式导出报表闭环（`internal/platform/csvx` `io.Pipe` + 公式注入防御、`GET /api/v1/{links,audit-logs}/export` Keyset 流式导出、`POST /api/v1/links/bulk` 部分成功批量操作、`/api/v1/link-imports*` + `link.bulk_import` 断点分块与 `unnest` 批量落库、14 表 RLS 扩展、前端 `@tanstack/react-virtual` 虚拟列表与 `BulkImportDialog`，[links.md](domains/links.md)、[jobs-integrations.md](domains/jobs-integrations.md)、[platform.md](domains/platform.md)、[C3 复盘](postmortems/2026-11-29-c3-bulk-import-unnest-vs-copy-and-streaming-export.md)）

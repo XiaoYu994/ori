@@ -33,6 +33,7 @@ type LinkAdminStore interface {
 	Delete(ctx context.Context, tenantID int64, code string) error
 	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	PermanentDelete(ctx context.Context, tenantID int64, code string) error
+	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
 // LinkStore 是管理进程核心短链接口需要的存储能力。
@@ -55,6 +56,7 @@ type linkHandler struct {
 	admin            LinkAdminStore
 	authz            console.Authorizer
 	analyticsEnabled bool
+	shutdownCh       <-chan struct{}
 }
 
 /*
@@ -80,6 +82,11 @@ func NewLinksModule(store LinkStore) console.Module {
 
 func (m *linksModule) Name() string { return console.ModuleLinks }
 
+// StreamRoutes 声明需要豁免全局短超时的短链流式 CSV 导出路由。
+func (m *linksModule) StreamRoutes() []string {
+	return []string{"GET " + console.APIV1Prefix + "/links/export"}
+}
+
 func (m *linksModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := &linkHandler{
 		logger:           r.Logger,
@@ -87,8 +94,11 @@ func (m *linksModule) RegisterRoutes(r console.RouteRegistrar) {
 		admin:            m.store,
 		authz:            r.Authorizer,
 		analyticsEnabled: r.HasModule != nil && r.HasModule(console.ModuleAnalytics),
+		shutdownCh:       r.ShutdownCh,
 	}
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/links", r.Console(identity.PermLinksWrite, console.WrapModuleIdempotency(r, console.IdempotencyScopeTenant, "POST "+console.APIV1Prefix+"/links", h.handleCreate)))
+	r.Mux.Handle("POST "+console.APIV1Prefix+"/links/bulk", r.Console(identity.PermLinksWrite, h.handleBulkAction))
+	r.Mux.Handle("GET "+console.APIV1Prefix+"/links/export", r.StreamConsole(identity.PermLinksRead, h.handleExport))
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/links", r.Console(identity.PermLinksRead, h.handleList))
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/links/{code}", r.Console(identity.PermLinksRead, h.handleGet))
 	r.Mux.Handle("PATCH "+console.APIV1Prefix+"/links/{code}", r.Console(identity.PermLinksWrite, h.handleUpdate))

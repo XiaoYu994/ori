@@ -31,8 +31,12 @@ func TestScanHookRoutingAndFiltering(t *testing.T) {
 	sampleLink := link.Link{ID: 7, TenantID: 2, Code: "Risk1234", URL: "https://example.com/risk"}
 	triggered := []pgtx.TxEvent{
 		link.CreatedEvent{Link: sampleLink},
+		link.BulkCreatedEvent{TenantID: 2, Links: []link.Link{sampleLink}},
 		link.UpdatedEvent{Link: sampleLink, URLChanged: true},
 		link.RestoredEvent{Link: sampleLink},
+	}
+	if err := hook(ctx, nil, link.BulkCreatedEvent{TenantID: 2}); err != nil {
+		t.Fatalf("ScanHook(empty BulkCreatedEvent) = %v, want nil skip", err)
 	}
 	for _, ev := range triggered {
 		err := hook(ctx, nil, ev)

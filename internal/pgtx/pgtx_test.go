@@ -95,3 +95,13 @@ func TestParseMonthlyPartitionEndProtectsDefaultAndBadNames(t *testing.T) {
 		t.Fatalf("parseMonthlyPartitionEnd(2026_12) = (%v, %v), want (%v, true)", gotDec, ok, wantDec)
 	}
 }
+
+func TestEnqueueJobsBatchValidation(t *testing.T) {
+	ctx := context.Background()
+	if err := EnqueueJobsBatch[int](ctx, nil, "link.risk_scan", 1, nil); err != nil {
+		t.Fatalf("empty EnqueueJobsBatch = %v, want nil", err)
+	}
+	if err := EnqueueJobsBatch(ctx, nil, "link.risk_scan", 1, []int{1}); err == nil {
+		t.Fatal("nil tx with non-empty payloads = nil, want error")
+	}
+}

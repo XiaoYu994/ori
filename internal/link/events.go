@@ -10,6 +10,15 @@ type CreatedEvent struct {
 // TxEventName 返回领域事件标识。
 func (CreatedEvent) TxEventName() string { return "link.created" }
 
+// BulkCreatedEvent 在 CSV 批量导入分块成功写入一批短链后触发（事务内事件）。
+type BulkCreatedEvent struct {
+	TenantID int64
+	Links    []Link
+}
+
+// TxEventName 返回领域事件标识。
+func (BulkCreatedEvent) TxEventName() string { return "link.bulk_created" }
+
 // UpdatedEvent 在短链修改成功落库后触发（事务内事件）。
 type UpdatedEvent struct {
 	Link          Link

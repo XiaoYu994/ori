@@ -553,10 +553,13 @@ func TestCanReceiveEventFailClosed(t *testing.T) {
 	for _, et := range []events.EventType{
 		events.EventLinkRiskBanned,
 		events.EventLinkRiskPassed,
+		events.EventLinkBulkImportProgress,
+		events.EventLinkBulkImportCompleted,
+		events.EventLinkBulkImportFailed,
 	} {
 		for name, p := range map[string]identity.Principal{"member": member, "viewer": viewer, "apikey": apiKey} {
 			if !canReceiveEvent(authz, p, et) {
-				t.Errorf("%s should receive link risk event %q", name, et)
+				t.Errorf("%s should receive link/import event %q", name, et)
 			}
 		}
 	}

@@ -56,7 +56,11 @@ interface LinkCardProps {
   trashed?: boolean;
   mutating?: boolean;
   focused?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  selectionDisabled?: boolean;
   selectedTagIds?: number[];
+  onToggleSelect?: (code: string) => void;
   onTagClick?: (tagId: number) => void;
   onEdit: (link: AdminLink) => void;
   onShowQRCode: (link: AdminLink) => void;
@@ -77,7 +81,11 @@ export function LinkCard({
   trashed = false,
   mutating = false,
   focused = false,
+  selectable = false,
+  selected = false,
+  selectionDisabled = false,
   selectedTagIds = [],
+  onToggleSelect,
   onTagClick,
   onEdit,
   onShowQRCode,
@@ -213,6 +221,19 @@ export function LinkCard({
       已归档
     </span>
   );
+
+  const selectionCheckbox = selectable ? (
+    <input
+      type="checkbox"
+      data-no-card-nav
+      aria-label={`选择短链 ${link.code}`}
+      checked={selected}
+      disabled={selectionDisabled && !selected}
+      onClick={(e) => e.stopPropagation()}
+      onChange={() => onToggleSelect?.(link.code)}
+      className="size-4 shrink-0 rounded border-ink text-ink accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+    />
+  ) : null;
 
   function renderTrashedActions() {
     if (!writable) return null;
@@ -390,12 +411,14 @@ export function LinkCard({
                 ? 'bg-paper-warm/25 hover:bg-paper-warm/55'
                 : 'bg-card hover:bg-paper-warm/45',
           focused && 'bg-paper-warm/70 ring-1 ring-inset ring-ink/35',
+          selected && 'bg-hl-yellow/25',
           canOpenDetail && 'cursor-pointer',
         )}
       >
         <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-          {/* 左区：固定宽邮票 + 完整短链 + 复制按钮，列对齐且不截断前缀 */}
-          <div className="flex min-w-0 items-center gap-2.5 sm:w-[270px] sm:shrink-0 lg:w-[312px]">
+          {/* 左区：可选复选框 + 固定宽邮票 + 完整短链 + 复制按钮 */}
+          <div className="flex min-w-0 items-center gap-2.5 sm:w-[292px] sm:shrink-0 lg:w-[334px]">
+            {selectionCheckbox}
             {stampAvatar}
             <div className="flex min-w-0 items-center gap-1.5">
               {shortUrlNode}
@@ -508,6 +531,7 @@ export function LinkCard({
               : focused
                 ? 'border-ink bg-card shadow-[3px_3px_0_#1F1E1B]'
                 : 'border-ink/75 bg-card hover:border-ink hover:shadow-[3px_3px_0_#1F1E1B]',
+        selected && 'border-ink bg-hl-yellow/20',
         canOpenDetail && 'cursor-pointer',
       )}
     >
@@ -524,6 +548,7 @@ export function LinkCard({
       )}
 
       <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-3.5">
+        {selectionCheckbox}
         {stampAvatar}
 
         <div className="min-w-0 flex-1 space-y-1">

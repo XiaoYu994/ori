@@ -3,7 +3,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { auditKeys } from '@/features/audit/api';
-import { type ListLinksResponse, linkKeys } from '@/features/links/api';
+import { type ListLinksResponse, linkImportKeys, linkKeys } from '@/features/links/api';
 import { overviewKeys } from '@/features/overview/api';
 import { webhookKeys } from '@/features/webhooks/api';
 import { useOrgEvents } from './use-org-events';
@@ -155,5 +155,63 @@ describe('useOrgEvents', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(9) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(9) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(9) });
+  });
+
+  it('invalidates import and workspace caches cleanly for bulk import SSE events', async () => {
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const warnToastSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    const errToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+
+    const progressEvt = {
+      id: '200-p',
+      type: 'link.bulk_import.progress',
+      resource_type: 'import_job',
+      resource_id: '55',
+      summary: '批量导入 batch.csv 处理中：200/500',
+      occurred_at: '2026-11-29T10:00:00Z',
+      data: { import_job_id: 55, processed_rows: 200, total_rows: 500 },
+    };
+    const completedEvt = {
+      id: '201-c',
+      type: 'link.bulk_import.completed',
+      resource_type: 'import_job',
+      resource_id: '55',
+      summary: '批量导入 batch.csv 已完成：成功 490 条，失败 10 条',
+      occurred_at: '2026-11-29T10:01:00Z',
+      data: { import_job_id: 55, succeeded_rows: 490, failed_rows: 10 },
+    };
+    const failedEvt = {
+      id: '202-f',
+      type: 'link.bulk_import.failed',
+      resource_type: 'import_job',
+      resource_id: '56',
+      summary: '批量导入 bad.csv 失败',
+      occurred_at: '2026-11-29T10:02:00Z',
+      data: { import_job_id: 56 },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      streamFromEvents([
+        `id: 200-p\nevent: link.bulk_import.progress\ndata: ${JSON.stringify(progressEvt)}\n\n`,
+        `id: 201-c\nevent: link.bulk_import.completed\ndata: ${JSON.stringify(completedEvt)}\n\n`,
+        `id: 202-f\nevent: link.bulk_import.failed\ndata: ${JSON.stringify(failedEvt)}\n\n`,
+      ]),
+    );
+
+    renderHook(() => useOrgEvents(6, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(warnToastSpy).toHaveBeenCalledWith(completedEvt.summary);
+      expect(errToastSpy).toHaveBeenCalledWith(failedEvt.summary);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkImportKeys.all(6) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(6) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(6) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(6) });
   });
 });

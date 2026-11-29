@@ -339,4 +339,73 @@ describe('AuditLogsPage', () => {
       expect(params.get('target_id')).toBeNull();
     });
   });
+
+  it('exports audit logs CSV carrying active filter parameters', async () => {
+    const user = userEvent.setup();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn(() => 'blob:audit-csv'),
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: vi.fn(),
+      writable: true,
+      configurable: true,
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: false, risk_scan: true, email: false },
+        });
+      }
+      if (parsed.pathname === '/api/v1/audit-logs') {
+        return jsonResponse({ items: [] });
+      }
+      if (parsed.pathname === '/api/v1/audit-logs/export') {
+        return new Response('id,created_at,action\n1,2026-11-29T10:00:00Z,link.ban\n', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="audit-logs.csv"',
+          },
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(
+      <Routes>
+        <Route path={ROUTE_PATTERNS.orgAuditLogs} element={<AuditLogsPage />} />
+      </Routes>,
+      {
+        orgId: 5,
+        role: 'owner',
+        route: '/orgs/5/audit-logs?action=link.ban&range=7d',
+      },
+    );
+
+    const exportBtn = await screen.findByRole('button', { name: '导出 CSV' });
+    await user.click(exportBtn);
+
+    await waitFor(() => {
+      const exportCall = fetchSpy.mock.calls.find(([input]) =>
+        String(input).startsWith('/api/v1/audit-logs/export'),
+      );
+      expect(exportCall).toBeDefined();
+      const params = new URL(String(exportCall?.[0]), 'http://localhost').searchParams;
+      expect(params.get('action')).toBe('link.ban');
+      expect(params.get('from')).toBeTruthy();
+      expect(params.get('limit')).toBeNull();
+      expect(params.get('cursor')).toBeNull();
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    });
+
+    vi.unstubAllGlobals();
+  });
 });

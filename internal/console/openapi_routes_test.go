@@ -23,6 +23,7 @@ import (
 	"ori/internal/analytics/click"
 	"ori/internal/audit"
 	"ori/internal/audit/auditapi"
+	"ori/internal/bulkimport"
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/identity/identityapi"
@@ -221,6 +222,54 @@ func (c *contractLinkStore) Restore(context.Context, int64, string) (*link.Admin
 func (c *contractLinkStore) PermanentDelete(context.Context, int64, string) error {
 	return link.ErrNotFound
 }
+func (c *contractLinkStore) BulkAction(_ context.Context, _ int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+	return &link.BulkActionResult{
+		Action:    req.Action,
+		Requested: len(req.Codes),
+		Succeeded: []link.Link{{Code: "ok1"}},
+		Failed:    []link.BulkActionFailure{{Code: "bad1", Err: link.ErrNotFound}},
+	}, nil
+}
+
+type contractBulkImportStore struct {
+	job bulkimport.ImportJob
+}
+
+func (c contractBulkImportStore) CreateImportJob(_ context.Context, tenantID int64, filename string, _ []byte, totalRows int) (bulkimport.ImportJob, error) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	return bulkimport.ImportJob{
+		ID:        1,
+		TenantID:  tenantID,
+		ActorKind: "api_key",
+		Filename:  filename,
+		Status:    bulkimport.StatusPending,
+		TotalRows: totalRows,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, nil
+}
+func (c contractBulkImportStore) GetImportJob(_ context.Context, _ int64, jobID int64) (bulkimport.ImportJob, error) {
+	if jobID == 404 {
+		return bulkimport.ImportJob{}, bulkimport.ErrNotFound
+	}
+	return c.job, nil
+}
+func (c contractBulkImportStore) ListImportJobs(context.Context, bulkimport.ListJobsOptions) ([]bulkimport.ImportJob, error) {
+	return []bulkimport.ImportJob{c.job}, nil
+}
+func (c contractBulkImportStore) ListImportJobErrors(context.Context, int64, int64, int, int) ([]bulkimport.ImportJobError, error) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	return []bulkimport.ImportJobError{{
+		ID:           1,
+		TenantID:     1,
+		ImportJobID:  c.job.ID,
+		RowNumber:    2,
+		RawURL:       "ftp://bad",
+		ErrorCode:    "INVALID_URL",
+		ErrorMessage: "url: only http and https are allowed",
+		CreatedAt:    now,
+	}}, nil
+}
 
 type contractTagStore struct {
 	items []link.Tag
@@ -284,14 +333,16 @@ func TestOpenAPISpecVersionAndErrorCodeSync(t *testing.T) {
 	slices.Sort(specCodes)
 
 	whMod := webhook.NewConsoleModule(contractWebhookStore{}, newContractWebhookCipher(t), safehttp.URLValidationOptions{})
-	ep, ok := whMod.(console.ErrorCodeProvider)
-	if !ok {
-		t.Fatal("webhook console module must implement console.ErrorCodeProvider")
-	}
-
+	bulkMod := bulkimport.NewConsoleModule(contractBulkImportStore{})
 	var combined []string
 	combined = append(combined, console.AllErrorCodes()...)
-	combined = append(combined, ep.ErrorCodes()...)
+	for _, mod := range []console.Module{whMod, bulkMod} {
+		ep, ok := mod.(console.ErrorCodeProvider)
+		if !ok {
+			t.Fatalf("console module %q must implement console.ErrorCodeProvider", mod.Name())
+		}
+		combined = append(combined, ep.ErrorCodes()...)
+	}
 	seen := make(map[string]struct{}, len(combined))
 	for _, code := range combined {
 		if _, dup := seen[code]; dup {
@@ -414,6 +465,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 		analytics.NewStatsModule(anStore),
 		analytics.NewOverviewModule(anStore),
 		auditapi.NewModule(contractAuditStore{}),
+		bulkimport.NewConsoleModule(contractBulkImportStore{}),
 	)
 
 	// 1. 正向校验：api/openapi.yaml 中每个 /api/v1/* 操作都能在完全装配的 console mux 匹配到精确路由模式。
@@ -445,7 +497,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	}
 
 	// 2. 反向守门：扫描 internal/console 与已垂直拆出的模块源码中的 Handle("METHOD ...") 声明，防止新增路由漏写 api/openapi.yaml。
-	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi", "../identity/identityapi", "../link/linkapi")
+	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi", "../identity/identityapi", "../link/linkapi", "../bulkimport")
 	for _, pat := range staticRoutes {
 		if _, ok := oaRoutes[pat]; !ok {
 			t.Errorf("registered console route %q is missing from api/openapi.yaml", pat)
@@ -871,6 +923,96 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 		t.Fatalf("POST /tags replay = (%d, replayed=%q)", recTag2.Code, recTag2.Header().Get(console.IdempotencyReplayedHeader))
 	}
 	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/TagResponse"}, bodyTag2, "TagResponse")
+}
+
+func TestOpenAPIBulkImportAndBulkActionLiveResponsesConformToSchemas(t *testing.T) {
+	doc := console.LoadOpenAPISpecForTest(t)
+	components := console.AsMapForTest(t, doc["components"], "components")
+	schemas := console.AsMapForTest(t, components["schemas"], "components.schemas")
+
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	importJob := bulkimport.ImportJob{
+		ID:               1,
+		TenantID:         1,
+		ActorKind:        "api_key",
+		Filename:         "links.csv",
+		Status:           bulkimport.StatusCompleted,
+		TotalRows:        2,
+		ProcessedRows:    2,
+		SucceededRows:    1,
+		FailedRows:       1,
+		LastProcessedRow: 2,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+		StartedAt:        &now,
+		FinishedAt:       &now,
+	}
+
+	tok := "orik_" + strings.Repeat("77", 32)
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:        contractAPIKeyAuth{token: tok},
+		Authorizer:  identity.NewMapAuthorizer(),
+		Idempotency: console.NewFakeIdempotencyStoreForTest(),
+		Modules: []console.Module{
+			linkapi.NewLinksModule(&contractLinkStore{mem: linkmem.New()}),
+			bulkimport.NewConsoleModule(contractBulkImportStore{job: importJob}),
+		},
+	})
+	h := srv.Routes()
+
+	doReq := func(method, target, ct, body string) (*httptest.ResponseRecorder, any) {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var decoded any
+		if rec.Body.Len() > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("%s %s returned non-JSON (%d): %q: %v", method, target, rec.Code, rec.Body.String(), err)
+			}
+		}
+		return rec, decoded
+	}
+
+	recBulk, bodyBulk := doReq(http.MethodPost, "/api/v1/links/bulk", "application/json", `{"action":"disable","codes":["ok1","bad1"]}`)
+	if recBulk.Code != http.StatusOK {
+		t.Fatalf("POST /links/bulk = %d, body = %s", recBulk.Code, recBulk.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/BulkLinkActionResponse"}, bodyBulk, "BulkLinkActionResponse")
+
+	recImp, bodyImp := doReq(http.MethodPost, "/api/v1/link-imports?filename=links.csv", "text/csv", "url,title\nhttps://example.com,Example\n")
+	if recImp.Code != http.StatusAccepted {
+		t.Fatalf("POST /link-imports = %d, body = %s", recImp.Code, recImp.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ImportJobResponse"}, bodyImp, "ImportJobResponse")
+
+	recList, bodyList := doReq(http.MethodGet, "/api/v1/link-imports", "", "")
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /link-imports = %d", recList.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ListImportJobsResponse"}, bodyList, "ListImportJobsResponse")
+
+	recGet, bodyGet := doReq(http.MethodGet, "/api/v1/link-imports/1", "", "")
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET /link-imports/1 = %d", recGet.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ImportJobResponse"}, bodyGet, "ImportJobResponse")
+
+	recErrs, bodyErrs := doReq(http.MethodGet, "/api/v1/link-imports/1/errors", "", "")
+	if recErrs.Code != http.StatusOK {
+		t.Fatalf("GET /link-imports/1/errors = %d", recErrs.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ListImportJobErrorsResponse"}, bodyErrs, "ListImportJobErrorsResponse")
+
+	recNotFound, bodyNotFound := doReq(http.MethodGet, "/api/v1/link-imports/404", "", "")
+	if recNotFound.Code != http.StatusNotFound {
+		t.Fatalf("GET /link-imports/404 = %d, want 404", recNotFound.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyNotFound, "ErrorResponse")
 }
 
 func collectStaticConsoleRoutes(t *testing.T, dirs ...string) []string {

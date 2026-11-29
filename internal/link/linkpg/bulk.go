@@ -1,0 +1,397 @@
+package linkpg
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"time"
+
+	"ori/internal/audit"
+	"ori/internal/link"
+)
+
+const (
+	lockLinksByCodesForBulkSQL = `SELECT ` + linkColumns + `
+FROM links
+WHERE tenant_id = $1 AND code = ANY($2::text[])
+ORDER BY id ASC
+FOR UPDATE`
+
+	loadExistingLinkTagIDsSQL = `SELECT link_id, tag_id
+FROM link_tags
+WHERE tenant_id = $1 AND link_id = ANY($2::bigint[])
+ORDER BY link_id ASC, tag_id ASC`
+
+	bulkToggleDisabledSQL = `UPDATE links
+SET disabled_at = CASE WHEN $1 THEN COALESCE(disabled_at, now()) ELSE NULL END,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $2 AND deleted_at IS NULL AND banned_at IS NULL
+RETURNING ` + linkColumns + `, updated_at`
+
+	bulkBumpLinkVersionSQL = `UPDATE links
+SET version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND deleted_at IS NULL AND banned_at IS NULL
+RETURNING ` + linkColumns + `, updated_at`
+
+	bulkRestoreLinkSQL = `UPDATE links
+SET deleted_at = NULL,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $1 AND deleted_at IS NOT NULL AND banned_at IS NULL
+RETURNING ` + linkColumns + `, updated_at`
+
+	deleteSpecificLinkTagsSQL = `DELETE FROM link_tags
+WHERE tenant_id = $1 AND link_id = $2 AND tag_id = ANY($3::bigint[])`
+)
+
+/*
+BulkAction 在单个租户 RLS 事务内按 id ASC 全局锁序对最多 100 条短链执行批量状态切换、回收站清理或标签调整：
+  - tag_ids 不合法或存在越权标签时整笔事务回滚并返回 link.ErrInvalidTagIDs；
+  - 单条短链遇不存在、已封禁、状态不匹配或合并标签超限时记入 Failed 并继续处理其余合规短链，返回部分成功结果。
+*/
+func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, _, _, err := requireAuditMeta(ctx); err != nil {
+		return nil, fmt.Errorf("bulk link action: %w", err)
+	}
+	codes, normTagIDs, err := link.NormalizeBulkRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	if tenantID <= 0 {
+		res := &link.BulkActionResult{
+			Action:    req.Action,
+			Requested: len(codes),
+			Failed:    make([]link.BulkActionFailure, 0, len(codes)),
+		}
+		for _, c := range codes {
+			res.Failed = append(res.Failed, link.BulkActionFailure{Code: c, Err: link.ErrNotFound})
+		}
+		return res, nil
+	}
+
+	res := &link.BulkActionResult{
+		Action:    req.Action,
+		Requested: len(codes),
+	}
+
+	err = s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+		lockedByCode, lockedIDs, lockErr := lockLinksForBulkTx(ctx, tx, tenantID, codes)
+		if lockErr != nil {
+			return lockErr
+		}
+
+		var existingTagSets map[int64]map[int64]struct{}
+		if req.Action.NeedsTags() {
+			lockedTags, tagErr := scanLockedTagSummariesTx(ctx, tx, tenantID, normTagIDs)
+			if tagErr != nil {
+				return fmt.Errorf("bulk link action: %w", tagErr)
+			}
+			if len(lockedTags) != len(normTagIDs) {
+				return link.ErrInvalidTagIDs
+			}
+			if len(lockedIDs) > 0 {
+				var loadErr error
+				existingTagSets, loadErr = loadExistingLinkTagSetsTx(ctx, tx, tenantID, lockedIDs)
+				if loadErr != nil {
+					return loadErr
+				}
+			}
+		}
+
+		for _, code := range codes {
+			cur, ok := lockedByCode[code]
+			if !ok {
+				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrNotFound})
+				continue
+			}
+			if cur.Ban != nil {
+				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrBanned})
+				continue
+			}
+			if isTrashedBulkAction(req.Action) {
+				if cur.DeletedAt == nil {
+					res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrNotFound})
+					continue
+				}
+			} else if cur.DeletedAt != nil {
+				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrNotFound})
+				continue
+			}
+
+			updated, itemFailErr, execErr := s.applyBulkItemTx(ctx, tx, tenantID, req.Action, cur, normTagIDs, existingTagSets[cur.ID])
+			if execErr != nil {
+				return execErr
+			}
+			if itemFailErr != nil {
+				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: itemFailErr})
+				continue
+			}
+			res.Succeeded = append(res.Succeeded, updated)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func isTrashedBulkAction(action link.BulkAction) bool {
+	return action == link.BulkActionRestore || action == link.BulkActionPermanentDelete
+}
+
+func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string) (map[string]link.Link, []int64, error) {
+	rows, err := tx.QueryContext(ctx, lockLinksByCodesForBulkSQL, tenantID, codes)
+	if err != nil {
+		return nil, nil, fmt.Errorf("bulk link action: lock links: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	byCode := make(map[string]link.Link, len(codes))
+	ids := make([]int64, 0, len(codes))
+	for rows.Next() {
+		l, scanErr := scanLink(rows)
+		if scanErr != nil {
+			return nil, nil, fmt.Errorf("bulk link action: scan link: %w", scanErr)
+		}
+		byCode[l.Code] = *l
+		ids = append(ids, l.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("bulk link action: iterate locked links: %w", err)
+	}
+	return byCode, ids, nil
+}
+
+func loadExistingLinkTagSetsTx(ctx context.Context, tx *sql.Tx, tenantID int64, linkIDs []int64) (map[int64]map[int64]struct{}, error) {
+	rows, err := tx.QueryContext(ctx, loadExistingLinkTagIDsSQL, tenantID, linkIDs)
+	if err != nil {
+		return nil, fmt.Errorf("bulk link action: load link tags: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64]map[int64]struct{}, len(linkIDs))
+	for rows.Next() {
+		var linkID, tagID int64
+		if err := rows.Scan(&linkID, &tagID); err != nil {
+			return nil, fmt.Errorf("bulk link action: scan link tag: %w", err)
+		}
+		set := out[linkID]
+		if set == nil {
+			set = make(map[int64]struct{})
+			out[linkID] = set
+		}
+		set[tagID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("bulk link action: iterate link tags: %w", err)
+	}
+	return out, nil
+}
+
+func scanBulkUpdatedLink(scanner rowScanner) (*link.Link, time.Time, error) {
+	var updatedAt time.Time
+	l, err := scanLink(scanner, &updatedAt)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return l, updatedAt.UTC(), nil
+}
+
+func (s *Store) applyBulkItemTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	tenantID int64,
+	action link.BulkAction,
+	cur link.Link,
+	normTagIDs []int64,
+	existingTags map[int64]struct{},
+) (updated link.Link, itemErr error, txErr error) {
+	switch action {
+	case link.BulkActionEnable, link.BulkActionDisable:
+		disable := action == link.BulkActionDisable
+		rowLink, updatedAt, err := scanBulkUpdatedLink(tx.QueryRowContext(ctx, bulkToggleDisabledSQL, disable, cur.ID))
+		if err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
+		}
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, map[string]any{
+			"link_id":  rowLink.ID,
+			"fields":   []string{"disabled"},
+			"disabled": disable,
+			"version":  rowLink.Version,
+			"bulk":     true,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
+		}
+		if err := s.dispatchTxHooks(ctx, tx, link.UpdatedEvent{
+			Link:          *rowLink,
+			URLChanged:    false,
+			ChangedFields: []string{"disabled"},
+			UpdatedAt:     updatedAt,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
+		}
+		return *rowLink, nil, nil
+
+	case link.BulkActionDelete:
+		var deletedAt time.Time
+		if err := tx.QueryRowContext(ctx, softDeleteLinkRowSQL, cur.ID).Scan(&deletedAt); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (delete %s): %w", cur.Code, err)
+		}
+		deletedAt = deletedAt.UTC()
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkDelete, audit.TargetLink, cur.Code, map[string]any{
+			"link_id": cur.ID,
+			"url":     cur.URL,
+			"soft":    true,
+			"bulk":    true,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (delete %s): %w", cur.Code, err)
+		}
+		if err := s.dispatchTxHooks(ctx, tx, link.DeletedEvent{
+			TenantID:  tenantID,
+			LinkID:    cur.ID,
+			Code:      cur.Code,
+			URL:       cur.URL,
+			DeletedAt: deletedAt,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (delete %s): %w", cur.Code, err)
+		}
+		cur.DeletedAt = &deletedAt
+		return cur, nil, nil
+
+	case link.BulkActionRestore:
+		rowLink, updatedAt, err := scanBulkUpdatedLink(tx.QueryRowContext(ctx, bulkRestoreLinkSQL, cur.ID))
+		if err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (restore %s): %w", cur.Code, err)
+		}
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkRestore, audit.TargetLink, cur.Code, map[string]any{
+			"link_id": rowLink.ID,
+			"url":     rowLink.URL,
+			"version": rowLink.Version,
+			"bulk":    true,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (restore %s): %w", cur.Code, err)
+		}
+		if err := s.dispatchTxHooks(ctx, tx, link.RestoredEvent{
+			Link:       *rowLink,
+			RestoredAt: updatedAt,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (restore %s): %w", cur.Code, err)
+		}
+		return *rowLink, nil, nil
+
+	case link.BulkActionPermanentDelete:
+		var purgedAt time.Time
+		if err := tx.QueryRowContext(ctx, permanentDeleteLinkRowSQL, cur.ID).Scan(&purgedAt); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)
+		}
+		if _, err := tx.ExecContext(ctx, deleteLinkTagsByLinkSQL, tenantID, cur.ID); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): delete link_tags: %w", cur.Code, err)
+		}
+		purgedAt = purgedAt.UTC()
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, cur.Code, map[string]any{
+			"link_id": cur.ID,
+			"url":     cur.URL,
+			"trigger": "manual",
+			"bulk":    true,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)
+		}
+		if err := s.dispatchTxHooks(ctx, tx, link.PurgedEvent{
+			TenantID: tenantID,
+			LinkID:   cur.ID,
+			Code:     cur.Code,
+			URL:      cur.URL,
+			PurgedAt: purgedAt,
+		}); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)
+		}
+		return cur, nil, nil
+
+	case link.BulkActionAddTags:
+		merged := make(map[int64]struct{}, len(existingTags)+len(normTagIDs))
+		for id := range existingTags {
+			merged[id] = struct{}{}
+		}
+		for _, id := range normTagIDs {
+			merged[id] = struct{}{}
+		}
+		if len(merged) > link.MaxTagsPerLink {
+			return link.Link{}, &link.ValidationError{
+				Field:  "tag_ids",
+				Reason: fmt.Sprintf("cannot exceed %d items", link.MaxTagsPerLink),
+			}, nil
+		}
+		if _, err := tx.ExecContext(ctx, insertLinkTagsBatchSQL, tenantID, cur.ID, normTagIDs); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (add_tags %s): %w", cur.Code, err)
+		}
+		return s.finishBulkTagUpdateTx(ctx, tx, tenantID, action, cur, sortedSetKeys(merged))
+
+	case link.BulkActionRemoveTags:
+		remaining := make(map[int64]struct{}, len(existingTags))
+		for id := range existingTags {
+			remaining[id] = struct{}{}
+		}
+		for _, id := range normTagIDs {
+			delete(remaining, id)
+		}
+		if _, err := tx.ExecContext(ctx, deleteSpecificLinkTagsSQL, tenantID, cur.ID, normTagIDs); err != nil {
+			return link.Link{}, nil, fmt.Errorf("bulk link action (remove_tags %s): %w", cur.Code, err)
+		}
+		return s.finishBulkTagUpdateTx(ctx, tx, tenantID, action, cur, sortedSetKeys(remaining))
+
+	default:
+		return link.Link{}, nil, fmt.Errorf("bulk link action: unsupported action %q", action)
+	}
+}
+
+func (s *Store) finishBulkTagUpdateTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	tenantID int64,
+	action link.BulkAction,
+	cur link.Link,
+	finalTagIDs []int64,
+) (link.Link, error, error) {
+	rowLink, updatedAt, err := scanBulkUpdatedLink(tx.QueryRowContext(ctx, bulkBumpLinkVersionSQL, cur.ID))
+	if err != nil {
+		return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
+	}
+	rowLink.TagIDs = finalTagIDs
+	if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, map[string]any{
+		"link_id": rowLink.ID,
+		"fields":  []string{"tags"},
+		"tag_ids": finalTagIDs,
+		"version": rowLink.Version,
+		"bulk":    true,
+	}); err != nil {
+		return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
+	}
+	if err := s.dispatchTxHooks(ctx, tx, link.UpdatedEvent{
+		Link:          *rowLink,
+		URLChanged:    false,
+		ChangedFields: []string{"tags"},
+		UpdatedAt:     updatedAt,
+	}); err != nil {
+		return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
+	}
+	return *rowLink, nil, nil
+}
+
+func sortedSetKeys(set map[int64]struct{}) []int64 {
+	if len(set) == 0 {
+		return []int64{}
+	}
+	out := make([]int64, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}

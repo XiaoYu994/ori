@@ -2182,6 +2182,109 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -w '%{http_code}' \
 assert_eq "$status" 200 '踢出其余设备后当前会话仍应保持 200'
 grep -Fq '"name":"Alice Smoke"' "$TMP/body" || fail "/me 未反映更新后的用户昵称: $(cat "$TMP/body")"
 
+echo 'smoke: C3 bulk actions, streaming CSV exports, and async bulk CSV import'
+status=$(request "$CONSOLE_BASE" POST /api/v1/links '{"url":"https://example.com/c3-smoke-1","title":"=cmd|calc"}')
+assert_eq "$status" 201 'C3 创建带公式标题测试短链 1'
+c3_loc1=$(header Location)
+c3_code1=${c3_loc1#/r/}
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/links '{"url":"https://example.com/c3-smoke-2","title":"C3 Normal"}')
+assert_eq "$status" 201 'C3 创建测试短链 2'
+c3_loc2=$(header Location)
+c3_code2=${c3_loc2#/r/}
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/links/bulk "{\"action\":\"disable\",\"codes\":[\"$c3_code1\",\"NOPE0001\",\"$c3_code2\"]}")
+assert_eq "$status" 200 'POST /api/v1/links/bulk 部分成功停用状态码'
+grep -Fq '"succeeded_count":2' "$TMP/body" || fail "bulk disable succeeded_count 不为 2: $(cat "$TMP/body")"
+grep -Fq '"failed_count":1' "$TMP/body" || fail "bulk disable failed_count 不为 1: $(cat "$TMP/body")"
+grep -Fq '"error_code":"LINK_NOT_FOUND"' "$TMP/body" || fail "bulk disable 缺少 LINK_NOT_FOUND: $(cat "$TMP/body")"
+
+status=$(request "$REDIRECTOR_BASE" GET "/r/$c3_code1")
+assert_eq "$status" 404 '批量停用后短链跳转应返回 404'
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/links/bulk "{\"action\":\"enable\",\"codes\":[\"$c3_code1\",\"$c3_code2\"]}")
+assert_eq "$status" 200 'POST /api/v1/links/bulk 批量启用状态码'
+grep -Fq '"succeeded_count":2' "$TMP/body" || fail "bulk enable succeeded_count 不为 2: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/c3_links.csv" -D "$TMP/headers" -w '%{http_code}' \
+	-H "Authorization: Bearer $SMOKE_API_KEY" \
+	"$CONSOLE_BASE/api/v1/links/export")
+assert_eq "$status" 200 'GET /api/v1/links/export 状态码'
+case "$(header Content-Type)" in
+	*text/csv*) ;;
+	*) fail "links export Content-Type 异常: $(header Content-Type)" ;;
+esac
+grep -Fq 'code,url,title,status' "$TMP/c3_links.csv" || fail "links export 缺少 CSV 表头: $(head -n 3 "$TMP/c3_links.csv")"
+grep -Fq "$c3_code1" "$TMP/c3_links.csv" || fail "links export 缺少短链 $c3_code1"
+grep -Fq "'=cmd|calc" "$TMP/c3_links.csv" || fail "links export 未对公式前缀转义"
+
+printf 'url,title,tags\nhttps://example.com/c3-imp-1?x=1,ImportedOne,\nhttps://example.com/c3-imp-2,ImportedTwo,\nftp://bad.example.com,BadRow,\n' >"$TMP/c3_import.csv"
+c3_idem_key="smoke-c3-import-$$"
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST \
+	-H "Authorization: Bearer $SMOKE_API_KEY" \
+	-H 'Content-Type: text/csv; charset=utf-8' \
+	-H "Idempotency-Key: $c3_idem_key" \
+	--data-binary @"$TMP/c3_import.csv" \
+	"$CONSOLE_BASE/api/v1/link-imports?filename=smoke-import.csv")
+assert_eq "$status" 202 'POST /api/v1/link-imports 状态码'
+c3_import_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <"$TMP/body")
+[ -n "$c3_import_id" ] || fail "解析导入任务 ID 失败: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST \
+	-H "Authorization: Bearer $SMOKE_API_KEY" \
+	-H 'Content-Type: text/csv; charset=utf-8' \
+	-H "Idempotency-Key: $c3_idem_key" \
+	--data-binary @"$TMP/c3_import.csv" \
+	"$CONSOLE_BASE/api/v1/link-imports?filename=smoke-import.csv")
+assert_eq "$status" 202 'POST /api/v1/link-imports 幂等重放状态码'
+assert_eq "$(header Idempotency-Replayed)" 'true' 'link-imports Idempotency-Replayed 响应头'
+c3_replay_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <"$TMP/body")
+assert_eq "$c3_replay_id" "$c3_import_id" 'link-imports 幂等重放返回的任务 ID'
+
+c3_poll_i=0
+c3_import_status=pending
+while [ "$c3_poll_i" -lt 60 ]; do
+	status=$(request "$CONSOLE_BASE" GET "/api/v1/link-imports/$c3_import_id")
+	assert_eq "$status" 200 '轮询 GET /api/v1/link-imports/{id} 状态码'
+	c3_import_status=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])' <"$TMP/body")
+	if [ "$c3_import_status" = 'completed' ]; then
+		break
+	fi
+	if [ "$c3_import_status" = 'failed' ]; then
+		fail "异步批量导入意外失败: $(cat "$TMP/body")"
+	fi
+	c3_poll_i=$((c3_poll_i + 1))
+	sleep 0.1
+done
+assert_eq "$c3_import_status" 'completed' '异步批量导入在 6 秒内完成'
+grep -Fq '"succeeded_rows":2' "$TMP/body" || fail "导入 succeeded_rows 不为 2: $(cat "$TMP/body")"
+grep -Fq '"failed_rows":1' "$TMP/body" || fail "导入 failed_rows 不为 1: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" GET "/api/v1/link-imports/$c3_import_id/errors")
+assert_eq "$status" 200 'GET /api/v1/link-imports/{id}/errors 状态码'
+grep -Fq '"row_number":3' "$TMP/body" || fail "导入失败明细缺少 row_number 3: $(cat "$TMP/body")"
+grep -Fq '"error_code":"INVALID_URL"' "$TMP/body" || fail "导入失败明细缺少 INVALID_URL: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/c3_import_errors.csv" -D "$TMP/headers" -w '%{http_code}' \
+	-H "Authorization: Bearer $SMOKE_API_KEY" \
+	"$CONSOLE_BASE/api/v1/link-imports/$c3_import_id/errors.csv")
+assert_eq "$status" 200 'GET /api/v1/link-imports/{id}/errors.csv 状态码'
+grep -Fq 'row_number,url,title,expires_at,tags,error_code,error_message' "$TMP/c3_import_errors.csv" || fail "errors.csv 缺少表头"
+grep -Fq 'ftp://bad.example.com' "$TMP/c3_import_errors.csv" || fail "errors.csv 缺少坏行记录"
+
+status=$(request "$CONSOLE_BASE" GET /api/v1/audit-logs/export)
+assert_eq "$status" 403 'API Key 访问 /api/v1/audit-logs/export 应返回 403'
+
+status=$(curl -sS --max-time 10 -o "$TMP/c3_audit.csv" -D "$TMP/headers" -w '%{http_code}' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$return_cookies" "$CONSOLE_BASE/api/v1/audit-logs/export?action=link.bulk_import")
+assert_eq "$status" 200 'GET /api/v1/audit-logs/export 状态码'
+assert_eq "$(header Cache-Control)" 'no-store' 'audit-logs export Cache-Control'
+grep -Fq 'id,created_at,actor_kind' "$TMP/c3_audit.csv" || fail "audit-logs export 缺少表头"
+grep -Fq 'link.bulk_import' "$TMP/c3_audit.csv" || fail "audit-logs export 缺少 link.bulk_import 审计记录"
+
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)
 assert_eq "$status" 200 'redirector GET /metrics 状态码'
@@ -2217,6 +2320,8 @@ grep -q 'ori_webhook_deliveries_total{event="link.created",result="retry"}' "$TM
 grep -q 'ori_webhook_deliveries_total{event="link.created",result="success"}' "$TMP/body" || fail 'worker 指标缺少 Webhook 成功计数'
 grep -q 'ori_jobs_oldest_pending_age_seconds{kind="link.risk_scan"}' "$TMP/body" || fail 'worker 指标缺少最老待执行任务时长'
 grep -q 'ori_events_published_total{event_type="link.risk_scan.banned",result="ok"}' "$TMP/body" || fail 'worker 指标缺少风控封禁 SSE 事件发布计数'
+grep -q 'ori_bulk_import_jobs_total{status="completed"}' "$TMP/body" || fail 'worker 指标缺少批量导入完成任务计数'
+grep -q 'ori_bulk_import_rows_total{outcome="succeeded"}' "$TMP/body" || fail 'worker 指标缺少批量导入成功行数计数'
 
 echo 'smoke: shutdown'
 # 看门狗：服务卡在关停流程里时最多等 20 秒，避免冒烟把 CI 拖到 job 超时。

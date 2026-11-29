@@ -81,10 +81,18 @@ ReadSmallRequestBody 读取管理 API 共用的小型 JSON 请求体，并限制
 避免状态码 4xx 与服务端 Error 告警级别冲突。
 */
 func ReadSmallRequestBody(logger *slog.Logger, w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	return ReadRequestBodyWithLimit(logger, w, r, int64(MaxRequestBodyBytes))
+}
+
+// ReadRequestBodyWithLimit 按指定字节上限读取请求体，统一处理断连、413、408 与 400。
+func ReadRequestBodyWithLimit(logger *slog.Logger, w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, bool) {
+	if maxBytes <= 0 {
+		maxBytes = int64(MaxRequestBodyBytes)
+	}
 	if httpx.IsClientGone(logger, r) {
 		return nil, false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, int64(MaxRequestBodyBytes))
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		if httpx.IsClientGone(logger, r) {

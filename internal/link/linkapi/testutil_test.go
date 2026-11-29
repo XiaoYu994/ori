@@ -60,6 +60,7 @@ type stubAdmin struct {
 	delFn     func(ctx context.Context, tenantID int64, code string) error
 	restoreFn func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	purgeFn   func(ctx context.Context, tenantID int64, code string) error
+	bulkFn    func(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
 func (s *stubAdmin) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error) {
@@ -97,6 +98,12 @@ func (s *stubAdmin) PermanentDelete(ctx context.Context, tenantID int64, code st
 		return s.purgeFn(ctx, tenantID, code)
 	}
 	return link.ErrNotFound
+}
+func (s *stubAdmin) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+	if s.bulkFn != nil {
+		return s.bulkFn(ctx, tenantID, req)
+	}
+	return &link.BulkActionResult{Action: req.Action, Requested: len(req.Codes)}, nil
 }
 
 type combinedLinkStore struct {

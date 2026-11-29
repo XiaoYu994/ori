@@ -1,7 +1,13 @@
 import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { auditKeys } from '@/features/audit/api';
-import { type AdminLink, type ListLinksResponse, linkKeys } from '@/features/links/api';
+import {
+  type AdminLink,
+  type ListLinksResponse,
+  linkImportKeys,
+  linkKeys,
+  tagKeys,
+} from '@/features/links/api';
 import { overviewKeys } from '@/features/overview/api';
 import { webhookKeys } from '@/features/webhooks/api';
 import { ENDPOINTS } from '@/lib/endpoints';
@@ -12,6 +18,9 @@ export type OrgSSEEvent = components['schemas']['SSEEvent'];
 export type OrgSSEEventType = components['schemas']['SSEEventType'];
 
 const KNOWN_SSE_EVENT_TYPES = new Set<string>([
+  'link.bulk_import.progress',
+  'link.bulk_import.completed',
+  'link.bulk_import.failed',
   'link.risk_scan.banned',
   'link.risk_scan.passed',
   'webhook.delivery.succeeded',
@@ -96,6 +105,7 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
 
   function invalidateWorkspaceCaches(): void {
     void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+    void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
     void queryClient.invalidateQueries({ queryKey: webhookKeys.list(orgId) });
     void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     void queryClient.invalidateQueries({ queryKey: overviewKeys.all(orgId) });
@@ -106,6 +116,31 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
     if (!ev) return;
 
     switch (ev.type) {
+      case 'link.bulk_import.progress':
+        void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
+        break;
+
+      case 'link.bulk_import.completed': {
+        void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: overviewKeys.all(orgId) });
+        const failedRows = typeof ev.data?.failed_rows === 'number' ? ev.data.failed_rows : 0;
+        if (failedRows > 0) {
+          toast.warning(ev.summary);
+        } else {
+          toast.success(ev.summary);
+        }
+        break;
+      }
+
+      case 'link.bulk_import.failed':
+        void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+        toast.error(ev.summary);
+        break;
+
       case 'link.risk_scan.banned':
         patchBannedLinkCaches(queryClient, orgId, ev);
         void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });

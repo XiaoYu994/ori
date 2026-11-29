@@ -25,18 +25,20 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		s.auth.registerRoutes(mux, s.ipRateLimit)
 	}
 	reg := RouteRegistrar{
-		Mux:           mux,
-		IPRateLimit:   s.ipRateLimit,
-		Console:       s.consoleRoute,
-		StreamConsole: s.streamConsoleRoute,
-		UserConsole:   s.userConsoleRoute,
-		NoStoreCSRF:   s.noStoreCSRFRoute,
-		Idempotency:   s.idempotencyRoute,
-		HasModule:     s.hasModule,
-		CSRF:          s.csrf,
-		Authorizer:    s.authz,
-		ShutdownCh:    s.shutdownCh,
-		Logger:        s.logger,
+		Mux:                  mux,
+		IPRateLimit:          s.ipRateLimit,
+		Console:              s.consoleRoute,
+		StreamConsole:        s.streamConsoleRoute,
+		StreamUserConsole:    s.streamUserConsoleRoute,
+		UserConsole:          s.userConsoleRoute,
+		NoStoreCSRF:          s.noStoreCSRFRoute,
+		Idempotency:          s.idempotencyRoute,
+		IdempotencyWithLimit: s.idempotencyRouteWithLimit,
+		HasModule:            s.hasModule,
+		CSRF:                 s.csrf,
+		Authorizer:           s.authz,
+		ShutdownCh:           s.shutdownCh,
+		Logger:               s.logger,
 	}
 	for _, m := range s.modules {
 		m.RegisterRoutes(reg)
@@ -117,10 +119,19 @@ func (s *Server) userConsoleRoute(perm identity.Perm, h http.HandlerFunc) http.H
 	return NoStore(s.consoleRoute(perm, requireUser(s.logger)(h).ServeHTTP))
 }
 
+// streamUserConsoleRoute 在 streamConsoleRoute 基础上叠加 Cache-Control: no-store 与仅允许会话用户的纵深防御。
+func (s *Server) streamUserConsoleRoute(perm identity.Perm, h http.HandlerFunc) http.Handler {
+	return NoStore(s.streamConsoleRoute(perm, requireUser(s.logger)(h).ServeHTTP))
+}
+
 func (s *Server) noStoreCSRFRoute(h http.HandlerFunc) http.Handler {
 	return s.ipRateLimit(NoStore(RequireCSRF(s.logger, s.csrf)(h)))
 }
 
 func (s *Server) idempotencyRoute(scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc {
 	return requireIdempotency(s.logger, s.idempotency, scope, routePattern, h)
+}
+
+func (s *Server) idempotencyRouteWithLimit(scope IdempotencyScope, routePattern string, maxBodyBytes int64, h http.HandlerFunc) http.HandlerFunc {
+	return requireIdempotencyWithLimit(s.logger, s.idempotency, scope, routePattern, maxBodyBytes, h)
 }

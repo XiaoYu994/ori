@@ -2,6 +2,7 @@ package linkapi
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,67 @@ func (h *linkHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
+type linkFilterOptions struct {
+	Trashed bool
+	Status  link.Status
+	Query   string
+	TagIDs  []int64
+	TagMode link.TagMatchMode
+}
+
+func parseLinkFilterOptions(query url.Values) (linkFilterOptions, error) {
+	var trashed bool
+	if raw := query.Get("trashed"); raw != "" {
+		switch raw {
+		case "true", "1":
+			trashed = true
+		case "false", "0":
+			trashed = false
+		default:
+			return linkFilterOptions{}, console.InvalidRequestError("invalid trashed")
+		}
+	}
+
+	var status link.Status
+	if raw := query.Get("status"); raw != "" {
+		if trashed {
+			return linkFilterOptions{}, console.InvalidRequestError("status is not supported for trashed links")
+		}
+		s := link.Status(raw)
+		if !s.Valid() {
+			return linkFilterOptions{}, console.InvalidRequestError("invalid status")
+		}
+		status = s
+	}
+
+	q, err := link.NormalizeSearchQuery(query.Get("q"))
+	if err != nil {
+		return linkFilterOptions{}, console.InvalidRequestError("invalid q")
+	}
+
+	tagIDs, err := parseListTagIDs(query["tag_id"])
+	if err != nil {
+		return linkFilterOptions{}, err
+	}
+
+	var tagMode link.TagMatchMode
+	if raw := query.Get("tag_mode"); raw != "" {
+		m := link.TagMatchMode(raw)
+		if !m.Valid() {
+			return linkFilterOptions{}, console.InvalidRequestError("invalid tag_mode")
+		}
+		tagMode = m
+	}
+
+	return linkFilterOptions{
+		Trashed: trashed,
+		Status:  status,
+		Query:   q,
+		TagIDs:  tagIDs,
+		TagMode: tagMode,
+	}, nil
+}
+
 // parseListOptions 解析 limit、trashed、sort、status、q 和 cursor；Limit 已经加一，用来判断有没有下一页。
 func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (link.ListOptions, error) {
 	query := r.URL.Query()
@@ -74,16 +136,9 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		pageLimit = n
 	}
 
-	var trashed bool
-	if raw := query.Get("trashed"); raw != "" {
-		switch raw {
-		case "true", "1":
-			trashed = true
-		case "false", "0":
-			trashed = false
-		default:
-			return link.ListOptions{}, console.InvalidRequestError("invalid trashed")
-		}
+	filters, err := parseLinkFilterOptions(query)
+	if err != nil {
+		return link.ListOptions{}, err
 	}
 
 	sort := link.SortID
@@ -92,7 +147,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		case link.SortID:
 			sort = link.SortID
 		case link.SortClicks, link.SortClicksToday:
-			if trashed {
+			if filters.Trashed {
 				return link.ListOptions{}, console.InvalidRequestError("sort is not supported for trashed links")
 			}
 			if !analyticsEnabled {
@@ -104,38 +159,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		}
 	}
 
-	var status link.Status
-	if raw := query.Get("status"); raw != "" {
-		if trashed {
-			return link.ListOptions{}, console.InvalidRequestError("status is not supported for trashed links")
-		}
-		s := link.Status(raw)
-		if !s.Valid() {
-			return link.ListOptions{}, console.InvalidRequestError("invalid status")
-		}
-		status = s
-	}
-
-	q, err := link.NormalizeSearchQuery(query.Get("q"))
-	if err != nil {
-		return link.ListOptions{}, console.InvalidRequestError("invalid q")
-	}
-
-	tagIDs, err := parseListTagIDs(query["tag_id"])
-	if err != nil {
-		return link.ListOptions{}, err
-	}
-
-	var tagMode link.TagMatchMode
-	if raw := query.Get("tag_mode"); raw != "" {
-		m := link.TagMatchMode(raw)
-		if !m.Valid() {
-			return link.ListOptions{}, console.InvalidRequestError("invalid tag_mode")
-		}
-		tagMode = m
-	}
-
-	cursor, err := decodeListCursor(query.Get("cursor"), trashed, sort)
+	cursor, err := decodeListCursor(query.Get("cursor"), filters.Trashed, sort)
 	if err != nil {
 		return link.ListOptions{}, err
 	}
@@ -145,11 +169,11 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		Limit:    pageLimit + 1,
 		Sort:     sort,
 		Cursor:   cursor,
-		Status:   status,
-		Query:    q,
-		Trashed:  trashed,
-		TagIDs:   tagIDs,
-		TagMode:  tagMode,
+		Status:   filters.Status,
+		Query:    filters.Query,
+		Trashed:  filters.Trashed,
+		TagIDs:   filters.TagIDs,
+		TagMode:  filters.TagMode,
 	}, nil
 }
 

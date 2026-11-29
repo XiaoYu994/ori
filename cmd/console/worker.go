@@ -20,6 +20,7 @@ import (
 
 	"ori/internal/analytics"
 	"ori/internal/audit/auditpg"
+	"ori/internal/bulkimport"
 	"ori/internal/console/consolepg"
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
@@ -125,6 +126,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	logger.Info("worker features configured", "enabled_features", enabledFeatures, "disabled_features", disabledFeatures)
 
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	bulkImportStore := newConfiguredBulkImportStore(db, storeFeatures)
 	identityStore := identitypg.NewStore(db)
 	jobStore := jobpg.NewStore(db)
 	auditStore := auditpg.NewStore(db)
@@ -212,6 +214,15 @@ func runWorker(cliOpts workerCLIOptions) error {
 			cleanupInterval:     cfg.CleanupInterval,
 			retentionDays:       cfg.StatsRetentionDays,
 			hourlyRetentionDays: cfg.HourlyStatsRetentionDays,
+		},
+		bulkImportWorkerModule{
+			store:           bulkImportStore,
+			events:          eventPublisher,
+			cleanupInterval: cfg.CleanupInterval,
+			staleTimeout:    bulkimport.DefaultStaleTimeout,
+			retention:       cfg.RetentionLong,
+			registry:        registry,
+			logger:          logger,
 		},
 	)
 	if err != nil {

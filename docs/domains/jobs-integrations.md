@@ -1,15 +1,16 @@
-<!-- last-reviewed: 2026-11-28 -->
+<!-- last-reviewed: 2026-11-29 -->
 
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
-本域覆盖 PostgreSQL Outbox `jobs` 引擎、4 类异步任务消费者（风控漏斗 / Webhook / 邀请邮件 / 统计清理）、出站防 SSRF 底座，以及不可变审计日志与分区裁剪检索。契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。
+本域覆盖 PostgreSQL Outbox `jobs` 引擎、5 类异步任务消费者（风控漏斗 / 批量 CSV 导入 / Webhook / 邀请邮件 / 统计清理）、出站防 SSRF 底座，以及不可变审计日志与分区裁剪/流式导出。契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。
 
 - 关联核心 ADR：[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)（Outbox 与按 Kind 抢占）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（分区与保留期）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`TxHook` 与 `WorkerModule`）、[ADR 0034](../adr/0034-layered-risk-scan-and-ai-judge.md)（分层风控漏斗）、[ADR 0047](../adr/0047-sse-realtime-events.md)（跨副本 SSE 事件通知）
 
 ## 1. PostgreSQL Outbox 与 `job` 调度底座
 
 - **事务内入队（`TxHook`）**：存储核心写操作提交主表与必选审计后，通过 `internal/pgtx/hook.go` 定义的 `TxHook` 接口分发事件（邀请发信钩子位于 `internal/identity/invitejob/hook.go`，风控与统计钩子分别位于 `internal/risk/hook.go` 与 `internal/analytics/hook.go`，Webhook 扇出位于 `internal/webhook/hook.go`），在**同一数据库事务**内原子插入 `jobs`（附带当前 `traceparent` 供 OTel Span Link 关联源请求）：
-  - `link.risk_scan`：创建短链、修改 `url`、回收站 `Restore` 时入队（受 `FEATURE_RISK_SCAN` 控制）；
+  - `link.risk_scan`：创建短链、修改 `url`、批量更新/导入或回收站 `Restore` 时入队（受 `FEATURE_RISK_SCAN` 控制）；
+  - `link.bulk_import`：上传 CSV 创建 `import_jobs` 时入队；`worker` 按 `200` 行分块从 `last_processed_row` 断点恢复并用 `unnest` 批量落库与按批通过 `link.BulkCreatedEvent` 触发风控/统计，单次最多连续跑 10 块后走 `job.Defer` 主动让渡租约保多租户公平，失败明细写入 `import_job_errors`；定期 `import_jobs.cleanup` 回收超时僵死作业与过期终态记录及明细（复用 `worker.retention.long` 默认 `30d`），指标记入 `ori_bulk_import_jobs_total{status}` 与 `ori_bulk_import_rows_total{outcome}`；
   - `webhook.deliver`：短链 5 类状态跃迁（`created`/`updated`/`deleted`/`banned`/`unbanned`）或测试 `webhook.ping` 时入队（受 `WEBHOOK_SECRET_KEY` 控制）；
   - `invitation.email`：指定邮箱邀请创建时入队（按 `invitation:<id>` 去重，受 `smtp.host` 控制）；
   - `link.purge_stats`：彻底删除或回收站过期清理时入队（受 `FEATURE_ANALYTICS` 控制）。
@@ -42,12 +43,12 @@
 
 ## 4. 不可变组织审计日志（`audit`）
 
-- **fail-closed 与全链路追溯**：全部 25 类租户写操作（组织、限额、短链 7 态、标签 3 态、成员 2 态、邀请 3 态、API Key 2 态、Webhook 6 态）在同事务写入 `audit_logs`，严禁写凭证明文或哈希；`requireAuditMeta` 缺有效主体直接返回 `audit.ErrMissingMeta` 拒绝提交；`audit_logs` 对 `ori_tenant` 仅授权 `SELECT, INSERT`（不可篡改）。
-- **月分区裁剪与受控检索**：按 `created_at` 月分区（默认保留 `180d`），列表游标为 `<created_at_unix_nano>:<id>`（排序 `(created_at DESC, id DESC)`，默认 `30d` 窗口、上限 `366d`，SQL 显式加 `a.created_at <= $upper` 触发分区裁剪）。支持 `target_type`+`target_id`、`request_id` 与受控 8 键白名单（`url`/`previous_url`/`reason`/`source`/`email`/`role`/`delivery_id`/`disabled_reason`）JSONB `@>` 查询；针对 PG 17 RLS 下 `@>` 非 `LEAKPROOF` 阻断 `jsonb_path_ops` GIN，迁移 `027` 提供窄只读探针 `ori_search_audit_log_ids`（最多 `1000` 条候选键回表，超限回退）。
+- **fail-closed 与全链路追溯**：全部 26 类租户写操作（组织、限额、短链含批量 8 态、标签 3 态、成员 2 态、邀请 3 态、API Key 2 态、Webhook 6 态）在同事务写入 `audit_logs`（批量导入在完成后追加 `link.bulk_import` 摘要审计），严禁写凭证明文或哈希；`requireAuditMeta` 缺有效主体直接返回 `audit.ErrMissingMeta` 拒绝提交；`audit_logs` 对 `ori_tenant` 仅授权 `SELECT, INSERT`（不可篡改）。
+- **月分区裁剪、受控检索与流式导出**：按 `created_at` 月分区（默认保留 `180d`），列表游标为 `<created_at_unix_nano>:<id>`（排序 `(created_at DESC, id DESC)`，默认 `30d` 窗口、上限 `366d`，SQL 显式加 `a.created_at <= $upper` 触发分区裁剪）。支持 `target_type`+`target_id`、`request_id`、`actor_kind`、`status` 与受控 8 键白名单（`url`/`previous_url`/`reason`/`source`/`email`/`role`/`delivery_id`/`disabled_reason`）JSONB `@>` 查询；针对 PG 17 RLS 下 `@>` 非 `LEAKPROOF` 阻断 `jsonb_path_ops` GIN，迁移 `027` 提供窄只读探针 `ori_search_audit_log_ids`（最多 `1000` 条候选键回表，超限回退）；`GET /api/v1/audit-logs/export` 复用 Keyset 游标与 [internal/platform/csvx/](../../internal/platform/csvx) 流式导出合规报表。
 
-- **实时通知（Notify-then-Fetch）**：`link.risk_scan` 放行/封禁确认提交后，与 `webhook.deliver` 成功/终态失败/自动熔断落库后，分别通过 `events.PublishBestEffort`（`1s` 独立超时，`REDIS_URL` 为空时走 `NoopPublisher`）向 `tenant:<id>:events` 发布轻量事件供 `console serve` SSE 扇出；Redis 失败只记 `Warn` 绝不阻断任务状态，载荷绝不携带 Webhook 密钥或响应正文。
+- **实时通知（Notify-then-Fetch）**：`link.risk_scan` 放行/封禁确认提交后、`webhook.deliver` 成功/终态失败/自动熔断落库后，以及 `link.bulk_import` 分块推进（`link.bulk_import.progress`）、完成（`completed`）或失败（`failed`）提交后，分别通过 `events.PublishBestEffort`（`1s` 独立超时，`REDIS_URL` 为空时走 `NoopPublisher`）向 `tenant:<id>:events` 发布轻量事件供 `console serve` SSE 扇出；Redis 失败只记 `Warn` 绝不阻断任务状态，载荷绝不携带 Webhook 密钥、原始 CSV 或响应正文。
 
 ## 5. 关键源码
 
-- 任务与风控：[internal/platform/job/](../../internal/platform/job)、[internal/platform/job/jobpg/](../../internal/platform/job/jobpg)、[internal/platform/safehttp/](../../internal/platform/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/platform/events/](../../internal/platform/events)
+- 任务与风控：[internal/platform/job/](../../internal/platform/job)、[internal/platform/job/jobpg/](../../internal/platform/job/jobpg)、[internal/platform/safehttp/](../../internal/platform/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/platform/events/](../../internal/platform/events)、[internal/bulkimport/](../../internal/bulkimport)
 - Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/platform/mailer/](../../internal/platform/mailer)、[internal/identity/invitejob/](../../internal/identity/invitejob)（`hook.go` / `worker.go`）、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/audit/auditpg/store.go](../../internal/audit/auditpg/store.go)、[internal/audit/auditapi/api.go](../../internal/audit/auditapi/api.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)

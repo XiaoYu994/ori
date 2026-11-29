@@ -20,6 +20,7 @@ export const ACTION_META: Record<AuditAction, { label: string; variant: BadgePro
   'link.purge': { label: '彻底删除短链', variant: 'destructive' },
   'link.ban': { label: '封禁短链', variant: 'destructive' },
   'link.unban': { label: '解封短链', variant: 'success' },
+  'link.bulk_import': { label: 'CSV 批量导入', variant: 'secondary' },
   'tag.create': { label: '创建标签', variant: 'success' },
   'tag.update': { label: '更新标签', variant: 'outline' },
   'tag.delete': { label: '删除标签', variant: 'destructive' },
@@ -46,6 +47,7 @@ export const LINK_ACTIONS: readonly AuditAction[] = [
   'link.purge',
   'link.ban',
   'link.unban',
+  'link.bulk_import',
 ];
 
 export const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[] }> = [
@@ -87,6 +89,7 @@ export const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[
 export const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   org: '组织',
   link: '短链',
+  import_job: '导入任务',
   tag: '标签',
   member: '成员',
   invitation: '邀请',
@@ -96,6 +99,7 @@ export const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
 
 export const TARGET_TYPES: readonly AuditTargetType[] = [
   'link',
+  'import_job',
   'tag',
   'member',
   'invitation',
@@ -161,6 +165,15 @@ const METADATA_KEY_LABELS: Record<string, string> = {
   expires_at: '过期时间',
   clear_expires_at: '清空过期时间',
   external_id: '外部编号',
+  import_job_id: '导入任务 ID',
+  filename: '导入文件名',
+  status: '执行状态',
+  total_rows: '总行数',
+  processed_rows: '已处理行数',
+  succeeded_rows: '成功行数',
+  failed_rows: '失败行数',
+  error_message: '失败原因',
+  bulk: '批量操作',
 };
 
 const CONSUMED_DIFF_KEYS = new Set([

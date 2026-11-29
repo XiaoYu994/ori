@@ -1600,6 +1600,56 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/audit-logs/export': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Stream organization audit logs as sanitized CSV */
+    get: {
+      parameters: {
+        query?: {
+          action?: components['schemas']['AuditAction'];
+          from?: string;
+          to?: string;
+          target_type?: components['schemas']['AuditTargetType'];
+          target_id?: string;
+          request_id?: string;
+          meta_key?: components['schemas']['AuditMetaFilterKey'];
+          meta_value?: string;
+        };
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Formula-safe CSV export stream */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'text/csv': string;
+          };
+        };
+        400: components['responses']['BadRequest'];
+        403: components['responses']['Forbidden'];
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/webhooks': {
     parameters: {
       query?: never;
@@ -2141,6 +2191,340 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/links/bulk': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Execute bulk action across up to 100 short links */
+    post: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['BulkLinkActionRequest'];
+        };
+      };
+      responses: {
+        /** @description Bulk operation partial-success summary */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['BulkLinkActionResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/links/export': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    /** Stream filtered short links as formula-safe CSV */
+    get: {
+      parameters: {
+        query?: {
+          trashed?: boolean;
+          status?: components['schemas']['LinkStatus'];
+          q?: string;
+          tag_id?: string;
+          tag_mode?: 'all' | 'any';
+        };
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Formula-safe CSV export stream */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'text/csv': string;
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/link-imports': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    /** List bulk link import jobs of active organization */
+    get: {
+      parameters: {
+        query?: {
+          limit?: number;
+          cursor?: string;
+        };
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Paginated import job history */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ListImportJobsResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+      };
+    };
+    put?: never;
+    /** Submit CSV file for asynchronous bulk short link import */
+    post: {
+      parameters: {
+        query?: {
+          filename?: string;
+        };
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+          /** @description Optional visible-ASCII client key (1..128 bytes) enabling 2xx replay without duplicating writes or quota deductions. */
+          'Idempotency-Key'?: components['parameters']['IdempotencyKey'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'text/csv': string;
+        };
+      };
+      responses: {
+        /** @description Import job queued for background processing */
+        202: {
+          headers: {
+            'Idempotency-Replayed': components['headers']['IdempotencyReplayed'];
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ImportJobResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        409: components['responses']['Conflict'];
+        413: components['responses']['PayloadTooLarge'];
+        422: components['responses']['UnprocessableEntity'];
+        429: components['responses']['TooManyRequests'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/link-imports/{id}': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path: {
+        id: number;
+      };
+      cookie?: never;
+    };
+    /** Get bulk import job status and progress */
+    get: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path: {
+          id: number;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Import job details */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ImportJobResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        404: components['responses']['NotFound'];
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/link-imports/{id}/errors': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path: {
+        id: number;
+      };
+      cookie?: never;
+    };
+    /** List paginated row-level failures of an import job */
+    get: {
+      parameters: {
+        query?: {
+          limit?: number;
+          cursor?: string;
+        };
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path: {
+          id: number;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Paginated import job row failures */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ListImportJobErrorsResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        404: components['responses']['NotFound'];
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/link-imports/{id}/errors.csv': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path: {
+        id: number;
+      };
+      cookie?: never;
+    };
+    /** Stream failed import rows as re-uploadable sanitized CSV */
+    get: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path: {
+          id: number;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Formula-safe failed rows CSV stream */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'text/csv': string;
+          };
+        };
+        400: components['responses']['BadRequest'];
+        404: components['responses']['NotFound'];
+      };
+    };
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/links/{code}': {
     parameters: {
       query?: never;
@@ -2503,6 +2887,9 @@ export interface components {
       | 'IDEMPOTENCY_KEY_REUSED'
       | 'IDENTITY_ALREADY_BOUND'
       | 'IDENTITY_NOT_FOUND'
+      | 'IMPORT_ACTIVE_LIMIT_EXCEEDED'
+      | 'IMPORT_JOB_NOT_FOUND'
+      | 'IMPORT_ROW_LIMIT_EXCEEDED'
       | 'INTERNAL_ERROR'
       | 'INVALID_API_KEY_NAME'
       | 'INVALID_API_KEY_SCOPE'
@@ -2511,6 +2898,7 @@ export interface components {
       | 'INVALID_EXPIRES_AT'
       | 'INVALID_EXTERNAL_IDENTITY'
       | 'INVALID_IDEMPOTENCY_KEY'
+      | 'INVALID_IMPORT_CSV'
       | 'INVALID_LOGIN_STATE'
       | 'INVALID_ORG_HEADER'
       | 'INVALID_ORG_NAME'
@@ -2597,6 +2985,7 @@ export interface components {
       | 'link.purge'
       | 'link.ban'
       | 'link.unban'
+      | 'link.bulk_import'
       | 'tag.create'
       | 'tag.update'
       | 'tag.delete'
@@ -2614,7 +3003,8 @@ export interface components {
       | 'webhook.test'
       | 'webhook.auto_disable';
     /** @enum {string} */
-    AuditTargetType: 'org' | 'link' | 'tag' | 'member' | 'invitation' | 'api_key' | 'webhook';
+    AuditTargetType:
+      'org' | 'link' | 'import_job' | 'tag' | 'member' | 'invitation' | 'api_key' | 'webhook';
     /** @enum {string} */
     AuditMetaFilterKey:
       | 'url'
@@ -3212,6 +3602,75 @@ export interface components {
       items: components['schemas']['AuditLogResponse'][];
       next_cursor?: string;
     };
+    /** @enum {string} */
+    BulkLinkAction:
+      'enable' | 'disable' | 'delete' | 'restore' | 'permanent_delete' | 'add_tags' | 'remove_tags';
+    BulkLinkActionRequest: {
+      action: components['schemas']['BulkLinkAction'];
+      codes: string[];
+      tag_ids?: number[];
+    };
+    BulkLinkActionFailure: {
+      code: string;
+      error_code: components['schemas']['ErrorCode'];
+      message: string;
+    };
+    BulkLinkActionResponse: {
+      action: components['schemas']['BulkLinkAction'];
+      requested: number;
+      succeeded_count: number;
+      failed_count: number;
+      succeeded_codes: string[];
+      failed: components['schemas']['BulkLinkActionFailure'][];
+    };
+    /** @enum {string} */
+    ImportJobStatus: 'pending' | 'running' | 'completed' | 'failed';
+    ImportJobResponse: {
+      /** Format: int64 */
+      id: number;
+      filename: string;
+      status: components['schemas']['ImportJobStatus'];
+      total_rows: number;
+      processed_rows: number;
+      succeeded_rows: number;
+      failed_rows: number;
+      last_processed_row: number;
+      error_message?: string;
+      /** Format: int64 */
+      created_by?: number;
+      /** @enum {string} */
+      actor_kind: 'user' | 'api_key' | 'operator' | 'system';
+      /** Format: int64 */
+      actor_id?: number;
+      request_id?: string;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: date-time */
+      updated_at: string;
+      /** Format: date-time */
+      started_at?: string;
+      /** Format: date-time */
+      finished_at?: string;
+    };
+    ListImportJobsResponse: {
+      items: components['schemas']['ImportJobResponse'][];
+      next_cursor?: string;
+    };
+    ImportJobErrorResponse: {
+      row_number: number;
+      raw_url: string;
+      raw_title?: string;
+      raw_expires?: string;
+      raw_tags?: string;
+      error_code: string;
+      error_message: string;
+      /** Format: date-time */
+      created_at: string;
+    };
+    ListImportJobErrorsResponse: {
+      items: components['schemas']['ImportJobErrorResponse'][];
+      next_cursor?: string;
+    };
     WebhookResponse: {
       /** Format: int64 */
       id: number;
@@ -3295,13 +3754,16 @@ export interface components {
     };
     /** @enum {string} */
     SSEEventType:
+      | 'link.bulk_import.completed'
+      | 'link.bulk_import.failed'
+      | 'link.bulk_import.progress'
       | 'link.risk_scan.banned'
       | 'link.risk_scan.passed'
       | 'webhook.auto_disabled'
       | 'webhook.delivery.failed'
       | 'webhook.delivery.succeeded';
     /** @enum {string} */
-    SSEResourceType: 'link' | 'webhook';
+    SSEResourceType: 'import_job' | 'link' | 'webhook';
     SSEEvent: {
       id: string;
       type: components['schemas']['SSEEventType'];
@@ -3363,6 +3825,15 @@ export interface components {
     };
     /** @description Resource expired */
     Gone: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        'application/json': components['schemas']['ErrorResponse'];
+      };
+    };
+    /** @description Request payload exceeds endpoint size limit */
+    PayloadTooLarge: {
       headers: {
         [name: string]: unknown;
       };

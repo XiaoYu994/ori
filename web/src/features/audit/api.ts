@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { apiRequest } from '@/lib/api-client';
+import { apiDownloadFile, apiRequest } from '@/lib/api-client';
 import { DEFAULT_AUDIT_LOGS_PAGE_SIZE } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
 import type { components } from '@/lib/openapi.generated';
@@ -101,11 +101,9 @@ export const auditKeys = {
     ['orgs', orgId, 'audit-logs', 'list', normalizeAuditListKey(filters)] as const,
 };
 
-export function fetchAuditLogs(
-  orgId: number,
+export function buildAuditLogsQueryParams(
   params: AuditLogsFilters & { limit?: number; cursor?: string },
-  signal?: AbortSignal,
-): Promise<ListAuditLogsResponse> {
+): URLSearchParams {
   const q = new URLSearchParams();
   if (params.limit) q.set('limit', String(params.limit));
   if (params.action) q.set('action', params.action);
@@ -122,8 +120,30 @@ export function fetchAuditLogs(
     q.set('meta_value', params.metaValue);
   }
   if (params.cursor) q.set('cursor', params.cursor);
+  return q;
+}
+
+export function fetchAuditLogs(
+  orgId: number,
+  params: AuditLogsFilters & { limit?: number; cursor?: string },
+  signal?: AbortSignal,
+): Promise<ListAuditLogsResponse> {
+  const q = buildAuditLogsQueryParams(params);
   const suffix = q.toString() ? `?${q.toString()}` : '';
   return apiRequest<ListAuditLogsResponse>(`${ENDPOINTS.auditLogs.list}${suffix}`, {
+    orgId,
+    signal,
+  });
+}
+
+export function exportAuditLogsCSV(
+  orgId: number,
+  filters: AuditLogsFilters,
+  signal?: AbortSignal,
+): Promise<string> {
+  const q = buildAuditLogsQueryParams(filters);
+  const suffix = q.toString() ? `?${q.toString()}` : '';
+  return apiDownloadFile(`${ENDPOINTS.auditLogs.export}${suffix}`, 'audit-logs.csv', {
     orgId,
     signal,
   });

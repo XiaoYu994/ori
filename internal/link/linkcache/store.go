@@ -153,6 +153,7 @@ type LinkAdmin interface {
 	Delete(ctx context.Context, tenantID int64, code string) error
 	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	PermanentDelete(ctx context.Context, tenantID int64, code string) error
+	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
 // LinkTakedown 是平台封禁和解封，按短码操作，不需要租户 ID。
@@ -458,6 +459,38 @@ func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string
 	}
 	s.writeCommitted(ctx, keyPrefix+code, nil)
 	return nil
+}
+
+// BulkAction 先提交数据库批量操作，再在有界超时内覆盖或写负缓存；纯标签调整不进入跳转缓存。
+func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+	res, err := s.next.BulkAction(ctx, tenantID, req)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil || len(res.Succeeded) == 0 || req.Action.NeedsTags() {
+		return res, nil
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*committedWriteTimeout)
+	defer cancel()
+	now := time.Now()
+	for i := range res.Succeeded {
+		item := res.Succeeded[i]
+		var val *link.Link
+		switch req.Action {
+		case link.BulkActionEnable, link.BulkActionRestore:
+			if item.Servable(now) {
+				l := item
+				val = &l
+			}
+		case link.BulkActionDisable, link.BulkActionDelete, link.BulkActionPermanentDelete:
+			val = nil
+		}
+		if err := s.writeCache(writeCtx, keyPrefix+item.Code, val, writeOverwrite); err != nil {
+			s.logger.WarnContext(writeCtx, "bulk write cache", "key", keyPrefix+item.Code, "err", err)
+			break
+		}
+	}
+	return res, nil
 }
 
 /*

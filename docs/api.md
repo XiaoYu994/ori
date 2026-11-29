@@ -1,6 +1,6 @@
 # HTTP API 协议指南
 
-> **契约单一事实源**：全部路由、请求/响应字段 Schema 与 70 个 `ErrorCode` 枚举均以 [api/openapi.yaml](../api/openapi.yaml) 为准（后端由 `internal/console/openapi_contract_test.go` 双向校验，前端由 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts`）。本文档只说明 OpenAPI 之外的横向协议、鉴权规则、运维端点与 Prometheus 指标目录。
+> **契约单一事实源**：全部路由、请求/响应字段 Schema 与 74 个 `ErrorCode` 枚举均以 [api/openapi.yaml](../api/openapi.yaml) 为准（后端由 `internal/console/openapi_contract_test.go` 双向校验，前端由 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts`）。本文档只说明 OpenAPI 之外的横向协议、鉴权规则、运维端点与 Prometheus 指标目录。
 
 ## 1. 进程监听与端口隔离
 
@@ -35,11 +35,11 @@
 }
 ```
 
-- `code`：稳定的 `UPPER_SNAKE_CASE` 语义码（完整 70 个枚举见 [api/openapi.yaml](../api/openapi.yaml)）；`details` 按需附带 `field`、`retry_after` 等上下文。
+- `code`：稳定的 `UPPER_SNAKE_CASE` 语义码（完整 74 个枚举见 [api/openapi.yaml](../api/openapi.yaml)）；`details` 按需附带 `field`、`retry_after` 等上下文。
 
 ### 写接口幂等性（`Idempotency-Key`，[ADR 0043](adr/0043-openapi-contract-and-idempotency-keys.md)）
 
-- **支持端点**：`POST /api/v1/links`、`POST /api/v1/tags`（租户作用域）与 `POST /api/v1/orgs`（用户作用域）；返回一次性明文凭据的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`）有意排除。
+- **支持端点**：`POST /api/v1/links`、`POST /api/v1/tags`、`POST /api/v1/link-imports`（租户作用域）与 `POST /api/v1/orgs`（用户作用域）；返回一次性明文凭据的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`）有意排除。
 - **格式与语义**：可选头，要求 `1..128` 字节可见 ASCII（`0x21..0x7e`，否则 `400 INVALID_IDEMPOTENCY_KEY`）。进行中并发请求返回 `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`；同键不同载荷返回 `422 IDEMPOTENCY_KEY_REUSED`；`24h` 内同键同载荷命中已完成的 `2xx` 直接重放状态码、白名单响应头（`Content-Type`/`Location`/`ETag`）与响应体，并附带 `Idempotency-Replayed: true`；非 `2xx` 与 panic 自动释放占用。
 
 ### 游标分页与乐观锁
@@ -77,9 +77,9 @@
 - **HTTP 与运行时**：`ori_build_info`、`go_sql_*`、`process_*`、`ori_http_requests_total` / `ori_http_request_duration_seconds`（`method`: `GET`/`HEAD`/`POST`/`PATCH`/`DELETE`/`other`；流式路线 `GET /api/v1/events` 不写入常规耗时直方图）
 - **SSE 与事件总线（`console` / `worker`）**：`ori_sse_active_connections`、`ori_sse_connections_total{result}`、`ori_sse_events_delivered_total{event_type}`、`ori_events_published_total{event_type,result}`、`ori_events_publish_duration_seconds{event_type}`、`ori_events_dropped_total{event_type,reason}`
 - **限流（`console`）**：`ori_rate_limited_total`、`ori_ip_rate_limited_total`、`ori_ratelimit_fallback_total{scope}`、`ori_ratelimit_redis_duration_seconds{scope,result}`
-- **缓存与存储**：`ori_cache_gets_total{result}`（`hit`/`miss`/`fallback`）、`ori_cache_writes_total{result}`（`success`/`skipped`/`error`）、`ori_cache_shed_total{path}`（`miss`/`fallback`）、`ori_cache_operation_duration_seconds`、`ori_store_operations_total{operation,result}` / `ori_store_operation_duration_seconds`（`operation` 覆盖 `create`/`get`/`list`/`get_tenant`/`update`/`delete`/`restore`/`permanent_delete`/`ban`/`ban_if_url`/`unban`；`result` 覆盖 `success`/`not_found`/`quota_exceeded`/`banned`/`url_changed`/`version_conflict`/`invalid_tags`/`canceled`/`timeout`/`error`）
+- **缓存与存储**：`ori_cache_gets_total{result}`（`hit`/`miss`/`fallback`）、`ori_cache_writes_total{result}`（`success`/`skipped`/`error`）、`ori_cache_shed_total{path}`（`miss`/`fallback`）、`ori_cache_operation_duration_seconds`、`ori_store_operations_total{operation,result}` / `ori_store_operation_duration_seconds`（`operation` 覆盖 `create`/`get`/`list`/`get_tenant`/`update`/`delete`/`restore`/`permanent_delete`/`bulk_action`/`ban`/`ban_if_url`/`unban`；`result` 覆盖 `success`/`not_found`/`quota_exceeded`/`banned`/`url_changed`/`version_conflict`/`invalid_tags`/`canceled`/`timeout`/`error`）
 - **点击采集（`redirector`）**：`ori_clicks_dropped_total`、`ori_clicks_written_total{result}`、`ori_clicks_recorder_stopped`
-- **后台任务、风控与 Webhook（`console worker`）**：`ori_jobs_processed_total{kind,result}`、`ori_job_duration_seconds{kind}`、`ori_jobs_in_flight{kind}`、`ori_jobs_reaped_total{kind}`、`ori_jobs_oldest_pending_age_seconds{kind}`、`ori_risk_cache_lookups_total{result}`、`ori_risk_scans_total{stage,outcome}`、`ori_webhook_deliveries_total{event,result}`、`ori_webhook_delivery_duration_seconds{event}`、`ori_webhook_auto_disabled_total`
+- **后台任务、批量导入、风控与 Webhook（`console worker`）**：`ori_jobs_processed_total{kind,result}`、`ori_job_duration_seconds{kind}`、`ori_jobs_in_flight{kind}`、`ori_jobs_reaped_total{kind}`、`ori_jobs_oldest_pending_age_seconds{kind}`、`ori_bulk_import_jobs_total{status}`、`ori_bulk_import_rows_total{outcome}`、`ori_risk_cache_lookups_total{result}`、`ori_risk_scans_total{stage,outcome}`、`ori_webhook_deliveries_total{event,result}`、`ori_webhook_delivery_duration_seconds{event}`、`ori_webhook_auto_disabled_total`
 
 ## 8. 高频调用示例
 

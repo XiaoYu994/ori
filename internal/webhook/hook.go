@@ -114,6 +114,8 @@ func FanoutHook() pgtx.TxHook {
 				UnbannedAt:     e.UnbannedAt,
 			})
 		default:
+			// 批量导入事件（link.BulkCreatedEvent）有意不做逐行 Webhook 扇出，
+			// 防止一次导入数千条短链冲击租户回调端点并触发连续失败自动熔断。
 			return nil
 		}
 	}

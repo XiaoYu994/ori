@@ -103,6 +103,10 @@ func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code st
 	return link.ErrNotFound
 }
 
+func (f *fakeStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
+	return &link.BulkActionResult{}, nil
+}
+
 func (f *fakeStore) Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	f.bans.Add(1)
 	return f.ban(ctx, code, reason, source)

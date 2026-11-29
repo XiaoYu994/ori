@@ -342,7 +342,11 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 func canReceiveEvent(authz console.Authorizer, p identity.Principal, eventType events.EventType) bool {
 	switch eventType {
-	case events.EventLinkRiskBanned, events.EventLinkRiskPassed:
+	case events.EventLinkRiskBanned,
+		events.EventLinkRiskPassed,
+		events.EventLinkBulkImportProgress,
+		events.EventLinkBulkImportCompleted,
+		events.EventLinkBulkImportFailed:
 		return true
 	case events.EventWebhookDeliverySucceeded, events.EventWebhookDeliveryFailed, events.EventWebhookAutoDisabled:
 		return p.ActorKind == identity.ActorUser && authz != nil && authz.Can(p, identity.PermWebhooksRead)

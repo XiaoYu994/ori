@@ -19,6 +19,10 @@ export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {
   IDEMPOTENCY_KEY_REUSED: '该幂等请求已绑定其他提交内容，请修改后重试',
   IDENTITY_ALREADY_BOUND: '该登录方式已绑定到平台内的其他账号，不能重复绑定或自动合并',
   IDENTITY_NOT_FOUND: '该登录凭据不存在或不属于当前账号',
+  IMPORT_ACTIVE_LIMIT_EXCEEDED:
+    '同时进行的批量导入任务数量已达上限（最多 3 个），请等待当前任务完成后再试',
+  IMPORT_JOB_NOT_FOUND: '该批量导入任务不存在或已过期清理',
+  IMPORT_ROW_LIMIT_EXCEEDED: '单次 CSV 最多支持导入 5000 条短链，请拆分后分批上传',
   INTERNAL_ERROR: '服务暂时不可用，请稍后重试',
   INVALID_API_KEY_NAME: 'API Key 名称不能超过 100 字节且不能包含控制字符',
   INVALID_API_KEY_SCOPE: '请至少选择一个有效的权限范围',
@@ -27,6 +31,8 @@ export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {
   INVALID_EXPIRES_AT: '过期时间无效或早于当前时间，请重新选择',
   INVALID_EXTERNAL_IDENTITY: '外部身份信息无效，无法完成登录或绑定',
   INVALID_IDEMPOTENCY_KEY: '请求幂等标识无效，请刷新页面后重试',
+  INVALID_IMPORT_CSV:
+    'CSV 文件格式、编码或表头无效，请核对模板要求（须为 UTF-8 编码且包含 url 列）',
   INVALID_LOGIN_STATE: '登录状态已失效，请重新发起登录',
   INVALID_ORG_HEADER: '请先选择有效的当前组织',
   INVALID_ORG_NAME: '组织名称不能为空且不能超过 100 字节',

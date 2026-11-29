@@ -15,6 +15,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"ori/internal/audit"
+	"ori/internal/bulkimport"
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/link"
@@ -37,6 +38,8 @@ type stubWorkerStore struct {
 	banCalls        int
 	whReads         int
 	emailReads      int
+	bulkImportReads int
+	bulkImportClean int
 }
 
 func (s *stubWorkerStore) CleanupExpiredSessionsByExpiry(context.Context, time.Duration, int) (int64, error) {
@@ -112,6 +115,23 @@ func (s *stubWorkerStore) DropExpiredHourlyStatsPartitions(context.Context, time
 	s.hourlyDropCalls++
 	return 0, nil
 }
+func (s *stubWorkerStore) GetImportJobForWorker(context.Context, int64) (bulkimport.ImportJob, []byte, error) {
+	s.bulkImportReads++
+	return bulkimport.ImportJob{}, nil, bulkimport.ErrNotFound
+}
+func (s *stubWorkerStore) ProcessChunk(context.Context, int64, int64, []bulkimport.ParsedRow, bool, time.Time) (bulkimport.ImportJob, bulkimport.ChunkOutcome, error) {
+	return bulkimport.ImportJob{}, bulkimport.ChunkOutcome{}, nil
+}
+func (s *stubWorkerStore) FailImportJob(context.Context, int64, int64, string) (bulkimport.ImportJob, bool, error) {
+	return bulkimport.ImportJob{}, false, nil
+}
+func (s *stubWorkerStore) CleanupStaleImportJobs(context.Context, time.Time, int) (int64, error) {
+	s.bulkImportClean++
+	return 0, nil
+}
+func (s *stubWorkerStore) CleanupExpiredImportJobs(context.Context, time.Time, int) (int64, error) {
+	return 0, nil
+}
 
 type stubOTPConsoleStore struct{}
 
@@ -181,6 +201,13 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 			retentionDays:       90,
 			hourlyRetentionDays: 30,
 		},
+		bulkImportWorkerModule{
+			store:           store,
+			cleanupInterval: time.Hour,
+			staleTimeout:    time.Hour,
+			retention:       time.Hour,
+			registry:        reg,
+		},
 	)
 	if err != nil {
 		t.Fatalf("assembleWorkerModules: %v", err)
@@ -209,22 +236,25 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	if err := handlers[job.KindLinkPurgeStats](context.Background(), job.Job{Payload: []byte(`{"link_id":7}`)}); err != nil {
 		t.Fatalf("purge stats handler: %v", err)
 	}
-	if store.banCalls != 1 || store.whReads != 1 || store.emailReads != 1 || store.purgeCalls != 1 {
-		t.Fatalf("handler calls = ban:%d wh:%d email:%d purge:%d, want all 1",
-			store.banCalls, store.whReads, store.emailReads, store.purgeCalls)
+	if err := handlers[job.KindLinkBulkImport](context.Background(), job.Job{Payload: []byte(`{"import_job_id":9,"tenant_id":1}`)}); !job.IsSkipped(err) {
+		t.Fatalf("bulk import handler on missing job = %v, want job.Skip", err)
+	}
+	if store.banCalls != 1 || store.whReads != 1 || store.emailReads != 1 || store.purgeCalls != 1 || store.bulkImportReads != 1 {
+		t.Fatalf("handler calls = ban:%d wh:%d email:%d purge:%d bulkImport:%d, want all 1",
+			store.banCalls, store.whReads, store.emailReads, store.purgeCalls, store.bulkImportReads)
 	}
 
 	names := make([]string, 0, len(periodic))
 	for _, p := range periodic {
 		names = append(names, p.Name)
-		if p.Name == "otp.cleanup" || p.Name == "stats_partitions.maintain" || p.Name == "idempotency_keys.cleanup" {
+		if p.Name == "otp.cleanup" || p.Name == "stats_partitions.maintain" || p.Name == "idempotency_keys.cleanup" || p.Name == "import_jobs.cleanup" {
 			if _, err := p.Run(context.Background()); err != nil {
 				t.Fatalf("%s: %v", p.Name, err)
 			}
 		}
 	}
-	if store.otpClean != 1 || store.hourlyDropCalls != 1 || store.idemClean != 1 {
-		t.Fatalf("periodic calls = otp:%d hourlyDrop:%d idem:%d, want 1/1/1", store.otpClean, store.hourlyDropCalls, store.idemClean)
+	if store.otpClean != 1 || store.hourlyDropCalls != 1 || store.idemClean != 1 || store.bulkImportClean != 1 {
+		t.Fatalf("periodic calls = otp:%d hourlyDrop:%d idem:%d bulkImport:%d, want all 1", store.otpClean, store.hourlyDropCalls, store.idemClean, store.bulkImportClean)
 	}
 	for _, want := range []string{
 		"sessions.cleanup_expired",
@@ -238,6 +268,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		"otp.cleanup",
 		"webhooks.cleanup_deliveries",
 		"stats_partitions.maintain",
+		"import_jobs.cleanup",
 	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("missing periodic task %q in %v", want, names)
@@ -396,6 +427,10 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 		{
 			name:    "enabled analytics module with nil store",
 			modules: []WorkerModule{analyticsWorkerModule{enabled: true, cleanupInterval: time.Hour, retentionDays: 90}},
+		},
+		{
+			name:    "bulkimport module with nil store",
+			modules: []WorkerModule{bulkImportWorkerModule{cleanupInterval: time.Hour}},
 		},
 	}
 

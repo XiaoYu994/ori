@@ -196,6 +196,11 @@ func WriteMappedError(logger *slog.Logger, w http.ResponseWriter, r *http.Reques
 	httpx.HandleStoreError(logger, w, r, op, err, attrs...)
 }
 
+// MapDomainError 将核心领域错误映射为结构化 HTTP 错误，供批量操作部分成功项转换错误码。
+func MapDomainError(err error) (*httpx.APIError, bool) {
+	return mapDomainError(err)
+}
+
 func mapDomainError(err error) (*httpx.APIError, bool) {
 	if err == nil {
 		return nil, false

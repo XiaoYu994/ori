@@ -1,8 +1,8 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NavLink } from 'react-router';
 import { toast } from 'sonner';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '@/app/routes';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { LinksPage } from './LinksPage';
@@ -1136,5 +1136,315 @@ describe('LinksPage', () => {
     await user.click(screen.getByRole('button', { name: '短链列表' }));
     await user.click(await screen.findByText('设计系统规范'));
     expect(await screen.findByTestId('detail-route')).toBeInTheDocument();
+  });
+});
+
+describe('LinksPage C3 features', () => {
+  beforeEach(() => {
+    Object.defineProperty(window, 'scrollTo', {
+      value: vi.fn(),
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('virtualizes large link lists with useWindowVirtualizer', async () => {
+    const items = Array.from({ length: 120 }, (_, idx) => {
+      const n = String(idx + 1).padStart(4, '0');
+      return {
+        code: `Virt${n}`,
+        url: `https://example.com/item/${n}`,
+        title: `虚拟列表短链 ${n}`,
+        version: 1,
+        status: 'active',
+        created_at: '2026-11-28T08:00:00Z',
+        clicks: idx,
+        clicks_today: 0,
+      };
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({ items });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 6, role: 'owner' });
+    expect(await screen.findByText('/r/Virt0001')).toBeInTheDocument();
+
+    const renderedCheckboxes = screen.getAllByRole('checkbox', { name: /^选择短链 / });
+    expect(renderedCheckboxes.length).toBeGreaterThan(0);
+    expect(renderedCheckboxes.length).toBeLessThan(40);
+    expect(screen.getByText(/已加载 120 条/)).toBeInTheDocument();
+  });
+
+  it('exports CSV carrying active filter parameters', async () => {
+    const user = userEvent.setup();
+    const createUrlSpy = vi.fn(() => 'blob:links-export');
+    const revokeUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createUrlSpy,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeUrlSpy,
+      writable: true,
+      configurable: true,
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({
+          items: [
+            { id: 1, name: '促销', color: 'yellow' },
+            { id: 2, name: '渠道', color: 'mint' },
+          ],
+        });
+      }
+      if (url.startsWith('/api/v1/links/export')) {
+        return new Response('code,url\nExp11111,https://example.com\n', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="links-export.csv"',
+          },
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, {
+      orgId: 7,
+      role: 'owner',
+      route: `${routes.orgLinks(7)}?status=disabled&q=promo&tag=1,2&tag_mode=any`,
+    });
+
+    const exportBtn = await screen.findByRole('button', { name: '导出 CSV' });
+    await user.click(exportBtn);
+
+    await waitFor(() => {
+      const call = fetchSpy.mock.calls.find(([input]) =>
+        String(input).startsWith('/api/v1/links/export'),
+      );
+      expect(call).toBeDefined();
+      const params = new URL(String(call?.[0]), 'http://localhost').searchParams;
+      expect(params.get('status')).toBe('disabled');
+      expect(params.get('q')).toBe('promo');
+      expect(params.get('tag_id')).toBe('1,2');
+      expect(params.get('tag_mode')).toBe('any');
+      expect(call?.[1]).toMatchObject({
+        headers: expect.objectContaining({ 'X-Org-ID': '7' }),
+      });
+    });
+
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports multi-select bulk disable with partial-failure banner, undo toast, and trash permanent delete confirm', async () => {
+    const user = userEvent.setup();
+    const toastSpy = vi.spyOn(toast, 'success');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/links/bulk' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { action: string; codes: string[] };
+        if (body.action === 'disable') {
+          return jsonResponse({
+            action: 'disable',
+            requested: 2,
+            succeeded_count: 1,
+            failed_count: 1,
+            succeeded_codes: ['Bulk1111'],
+            failed: [{ code: 'Bulk2222', error_code: 'LINK_BANNED', message: 'banned' }],
+          });
+        }
+        return jsonResponse({
+          action: body.action,
+          requested: body.codes.length,
+          succeeded_count: body.codes.length,
+          failed_count: 0,
+          succeeded_codes: body.codes,
+          failed: [],
+        });
+      }
+      if (url.includes('trashed=1')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'TrshA111',
+              url: 'https://example.com/a',
+              version: 1,
+              status: 'active',
+              deleted_at: '2026-11-28T09:00:00Z',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+            {
+              code: 'TrshB222',
+              url: 'https://example.com/b',
+              version: 1,
+              status: 'active',
+              deleted_at: '2026-11-28T09:00:00Z',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'Bulk1111',
+              url: 'https://example.com/1',
+              version: 1,
+              status: 'active',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+            {
+              code: 'Bulk2222',
+              url: 'https://bad.example.com/2',
+              version: 1,
+              status: 'banned',
+              ban_reason: 'phishing',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 0,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 8, role: 'owner' });
+    expect(await screen.findByText('/r/Bulk1111')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('checkbox', { name: '选择短链 Bulk1111' }));
+    await user.click(screen.getByRole('checkbox', { name: '选择短链 Bulk2222' }));
+
+    const bar = screen.getByRole('region', { name: '批量操作栏' });
+    expect(bar).toHaveTextContent('已选 2 条');
+
+    await user.click(screen.getByRole('button', { name: '停用' }));
+
+    const banner = await screen.findByRole('alert');
+    expect(banner).toHaveTextContent('批量停用部分完成：成功 1 条，失败 1 条');
+    expect(banner).toHaveTextContent('/r/Bulk2222');
+    expect(banner).toHaveTextContent('该短链因触发安全风控已被平台封禁');
+
+    const bulkToast = toastSpy.mock.calls.find(
+      ([msg]) => typeof msg === 'string' && msg.includes('批量停用完成'),
+    );
+    expect(bulkToast).toBeDefined();
+    const toastOpts = bulkToast?.[1] as { action?: { label?: string; onClick?: () => void } };
+    expect(toastOpts?.action?.label).toBe('撤销');
+    toastOpts?.action?.onClick?.();
+
+    await waitFor(() => {
+      const undoCall = fetchSpy.mock.calls.find(
+        ([u, init]) =>
+          String(u) === '/api/v1/links/bulk' && JSON.parse(String(init?.body)).action === 'enable',
+      );
+      expect(undoCall).toBeDefined();
+      expect(JSON.parse(String(undoCall?.[1]?.body))).toEqual({
+        action: 'enable',
+        codes: ['Bulk1111'],
+      });
+    });
+
+    await user.click(screen.getByRole('button', { name: '回收站' }));
+    expect(await screen.findByText('/r/TrshA111')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '全选已加载' }));
+    const trashBulkBar = screen.getByRole('region', { name: '批量操作栏' });
+    await user.click(within(trashBulkBar).getByRole('button', { name: '彻底删除' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('彻底删除选中的 2 条短链？');
+    expect(
+      fetchSpy.mock.calls.some(
+        ([u, init]) =>
+          String(u) === '/api/v1/links/bulk' &&
+          JSON.parse(String(init?.body)).action === 'permanent_delete',
+      ),
+    ).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: '确认彻底删除' }));
+    await waitFor(() => {
+      const purgeCall = fetchSpy.mock.calls.find(
+        ([u, init]) =>
+          String(u) === '/api/v1/links/bulk' &&
+          JSON.parse(String(init?.body)).action === 'permanent_delete',
+      );
+      expect(purgeCall).toBeDefined();
+      expect(JSON.parse(String(purgeCall?.[1]?.body))).toEqual({
+        action: 'permanent_delete',
+        codes: ['TrshA111', 'TrshB222'],
+      });
+    });
+  });
+
+  it('opens BulkImportDialog when clicking 批量导入', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload());
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/link-imports')) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 9, role: 'owner' });
+    expect(await screen.findByText('当前组织还没有短链')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '批量导入' }));
+    expect(await screen.findByText('CSV 批量导入短链')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith('/api/v1/link-imports?limit=20', expect.anything());
+    });
   });
 });

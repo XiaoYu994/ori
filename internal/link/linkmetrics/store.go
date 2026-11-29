@@ -29,6 +29,7 @@ const (
 	operationDelete          = "delete"
 	operationRestore         = "restore"
 	operationPermanentDelete = "permanent_delete"
+	operationBulkAction      = "bulk_action"
 	operationBan             = "ban"
 	operationBanIfURL        = "ban_if_url"
 	operationUnban           = "unban"
@@ -82,6 +83,7 @@ type LinkAdmin interface {
 	Delete(ctx context.Context, tenantID int64, code string) error
 	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
 	PermanentDelete(ctx context.Context, tenantID int64, code string) error
+	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
 // LinkTakedown 是平台封禁和解封。
@@ -221,6 +223,15 @@ func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string
 	err := s.next.PermanentDelete(ctx, tenantID, code)
 	s.finish(span, operationPermanentDelete, err, time.Since(start))
 	return err
+}
+
+// BulkAction 统计并记录批量短链操作的耗时与结果。
+func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+	ctx, span := startSpan(ctx, operationBulkAction)
+	start := time.Now()
+	got, err := s.next.BulkAction(ctx, tenantID, req)
+	s.finish(span, operationBulkAction, err, time.Since(start))
+	return got, err
 }
 
 // Ban、BanIfURL、Unban 记录平台下架操作的结果；ErrNotFound、ErrBanned 和 ErrURLChanged 沿用 classifyResult。

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse } from '@/test/test-utils';
 import {
   APIError,
+  apiDownloadFile,
   apiRequest,
   createIdempotencyKey,
   getErrorField,
@@ -255,5 +256,78 @@ describe('apiRequest', () => {
     }
     expect(caught).not.toBeInstanceOf(APIError);
     expect(caught).toMatchObject({ name: 'AbortError' });
+  });
+
+  it('supports rawBody with custom contentType for CSV upload', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(jsonResponse({ id: 9, status: 'pending' }, 202));
+
+    const res = await apiRequest<{ id: number }>(ENDPOINTS.linkImports.listCreate, {
+      method: 'POST',
+      orgId: 7,
+      rawBody: 'url,title\nhttps://example.com,Ex\n',
+      contentType: 'text/csv; charset=utf-8',
+      idempotencyKey: 'csv-idem-1',
+    });
+
+    expect(res.id).toBe(9);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      ENDPOINTS.linkImports.listCreate,
+      expect.objectContaining({
+        method: 'POST',
+        headers: {
+          'X-Org-ID': '7',
+          'Idempotency-Key': 'csv-idem-1',
+          'Content-Type': 'text/csv; charset=utf-8',
+        },
+        body: 'url,title\nhttps://example.com,Ex\n',
+      }),
+    );
+  });
+
+  it('downloads CSV via apiDownloadFile using Content-Disposition and parses JSON errors', async () => {
+    const createUrlSpy = vi.fn(() => 'blob:mock-url');
+    const revokeUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createUrlSpy,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeUrlSpy,
+      writable: true,
+      configurable: true,
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('code,url\nabc,https://example.com\n', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="links-report.csv"',
+        },
+      }),
+    );
+
+    const filename = await apiDownloadFile(ENDPOINTS.links.export, 'links.csv', { orgId: 3 });
+    expect(filename).toBe('links-report.csv');
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ code: 'IMPORT_JOB_NOT_FOUND', message: 'import job not found' }, 404),
+    );
+    await expect(
+      apiDownloadFile(ENDPOINTS.linkImports.errorsCSV(99), 'errors.csv', { orgId: 3 }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'IMPORT_JOB_NOT_FOUND',
+    });
+
+    vi.unstubAllGlobals();
   });
 });

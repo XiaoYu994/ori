@@ -33,6 +33,9 @@ type EventType string
 const (
 	EventLinkRiskBanned           EventType = "link.risk_scan.banned"
 	EventLinkRiskPassed           EventType = "link.risk_scan.passed"
+	EventLinkBulkImportProgress   EventType = "link.bulk_import.progress"
+	EventLinkBulkImportCompleted  EventType = "link.bulk_import.completed"
+	EventLinkBulkImportFailed     EventType = "link.bulk_import.failed"
 	EventWebhookDeliverySucceeded EventType = "webhook.delivery.succeeded"
 	EventWebhookDeliveryFailed    EventType = "webhook.delivery.failed"
 	EventWebhookAutoDisabled      EventType = "webhook.auto_disabled"
@@ -41,6 +44,9 @@ const (
 // AllEventTypes 返回全部合法事件类型（固定升序，供 OpenAPI 契约测试双向校验）。
 func AllEventTypes() []EventType {
 	return []EventType{
+		EventLinkBulkImportCompleted,
+		EventLinkBulkImportFailed,
+		EventLinkBulkImportProgress,
 		EventLinkRiskBanned,
 		EventLinkRiskPassed,
 		EventWebhookAutoDisabled,
@@ -53,13 +59,15 @@ func AllEventTypes() []EventType {
 type ResourceType string
 
 const (
-	ResourceLink    ResourceType = "link"
-	ResourceWebhook ResourceType = "webhook"
+	ResourceLink      ResourceType = "link"
+	ResourceImportJob ResourceType = "import_job"
+	ResourceWebhook   ResourceType = "webhook"
 )
 
 // AllResourceTypes 返回全部合法资源类型（固定升序，供 OpenAPI 契约测试双向校验）。
 func AllResourceTypes() []ResourceType {
 	return []ResourceType{
+		ResourceImportJob,
 		ResourceLink,
 		ResourceWebhook,
 	}

@@ -10,6 +10,7 @@ import { reportRateLimit } from './rate-limit';
 */
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60_000;
 
 export interface APIErrorDetails {
   code?: ErrorCode | string;
@@ -65,6 +66,8 @@ export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   orgId?: number;
   body?: unknown;
+  rawBody?: BodyInit;
+  contentType?: string;
   idempotencyKey?: string;
   signal?: AbortSignal;
   // 传 0 可禁用默认超时；缺省使用 DEFAULT_REQUEST_TIMEOUT_MS。
@@ -96,24 +99,94 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
     headers['Idempotency-Key'] = opts.idempotencyKey;
   }
 
-  let body: string | undefined;
-  if (opts.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
+  let body: BodyInit | undefined;
+  if (opts.rawBody !== undefined) {
+    body = opts.rawBody;
+    if (opts.contentType) {
+      headers['Content-Type'] = opts.contentType;
+    }
+  } else if (opts.body !== undefined) {
+    headers['Content-Type'] = opts.contentType ?? 'application/json';
     body = JSON.stringify(opts.body);
   }
 
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-  let signal: AbortSignal | undefined = opts.signal;
+  return executeFetch<T>(
+    path,
+    {
+      method: opts.method ?? 'GET',
+      credentials: 'same-origin',
+      headers,
+      body,
+    },
+    opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    opts.signal,
+    opts.skipAuthRedirect,
+    async (res) => {
+      if (res.status === 204) {
+        return undefined as T;
+      }
+      const text = await res.text();
+      const requestId = res.headers.get('X-Request-ID')?.trim() || undefined;
+      if (!text) {
+        return undefined as T;
+      }
+      try {
+        return JSON.parse(text) as T;
+      } catch {
+        throw new APIError(res.status, 'invalid response format', { requestId });
+      }
+    },
+  );
+}
+
+export async function apiDownloadFile(
+  path: string,
+  fallbackFilename: string,
+  opts: Omit<RequestOptions, 'body' | 'rawBody' | 'contentType'> = {},
+): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (opts.orgId !== undefined) {
+    headers['X-Org-ID'] = String(opts.orgId);
+  }
+  return executeFetch<string>(
+    path,
+    {
+      method: opts.method ?? 'GET',
+      credentials: 'same-origin',
+      headers,
+    },
+    opts.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS,
+    opts.signal,
+    opts.skipAuthRedirect,
+    async (res) => {
+      const blob = await res.blob();
+      const resolvedName =
+        extractDownloadFilename(res.headers.get('Content-Disposition')) ?? fallbackFilename;
+      triggerBlobDownload(blob, resolvedName);
+      return resolvedName;
+    },
+  );
+}
+
+async function executeFetch<T>(
+  path: string,
+  init: Omit<RequestInit, 'signal'>,
+  timeoutMs: number,
+  callerSignalInput: AbortSignal | undefined,
+  skipAuthRedirect: boolean | undefined,
+  onSuccess: (res: Response) => Promise<T>,
+): Promise<T> {
+  let signal: AbortSignal | undefined = callerSignalInput;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let abortListener: (() => void) | undefined;
   let callerSignal: AbortSignal | undefined;
 
-  if (!opts.signal?.aborted && timeoutMs > 0) {
+  if (!callerSignalInput?.aborted && timeoutMs > 0) {
     const controller = new AbortController();
     signal = controller.signal;
-    if (opts.signal) {
-      callerSignal = opts.signal;
+    if (callerSignalInput) {
+      callerSignal = callerSignalInput;
       abortListener = () => controller.abort(callerSignal?.reason);
       callerSignal.addEventListener('abort', abortListener, { once: true });
     }
@@ -123,22 +196,16 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
     }, timeoutMs);
   }
 
-  let res: Response;
-  let text = '';
   try {
-    res = await fetch(path, {
-      method: opts.method ?? 'GET',
-      credentials: 'same-origin',
-      headers,
-      body,
+    const res = await fetch(path, {
+      ...init,
       signal,
     });
-
-    if (res.status === 204) {
-      return undefined as T;
+    if (!res.ok) {
+      const text = await res.text();
+      throwAPIErrorFromResponse(res, text, skipAuthRedirect);
     }
-
-    text = await res.text();
+    return await onSuccess(res);
   } catch (err) {
     if (timedOut) {
       throw new APIError(408, 'request timed out', { code: 'REQUEST_TIMEOUT' });
@@ -152,56 +219,86 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
       callerSignal.removeEventListener('abort', abortListener);
     }
   }
+}
 
+function throwAPIErrorFromResponse(
+  res: Response,
+  text: string,
+  skipAuthRedirect: boolean | undefined,
+): never {
   const requestId = res.headers.get('X-Request-ID')?.trim() || undefined;
   const headerRetryAfter = parseRetryAfter(res.headers.get('Retry-After'));
 
   let parsed: unknown = undefined;
-  let parseFailed = false;
   if (text) {
     try {
       parsed = JSON.parse(text);
     } catch {
       parsed = undefined;
-      parseFailed = true;
     }
   }
 
-  if (!res.ok) {
-    const obj =
-      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : undefined;
-    const code = typeof obj?.code === 'string' ? obj.code : undefined;
-    const rawMessage = typeof obj?.message === 'string' ? obj.message : `HTTP ${res.status}`;
-    const details =
-      obj?.details && typeof obj.details === 'object' && !Array.isArray(obj.details)
-        ? (obj.details as Record<string, unknown>)
-        : undefined;
-    const detailRetryAfter =
-      typeof details?.retry_after === 'number' &&
-      Number.isInteger(details.retry_after) &&
-      details.retry_after > 0
-        ? details.retry_after
-        : undefined;
-    const retryAfter = headerRetryAfter ?? detailRetryAfter;
+  const obj =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  const code = typeof obj?.code === 'string' ? obj.code : undefined;
+  const rawMessage = typeof obj?.message === 'string' ? obj.message : `HTTP ${res.status}`;
+  const details =
+    obj?.details && typeof obj.details === 'object' && !Array.isArray(obj.details)
+      ? (obj.details as Record<string, unknown>)
+      : undefined;
+  const detailRetryAfter =
+    typeof details?.retry_after === 'number' &&
+    Number.isInteger(details.retry_after) &&
+    details.retry_after > 0
+      ? details.retry_after
+      : undefined;
+  const retryAfter = headerRetryAfter ?? detailRetryAfter;
 
-    if (res.status === 401 && !opts.skipAuthRedirect && onUnauthorized) {
-      onUnauthorized();
-    }
-
-    const apiErr = new APIError(res.status, rawMessage, { code, details, requestId, retryAfter });
-    if (apiErr.status === 429) {
-      reportRateLimit(apiErr);
-    }
-    throw apiErr;
+  if (res.status === 401 && !skipAuthRedirect && onUnauthorized) {
+    onUnauthorized();
   }
 
-  if (parseFailed) {
-    throw new APIError(res.status, 'invalid response format', { requestId });
+  const apiErr = new APIError(res.status, rawMessage, { code, details, requestId, retryAfter });
+  if (apiErr.status === 429) {
+    reportRateLimit(apiErr);
   }
+  throw apiErr;
+}
 
-  return parsed as T;
+function extractDownloadFilename(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const utfMatch = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utfMatch?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utfMatch[1].trim().replaceAll(/^"|"$/g, ''));
+      if (decoded) return decoded;
+    } catch {
+      // Fall back to regular filename parameter.
+    }
+  }
+  const plainMatch = /filename="?([^";]+)"?/i.exec(disposition);
+  if (plainMatch?.[1]) {
+    const cleaned = plainMatch[1].trim();
+    if (cleaned) return cleaned;
+  }
+  return null;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  if (typeof URL.createObjectURL !== 'function') return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  globalThis.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }
 
 export function getErrorMessage(err: unknown): string {

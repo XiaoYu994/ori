@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-28 -->
+<!-- last-reviewed: 2026-11-29 -->
 
 # 平台底座、API 契约、限流、配置与可观测性域
 
@@ -19,16 +19,16 @@
 ## 2. HTTP 洋葱中间件链、错误模型与 OpenAPI 契约
 
 - **两段显式责任链**（零反射/注解 AOP）：
-  - 全局底座（`httpx`）：`requestID`（始终服务端签发 128-bit hex `request_id`；合法客户端值仅记日志 `client_request_id`）→ `observe`（合流访问日志、Prometheus 指标与 OTel 入口 Span，跳过 `/metrics` 与探针）→ `recoverer` → `timeoutExceptStream`（`http.request_timeout` 默认 `5s`；流式路由 `SetStreamRoutes` 豁免全局短超时、慢请求日志与耗时直方图）；
-  - 管理路由（`console`）：`noStore`（会话路径）→ `ipRateLimit` → `authenticate` → `rateLimit` → `requirePerm` → `[requireUser]` → `[requireIdempotency]` → handler；SSE 路由经 `streamConsoleRoute` 在握手期施加短超时、通过后切回基础 `ctx` 并监听 `SetDraining` 停机广播以零阻塞退出。
+  - 全局底座（`httpx`）：`requestID`（始终服务端签发 128-bit hex `request_id`；合法客户端值仅记日志 `client_request_id`）→ `observe`（合流访问日志、Prometheus 指标与 OTel 入口 Span，跳过 `/metrics` 与探针）→ `recoverer` → `timeoutExceptStream`（`http.request_timeout` 默认 `5s`；SSE 与 CSV 流式导出路由经 `SetStreamRoutes`/`StreamRouteProvider` 豁免全局短超时、慢请求日志与耗时直方图）；
+  - 管理路由（`console`）：`noStore`（会话路径）→ `ipRateLimit` → `authenticate` → `rateLimit` → `requirePerm` → `[requireUser]` → `[requireIdempotency]` → handler；SSE 路由经 `streamConsoleRoute` 在握手期施加短超时、通过后切回基础 `ctx` 并监听 `SetDraining` 停机广播以零阻塞退出；CSV 导出（`/api/v1/links/export`、`/api/v1/audit-logs/export`、`/api/v1/link-imports/{id}/errors.csv`）经 `internal/platform/csvx` 基于 `io.Pipe` 边产边写，在生产者退出或停机信号时先触发 `cancel()` 再 `wg.Wait()` 防协程死锁，并转义公式注入前缀；Nginx 同步放宽 CSV 上传体上限至 `client_max_body_size 3m`。
 - **统一扁平错误模型（不做 2xx 包装信封）**：
   - 2xx 直出资源 JSON 或 `204`（状态码与 `Location`/`ETag`/`Retry-After`/`X-Request-ID`/`Cache-Control` 本身即外层信封）；
   - 非 2xx 一律返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}`，由 `console` 集中映射表 `writeMappedError` + `httpx.HandleStoreError` 收口（领域包保持零 `net/http` 依赖，`Cause` 仅进后端日志与 Span）。
-- **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口与 **70 个 `ErrorCode`**；后端 `openapi_contract_test.go` 与 `openapi_routes_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
+- **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口与 **74 个 `ErrorCode`**；后端 `openapi_contract_test.go` 与 `openapi_routes_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
 
 ## 3. `Idempotency-Key` 并发状态机与写幂等
 
-- **覆盖边界**：启用在 `POST /api/v1/links`、`POST /api/v1/tags`（`tenant` 作用域，受 RLS 隔离）及 `POST /api/v1/orgs`（`user` 作用域，`tenant_id IS NULL`）；**有意排除**返回一次性明文密钥/令牌的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`），防止高敏明文在 `idempotency_keys` 滞留 24h。
+- **覆盖边界**：启用在 `POST /api/v1/links`、`POST /api/v1/tags`、`POST /api/v1/link-imports`（`tenant` 作用域，受 RLS 隔离）及 `POST /api/v1/orgs`（`user` 作用域，`tenant_id IS NULL`）；**有意排除**返回一次性明文密钥/令牌的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`），防止高敏明文在 `idempotency_keys` 滞留 24h。
 - **状态流转**：未传头零开销放行；格式合法为 `1..128` 字节可见 ASCII（`0x21..0x7e`，否则 `400 INVALID_IDEMPOTENCY_KEY`）。事务内清理已过期键后 `INSERT ... ON CONFLICT DO NOTHING` 抢占 `in_progress`（`30s` 租约）：
   - 并发进行中 → `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`；
   - 同键不同请求摘要（`method + route + raw_body`）→ `422 IDEMPOTENCY_KEY_REUSED`；
@@ -50,5 +50,5 @@
 
 ## 6. 关键源码
 
-- HTTP 与底座：[internal/platform/httpx/](../../internal/platform/httpx)、[internal/platform/logx/](../../internal/platform/logx)、[internal/platform/tracex/](../../internal/platform/tracex)、[internal/platform/config/](../../internal/platform/config)、[internal/platform/pgdb/](../../internal/platform/pgdb)、[internal/platform/redisdb/](../../internal/platform/redisdb)、[internal/platform/events/](../../internal/platform/events)
+- HTTP 与底座：[internal/platform/httpx/](../../internal/platform/httpx)、[internal/platform/csvx/](../../internal/platform/csvx)、[internal/platform/logx/](../../internal/platform/logx)、[internal/platform/tracex/](../../internal/platform/tracex)、[internal/platform/config/](../../internal/platform/config)、[internal/platform/pgdb/](../../internal/platform/pgdb)、[internal/platform/redisdb/](../../internal/platform/redisdb)、[internal/platform/events/](../../internal/platform/events)
 - 限流、幂等、SSE 与契约：[internal/platform/ratelimit/](../../internal/platform/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/consolepg/store.go](../../internal/console/consolepg/store.go)、[internal/sse/api.go](../../internal/sse/api.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/console/openapi_routes_test.go](../../internal/console/openapi_routes_test.go)、[internal/platform/chaos/](../../internal/platform/chaos)

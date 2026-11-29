@@ -198,12 +198,20 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		fi; \
 	done; \
 	check_absent ./cmd/redirector \
-		'^ori/internal/(console|identity|risk|audit|pgtx|webhook|sse)(/|$$)' \
+		'^ori/internal/(console|identity|risk|audit|pgtx|webhook|sse|bulkimport)(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/link/(linkpg|linkapi|linkmem)(/|$$)' \
 		'^ori/internal/platform/(job|safehttp|mailer|sms|events|chaos)(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/platform/csvx; \
+	check_absent ./internal/platform/csvx \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/prometheus/' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2' \
+		'^go\.opentelemetry\.io/'; \
 	check_internal_allow ./internal/platform/buildinfo; \
 	check_absent ./internal/platform/buildinfo \
 		'^github\.com/jackc/pgx' \
@@ -299,7 +307,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 	check_direct_absent ./internal/link/linkpg \
 		'^github\.com/prometheus/'; \
 	check_absent ./internal/link/linkapi \
-		'^ori/internal/(pgtx|webhook|risk|sse)(/|$$)' \
+		'^ori/internal/(pgtx|webhook|risk|sse|bulkimport)(/|$$)' \
 		'^ori/internal/platform/(pgdb|job|mailer|sms|safehttp|events)(/|$$)' \
 		'^ori/internal/analytics(/|$$)' \
 		'^ori/internal/console/consolepg(/|$$)' \

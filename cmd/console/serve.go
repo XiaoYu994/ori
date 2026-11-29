@@ -19,6 +19,7 @@ import (
 	"ori/internal/analytics"
 	"ori/internal/audit/auditapi"
 	"ori/internal/audit/auditpg"
+	"ori/internal/bulkimport"
 	"ori/internal/console"
 	"ori/internal/console/consolepg"
 	"ori/internal/identity"
@@ -101,6 +102,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		console 不跳转，不启动 ClickRecorder。
 	*/
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
+	bulkImportStore := newConfiguredBulkImportStore(db, storeFeatures)
 	identityStore := newConfiguredIdentityStore(db, storeFeatures)
 	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	auditStore := auditpg.NewStore(db)
@@ -152,6 +154,9 @@ func runServe(cliOpts serveCLIOptions) error {
 		modules = append(modules, m)
 	}
 	if m := linkapi.NewTagsModule(pgStore); m != nil {
+		modules = append(modules, m)
+	}
+	if m := bulkimport.NewConsoleModule(bulkImportStore); m != nil {
 		modules = append(modules, m)
 	}
 	/*

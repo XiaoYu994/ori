@@ -31,6 +31,8 @@ const (
 	ModuleAccount = "account"
 	// ModuleTags 是短链多对多标签管理模块名。
 	ModuleTags = "tags"
+	// ModuleBulkImport 是 CSV 批量导入短链异步作业与失败明细模块名。
+	ModuleBulkImport = "bulk_import"
 	// ModuleEvents 是跨副本 SSE 实时事件流推送模块名。
 	ModuleEvents = "events"
 )
@@ -40,18 +42,20 @@ RouteRegistrar 向可选 HTTP 业务模块暴露受控的路由注册与通用�
 模块无需触碰 Server 内部字段，只依赖最小注册上下文。
 */
 type RouteRegistrar struct {
-	Mux           *http.ServeMux
-	IPRateLimit   func(http.Handler) http.Handler
-	Console       func(perm identity.Perm, h http.HandlerFunc) http.Handler
-	StreamConsole func(perm identity.Perm, h http.HandlerFunc) http.Handler
-	UserConsole   func(perm identity.Perm, h http.HandlerFunc) http.Handler
-	NoStoreCSRF   func(h http.HandlerFunc) http.Handler
-	Idempotency   func(scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
-	HasModule     func(name string) bool
-	CSRF          *http.CrossOriginProtection
-	Authorizer    Authorizer
-	ShutdownCh    <-chan struct{}
-	Logger        *slog.Logger
+	Mux                  *http.ServeMux
+	IPRateLimit          func(http.Handler) http.Handler
+	Console              func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	StreamConsole        func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	StreamUserConsole    func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	UserConsole          func(perm identity.Perm, h http.HandlerFunc) http.Handler
+	NoStoreCSRF          func(h http.HandlerFunc) http.Handler
+	Idempotency          func(scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
+	IdempotencyWithLimit func(scope IdempotencyScope, routePattern string, maxBodyBytes int64, h http.HandlerFunc) http.HandlerFunc
+	HasModule            func(name string) bool
+	CSRF                 *http.CrossOriginProtection
+	Authorizer           Authorizer
+	ShutdownCh           <-chan struct{}
+	Logger               *slog.Logger
 }
 
 // WrapModuleIdempotency 在启用幂等存储时为模块写路由包裹 Idempotency-Key 中间件。
@@ -60,6 +64,14 @@ func WrapModuleIdempotency(r RouteRegistrar, scope IdempotencyScope, routePatter
 		return h
 	}
 	return r.Idempotency(scope, routePattern, h)
+}
+
+// WrapModuleIdempotencyWithLimit 为使用大请求体的模块写路由按给定上限包裹 Idempotency-Key 中间件。
+func WrapModuleIdempotencyWithLimit(r RouteRegistrar, scope IdempotencyScope, routePattern string, maxBodyBytes int64, h http.HandlerFunc) http.HandlerFunc {
+	if r.IdempotencyWithLimit != nil {
+		return r.IdempotencyWithLimit(scope, routePattern, maxBodyBytes, h)
+	}
+	return WrapModuleIdempotency(r, scope, routePattern, h)
 }
 
 // Module 是管理进程可选 HTTP 业务模块的统一插件接口（2 个方法）。

@@ -72,6 +72,9 @@ components:
         - IDEMPOTENCY_KEY_REUSED
         - IDENTITY_ALREADY_BOUND
         - IDENTITY_NOT_FOUND
+        - IMPORT_ACTIVE_LIMIT_EXCEEDED
+        - IMPORT_JOB_NOT_FOUND
+        - IMPORT_ROW_LIMIT_EXCEEDED
         - INTERNAL_ERROR
         - INVALID_API_KEY_NAME
         - INVALID_API_KEY_SCOPE
@@ -80,6 +83,7 @@ components:
         - INVALID_EXPIRES_AT
         - INVALID_EXTERNAL_IDENTITY
         - INVALID_IDEMPOTENCY_KEY
+        - INVALID_IMPORT_CSV
         - INVALID_LOGIN_STATE
         - INVALID_ORG_HEADER
         - INVALID_ORG_NAME
@@ -186,6 +190,7 @@ components:
         - link.purge
         - link.ban
         - link.unban
+        - link.bulk_import
         - tag.create
         - tag.update
         - tag.delete
@@ -207,6 +212,7 @@ components:
       enum:
         - org
         - link
+        - import_job
         - tag
         - member
         - invitation
@@ -1496,6 +1502,171 @@ components:
             $ref: "#/components/schemas/AuditLogResponse"
         next_cursor:
           type: string
+    BulkLinkAction:
+      type: string
+      enum:
+        - enable
+        - disable
+        - delete
+        - restore
+        - permanent_delete
+        - add_tags
+        - remove_tags
+    BulkLinkActionRequest:
+      type: object
+      required: [action, codes]
+      additionalProperties: false
+      properties:
+        action:
+          $ref: "#/components/schemas/BulkLinkAction"
+        codes:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+        tag_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+    BulkLinkActionFailure:
+      type: object
+      required: [code, error_code, message]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        error_code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+    BulkLinkActionResponse:
+      type: object
+      required: [action, requested, succeeded_count, failed_count, succeeded_codes, failed]
+      additionalProperties: false
+      properties:
+        action:
+          $ref: "#/components/schemas/BulkLinkAction"
+        requested:
+          type: integer
+        succeeded_count:
+          type: integer
+        failed_count:
+          type: integer
+        succeeded_codes:
+          type: array
+          items:
+            type: string
+        failed:
+          type: array
+          items:
+            $ref: "#/components/schemas/BulkLinkActionFailure"
+    ImportJobStatus:
+      type: string
+      enum: [pending, running, completed, failed]
+    ImportJobResponse:
+      type: object
+      required:
+        - id
+        - filename
+        - status
+        - total_rows
+        - processed_rows
+        - succeeded_rows
+        - failed_rows
+        - last_processed_row
+        - actor_kind
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        filename:
+          type: string
+        status:
+          $ref: "#/components/schemas/ImportJobStatus"
+        total_rows:
+          type: integer
+        processed_rows:
+          type: integer
+        succeeded_rows:
+          type: integer
+        failed_rows:
+          type: integer
+        last_processed_row:
+          type: integer
+        error_message:
+          type: string
+        created_by:
+          type: integer
+          format: int64
+        actor_kind:
+          type: string
+          enum: [user, api_key, operator, system]
+        actor_id:
+          type: integer
+          format: int64
+        request_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+    ListImportJobsResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImportJobResponse"
+        next_cursor:
+          type: string
+    ImportJobErrorResponse:
+      type: object
+      required: [row_number, raw_url, error_code, error_message, created_at]
+      additionalProperties: false
+      properties:
+        row_number:
+          type: integer
+        raw_url:
+          type: string
+        raw_title:
+          type: string
+        raw_expires:
+          type: string
+        raw_tags:
+          type: string
+        error_code:
+          type: string
+        error_message:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    ListImportJobErrorsResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ImportJobErrorResponse"
+        next_cursor:
+          type: string
     WebhookResponse:
       type: object
       required: [id, url, events, secret_prefix, enabled, consecutive_failures, created_at, updated_at]
@@ -1664,6 +1835,9 @@ components:
     SSEEventType:
       type: string
       enum:
+        - link.bulk_import.completed
+        - link.bulk_import.failed
+        - link.bulk_import.progress
         - link.risk_scan.banned
         - link.risk_scan.passed
         - webhook.auto_disabled
@@ -1672,6 +1846,7 @@ components:
     SSEResourceType:
       type: string
       enum:
+        - import_job
         - link
         - webhook
     SSEEvent:
@@ -1728,6 +1903,12 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
     Gone:
       description: Resource expired
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PayloadTooLarge:
+      description: Request payload exceeds endpoint size limit
       content:
         application/json:
           schema:
@@ -2567,6 +2748,69 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/audit-logs/export:
+    get:
+      summary: Stream organization audit logs as sanitized CSV
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/OrgID"
+        - name: action
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditAction"
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: target_type
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditTargetType"
+        - name: target_id
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+        - name: request_id
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 128
+        - name: meta_key
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditMetaFilterKey"
+        - name: meta_value
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: Formula-safe CSV export stream
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/webhooks:
     parameters:
       - $ref: "#/components/parameters/OrgID"
@@ -2916,6 +3160,246 @@ paths:
           $ref: "#/components/responses/UnprocessableEntity"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+  /api/v1/links/bulk:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    post:
+      summary: Execute bulk action across up to 100 short links
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkLinkActionRequest"
+      responses:
+        "200":
+          description: Bulk operation partial-success summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkLinkActionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/links/export:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: Stream filtered short links as formula-safe CSV
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - name: trashed
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/LinkStatus"
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: tag_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: tag_mode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, any]
+      responses:
+        "200":
+          description: Formula-safe CSV export stream
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/link-imports:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    post:
+      summary: Submit CSV file for asynchronous bulk short link import
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: filename
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema:
+              type: string
+      responses:
+        "202":
+          description: Import job queued for background processing
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    get:
+      summary: List bulk link import jobs of active organization
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated import job history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListImportJobsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/link-imports/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: Get bulk import job status and progress
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Import job details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/link-imports/{id}/errors:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: List paginated row-level failures of an import job
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Paginated import job row failures
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListImportJobErrorsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/link-imports/{id}/errors.csv:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: Stream failed import rows as re-uploadable sanitized CSV
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Formula-safe failed rows CSV stream
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/links/{code}:
     parameters:
       - name: code

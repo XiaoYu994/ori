@@ -1,0 +1,246 @@
+package csvx
+
+import (
+	"context"
+	"encoding/csv"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestSanitizeCellAndRow(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty", in: "", want: ""},
+		{name: "normal url", in: "https://example.com/path?a=1+2&b=-3", want: "https://example.com/path?a=1+2&b=-3"},
+		{name: "leading equals", in: "=SUM(A1:A2)", want: "'=SUM(A1:A2)"},
+		{name: "leading plus", in: "+1+1", want: "'+1+1"},
+		{name: "leading minus", in: "-100", want: "'-100"},
+		{name: "leading at", in: "@cmd", want: "'@cmd"},
+		{name: "leading tab", in: "\tfoo", want: "'\tfoo"},
+		{name: "leading cr", in: "\rfoo", want: "'\rfoo"},
+		{name: "spaces before formula", in: "  \t=HYPERLINK(\"http://evil\")", want: "'  \t=HYPERLINK(\"http://evil\")"},
+		{name: "newline before formula", in: "\n+1", want: "'\n+1"},
+		{name: "spaces only", in: "   ", want: "   "},
+		{name: "strip nul before formula", in: "\x00=1+1", want: "'=1+1"},
+		{name: "strip nul normal", in: "abc\x00def", want: "abcdef"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizeCell(tc.in); got != tc.want {
+				t.Fatalf("SanitizeCell(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	if got := SanitizeRow(nil); got != nil {
+		t.Fatalf("SanitizeRow(nil) = %v, want nil", got)
+	}
+	orig := []string{"=1+1", "safe, \"quoted\"\nline"}
+	sanitized := SanitizeRow(orig)
+	if orig[0] != "=1+1" {
+		t.Fatal("SanitizeRow mutated input slice")
+	}
+	if sanitized[0] != "'=1+1" || sanitized[1] != "safe, \"quoted\"\nline" {
+		t.Fatalf("SanitizeRow = %v", sanitized)
+	}
+}
+
+func TestStreamHTTPSuccessHeadAndSanitization(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/export", nil)
+	rec := httptest.NewRecorder()
+
+	StreamHTTP(rec, req, StreamOptions{
+		Filename: "evil\";\r\nname/report.csv",
+		Header:   []string{"code", "title", "note"},
+	}, func(_ context.Context, emit func([]string) error) error {
+		if err := emit([]string{"AbC12345", "=cmd|' /C calc'!A0", "hello, \"world\"\n2"}); err != nil {
+			return err
+		}
+		return emit([]string{"XyZ98765", "  @SUM(1,2)", "normal"})
+	})
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/csv; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); cd != `attachment; filename="evilnamereport.csv"` {
+		t.Fatalf("Content-Disposition = %q", cd)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q", cc)
+	}
+	if xcto := rec.Header().Get("X-Content-Type-Options"); xcto != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", xcto)
+	}
+	if xab := rec.Header().Get("X-Accel-Buffering"); xab != "no" {
+		t.Fatalf("X-Accel-Buffering = %q", xab)
+	}
+
+	records, err := csv.NewReader(strings.NewReader(rec.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse streamed csv: %v", err)
+	}
+	if len(records) != 3 {
+		t.Fatalf("rows = %d, want 3: %v", len(records), records)
+	}
+	if records[1][1] != "'=cmd|' /C calc'!A0" {
+		t.Fatalf("row 1 formula not escaped: %q", records[1][1])
+	}
+	if records[1][2] != "hello, \"world\"\n2" {
+		t.Fatalf("row 1 quoted/multiline corrupted: %q", records[1][2])
+	}
+	if records[2][1] != "'  @SUM(1,2)" {
+		t.Fatalf("row 2 formula not escaped: %q", records[2][1])
+	}
+
+	// HEAD 只发响应头，不调用 produce。
+	headCalled := false
+	headReq := httptest.NewRequest(http.MethodHead, "/export", nil)
+	headRec := httptest.NewRecorder()
+	StreamHTTP(headRec, headReq, StreamOptions{
+		Filename: "links.csv",
+		Header:   []string{"code"},
+	}, func(context.Context, func([]string) error) error {
+		headCalled = true
+		return nil
+	})
+	if headCalled {
+		t.Fatal("HEAD request must not invoke produce")
+	}
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD response = (%d, len=%d)", headRec.Code, headRec.Body.Len())
+	}
+}
+
+type failingStreamWriter struct {
+	header      http.Header
+	failAfterN  int
+	writesCount int
+}
+
+func (w *failingStreamWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *failingStreamWriter) WriteHeader(int) {}
+
+func (w *failingStreamWriter) Write(p []byte) (int, error) {
+	w.writesCount++
+	if w.writesCount > w.failAfterN {
+		return 0, errors.New("client disconnected")
+	}
+	return len(p), nil
+}
+
+func TestStreamHTTPClientDisconnectCancelsProducerAndAvoidsExtraBatches(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/export", nil)
+	w := &failingStreamWriter{failAfterN: 1}
+
+	var batchesFetched atomic.Int32
+	producerDone := make(chan struct{})
+
+	StreamHTTP(w, req, StreamOptions{
+		Filename: "links.csv",
+		Header:   []string{"code", "url"},
+	}, func(ctx context.Context, emit func([]string) error) error {
+		defer close(producerDone)
+		for batch := range 10 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			batchesFetched.Add(1)
+			for range csvFlushIntervalRows {
+				if err := emit([]string{"code" + strings.Repeat("x", 100), "https://example.com/" + strings.Repeat("y", 100)}); err != nil {
+					return err
+				}
+			}
+			_ = batch
+		}
+		return nil
+	})
+
+	select {
+	case <-producerDone:
+	case <-time.After(time.Second):
+		t.Fatal("producer goroutine did not exit after client disconnect")
+	}
+	if got := batchesFetched.Load(); got > 2 {
+		t.Fatalf("batchesFetched = %d, expected cancellation after early write failure", got)
+	}
+}
+
+func TestStreamHTTPShutdownChCancelsAndReportsProduceError(t *testing.T) {
+	shutdownCh := make(chan struct{})
+	req := httptest.NewRequest(http.MethodGet, "/export", nil)
+	rec := httptest.NewRecorder()
+
+	started := make(chan struct{})
+	go func() {
+		<-started
+		close(shutdownCh)
+	}()
+
+	var gotOnError atomic.Bool
+	StreamHTTP(rec, req, StreamOptions{
+		Filename:   "audit.csv",
+		Header:     []string{"id"},
+		ShutdownCh: shutdownCh,
+		OnError: func(error) {
+			gotOnError.Store(true)
+		},
+	}, func(ctx context.Context, _ func([]string) error) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if gotOnError.Load() {
+		t.Fatal("expected context.Canceled from shutdown not to trigger OnError")
+	}
+
+	// 挂载未关闭的 ShutdownCh 正常流式导出结束后不得卡死在 WaitGroup 上。
+	openShutdown := make(chan struct{})
+	reqOpen := httptest.NewRequest(http.MethodGet, "/export", nil)
+	recOpen := httptest.NewRecorder()
+	StreamHTTP(recOpen, reqOpen, StreamOptions{
+		Filename:   "links.csv",
+		Header:     []string{"id"},
+		ShutdownCh: openShutdown,
+	}, func(_ context.Context, emit func([]string) error) error {
+		return emit([]string{"1"})
+	})
+	if recOpen.Code != http.StatusOK || !strings.Contains(recOpen.Body.String(), "id\n1\n") {
+		t.Fatalf("unexpected open ShutdownCh response: status=%d body=%q", recOpen.Code, recOpen.Body.String())
+	}
+
+	// 非取消型错误应回调 OnError。
+	wantErr := errors.New("db query failed")
+	var recorded error
+	req2 := httptest.NewRequest(http.MethodGet, "/export", nil)
+	rec2 := httptest.NewRecorder()
+	StreamHTTP(rec2, req2, StreamOptions{
+		Filename: "audit.csv",
+		Header:   []string{"id"},
+		OnError: func(err error) {
+			recorded = err
+		},
+	}, func(context.Context, func([]string) error) error {
+		return wantErr
+	})
+	if !errors.Is(recorded, wantErr) {
+		t.Fatalf("OnError got %v, want %v", recorded, wantErr)
+	}
+}

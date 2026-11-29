@@ -9,9 +9,10 @@ import {
 } from '@tanstack/react-query';
 import { auditKeys } from '@/features/audit/api';
 import { authKeys } from '@/features/auth/api';
-import { apiRequest } from '@/lib/api-client';
+import { apiDownloadFile, apiRequest } from '@/lib/api-client';
 import { DEFAULT_LINKS_PAGE_SIZE } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
+import type { components } from '@/lib/openapi.generated';
 
 export type LinkStatus = 'active' | 'disabled' | 'expired' | 'banned';
 export type LinkStatusFilter = '' | LinkStatus;
@@ -20,6 +21,13 @@ export type TagColor = 'slate' | 'yellow' | 'mint' | 'peach' | 'sky' | 'rose' | 
 export type TagMatchMode = 'all' | 'any';
 export type StatsGranularity = 'day' | 'hour';
 export type StatsRange = '24h' | '7d' | '30d' | '90d';
+export type BulkLinkAction = components['schemas']['BulkLinkAction'];
+export type BulkLinkActionRequest = components['schemas']['BulkLinkActionRequest'];
+export type BulkLinkActionResponse = components['schemas']['BulkLinkActionResponse'];
+export type ImportJob = components['schemas']['ImportJobResponse'];
+export type ListImportJobsResponse = components['schemas']['ListImportJobsResponse'];
+export type ImportJobError = components['schemas']['ImportJobErrorResponse'];
+export type ListImportJobErrorsResponse = components['schemas']['ListImportJobErrorsResponse'];
 
 export interface LinkCreator {
   id: number;
@@ -142,6 +150,13 @@ export const linkKeys = {
     ['orgs', orgId, 'links', 'stats', code, range] as const,
 };
 
+export const linkImportKeys = {
+  all: (orgId: number) => ['orgs', orgId, 'link-imports'] as const,
+  list: (orgId: number) => ['orgs', orgId, 'link-imports', 'list'] as const,
+  errors: (orgId: number, jobId: number) =>
+    ['orgs', orgId, 'link-imports', jobId, 'errors'] as const,
+};
+
 export function fetchTags(orgId: number, signal?: AbortSignal): Promise<Tag[]> {
   return apiRequest<{ items: Tag[] }>(ENDPOINTS.tags.listCreate, { orgId, signal }).then(
     (res) => res.items,
@@ -215,6 +230,31 @@ export function useDeleteTag(orgId: number) {
   });
 }
 
+export function buildLinksFilterParams(params: {
+  sort?: LinkSort;
+  status?: LinkStatusFilter;
+  q?: string;
+  trashed?: boolean;
+  tagIds?: number[];
+  tagMode?: TagMatchMode;
+}): URLSearchParams {
+  const q = new URLSearchParams();
+  if (params.trashed) {
+    q.set('trashed', '1');
+  } else {
+    if (params.sort) q.set('sort', params.sort);
+    if (params.status) q.set('status', params.status);
+  }
+  if (params.tagIds && params.tagIds.length > 0) {
+    q.set('tag_id', params.tagIds.join(','));
+    if (params.tagIds.length > 1 && params.tagMode && params.tagMode !== 'all') {
+      q.set('tag_mode', params.tagMode);
+    }
+  }
+  if (params.q) q.set('q', params.q);
+  return q;
+}
+
 export function fetchLinks(
   orgId: number,
   params: {
@@ -231,22 +271,34 @@ export function fetchLinks(
 ): Promise<ListLinksResponse> {
   const q = new URLSearchParams();
   if (params.limit) q.set('limit', String(params.limit));
-  if (params.trashed) {
-    q.set('trashed', '1');
-  } else {
-    if (params.sort) q.set('sort', params.sort);
-    if (params.status) q.set('status', params.status);
+  for (const [key, value] of buildLinksFilterParams(params).entries()) {
+    q.append(key, value);
   }
-  if (params.tagIds && params.tagIds.length > 0) {
-    q.set('tag_id', params.tagIds.join(','));
-    if (params.tagIds.length > 1 && params.tagMode && params.tagMode !== 'all') {
-      q.set('tag_mode', params.tagMode);
-    }
-  }
-  if (params.q) q.set('q', params.q);
   if (params.cursor) q.set('cursor', params.cursor);
   const suffix = q.toString() ? `?${q.toString()}` : '';
   return apiRequest<ListLinksResponse>(`${ENDPOINTS.links.listCreate}${suffix}`, { orgId, signal });
+}
+
+export function exportLinksCSV(
+  orgId: number,
+  params: {
+    status?: LinkStatusFilter;
+    q?: string;
+    trashed?: boolean;
+    tagIds?: number[];
+    tagMode?: TagMatchMode;
+  },
+  signal?: AbortSignal,
+): Promise<string> {
+  const q = buildLinksFilterParams({
+    status: params.status,
+    q: params.q,
+    trashed: params.trashed,
+    tagIds: params.tagIds,
+    tagMode: params.tagMode,
+  });
+  const suffix = q.toString() ? `?${q.toString()}` : '';
+  return apiDownloadFile(`${ENDPOINTS.links.export}${suffix}`, 'links.csv', { orgId, signal });
 }
 
 export function fetchLinkDetail(
@@ -509,6 +561,96 @@ export function useUpdateLink(orgId: number) {
       void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
       void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     },
+  });
+}
+
+export function useBulkLinkAction(orgId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: BulkLinkActionRequest) =>
+      apiRequest<BulkLinkActionResponse>(ENDPOINTS.links.bulk, {
+        method: 'POST',
+        orgId,
+        body: payload,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: authKeys.me });
+    },
+  });
+}
+
+export function useBulkImportHistory(orgId: number, enabled = true) {
+  return useQuery({
+    queryKey: linkImportKeys.list(orgId),
+    enabled,
+    queryFn: ({ signal }) =>
+      apiRequest<ListImportJobsResponse>(`${ENDPOINTS.linkImports.listCreate}?limit=20`, {
+        orgId,
+        signal,
+      }),
+    refetchInterval: (query) => {
+      const items = query.state.data?.items;
+      if (!items?.some((j) => j.status === 'pending' || j.status === 'running')) {
+        return false;
+      }
+      return 2500;
+    },
+  });
+}
+
+export function useCreateBulkImport(orgId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      filename,
+      csvText,
+      idempotencyKey,
+    }: {
+      filename: string;
+      csvText: string;
+      idempotencyKey: string;
+    }) => {
+      const q = new URLSearchParams();
+      if (filename) q.set('filename', filename);
+      const suffix = q.toString() ? `?${q.toString()}` : '';
+      return apiRequest<ImportJob>(`${ENDPOINTS.linkImports.listCreate}${suffix}`, {
+        method: 'POST',
+        orgId,
+        rawBody: csvText,
+        contentType: 'text/csv; charset=utf-8',
+        idempotencyKey,
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
+      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+    },
+  });
+}
+
+export function useBulkImportErrors(orgId: number, jobId: number | null) {
+  return useQuery({
+    queryKey: linkImportKeys.errors(orgId, jobId ?? 0),
+    enabled: jobId !== null && jobId > 0,
+    queryFn: ({ signal }) =>
+      apiRequest<ListImportJobErrorsResponse>(`${ENDPOINTS.linkImports.errors(jobId!)}?limit=50`, {
+        orgId,
+        signal,
+      }),
+  });
+}
+
+export function downloadBulkImportErrorsCSV(
+  orgId: number,
+  jobId: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  return apiDownloadFile(ENDPOINTS.linkImports.errorsCSV(jobId), `import-${jobId}-errors.csv`, {
+    orgId,
+    signal,
   });
 }
 

@@ -62,6 +62,13 @@ func (s stubStore) Restore(context.Context, int64, string) (*link.AdminLink, err
 
 func (s stubStore) PermanentDelete(context.Context, int64, string) error { return s.err }
 
+func (s stubStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return &link.BulkActionResult{}, nil
+}
+
 func (s stubStore) Ban(context.Context, string, link.BanReason, link.BanSource) (*link.Link, error) {
 	if s.err != nil {
 		return nil, s.err
