@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"ori/internal/analytics/click"
@@ -176,5 +177,38 @@ func TestOpenCountryMMDBRejectsMissingAndCorruptFiles(t *testing.T) {
 	}
 	if _, err := OpenCountryMMDB(badPath); err == nil {
 		t.Fatal("expected error for corrupt mmdb")
+	}
+}
+
+func TestMMDBCountryResolverConcurrentLookupAndIdempotentClose(t *testing.T) {
+	path := buildTestCountryMMDB(t)
+	resolver, err := OpenCountryMMDB(path)
+	if err != nil {
+		t.Fatalf("OpenCountryMMDB: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 100 {
+				got := resolver.LookupCountry("8.8.8.8")
+				if got != "AU" && got != click.CountryUnknown {
+					t.Errorf("unexpected country %q", got)
+					return
+				}
+			}
+		})
+	}
+
+	if err := resolver.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := resolver.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	wg.Wait()
+
+	if got := resolver.LookupCountry("8.8.8.8"); got != click.CountryUnknown {
+		t.Fatalf("LookupCountry after Close = %q, want %q", got, click.CountryUnknown)
 	}
 }

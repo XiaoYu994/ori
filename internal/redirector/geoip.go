@@ -3,6 +3,7 @@ package redirector
 import (
 	"fmt"
 	"net/netip"
+	"sync"
 
 	"github.com/oschwald/maxminddb-golang/v2"
 
@@ -16,6 +17,7 @@ type CountryLookup interface {
 
 // MMDBCountryResolver 基于本地 MaxMind DB（GeoLite2-Country / DB-IP Country）只读内存映射提供零网络 I/O 的国家解析。
 type MMDBCountryResolver struct {
+	mu     sync.RWMutex
 	reader *maxminddb.Reader
 }
 
@@ -47,7 +49,7 @@ func OpenCountryMMDB(path string) (*MMDBCountryResolver, error) {
 
 // LookupCountry 线程安全地查询公网 IP 对应的两位大写国家/地区码；私网、回环及未命中地址返回 click.CountryUnknown。
 func (r *MMDBCountryResolver) LookupCountry(ip string) string {
-	if r == nil || r.reader == nil || ip == "" {
+	if r == nil || ip == "" {
 		return click.CountryUnknown
 	}
 	addr, err := netip.ParseAddr(ip)
@@ -56,6 +58,11 @@ func (r *MMDBCountryResolver) LookupCountry(ip string) string {
 	}
 	addr = addr.Unmap()
 	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return click.CountryUnknown
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.reader == nil {
 		return click.CountryUnknown
 	}
 	var rec mmdbCountryRecord
@@ -68,10 +75,17 @@ func (r *MMDBCountryResolver) LookupCountry(ip string) string {
 	return click.NormalizeCountry(rec.RegisteredCountry.ISOCode)
 }
 
-// Close 释放 MMDB 内存映射资源；调用前需确保所有 HTTP 请求处理已退出。
+// Close 释放 MMDB 内存映射资源，允许与并发 LookupCountry 调用重叠且可幂等重复关闭。
 func (r *MMDBCountryResolver) Close() error {
-	if r == nil || r.reader == nil {
+	if r == nil {
 		return nil
 	}
-	return r.reader.Close()
+	r.mu.Lock()
+	reader := r.reader
+	r.reader = nil
+	r.mu.Unlock()
+	if reader == nil {
+		return nil
+	}
+	return reader.Close()
 }

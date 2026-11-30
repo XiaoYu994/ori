@@ -58,13 +58,18 @@ func TestStoreGetByCodeSingleflightSurvivesLeaderCancel(t *testing.T) {
 	// 让等待者进入 singleflight，再模拟领头请求断开。
 	time.Sleep(100 * time.Millisecond)
 	cancelLeader()
-	// 旧实现里回源会在这里被取消；新实现继续等 release。
-	time.Sleep(100 * time.Millisecond)
+	// 领头请求 ctx 取消后立刻从 singleflight.DoChan 脱身返回 context.Canceled，
+	// 后台回源仍继续等待 release，以便共享的 waiter 成功拿到结果。
+	select {
+	case got := <-leaderCh:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("leader GetByCode err = %v, want context.Canceled", got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("leader GetByCode did not unblock on ctx cancel")
+	}
 	close(release)
 
-	if got := <-leaderCh; got.err != nil {
-		t.Fatalf("leader GetByCode: %v", got.err)
-	}
 	waiter := <-waiterCh
 	if waiter.err != nil {
 		t.Fatalf("waiter GetByCode: %v", waiter.err)

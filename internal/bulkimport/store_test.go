@@ -348,6 +348,13 @@ ANALYZE import_job_errors;
 	if err != nil || staleCount != 10 {
 		t.Fatalf("CleanupStaleImportJobs = (%d, %v), want 10", staleCount, err)
 	}
+	var staleAuditCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE action = 'link.bulk_import' AND target_type = 'import_job' AND metadata->>'reason' = 'stale_timeout'`).Scan(&staleAuditCount); err != nil {
+		t.Fatalf("check stale audit logs: %v", err)
+	}
+	if staleAuditCount != 10 {
+		t.Fatalf("stale audit log count = %d, want 10", staleAuditCount)
+	}
 
 	expiredCount, err := store.CleanupExpiredImportJobs(ctx, now.Add(-DefaultRetention), 50)
 	if err != nil || expiredCount != 15 {

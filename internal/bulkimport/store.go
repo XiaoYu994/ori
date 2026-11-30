@@ -24,6 +24,10 @@ const (
 total_rows, processed_rows, succeeded_rows, failed_rows, last_processed_row, error_message,
 created_at, updated_at, started_at, finished_at`
 
+	qualifiedImportJobColumns = `j.id, j.tenant_id, j.created_by, j.actor_kind, j.actor_id, j.request_id, j.filename, j.status,
+j.total_rows, j.processed_rows, j.succeeded_rows, j.failed_rows, j.last_processed_row, j.error_message,
+j.created_at, j.updated_at, j.started_at, j.finished_at`
+
 	importJobErrorColumns = `id, tenant_id, import_job_id, row_number, raw_url, raw_title, raw_expires, raw_tags, error_code, error_message, created_at`
 
 	lockTenantForImportCreateSQL = `SELECT id FROM tenants WHERE id = $1 FOR UPDATE`
@@ -162,7 +166,8 @@ SET status = 'failed',
     finished_at = now(),
     updated_at = now()
 FROM stale
-WHERE j.id = stale.id`
+WHERE j.id = stale.id
+RETURNING ` + qualifiedImportJobColumns
 
 	cleanupExpiredImportJobsSQL = `WITH expired AS (
     SELECT id
@@ -686,10 +691,11 @@ func (s *Store) ProcessChunk(
 
 		updatedJob = nextJob
 		outcome = ChunkOutcome{
-			Processed: deltaSucceeded + deltaFailed,
-			Succeeded: deltaSucceeded,
-			Failed:    deltaFailed,
-			Completed: completed,
+			Processed:    deltaSucceeded + deltaFailed,
+			Succeeded:    deltaSucceeded,
+			Failed:       deltaFailed,
+			Completed:    completed,
+			Transitioned: completed,
 		}
 		return nil
 	})
@@ -753,25 +759,59 @@ func (s *Store) FailImportJob(ctx context.Context, tenantID, jobID int64, errMsg
 	return out, transitioned, nil
 }
 
-// CleanupStaleImportJobs 以表所有者分批将长时间无进展的活跃导入任务转为 failed 并释放 source_csv。
+// CleanupStaleImportJobs 以表所有者分批将长时间无进展的活跃导入任务转为 failed 并释放 source_csv，
+// 同时为每条流转为终态的任务补齐系统/发起人审计日志。
 func (s *Store) CleanupStaleImportJobs(ctx context.Context, staleBefore time.Time, limit int) (int64, error) {
 	if limit <= 0 {
 		return 0, fmt.Errorf("cleanup stale import jobs: limit must be positive")
 	}
 	var affected int64
 	err := pgtx.WithTx(ctx, s.db, nil, func(tx *sql.Tx) error {
-		res, execErr := tx.ExecContext(ctx, cleanupStaleImportJobsSQL, staleBefore.UTC(), limit)
-		if execErr != nil {
-			return fmt.Errorf("cleanup stale import jobs: %w", execErr)
+		cleaned, qErr := cleanupStaleRowsTx(ctx, tx, staleBefore, limit)
+		if qErr != nil {
+			return qErr
 		}
-		n, rowsErr := res.RowsAffected()
-		if rowsErr != nil {
-			return fmt.Errorf("cleanup stale import jobs: rows: %w", rowsErr)
+		for _, item := range cleaned {
+			auditCtx := audit.EnsureMeta(restoreInitiatorAuditCtx(ctx, item), audit.SystemMeta("cleanup:import_jobs"))
+			if aErr := pgtx.InsertAuditLog(auditCtx, tx, item.TenantID, 0, audit.ActionLinkBulkImport, audit.TargetImportJob, strconv.FormatInt(item.ID, 10), map[string]any{
+				"import_job_id":  item.ID,
+				"filename":       item.Filename,
+				"status":         string(StatusFailed),
+				"error_message":  item.ErrorMessage,
+				"reason":         "stale_timeout",
+				"total_rows":     item.TotalRows,
+				"processed_rows": item.ProcessedRows,
+				"succeeded_rows": item.SucceededRows,
+				"failed_rows":    item.FailedRows,
+			}); aErr != nil {
+				return fmt.Errorf("cleanup stale import jobs: %w", aErr)
+			}
 		}
-		affected = n
+		affected = int64(len(cleaned))
 		return nil
 	})
 	return affected, err
+}
+
+func cleanupStaleRowsTx(ctx context.Context, tx *sql.Tx, staleBefore time.Time, limit int) ([]ImportJob, error) {
+	rows, err := tx.QueryContext(ctx, cleanupStaleImportJobsSQL, staleBefore.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("cleanup stale import jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var cleaned []ImportJob
+	for rows.Next() {
+		item, scanErr := scanImportJob(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("cleanup stale import jobs: scan: %w", scanErr)
+		}
+		cleaned = append(cleaned, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("cleanup stale import jobs: iterate: %w", err)
+	}
+	return cleaned, nil
 }
 
 // CleanupExpiredImportJobs 以表所有者分批删除已过保留期的终态导入任务及其行级失败明细。

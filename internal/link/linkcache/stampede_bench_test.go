@@ -124,7 +124,7 @@ func (r *lockedReader) GetByCode(ctx context.Context, code string) (*link.Link, 
 		return cached, nil
 	}
 
-	res, err, _ := doTyped[*link.Link](&r.group, key, func() (*link.Link, error) {
+	res, err, _ := doTyped[*link.Link](ctx, &r.group, key, func() (*link.Link, error) {
 		fetchCtx, cancel := fetchContext(ctx, r.fetchTimeout)
 		defer cancel()
 

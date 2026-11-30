@@ -45,6 +45,7 @@ type fakeStore struct {
 	ban             func(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 	banIfURL        func(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 	unban           func(ctx context.Context, code string) (*link.Link, error)
+	bulkFn          func(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
 func (f *fakeStore) Create(ctx context.Context, l *link.Link) error {
@@ -103,7 +104,10 @@ func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code st
 	return link.ErrNotFound
 }
 
-func (f *fakeStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
+func (f *fakeStore) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+	if f.bulkFn != nil {
+		return f.bulkFn(ctx, tenantID, req)
+	}
 	return &link.BulkActionResult{}, nil
 }
 
@@ -349,7 +353,7 @@ func TestDoTyped(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var g singleflight.Group
-			got, err, shared := doTyped[*link.Link](&g, tt.name, tt.fn)
+			got, err, shared := doTyped[*link.Link](context.Background(), &g, tt.name, tt.fn)
 			if shared {
 				t.Fatalf("shared = true, want false")
 			}
@@ -386,7 +390,7 @@ func TestDoTypedShared(t *testing.T) {
 	for range goroutines {
 		wg.Go(func() {
 			<-start
-			got, err, shared := doTyped[*link.Link](&g, "k", fn)
+			got, err, shared := doTyped[*link.Link](context.Background(), &g, "k", fn)
 			if err != nil {
 				results <- result{err: err}
 				return
@@ -1030,4 +1034,119 @@ func TestNewReaderGetsAndCachesLink(t *testing.T) {
 	if calls := next.calls.Load(); calls != 1 {
 		t.Errorf("origin calls = %d, want 1", calls)
 	}
+}
+
+func TestDoTypedCancelsWaiterImmediately(t *testing.T) {
+	var g singleflight.Group
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+
+	fn := func() (*link.Link, error) {
+		close(entered)
+		<-release
+		return &link.Link{Code: "abc"}, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err, _ := doTyped[*link.Link](ctx, &g, "k", fn)
+		errCh <- err
+	}()
+	<-entered
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("doTyped did not return promptly on context cancel")
+	}
+}
+
+func TestWriteOverwriteExpiredLinkWritesNegativeCache(t *testing.T) {
+	rdb := newTestRedis(t)
+	code := newTestCode(t)
+	cleanupTestKey(t, rdb, code)
+
+	s := newTestStore(t, &fakeStore{}, rdb)
+	if err := s.writeCache(context.Background(), keyPrefix+code, &link.Link{ID: 1, Code: code, URL: "https://example.com"}, writeOverwrite); err != nil {
+		t.Fatalf("seed positive cache: %v", err)
+	}
+	expired := time.Now().Add(-time.Minute)
+	if err := s.writeCache(context.Background(), keyPrefix+code, &link.Link{ID: 1, Code: code, URL: "https://example.com", ExpiresAt: &expired}, writeOverwrite); err != nil {
+		t.Fatalf("overwrite with expired link: %v", err)
+	}
+	raw, err := rdb.Get(context.Background(), keyPrefix+code).Result()
+	if err != nil {
+		t.Fatalf("redis get: %v", err)
+	}
+	if raw != "null" {
+		t.Fatalf("cached payload = %q, want %q", raw, "null")
+	}
+}
+
+func TestStoreBulkActionPipelineAndRedisErrorMetrics(t *testing.T) {
+	t.Run("pipelines multiple updates in redis", func(t *testing.T) {
+		rdb := newTestRedis(t)
+		c1 := newTestCode(t)
+		c2 := newTestCode(t)
+		cleanupTestKey(t, rdb, c1)
+		cleanupTestKey(t, rdb, c2)
+
+		next := &fakeStore{
+			bulkFn: func(_ context.Context, _ int64, _ link.BulkActionRequest) (*link.BulkActionResult, error) {
+				return &link.BulkActionResult{
+					Action: link.BulkActionDisable,
+					Succeeded: []link.Link{
+						{ID: 1, Code: c1, URL: "https://example.com/1"},
+						{ID: 2, Code: c2, URL: "https://example.com/2"},
+					},
+				}, nil
+			},
+		}
+		s := New(next, rdb, prometheus.NewRegistry(), Options{})
+
+		if _, err := s.BulkAction(context.Background(), 1, link.BulkActionRequest{Action: link.BulkActionDisable, Codes: []string{c1, c2}}); err != nil {
+			t.Fatalf("BulkAction: %v", err)
+		}
+		for _, c := range []string{c1, c2} {
+			raw, err := rdb.Get(context.Background(), keyPrefix+c).Result()
+			if err != nil || raw != "null" {
+				t.Fatalf("code %s cache = (%q, %v), want (null, nil)", c, raw, err)
+			}
+		}
+		if got := testutil.ToFloat64(s.writes.WithLabelValues(writeSuccess)); got != 2 {
+			t.Fatalf("writeSuccess = %v, want 2", got)
+		}
+	})
+
+	t.Run("records all pipeline errors without early break", func(t *testing.T) {
+		badRDB := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+		t.Cleanup(func() { _ = badRDB.Close() })
+
+		next := &fakeStore{
+			bulkFn: func(_ context.Context, _ int64, _ link.BulkActionRequest) (*link.BulkActionResult, error) {
+				return &link.BulkActionResult{
+					Action: link.BulkActionEnable,
+					Succeeded: []link.Link{
+						{ID: 1, Code: "AbC123xy", URL: "https://example.com/1"},
+						{ID: 2, Code: "DeF456uv", URL: "https://example.com/2"},
+						{ID: 3, Code: "GhI789wx", URL: "https://example.com/3"},
+					},
+				}, nil
+			},
+		}
+		s := New(next, badRDB, prometheus.NewRegistry(), Options{})
+
+		if _, err := s.BulkAction(context.Background(), 1, link.BulkActionRequest{Action: link.BulkActionEnable}); err != nil {
+			t.Fatalf("BulkAction err = %v, want nil (best-effort cache)", err)
+		}
+		if got := testutil.ToFloat64(s.writes.WithLabelValues(writeError)); got != 3 {
+			t.Fatalf("writeError = %v, want 3", got)
+		}
+	})
 }

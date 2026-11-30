@@ -102,7 +102,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 	}
 	metrics := newWorkerMetrics(opts.Registry)
 
-	return job.JSONHandler(func(ctx context.Context, _ job.Job, p JobPayload) error {
+	return job.JSONHandler(func(ctx context.Context, j job.Job, p JobPayload) error {
 		if opts.Store == nil {
 			return job.Permanent(errors.New("bulkimport worker store is nil"))
 		}
@@ -117,6 +117,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 				metrics.jobs.WithLabelValues("skipped").Inc()
 				return job.Skip("import job not found")
 			}
+			failJobOnFinalAttempt(ctx, opts.Store, opts.Events, logger, metrics, ImportJob{ID: p.ImportJobID, TenantID: p.TenantID}, j, err)
 			return err
 		}
 		logx.AddJobAttrs(ctx, slog.Int("total_rows", cur.TotalRows))
@@ -152,7 +153,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 		if offset >= len(rows) {
 			updated, outcome, finErr := opts.Store.ProcessChunk(ctx, cur.TenantID, cur.ID, nil, true, nowFn().UTC())
 			if finErr != nil {
-				return handleChunkError(ctx, opts.Store, opts.Events, logger, metrics, cur, finErr)
+				return handleChunkError(ctx, opts.Store, opts.Events, logger, metrics, cur, j, finErr)
 			}
 			logx.AddJobAttrs(ctx,
 				slog.Int("processed_rows", updated.ProcessedRows),
@@ -160,7 +161,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 				slog.Int("failed_rows", updated.FailedRows),
 			)
 			recordOutcomeMetrics(metrics, updated, outcome)
-			publishImportTerminalOrProgress(ctx, opts.Events, logger, updated)
+			publishImportTerminalOrProgress(ctx, opts.Events, logger, updated, outcome)
 			return nil
 		}
 
@@ -170,7 +171,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 
 			updated, outcome, chunkErr := opts.Store.ProcessChunk(ctx, cur.TenantID, cur.ID, rows[offset:end], isFinal, nowFn().UTC())
 			if chunkErr != nil {
-				return handleChunkError(ctx, opts.Store, opts.Events, logger, metrics, cur, chunkErr)
+				return handleChunkError(ctx, opts.Store, opts.Events, logger, metrics, cur, j, chunkErr)
 			}
 			logx.AddJobAttrs(ctx,
 				slog.Int("processed_rows", updated.ProcessedRows),
@@ -178,7 +179,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 				slog.Int("failed_rows", updated.FailedRows),
 			)
 			recordOutcomeMetrics(metrics, updated, outcome)
-			publishImportTerminalOrProgress(ctx, opts.Events, logger, updated)
+			publishImportTerminalOrProgress(ctx, opts.Events, logger, updated, outcome)
 
 			if updated.Status.Terminal() {
 				return nil
@@ -200,6 +201,7 @@ func handleChunkError(
 	logger *slog.Logger,
 	metrics *workerMetrics,
 	cur ImportJob,
+	j job.Job,
 	err error,
 ) error {
 	if errors.Is(err, ErrNotFound) {
@@ -217,7 +219,41 @@ func handleChunkError(
 		}
 		return job.Permanent(err)
 	}
+	failJobOnFinalAttempt(ctx, store, pub, logger, metrics, cur, j, err)
 	return err
+}
+
+func failJobOnFinalAttempt(
+	ctx context.Context,
+	store WorkerStore,
+	pub events.Publisher,
+	logger *slog.Logger,
+	metrics *workerMetrics,
+	cur ImportJob,
+	j job.Job,
+	err error,
+) {
+	if j.MaxAttempts <= 0 || j.Attempts < j.MaxAttempts {
+		return
+	}
+	// 停机取消场景由 job runner 重放任务，不能将导入任务提前标记为 failed。
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		return
+	}
+	failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	failedJob, transitioned, failErr := store.FailImportJob(failCtx, cur.TenantID, cur.ID, err.Error())
+	if failErr != nil {
+		logger.WarnContext(ctx, "bulk import final attempt failed to mark job failed",
+			slog.Int64("import_job_id", cur.ID),
+			slog.Any("err", failErr),
+		)
+		return
+	}
+	if transitioned {
+		metrics.jobs.WithLabelValues("failed").Inc()
+		publishImportEvent(failCtx, pub, logger, events.EventLinkBulkImportFailed, failedJob)
+	}
 }
 
 func recordOutcomeMetrics(metrics *workerMetrics, updated ImportJob, outcome ChunkOutcome) {
@@ -227,7 +263,7 @@ func recordOutcomeMetrics(metrics *workerMetrics, updated ImportJob, outcome Chu
 	if outcome.Failed > 0 {
 		metrics.rows.WithLabelValues("failed").Add(float64(outcome.Failed))
 	}
-	if outcome.Completed {
+	if outcome.Transitioned {
 		switch updated.Status {
 		case StatusCompleted:
 			metrics.jobs.WithLabelValues("completed").Inc()
@@ -237,12 +273,16 @@ func recordOutcomeMetrics(metrics *workerMetrics, updated ImportJob, outcome Chu
 	}
 }
 
-func publishImportTerminalOrProgress(ctx context.Context, pub events.Publisher, logger *slog.Logger, j ImportJob) {
+func publishImportTerminalOrProgress(ctx context.Context, pub events.Publisher, logger *slog.Logger, j ImportJob, outcome ChunkOutcome) {
 	switch j.Status {
 	case StatusCompleted:
-		publishImportEvent(ctx, pub, logger, events.EventLinkBulkImportCompleted, j)
+		if outcome.Transitioned {
+			publishImportEvent(ctx, pub, logger, events.EventLinkBulkImportCompleted, j)
+		}
 	case StatusFailed:
-		publishImportEvent(ctx, pub, logger, events.EventLinkBulkImportFailed, j)
+		if outcome.Transitioned {
+			publishImportEvent(ctx, pub, logger, events.EventLinkBulkImportFailed, j)
+		}
 	default:
 		publishImportEvent(ctx, pub, logger, events.EventLinkBulkImportProgress, j)
 	}

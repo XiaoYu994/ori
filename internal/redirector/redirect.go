@@ -59,10 +59,13 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		s.recordClick(r, l.ID)
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.Redirect(w, r, l.URL, http.StatusFound)
 }
 
 func (s *Server) writeNotFound(r *http.Request, w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Add("Vary", "Accept")
 	if acceptsHTML(r.Header.Get("Accept")) {
 		s.writeNotFoundHTML(r, w)

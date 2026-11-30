@@ -185,10 +185,11 @@ type JobPayload struct {
 
 // ChunkOutcome 记录 worker 单次 ProcessChunk 提交带来的增量状态与是否完成终态。
 type ChunkOutcome struct {
-	Processed int
-	Succeeded int
-	Failed    int
-	Completed bool
+	Processed    int
+	Succeeded    int
+	Failed       int
+	Completed    bool
+	Transitioned bool
 }
 
 // NormalizeFilename 清理路径分隔符与控制字符，空串回落到 import.csv，并检查 UTF-8 与 255 字节上限。

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -334,9 +335,9 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 	logx.SetCacheResult(ctx, result)
 
 	// shared 丢掉：每个请求在进 singleflight 之前已经按自己的读取结果记过数；等待者通过 Span Link 关联领头回源 span。
-	leader := false
-	res, err, shared := doTyped[singleflightResult](&r.group, key, func() (singleflightResult, error) {
-		leader = true
+	var leader atomic.Bool
+	res, err, shared := doTyped[singleflightResult](ctx, &r.group, key, func() (singleflightResult, error) {
+		leader.Store(true)
 		fetchCtx, cancel := fetchContext(ctx, r.fetchTimeout)
 		defer cancel()
 
@@ -371,12 +372,13 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 		return singleflightResult{link: found, originSpan: fetchSpan.SpanContext()}, err
 	})
 
+	isLeader := leader.Load()
 	span.SetAttributes(
 		attribute.String("cache.result", result),
 		attribute.Bool("cache.singleflight.shared", shared),
-		attribute.Bool("cache.singleflight.leader", leader),
+		attribute.Bool("cache.singleflight.leader", isLeader),
 	)
-	if !leader && res.originSpan.IsValid() {
+	if !isLeader && res.originSpan.IsValid() {
 		span.AddLink(trace.Link{
 			SpanContext: res.originSpan,
 			Attributes:  []attribute.KeyValue{attribute.String("cache.link_reason", "singleflight_waiter")},
@@ -464,7 +466,7 @@ func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string
 	return nil
 }
 
-// BulkAction 先提交数据库批量操作，再在有界超时内覆盖或写负缓存；纯标签调整不进入跳转缓存。
+// BulkAction 先提交数据库批量操作，再在有界超时内通过单次 Pipeline 覆盖或写负缓存；纯标签调整不进入跳转缓存。
 func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
 	res, err := s.next.BulkAction(ctx, tenantID, req)
 	if err != nil {
@@ -476,6 +478,13 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*committedWriteTimeout)
 	defer cancel()
 	now := time.Now()
+
+	type queuedWrite struct {
+		key string
+		cmd *redis.StatusCmd
+	}
+	pipe := s.rdb.Pipeline()
+	queued := make([]queuedWrite, 0, len(res.Succeeded))
 	for i := range res.Succeeded {
 		item := res.Succeeded[i]
 		var val *link.Link
@@ -488,11 +497,58 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 		case link.BulkActionDisable, link.BulkActionDelete, link.BulkActionPermanentDelete:
 			val = nil
 		}
-		if err := s.writeCache(writeCtx, keyPrefix+item.Code, val, writeOverwrite); err != nil {
-			s.warnWriteCache(writeCtx, "bulk write cache", keyPrefix+item.Code, err)
-			break
+		data, ttl, _, ok, prepErr := prepareWritePayload(val, writeOverwrite)
+		key := keyPrefix + item.Code
+		if prepErr != nil {
+			s.writes.WithLabelValues(writeError).Inc()
+			s.warnWriteCache(writeCtx, "bulk prepare cache", key, prepErr)
+			continue
 		}
+		if !ok {
+			continue
+		}
+		queued = append(queued, queuedWrite{
+			key: key,
+			cmd: pipe.Set(writeCtx, key, data, jitteredTTL(ttl)),
+		})
 	}
+	if len(queued) == 0 {
+		return res, nil
+	}
+
+	start := time.Now()
+	_, pipeErr := pipe.Exec(writeCtx)
+	elapsed := time.Since(start).Seconds()
+
+	var (
+		failedCount int
+		firstKey    string
+		firstErr    error
+	)
+	for _, q := range queued {
+		if cmdErr := q.cmd.Err(); cmdErr != nil {
+			s.writes.WithLabelValues(writeError).Inc()
+			failedCount++
+			if firstErr == nil {
+				firstKey = q.key
+				firstErr = cmdErr
+			}
+			continue
+		}
+		s.writes.WithLabelValues(writeSuccess).Inc()
+	}
+
+	if failedCount > 0 {
+		s.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
+		s.warnWriteCache(writeCtx, fmt.Sprintf("bulk write cache (%d/%d failed)", failedCount, len(queued)), firstKey, firstErr)
+		return res, nil
+	}
+	if pipeErr != nil && !errors.Is(pipeErr, redis.Nil) {
+		s.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
+		s.warnWriteCache(writeCtx, "bulk write cache", queued[0].key, pipeErr)
+		return res, nil
+	}
+	s.duration.WithLabelValues(operationSet, writeSuccess).Observe(elapsed)
 	return res, nil
 }
 
@@ -551,19 +607,21 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 }
 
 /*
-doTyped 把 singleflight.Do 的 any 收成 T。
-
-Group.Do 的结果类型是 any。回调返回 T，断言只留在这里；
-失败说明包装写错了，直接 panic，避免把类型错误变成静默的 nil。
-
-回调先返回 T，再装进 any。T 是 nil 指针时，any 里仍带着 T 的类型，
-断言得到 T 的零值。
+doTyped 把 singleflight.DoChan 的 any 收成 T，并尊重当前等待方的 ctx 取消：
+领头请求的后台 fn 若使用独立的 fetchContext，不会因单个调用方取消而被打断，
+而等待方能立刻脱身并返回 ctx.Err()，避免在阻塞槽位上空等。
 */
-func doTyped[T any](g *singleflight.Group, key string, fn func() (T, error)) (T, error, bool) {
-	v, err, shared := g.Do(key, func() (any, error) {
+func doTyped[T any](ctx context.Context, g *singleflight.Group, key string, fn func() (T, error)) (T, error, bool) {
+	ch := g.DoChan(key, func() (any, error) {
 		return fn()
 	})
-	return v.(T), err, shared
+	select {
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err(), false
+	case res := <-ch:
+		return res.Val.(T), res.Err, res.Shared
+	}
 }
 
 /*
@@ -683,6 +741,27 @@ SET NX 没写进去说明已经有更新的值，记 skipped 而不是 success�
 
 TTL 向下随机抖动，避免同一批写入的 key 集中过期。
 */
+func prepareWritePayload(l *link.Link, mode writeMode) (data []byte, ttl time.Duration, negative, ok bool, err error) {
+	ttl = negativeTTL
+	if l != nil {
+		ttl = cacheTTL(l)
+		// go-redis 的 Set 在 duration <= 0 时不带过期时间，key 会一直留着；
+		// writeOverwrite 遇已过期链接改写负缓存覆盖旧正缓存，writeNX 则直接跳过。
+		if ttl <= 0 {
+			if mode != writeOverwrite {
+				return nil, 0, false, false, nil
+			}
+			l = nil
+			ttl = negativeTTL
+		}
+	}
+	data, err = json.Marshal(l)
+	if err != nil {
+		return nil, 0, false, false, fmt.Errorf("marshal cache value: %w", err)
+	}
+	return data, ttl, l == nil, true, nil
+}
+
 func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode writeMode) error {
 	if ctx.Err() != nil {
 		if mode == writeNX {
@@ -692,19 +771,13 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 		return ctx.Err()
 	}
 
-	ttl := negativeTTL
-	if l != nil {
-		ttl = cacheTTL(l)
-		// go-redis 的 Set 在 duration <= 0 时不带过期时间，key 会一直留着。
-		if ttl <= 0 {
-			return nil
-		}
-	}
-
-	data, marshalErr := json.Marshal(l)
-	if marshalErr != nil {
+	data, ttl, negative, ok, prepErr := prepareWritePayload(l, mode)
+	if prepErr != nil {
 		r.writes.WithLabelValues(writeError).Inc()
-		return fmt.Errorf("marshal cache value: %w", marshalErr)
+		return prepErr
+	}
+	if !ok {
+		return nil
 	}
 
 	opName := "SET"
@@ -718,7 +791,7 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 		trace.WithAttributes(
 			attribute.String("db.system.name", "redis"),
 			attribute.String("db.operation.name", opName),
-			attribute.Bool("cache.negative", l == nil),
+			attribute.Bool("cache.negative", negative),
 		),
 	)
 	defer span.End()
