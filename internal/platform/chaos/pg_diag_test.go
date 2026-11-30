@@ -18,10 +18,7 @@ func TestPostgresLocksIdleInTransactionBlocksDDL(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	db, err := pgdb.Open(ctx, dsn, pgdb.PoolConfig{
+	db, err := pgdb.Open(context.Background(), dsn, pgdb.PoolConfig{
 		MaxOpenConns:    6,
 		MaxIdleConns:    4,
 		ConnMaxLifetime: time.Minute,
@@ -31,6 +28,15 @@ func TestPostgresLocksIdleInTransactionBlocksDDL(t *testing.T) {
 		t.Fatalf("open pg: %v", err)
 	}
 	defer func() { _ = db.Close() }()
+
+	release, err := pgdb.HoldTestDBLock(context.Background(), db)
+	if err != nil {
+		t.Fatalf("hold test db lock: %v", err)
+	}
+	defer release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
 	// Session A：开启事务执行普通 SELECT 后挂起为 idle in transaction（持有 links 的 AccessShareLock）。
 	connA, err := db.Conn(ctx)
@@ -104,8 +110,8 @@ func TestPostgresLocksIdleInTransactionBlocksDDL(t *testing.T) {
 			FROM pg_stat_activity blocked
 			CROSS JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS blocker_id
 			JOIN pg_stat_activity blocker ON blocker.pid = blocker_id
-			WHERE blocked.pid = $1
-		`, pidB).Scan(&waitEvType, &waitEv, &blockerPID, &bState, &bQuery)
+			WHERE blocked.pid = $1 AND blocker.pid = $2
+		`, pidB, pidA).Scan(&waitEvType, &waitEv, &blockerPID, &bState, &bQuery)
 		if qErr == nil && blockerPID.Valid && int(blockerPID.Int64) == pidA {
 			foundBlocking = true
 			blockerState = bState.String

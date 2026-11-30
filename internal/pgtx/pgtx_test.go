@@ -131,6 +131,12 @@ func TestPartitionValidationAndConcurrency(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 
+	release, err := pgdb.HoldTestDBLock(ctx, db)
+	if err != nil {
+		t.Fatalf("hold test db lock: %v", err)
+	}
+	defer release()
+
 	// EnsureMonthlyPartitions 应允许多个并发副本同时调用而不会触发建表竞争错误。
 	const workers = 4
 	errCh := make(chan error, workers)
