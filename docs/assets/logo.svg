@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none" role="img" aria-label="Ori 折羽 Logo">
+  <!-- Hand-drawn ink offset shadow -->
+  <rect x="14" y="14" width="72" height="72" rx="18" fill="#1F1E1B" />
+  <!-- Warm paper card -->
+  <rect x="8" y="8" width="72" height="72" rx="18" fill="#FDFBF6" stroke="#1F1E1B" stroke-width="3.5" />
+  <!-- Soft peach dotted flight trail -->
+  <path
+    d="M19.5 64.5C25.5 62.5 30 59 33.5 55"
+    stroke="#FDBA74"
+    stroke-width="4.2"
+    stroke-linecap="round"
+    stroke-dasharray="4.5 6.5"
+  />
+  <!-- Lemon-yellow origami paper airplane -->
+  <path
+    d="M66.5 22.5L21 41.2L38.2 48.4L44.8 65.2L66.5 22.5Z"
+    fill="#FEF08A"
+    stroke="#1F1E1B"
+    stroke-width="3.6"
+    stroke-linejoin="round"
+  />
+  <!-- Inner fold crease -->
+  <path
+    d="M66.5 22.5L38.2 48.4"
+    stroke="#1F1E1B"
+    stroke-width="3.2"
+    stroke-linecap="round"
+  />
+  <!-- Wing shadow fold -->
+  <path
+    d="M38.2 48.4L48.6 55.6"
+    stroke="#FDBA74"
+    stroke-width="3.4"
+    stroke-linecap="round"
+  />
+</svg>

@@ -1,0 +1,295 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 492" width="1160" height="492" fill="none" role="img" aria-label="Ori 系统结构一览">
+  <defs>
+    <!-- Warm notebook dot-grid background -->
+    <pattern id="dotGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.15" fill="#E3DDD0" />
+    </pattern>
+
+    <!-- Arrowhead markers -->
+    <marker id="arrowInk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#1F1E1B" />
+    </marker>
+    <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#78746A" />
+    </marker>
+    <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6D28D9" />
+    </marker>
+
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace; }
+      .title-main { font-size: 18px; font-weight: 700; fill: #1F1E1B; }
+      .title-sub { font-size: 12px; font-weight: 500; fill: #6B675E; }
+      .group-label { font-size: 11.5px; font-weight: 600; fill: #6B675E; letter-spacing: 0.4px; }
+      .card-title { font-size: 14.5px; font-weight: 700; fill: #1F1E1B; }
+      .card-sub { font-size: 11.5px; font-weight: 500; fill: #57534A; }
+      .card-bullet { font-size: 11.5px; font-weight: 500; fill: #444038; }
+      .pill-text { font-size: 10.5px; font-weight: 600; fill: #1F1E1B; }
+      .edge-text { font-size: 10.5px; font-weight: 600; fill: #444038; }
+      .legend-text { font-size: 11px; font-weight: 600; fill: #444038; }
+
+      /* Subtle continuous data-flow animations */
+      @keyframes flowFast {
+        from { stroke-dashoffset: 36; }
+        to   { stroke-dashoffset: 0; }
+      }
+      @keyframes flowMid {
+        from { stroke-dashoffset: 40; }
+        to   { stroke-dashoffset: 0; }
+      }
+      @keyframes flowSlow {
+        from { stroke-dashoffset: 24; }
+        to   { stroke-dashoffset: 0; }
+      }
+      @keyframes pulseDot {
+        0%, 100% { opacity: 1; }
+        50%      { opacity: 0.45; }
+      }
+
+      .stream-hot {
+        stroke: #10B981;
+        stroke-width: 2.6;
+        stroke-linecap: round;
+        stroke-dasharray: 8 28;
+        animation: flowFast 1.35s linear infinite;
+      }
+      .stream-mgmt {
+        stroke: #F59E0B;
+        stroke-width: 2.4;
+        stroke-linecap: round;
+        stroke-dasharray: 7 33;
+        animation: flowMid 2.1s linear infinite;
+      }
+      .stream-worker {
+        stroke: #8B5CF6;
+        stroke-width: 2.4;
+        stroke-linecap: round;
+        stroke-dasharray: 7 33;
+        animation: flowMid 2.4s linear infinite;
+      }
+      .dash-flow {
+        animation: flowSlow 2.6s linear infinite;
+      }
+      .live-dot {
+        animation: pulseDot 2.2s ease-in-out infinite;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .stream-hot, .stream-mgmt, .stream-worker, .dash-flow, .live-dot {
+          animation: none;
+        }
+      }
+    </style>
+  </defs>
+
+  <!-- Outer framed warm-paper card -->
+  <rect x="10" y="10" width="1140" height="472" rx="22" fill="#1F1E1B" transform="translate(3,3)" opacity="0.10" />
+  <rect x="8" y="8" width="1144" height="474" rx="22" fill="#FDFBF6" stroke="#1F1E1B" stroke-width="2" />
+  <rect x="10" y="10" width="1140" height="470" rx="20" fill="url(#dotGrid)" />
+
+  <!-- Header bar -->
+  <g>
+    <!-- Highlighter accent behind title -->
+    <rect x="36" y="42" width="136" height="12" rx="4" fill="#FEF08A" />
+    <text x="40" y="50" class="sans title-main">Ori 系统结构一览</text>
+    <text x="188" y="49" class="sans title-sub">读写分离 · 缓存加速 · 多租户隔离 · 异步解耦</text>
+
+    <!-- Top-right legend -->
+    <g transform="translate(744, 30)">
+      <rect x="0" y="0" width="380" height="30" rx="15" fill="#FFFFFF" stroke="#D8D2C5" stroke-width="1.2" />
+      <circle cx="20" cy="15" r="5" fill="#A7F3D0" stroke="#1F1E1B" stroke-width="1.2" class="live-dot" />
+      <text x="31" y="19" class="sans legend-text">高并发跳转</text>
+      <circle cx="116" cy="15" r="5" fill="#FEF08A" stroke="#1F1E1B" stroke-width="1.2" />
+      <text x="127" y="19" class="sans legend-text">管理控制台</text>
+      <circle cx="212" cy="15" r="5" fill="#DDD6FE" stroke="#1F1E1B" stroke-width="1.2" />
+      <text x="223" y="19" class="sans legend-text">异步任务</text>
+      <circle cx="298" cy="15" r="5" fill="#BAE6FD" stroke="#1F1E1B" stroke-width="1.2" />
+      <text x="309" y="19" class="sans legend-text">存储底座</text>
+    </g>
+  </g>
+
+  <!-- Subtle dashed container: Stateless Services -->
+  <rect x="490" y="84" width="286" height="372" rx="18" fill="#FAF7EE" fill-opacity="0.72" stroke="#C8C1B2" stroke-width="1.5" stroke-dasharray="6 5" />
+  <rect x="508" y="74" width="144" height="20" rx="10" fill="#FDFBF6" stroke="#C8C1B2" stroke-width="1.2" />
+  <text x="580" y="88" text-anchor="middle" class="sans group-label">应用服务层 · 无状态扩展</text>
+
+  <!-- Subtle dashed container: Data & Cache -->
+  <rect x="894" y="84" width="230" height="372" rx="18" fill="#FAF7EE" fill-opacity="0.72" stroke="#C8C1B2" stroke-width="1.5" stroke-dasharray="6 5" />
+  <rect x="912" y="74" width="94" height="20" rx="10" fill="#FDFBF6" stroke="#C8C1B2" stroke-width="1.2" />
+  <text x="959" y="88" text-anchor="middle" class="sans group-label">数据存储层</text>
+
+  <!-- ==================== COLUMN 1: CLIENTS ==================== -->
+  <!-- Card 1A: Visitors -->
+  <g transform="translate(36, 118)">
+    <rect x="3" y="3" width="166" height="104" rx="14" fill="#1F1E1B" />
+    <rect x="0" y="0" width="166" height="104" rx="14" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 0 14 Q 0 0 14 0 L 152 0 Q 166 0 166 14 L 166 18 L 0 18 Z" fill="#A7F3D0" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="14" y="30" width="28" height="28" rx="8" fill="#ECFDF5" stroke="#1F1E1B" stroke-width="1.4" />
+    <circle cx="28" cy="44" r="7" stroke="#1F1E1B" stroke-width="1.4" />
+    <path d="M 21 44 H 35 M 28 37 C 31 40 31 48 28 51 C 25 48 25 40 28 37" stroke="#1F1E1B" stroke-width="1.2" />
+    <text x="50" y="42" class="sans card-title">短链访客</text>
+    <text x="50" y="58" class="sans card-sub">点击链接 / 扫码进入</text>
+    <rect x="14" y="70" width="98" height="22" rx="7" fill="#ECFDF5" stroke="#1F1E1B" stroke-width="1.2" />
+    <text x="63" y="85" text-anchor="middle" class="mono pill-text">GET /r/{code}</text>
+  </g>
+
+  <!-- Card 1B: Team & Developers -->
+  <g transform="translate(36, 272)">
+    <rect x="3" y="3" width="166" height="104" rx="14" fill="#1F1E1B" />
+    <rect x="0" y="0" width="166" height="104" rx="14" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 0 14 Q 0 0 14 0 L 152 0 Q 166 0 166 14 L 166 18 L 0 18 Z" fill="#FEF08A" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="14" y="30" width="28" height="28" rx="8" fill="#FEFCE8" stroke="#1F1E1B" stroke-width="1.4" />
+    <circle cx="28" cy="40" r="3.5" stroke="#1F1E1B" stroke-width="1.4" />
+    <path d="M 21 51 C 21 47 24 45 28 45 C 32 45 35 47 35 51" stroke="#1F1E1B" stroke-width="1.4" stroke-linecap="round" />
+    <text x="50" y="42" class="sans card-title">成员与开发者</text>
+    <text x="50" y="58" class="sans card-sub">控制台 / OpenAPI</text>
+    <rect x="14" y="70" width="122" height="22" rx="7" fill="#FEFCE8" stroke="#1F1E1B" stroke-width="1.2" />
+    <text x="75" y="85" text-anchor="middle" class="mono pill-text">Session / API Key</text>
+  </g>
+
+  <!-- ==================== COLUMN 2: EDGE GATEWAY ==================== -->
+  <g transform="translate(254, 152)">
+    <rect x="4" y="4" width="160" height="184" rx="16" fill="#1F1E1B" />
+    <rect x="0" y="0" width="160" height="184" rx="16" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 0 16 Q 0 0 16 0 L 144 0 Q 160 0 160 16 L 160 22 L 0 22 Z" fill="#FED7AA" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="64" y="34" width="32" height="32" rx="10" fill="#FFF7ED" stroke="#1F1E1B" stroke-width="1.5" />
+    <path d="M 80 41 L 89 44.5 V 50.5 C 89 55 85 58 80 60 C 75 58 71 55 71 50.5 V 44.5 Z" fill="#FED7AA" stroke="#1F1E1B" stroke-width="1.4" stroke-linejoin="round" />
+    <text x="80" y="86" text-anchor="middle" class="sans card-title">Nginx / 网关</text>
+    <text x="80" y="104" text-anchor="middle" class="sans card-sub">TLS 终结 · 统一入口</text>
+
+    <rect x="14" y="118" width="132" height="22" rx="7" fill="#ECFDF5" stroke="#1F1E1B" stroke-width="1.1" />
+    <text x="80" y="133" text-anchor="middle" class="sans pill-text">/r/* → 高并发跳转</text>
+
+    <rect x="14" y="148" width="132" height="22" rx="7" fill="#FEFCE8" stroke="#1F1E1B" stroke-width="1.1" />
+    <text x="80" y="163" text-anchor="middle" class="sans pill-text">/api &amp; / → 控制台</text>
+  </g>
+
+  <!-- ==================== COLUMN 3: APPLICATION SERVICES ==================== -->
+  <!-- Service 3A: redirector -->
+  <g transform="translate(508, 112)">
+    <rect x="3" y="3" width="250" height="94" rx="14" fill="#1F1E1B" />
+    <rect x="0" y="0" width="250" height="94" rx="14" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 12 0 Q 0 0 0 14 L 0 80 Q 0 94 12 94 L 12 0 Z" fill="#A7F3D0" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="22" y="14" width="26" height="26" rx="7" fill="#A7F3D0" stroke="#1F1E1B" stroke-width="1.4" />
+    <path d="M 37 19 L 29 28 H 35 L 33 35 L 41 26 H 35 Z" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.3" stroke-linejoin="round" />
+    <text x="56" y="31" class="mono card-title">redirector</text>
+    <rect x="184" y="16" width="52" height="20" rx="10" fill="#ECFDF5" stroke="#1F1E1B" stroke-width="1.2" />
+    <text x="210" y="30" text-anchor="middle" class="mono pill-text">:8080</text>
+    <text x="24" y="59" class="sans card-bullet">· 毫秒级 302 跳转与源 IP 限流</text>
+    <text x="24" y="78" class="sans card-bullet">· 异步采集点击、来源与设备特征</text>
+  </g>
+
+  <!-- Service 3B: console serve -->
+  <g transform="translate(508, 224)">
+    <rect x="3" y="3" width="250" height="94" rx="14" fill="#1F1E1B" />
+    <rect x="0" y="0" width="250" height="94" rx="14" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 12 0 Q 0 0 0 14 L 0 80 Q 0 94 12 94 L 12 0 Z" fill="#FEF08A" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="22" y="14" width="26" height="26" rx="7" fill="#FEF08A" stroke="#1F1E1B" stroke-width="1.4" />
+    <rect x="27" y="19" width="6.5" height="6.5" rx="1.5" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.2" />
+    <rect x="36.5" y="19" width="6.5" height="6.5" rx="1.5" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.2" />
+    <rect x="27" y="28.5" width="16" height="6.5" rx="1.5" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.2" />
+    <text x="56" y="31" class="mono card-title">console serve</text>
+    <rect x="184" y="16" width="52" height="20" rx="10" fill="#FEFCE8" stroke="#1F1E1B" stroke-width="1.2" />
+    <text x="210" y="30" text-anchor="middle" class="mono pill-text">:8081</text>
+    <text x="24" y="59" class="sans card-bullet">· 托管 Web 控制台、REST API 与 SSE</text>
+    <text x="24" y="78" class="sans card-bullet">· 短链、标签、多维统计与成员权限</text>
+  </g>
+
+  <!-- Service 3C: console worker -->
+  <g transform="translate(508, 336)">
+    <rect x="3" y="3" width="250" height="94" rx="14" fill="#1F1E1B" />
+    <rect x="0" y="0" width="250" height="94" rx="14" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 12 0 Q 0 0 0 14 L 0 80 Q 0 94 12 94 L 12 0 Z" fill="#DDD6FE" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="22" y="14" width="26" height="26" rx="7" fill="#DDD6FE" stroke="#1F1E1B" stroke-width="1.4" />
+    <circle cx="35" cy="27" r="5" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.4" />
+    <path d="M 35 19 V 22 M 35 32 V 35 M 27 27 H 30 M 40 27 H 43" stroke="#1F1E1B" stroke-width="1.4" stroke-linecap="round" />
+    <text x="56" y="31" class="mono card-title">console worker</text>
+    <rect x="188" y="16" width="48" height="20" rx="10" fill="#F5F3FF" stroke="#1F1E1B" stroke-width="1.2" />
+    <text x="212" y="30" text-anchor="middle" class="sans pill-text">异步</text>
+    <text x="24" y="59" class="sans card-bullet">· 恶意外链巡检与 Webhook 可靠投递</text>
+    <text x="24" y="78" class="sans card-bullet">· 邀请邮件发送、定时清理与分区维护</text>
+  </g>
+
+  <!-- ==================== COLUMN 4: DATA & CACHE ==================== -->
+  <!-- Store 4A: Redis -->
+  <g transform="translate(912, 112)">
+    <rect x="3" y="3" width="194" height="120" rx="14" fill="#1F1E1B" />
+    <rect x="0" y="0" width="194" height="120" rx="14" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 0 14 Q 0 0 14 0 L 180 0 Q 194 0 194 14 L 194 18 L 0 18 Z" fill="#FED7AA" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="14" y="29" width="26" height="26" rx="7" fill="#FFF7ED" stroke="#1F1E1B" stroke-width="1.4" />
+    <path d="M 27 34 L 35 38.5 L 27 43 L 19 38.5 Z" fill="#FED7AA" stroke="#1F1E1B" stroke-width="1.2" stroke-linejoin="round" />
+    <path d="M 19 43 L 27 47.5 L 35 43" stroke="#1F1E1B" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="48" y="47" class="sans card-title">Redis 7</text>
+    <rect x="122" y="32" width="58" height="20" rx="10" fill="#FFF7ED" stroke="#1F1E1B" stroke-width="1.1" />
+    <text x="151" y="46" text-anchor="middle" class="sans pill-text">可选加速</text>
+    <text x="16" y="74" class="sans card-bullet">· 短链热点读缓存</text>
+    <text x="16" y="92" class="sans card-bullet">· 分布式限流与防击穿</text>
+    <text x="16" y="110" class="sans card-bullet">· 一次性登录验证码</text>
+  </g>
+
+  <!-- Store 4B: PostgreSQL -->
+  <g transform="translate(912, 260)">
+    <rect x="3" y="3" width="194" height="170" rx="14" fill="#1F1E1B" />
+    <rect x="0" y="0" width="194" height="170" rx="14" fill="#FFFFFF" stroke="#1F1E1B" stroke-width="1.8" />
+    <path d="M 0 14 Q 0 0 14 0 L 180 0 Q 194 0 194 14 L 194 18 L 0 18 Z" fill="#BAE6FD" stroke="#1F1E1B" stroke-width="1.5" />
+    <rect x="14" y="29" width="26" height="26" rx="7" fill="#F0F9FF" stroke="#1F1E1B" stroke-width="1.4" />
+    <ellipse cx="27" cy="36.5" rx="7" ry="2.6" fill="#BAE6FD" stroke="#1F1E1B" stroke-width="1.2" />
+    <path d="M 20 36.5 V 47.5 C 20 49 23.1 50 27 50 C 30.9 50 34 49 34 47.5 V 36.5" stroke="#1F1E1B" stroke-width="1.2" />
+    <path d="M 20 42 C 20 43.4 23.1 44.4 27 44.4 C 30.9 44.4 34 43.4 34 42" stroke="#1F1E1B" stroke-width="1.1" />
+    <text x="48" y="47" class="sans card-title">PostgreSQL</text>
+    <rect x="138" y="32" width="44" height="20" rx="10" fill="#F0F9FF" stroke="#1F1E1B" stroke-width="1.1" />
+    <text x="160" y="46" text-anchor="middle" class="sans pill-text">主库</text>
+    <text x="16" y="76" class="sans card-bullet">· 短链、组织与审计记录</text>
+    <text x="16" y="98" class="sans card-bullet">· 多租户行级隔离 (RLS)</text>
+    <text x="16" y="120" class="sans card-bullet">· 点击统计按月自动分区</text>
+    <text x="16" y="142" class="sans card-bullet">· 事务内可靠异步任务队列</text>
+  </g>
+
+  <!-- ==================== CONNECTORS + ANIMATED FLOWS ==================== -->
+  <!-- Clients -> Nginx -->
+  <path d="M 205 170 C 228 170 230 210 250 210" stroke="#1F1E1B" stroke-width="1.8" marker-end="url(#arrowInk)" />
+  <path d="M 205 170 C 228 170 230 210 245 210" class="stream-hot" />
+
+  <path d="M 205 324 C 228 324 230 278 250 278" stroke="#1F1E1B" stroke-width="1.8" marker-end="url(#arrowInk)" />
+  <path d="M 205 324 C 228 324 230 278 245 278" class="stream-mgmt" />
+
+  <!-- Nginx -> redirector -->
+  <path d="M 418 206 C 452 206 462 158 503 158" stroke="#1F1E1B" stroke-width="1.9" marker-end="url(#arrowInk)" />
+  <path d="M 418 206 C 452 206 462 158 498 158" class="stream-hot" />
+  <rect x="427" y="150" width="52" height="20" rx="9" fill="#ECFDF5" stroke="#1F1E1B" stroke-width="1.1" />
+  <text x="453" y="164" text-anchor="middle" class="mono edge-text">/r/*</text>
+
+  <!-- Nginx -> console serve -->
+  <path d="M 418 282 C 452 282 462 270 503 270" stroke="#1F1E1B" stroke-width="1.9" marker-end="url(#arrowInk)" />
+  <path d="M 418 282 C 452 282 462 270 498 270" class="stream-mgmt" />
+  <rect x="421" y="290" width="66" height="20" rx="9" fill="#FEFCE8" stroke="#1F1E1B" stroke-width="1.1" />
+  <text x="454" y="304" text-anchor="middle" class="mono edge-text">/api &amp; UI</text>
+
+  <!-- redirector -> Redis (fast cache path) -->
+  <path d="M 761 144 L 906 144" stroke="#1F1E1B" stroke-width="1.9" marker-end="url(#arrowInk)" />
+  <path d="M 761 144 L 900 144" class="stream-hot" />
+  <rect x="802" y="120" width="66" height="19" rx="9" fill="#FFFFFF" stroke="#C8C1B2" stroke-width="1.1" />
+  <text x="835" y="133" text-anchor="middle" class="sans edge-text">缓存优先</text>
+
+  <!-- console serve -> Redis (cache invalidate & rate limit) -->
+  <path d="M 761 244 L 806 244 L 806 202 L 906 202" stroke="#78746A" stroke-width="1.5" stroke-dasharray="5 3" class="dash-flow" marker-end="url(#arrowMuted)" />
+
+  <!-- redirector -> PostgreSQL (cache miss & async click batch, clean bridge halo) -->
+  <path d="M 761 174 L 848 174 L 848 282 L 906 282" stroke="#FDFBF6" stroke-width="6" />
+  <path d="M 761 174 L 848 174 L 848 282 L 906 282" stroke="#78746A" stroke-width="1.6" stroke-dasharray="5 3" class="dash-flow" marker-end="url(#arrowMuted)" />
+  <rect x="802" y="226" width="84" height="20" rx="9" fill="#FFFFFF" stroke="#C8C1B2" stroke-width="1.1" />
+  <text x="844" y="240" text-anchor="middle" class="sans edge-text">回源 / 写点击</text>
+
+  <!-- console serve -> PostgreSQL -->
+  <path d="M 761 312 L 906 312" stroke="#1F1E1B" stroke-width="1.9" marker-end="url(#arrowInk)" />
+  <path d="M 761 312 L 900 312" class="stream-mgmt" />
+  <rect x="802" y="320" width="68" height="20" rx="9" fill="#FFFFFF" stroke="#C8C1B2" stroke-width="1.1" />
+  <text x="836" y="334" text-anchor="middle" class="sans edge-text">读写 / 入队</text>
+
+  <!-- console worker -> PostgreSQL -->
+  <path d="M 761 384 L 906 384" stroke="#6D28D9" stroke-width="1.9" marker-end="url(#arrowViolet)" />
+  <path d="M 761 384 L 900 384" class="stream-worker" />
+  <rect x="798" y="392" width="76" height="20" rx="9" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.1" />
+  <text x="836" y="406" text-anchor="middle" class="sans edge-text">拉取 / 落库</text>
+</svg>
