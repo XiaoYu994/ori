@@ -25,6 +25,7 @@
 | 2026-11-28 | [分布式 Redis Lua 限流、多副本缓存击穿对比、慢依赖混沌演练与 PG 诊断复盘](2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md) | 闭环 B3 演练与压测 | [ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)、[ADR 0006](../adr/0006-redis-cache-design.md) |
 | 2026-11-29 | [PostgreSQL RLS 禁用直接 COPY 实证、unnest 批量导入吞吐基线与流式 CSV 并发边界复盘](2026-11-29-c3-bulk-import-unnest-vs-copy-and-streaming-export.md) | 闭环 C3 压测与验证 | [links.md](../domains/links.md)、[platform.md](../domains/platform.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md) |
 | 2026-11-30 | [Ori v1.0 封版前全量质量验收与标杆压测报告](2026-11-30-v1-release-boundary-and-load-benchmark.md) | v1.0 封版压测与对抗演练 | [早期基准压测汇总](2026-11-23-early-benchmarks-and-profiling.md)、[ADR 0006](../adr/0006-redis-cache-design.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)、[ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md) |
+| 2026-11-30 | [Go 运行时剖析、逃逸分析与跳转热路径低分配优化实证](2026-11-30-go-runtime-escape-analysis-and-hotpath-optimization.md) | Go 性能与运行时专题 | [v1.0 标杆压测报告](2026-11-30-v1-release-boundary-and-load-benchmark.md)、[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)、[platform.md](../domains/platform.md) |
 
 ## 模板
 

@@ -43,6 +43,14 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 - **索引与 HOT Update**：新增索引或改动查询/清理 SQL 时，在合成数据量上用 `EXPLAIN (ANALYZE, BUFFERS)` 确认命中预期索引；禁止用 `OR` 混合有索引列与无索引列导致全表扫描；避免给高频更新计数列建索引以保留 PostgreSQL HOT Update（仅在不更新索引列时调整 `fillfactor` 配合 HOT）。
 - **分批清理、租约与分区 DDL**：后台清理与租约回收 SQL 一律带 `LIMIT` 分批执行；范围分区表分批删改必须依据完整主键元组，禁止跨分区不唯一的 `ctid`；租约回写校验单调递增 Fencing Token（`jobs.lock_version`）；分区 DDL 在事务内设 `SET LOCAL lock_timeout = '3s'` 且不碰 `*_default` 分区。
 
+## 性能剖析、逃逸分析与运行时守则
+
+- **先四维举证、再克制优化**：动手改热路径前先用基准（`-benchmem -count=6`）、`pprof`（CPU / `alloc_space` / `alloc_objects` / `-mutexprofile`）、`go tool trace -pprof=sync|sched` 与 `go build -gcflags='-m'` 拿到实证，改完必须二次复测（防止内联数组放大结构体等负优化）；不为了边际个位数收益引入 `unsafe` 字符串强转或破坏分层边界。
+- **静态逃逸分析与接口边界（对照 Java JIT）**：Go 在编译期做静态逃逸分析，跨接口动态派发（如 `hash.Hash.Write`、`http.ResponseWriter`）会直接阻断去虚化导致参数保守逃逸（与 Java C2 运行期单态内联 + 标量替换相反）；热路径应先拼入局部或池化缓冲再单次调用接口，并将高频 HTTP 头名预规范化为 `CanonicalMIMEHeaderKey` 形式（如 `"X-Request-Id"`）。
+- **`sync.Pool` 生命周期红线**：仅池化生命周期严格限定在单次同步调用内的对象（如 `visitorHMAC`、`statusWriter`），归还前清零外部引用指针且对外返回独立副本防切片别名；**绝不池化挂载在 `context.Context` 上的对象**（如 `RequestEvent`），因 `context.WithoutCancel` 会把 `ctx` 带出请求生命周期造成并发数据竞争。
+- **结构体 Size Class 与 Small-Vector**：每个请求必然逃逸到堆的结构体（如 `RequestEvent`）不可盲目整块内联大数组，宜用 Small-Vector（如 `[2]slog.Attr` + 溢出切片）与紧凑字段对齐将其压进更小 size class，同时保护高频热路径零切片分配。
+- **GC 与内存上限基线（对照 JVM `-Xmx`）**：优先靠代码减少每请求堆分配与带指针短命对象（放大 Go 1.26+ Green Tea GC 收益）；生产容器推荐 `GOGC=100~200` 配合 `GOMEMLIMIT=<容器内存上限 × 80%~85%>`，避免盲目设 `GOGC=off` 稀释 L2/L3 缓存局部性或诱发贴线 GC 抖动（详参 [Go 运行时与热路径优化复盘](postmortems/2026-11-30-go-runtime-escape-analysis-and-hotpath-optimization.md)）。
+
 ## 测试与工具链护栏
 
 - **基础测试约定**：表驱动测试；HTTP handler 用 `httptest`；环境变量用 `t.Setenv`；依赖外部服务且缺环境变量时 `t.Skip`；全部测试默认开启 `-race`（`Makefile` 已配置）。

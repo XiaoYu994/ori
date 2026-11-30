@@ -176,11 +176,13 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_links_search_trgm
    SELECT name, custom_plans, generic_plans, left(statement, 100) FROM pg_prepared_statements ORDER BY (custom_plans + generic_plans) DESC;
    ```
    若数据严重偏斜的租户查在 `generic_plans > 0` 后出现误选计划，优先优化索引选择性或拆分查询，勿盲目全局改 `plan_cache_mode`。
-4. **三进程回环剖析与动态日志调级**（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`，如 `"127.0.0.1:6060"` / `"6061"` / `"6062"`）：
+4. **三进程回环剖析、Execution Trace 与动态日志调级**（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`，如 `"127.0.0.1:6060"` / `"6061"` / `"6062"`）：
    ```bash
    go tool pprof -http :0 'http://127.0.0.1:6060/debug/pprof/profile?seconds=10'
+   curl -s 'http://127.0.0.1:6060/debug/pprof/trace?seconds=2' -o run.trace && go tool trace -pprof=sched run.trace | go tool pprof -top -
    curl -X PUT http://127.0.0.1:6060/debug/log/level -d '{"level":"debug"}'
    ```
+   - **生产容器 GC 调优基线**：推荐显式设置 `GOGC=100~200` 与 `GOMEMLIMIT`（容器内存上限的 `80%~85%`），兼顾防 OOM、低 GC 频率与 CPU L2/L3 缓存局部性（实测对比见 [Go 运行时优化复盘](postmortems/2026-11-30-go-runtime-escape-analysis-and-hotpath-optimization.md)）。
 
 ---
 

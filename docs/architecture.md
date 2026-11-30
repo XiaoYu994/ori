@@ -122,7 +122,7 @@ risk                  -> platform/(safehttp,events,job), pgtx, link/linkcache, a
 
 ```txt
 GET /r/{code} (同配 HEAD)
-  -> requestID -> observe (ClientIP / 访问日志 / HTTP 指标 / OTel Span) -> recoverer -> timeout
+  -> observe (X-Request-Id / ClientIP / 访问日志 / HTTP 指标 / OTel Span) -> recoverer -> timeout
   -> 校验 8 位 Base62 短码（非法直接 404）
   -> store.GetByCode (linkcache.Reader -> linkmetrics.Reader -> redirect.Store)
   -> 若客户端未断开且为 GET 且开启统计: click.NewClick (6 维/Bot/GeoIP/UV) -> clicks.Record (非阻塞)
@@ -133,7 +133,7 @@ GET /r/{code} (同配 HEAD)
 
 ```txt
 /api/v1/*
-  -> requestID -> observe -> recoverer -> timeout
+  -> observe (X-Request-Id / ClientIP / 访问日志 / HTTP 指标 / OTel Span) -> recoverer -> timeout
   -> noStore (会话路径) -> ipRateLimit (本地 LRU 或 redisrl) -> authenticate (API Key 优先; 否则 ori_session + CSRF + X-Org-ID)
   -> rateLimit (按租户本地/redisrl) -> requirePerm (Authorizer.Can) -> [requireIdempotency] -> handler
   -> writeMappedError (集中领域错误映射为 {code, message, details?})

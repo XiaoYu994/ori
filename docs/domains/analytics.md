@@ -19,16 +19,16 @@
 
 ## 2. Bot 去噪、6 维解析、地域与 UV 隐私口径
 
-- **Bot 双口径隔离**：`click.NewClick` 结合 CLI 前置识别、In-App WebView 前置规则、现代社交预览爬虫令牌与 `go-useragent` 判定 `IsBot`。`bot` 点击照常计入 `links.clicks`（保证 `302 = clicks + dropped + write_error` 运维对账）及日/小时 `bot_clicks`、仅写一条 `device = 'bot'` 维度，**不写入 `link_visitors_daily` 与人类 5 维**，彻底阻止爬虫污染 UV 与渠道分布。
+- **Bot 双口径隔离**：`click.NewClick` 结合只读扁平 Aho-Corasick 状态机（`uamatcher.go` 单遍 ASCII 折叠提取 CLI / Bot / App WebView / 词界 `bot` / 设备与 OS 特征掩码，零 `strings.ToLower` 分配）与 `go-useragent` 判定 `IsBot`。`bot` 点击照常计入 `links.clicks`（保证 `302 = clicks + dropped + write_error` 运维对账）及日/小时 `bot_clicks`、仅写一条 `device = 'bot'` 维度，**不写入 `link_visitors_daily` 与人类 5 维**，彻底阻止爬虫污染 UV 与渠道分布。
 - **6 维分析体系**（已彻底淘汰粗粒度的旧 `client` 维度，数据库 `CHECK` 仅暂留 `'client'` 供 90 天存量平滑淘汰）：
-  - `referrer`：提取小写 host 并剥离前导 `www.`；空记 `direct`，非法/超长记 `other`；
+  - `referrer`：提取小写 host 并剥离前导 `www.`（常规 `http://`/`https://`/`//` 走零分配切片快路径，异常/IPv6/转义回退 `url.Parse`）；空记 `direct`，非法/超长记 `other`；
   - `device`：固定 5 类（`desktop`/`mobile`/`tablet`/`bot`/`other`）；
   - `os`：固定 7 类（`ios`/`android`/`windows`/`macos`/`linux`/`chromeos`/`other`）；
   - `browser`：分层识别 CLI（`cli`）→ 国内/社交 App WebView（`wecom`/`wechat`/`dingtalk`/`lark`/`qq`/`weibo`/`facebook`/`instagram`/`telegram`）→ `go-useragent` 前缀树（数据库不设枚举约束，便于随解析库升级）；
   - `country`：ISO 3166-1 alpha-2 大写两位代码或 `unknown`；
-  - `trigger`：控制台二维码带内部 `?qr=1` 标记触发 `trigger = 'qr'`（**302 `Location` 始终输出原始 `l.URL`，绝不透传 `?qr=1`**），否则为 `click`。
+  - `trigger`：控制台二维码带内部 `?qr=1` 标记触发 `trigger = 'qr'`（**302 `Location` 始终输出原始 `l.URL`，绝不透传 `?qr=1`**；常规空 `RawQuery` 与 `qr=1` 走零分配快路径跳过 `url.ParseQuery`），否则为 `click`。
 - **零外部 I/O 地理定位（GeoIP）**：优先读取可信代理注入的国家头（`redirector.geoip.country_header`），若配置该项但 `trusted_proxies` 为空则 **`redirector` 启动期直接报错退出**；其次回退本地 mmap 离线 MMDB（`redirector.geoip.mmdb_path`，损坏或缺失同样启动期 fail-fast）。
-- **每日去重访客（UV）**：`HMAC-SHA256(VISITOR_SALT, "v2\x00" + UTC 日期 + "\x00" + IP + "\x00" + device + "\x00" + os + "\x00" + browser)` 取前 16 字节存入 `link_visitors_daily`（基于归一化客户端三元组防小版本号基数膨胀；跨天不可关联，区间 `unique_visitors` 为每日去重数之和）。
+- **每日去重访客（UV）**：`HMAC-SHA256(VISITOR_SALT, "v2\x00" + UTC 日期 + "\x00" + IP + "\x00" + device + "\x00" + os + "\x00" + browser)` 取前 16 字节存入 `link_visitors_daily`（基于归一化客户端三元组防小版本号基数膨胀；热路径经 `sync.Pool` 复用 HMAC 状态与拼装缓冲，拷贝至独立 16 字节切片后归还以杜绝别名共享；跨天不可关联，区间 `unique_visitors` 为每日去重数之和）。
 - **未来点击时间收敛**：`RecordClicks` 写库事务内以数据库 `now()` 为准，仅将超过 `dbNow + 5m` 的未来异常时间戳收敛为 `dbNow`，防止溢出到未来月表/默认分区或触发同批 `unnest` 主键冲突；历史回溯测试时间不受影响。
 
 ## 3. 分区治理与保留期
@@ -49,6 +49,6 @@
 
 ## 5. 关键源码
 
-- 点击分类与采集：[internal/analytics/click/click.go](../../internal/analytics/click/click.go)、[internal/analytics/click/recorder.go](../../internal/analytics/click/recorder.go)、[internal/redirector/geoip.go](../../internal/redirector/geoip.go)
+- 点击分类与采集：[internal/analytics/click/click.go](../../internal/analytics/click/click.go)、[internal/analytics/click/uamatcher.go](../../internal/analytics/click/uamatcher.go)、[internal/analytics/click/recorder.go](../../internal/analytics/click/recorder.go)、[internal/redirector/geoip.go](../../internal/redirector/geoip.go)
 - 写库、缓存与查询：[internal/link/redirect/clicks.go](../../internal/link/redirect/clicks.go)、[internal/analytics/store.go](../../internal/analytics/store.go)、[internal/analytics/store_overview.go](../../internal/analytics/store_overview.go)、[internal/analytics/overview_cache.go](../../internal/analytics/overview_cache.go)、[internal/analytics/hook.go](../../internal/analytics/hook.go)
 - 接口与前端：[internal/analytics/api.go](../../internal/analytics/api.go)、[internal/analytics/api_overview.go](../../internal/analytics/api_overview.go)、[web/src/features/overview/](../../web/src/features/overview)

@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-29 -->
+<!-- last-reviewed: 2026-11-30 -->
 
 # 短链、标签、检索与跳转缓存域
 
@@ -8,12 +8,12 @@
 
 ## 1. 公开跳转与 Redis 写穿缓存（`redirector` + `link/linkcache`）
 
-- **不可变命名空间**：短码为 8 位大小写敏感 Base62 随机码（`link.GenerateCode` / `link.ValidCode`），公开跳转固定在 `GET /r/{code}`（同配 `HEAD`，但不记点击）。
+- **不可变命名空间与低分配 302 响应**：短码为 8 位大小写敏感 Base62 随机码（`link.GenerateCode` / `link.ValidCode`），公开跳转固定在 `GET /r/{code}`（同配 `HEAD`，但不记点击）。常规已校验的纯 ASCII `http/https` 绝对目标地址直写 `Location` 与 `302 Found` 响应头，省略 `http.Redirect` 内部的 `url.Parse`、HTML 转义与 81 字节冗余响应体；含非 ASCII 字符的地址自动回退 `http.Redirect` 保留百分号转义。
 - **不可跳转态统一 404**：不存在、已过期（`expires_at <= now()`）、已停用（`disabled_at IS NOT NULL`）、已封禁（`banned_at IS NOT NULL`）或已软删（`deleted_at IS NOT NULL`）在公开跳转一律返回 `404`，不透漏具体状态差异；对显式偏好 `Accept: text/html` 的浏览器导航返回自包含纸墨 404 页面（`Vary: Accept`、`Cache-Control: no-store`、严格零脚本 CSP），其他客户端继续返回 `LINK_NOT_FOUND` JSON。
 - **Redis 读缓存协议**（`ori:link:<code>`，存储精简 `link.Link` JSON；计数与 `tags` 经 `json:"-"` 隔离在缓存外）：
   - **TTL 与兜底**：正缓存 TTL 为 `min(5m, 剩余寿命)`（10% 随机抖动）；负缓存写 JSON `null`，TTL `1m`（10% 抖动）。缓存命中正缓存时仍会二次校验 `Servable(now)`。
   - **并发写防覆盖**：查找回源写缓存使用 `SET NX`；管理写（`Create` / `Update` / `Delete` / `Restore` / `Ban` / `Unban`）在数据库提交后使用 `context.WithoutCancel` + `1s` 超时执行无条件 `SET` 按 `Servable` 写正/负缓存，防止在途旧回源覆盖新态。
-  - **读路径舱壁与 fail-open**：回源使用 `singleflight` 合并（独立 `context.WithoutCancel` + `cache.fetch_timeout` 默认 `1s`）；普通未命中与 Redis 故障 `fallback` 各受独立并发舱壁保护（`redirector.cache_miss_concurrency` 默认 `8`，`fallbackConcurrency = 8`），满载直接返回 `503`。Redis 读/写失败不阻断 `Update`/`Delete`/`Create`（最长陈旧窗受 `5m` 正缓存兜底），但 `Ban`/`Unban` 遇写缓存失败返回 `cache.ErrNotUpdated` 提醒重跑。
+  - **读路径舱壁、热路径指标与 fail-open**：回源使用 `singleflight` 合并（独立 `context.WithoutCancel` + `cache.fetch_timeout` 默认 `1s`）；普通未命中与 Redis 故障 `fallback` 各受独立并发舱壁保护（`redirector.cache_miss_concurrency` 默认 `8`，`fallbackConcurrency = 8`），满载直接返回 `503`。热命中路径按 `noop.TracerProvider` / `span.IsRecording()` 零分配跳过空 OTel Span，并在首次命中时通过 `sync.Once` 懒绑定 Prometheus Counter/Observer（避免提前创建零值时间序列）。Redis 读/写失败不阻断 `Update`/`Delete`/`Create`（最长陈旧窗受 `5m` 正缓存兜底），但 `Ban`/`Unban` 遇写缓存失败返回 `cache.ErrNotUpdated` 提醒重跑。
 
 ## 2. 创建配额、状态机与生命周期
 
