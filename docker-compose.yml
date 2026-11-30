@@ -101,10 +101,9 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    # 默认 DRAIN_DELAY 是 5s，和下面的 interval 一样。宽限要盖住摘流、
-    # SHUTDOWN_TIMEOUT，以及 redirector 再排空点击的一份 SHUTDOWN_TIMEOUT
-    # 和在途批次写入（2s）。更短的话，容器会在 Shutdown 完成前收到 SIGKILL。
-    stop_grace_period: 30s
+    # 默认 DRAIN_DELAY=5s，加上 HTTP SHUTDOWN_TIMEOUT、点击排空 SHUTDOWN_TIMEOUT、在途批次写入（2s）
+    # 以及 OTel/连接池收尾余量，45s 宽限确保容器不会在 Shutdown 完成前收到 SIGKILL。
+    stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/readyz"]
       interval: 5s
