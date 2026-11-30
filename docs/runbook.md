@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-28 -->
+<!-- last-reviewed: 2026-11-30 -->
 
 # 运行与排障手册（Runbook）
 
@@ -129,7 +129,7 @@ make console ARGS="link unban --code abc12345"
 make psql   # Compose 数据库（本机库直接用 psql "$DATABASE_URL"）
 ```
 
-在事务内模拟控制面 12 张受保护表（`tenants`/`links`/`link_clicks_daily`/`tags`/`link_tags`/`api_keys`/`memberships`/`invitations`/`audit_logs`/`webhooks`/`webhook_deliveries`/`idempotency_keys`）的 RLS 视角（事务结束自动还原，绝不污染连接池）：
+在事务内模拟控制面 14 张受保护表（`tenants`/`links`/`link_clicks_daily`/`tags`/`link_tags`/`api_keys`/`memberships`/`invitations`/`audit_logs`/`webhooks`/`webhook_deliveries`/`idempotency_keys`/`import_jobs`/`import_job_errors`）的 RLS 视角（事务结束自动还原，绝不污染连接池）：
 
 ```sql
 BEGIN;

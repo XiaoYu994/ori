@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-29 -->
+<!-- last-reviewed: 2026-11-30 -->
 
 # 平台底座、API 契约、限流、配置与可观测性域
 
@@ -10,7 +10,7 @@
 
 - **同模块三进程（互不 RPC 调用）**：
   - `cmd/redirector`：公开跳转面，严禁引入 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem)` 及 `platform/(job|safehttp|mailer|sms|events|chaos)`；
-  - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`WEB_DIST_DIR`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
+  - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`console.web_dist_dir`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
   - `cmd/console worker`：独立后台任务与定期维护进程；
   - **依赖守护**：由 `Makefile` `arch-check` 自动锁定 `internal/platform/...` 零业务依赖、各底座与业务域单向依赖、隔离 `internal/platform/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/platform/tracex`。
 - **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；三进程均可通过各自回环 `pprof_addr`（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`）统一挂载 `/debug/pprof/` 与不重启动态日志调级 `GET/PUT /debug/log/level`。

@@ -26,7 +26,8 @@ make web-dev       # 启动 Vite 热更新（默认 http://127.0.0.1:5173，同�
 
 ```bash
 make web-build
-WEB_DIST_DIR=web/dist make run-console
+# 在 config.yaml 中设置 console.web_dist_dir: "web/dist"（并在 .env 中设 ORI_CONFIG=config.yaml）
+make run-console
 ```
 
 ---

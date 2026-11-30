@@ -4,7 +4,7 @@
 
 ## 1. 进程监听与端口隔离
 
-- `redirector` 默认监听 `:8080`（`GET /r/{code}`）；`console` 默认监听 `:8081`（`/api/v1/*` 及可选 `WEB_DIST_DIR` 前端静态页面）。
+- `redirector` 默认监听 `:8080`（`GET /r/{code}`）；`console` 默认监听 `:8081`（`/api/v1/*` 及可选 `console.web_dist_dir` 前端静态页面）。
 - 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 时，`/healthz`、`/readyz`、`/metrics` 物理隔离到独立运维端口；未设时共端口（由 `deploy/nginx.conf` / `deploy/nginx.stack.conf` 屏蔽运维路径）。
 - 能力发现端点 `GET /api/v1/capabilities`（免鉴权）按服务端实际注册插件与开关自动返回 `auth_methods`、`features`（`analytics`/`webhooks`/`risk_scan`/`email`/`events`）及 `public_base_url`。
 

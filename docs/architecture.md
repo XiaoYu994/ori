@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-29 -->
+<!-- last-reviewed: 2026-11-30 -->
 
 # 架构
 
@@ -15,7 +15,7 @@
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
 | `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem)` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
-| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `WEB_DIST_DIR` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0047](adr/0047-sse-realtime-events.md)） |
+| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0047](adr/0047-sse-realtime-events.md)） |
 | `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
 
 反向代理将 `/r/` 转到 `redirector`、将 `/api/v1/`（与前端 `/`）转到 `console`：`deploy/nginx.conf`（宿主机）与 `deploy/nginx.stack.conf`（容器栈）。
