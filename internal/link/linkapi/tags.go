@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"ori/internal/console"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 type tagHandler struct {
@@ -62,6 +64,7 @@ func (h *tagHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "tag.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -76,6 +79,7 @@ func (h *tagHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	for _, item := range items {
 		resp.Items = append(resp.Items, newTagResponse(item))
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(resp.Items)))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
@@ -83,6 +87,7 @@ func (h *tagHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "tag.create")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -122,6 +127,8 @@ func (h *tagHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		console.WriteMappedError(h.logger, w, r, "create tag", err)
 		return
 	}
+	logx.SetResource(r.Context(), "tag", strconv.FormatInt(created.ID, 10))
+	logx.AddAttrs(r.Context(), slog.String("tag_name", created.Name))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, newTagResponse(*created))
 }
 
@@ -129,6 +136,7 @@ func (h *tagHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "tag.update")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -138,6 +146,7 @@ func (h *tagHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid tag id")
 		return
 	}
+	logx.SetResource(r.Context(), "tag", strconv.FormatInt(tagID, 10))
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
@@ -160,6 +169,7 @@ func (h *tagHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "tag.delete")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -169,6 +179,7 @@ func (h *tagHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid tag id")
 		return
 	}
+	logx.SetResource(r.Context(), "tag", strconv.FormatInt(tagID, 10))
 	if err := h.tags.DeleteTag(r.Context(), p.Tenant.ID, tagID); err != nil {
 		console.WriteMappedError(h.logger, w, r, "delete tag", err)
 		return

@@ -229,6 +229,9 @@ func TestPublishBestEffortCanceledParentAndFailure(t *testing.T) {
 	if !strings.Contains(buf.String(), "publish tenant event failed") {
 		t.Fatalf("expected warn log on publish failure, got %q", buf.String())
 	}
+	if strings.Contains(buf.String(), "tenant_id=") {
+		t.Fatalf("publish failure log should rely on contextHandler instead of duplicate tenant_id attr: %q", buf.String())
+	}
 
 	// nil 与 NoopPublisher 均安全返回，不 panic。
 	PublishBestEffort(context.Background(), nil, logger, Event{})
@@ -271,5 +274,38 @@ func TestPublishBestEffortNilContextDoesNotPanic(t *testing.T) {
 	}
 	if handler.nilCtx {
 		t.Fatal("expected WarnContext to receive non-nil fallback context")
+	}
+}
+
+func TestReconnectBackoffAndIntervalThrottle(t *testing.T) {
+	wantBackoffs := []time.Duration{
+		200 * time.Millisecond,
+		400 * time.Millisecond,
+		800 * time.Millisecond,
+		1600 * time.Millisecond,
+		3200 * time.Millisecond,
+		5 * time.Second,
+		5 * time.Second,
+	}
+	var cur time.Duration
+	for i, want := range wantBackoffs {
+		cur = nextReconnectBackoff(cur)
+		if cur != want {
+			t.Fatalf("step %d: backoff = %s, want %s", i, cur, want)
+		}
+	}
+
+	tr := intervalThrottle{interval: 10 * time.Second}
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if allow, sup := tr.allow(t0); !allow || sup != 0 {
+		t.Fatalf("first allow = (%v, %d), want (true, 0)", allow, sup)
+	}
+	for i := 1; i <= 3; i++ {
+		if allow, sup := tr.allow(t0.Add(time.Duration(i) * time.Second)); allow || sup != 0 {
+			t.Fatalf("within window %d = (%v, %d), want (false, 0)", i, allow, sup)
+		}
+	}
+	if allow, sup := tr.allow(t0.Add(10 * time.Second)); !allow || sup != 3 {
+		t.Fatalf("after window = (%v, %d), want (true, 3)", allow, sup)
 	}
 }

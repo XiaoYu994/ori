@@ -52,7 +52,8 @@ func withAuthenticatedContext(ctx context.Context, p identity.Principal) context
 	}
 	auditCtx := audit.WithMeta(ctx, meta)
 	logx.SetActor(auditCtx, p.Tenant.ID, string(p.ActorKind), p.ActorID)
-	return logx.WithTenantID(withPrincipal(auditCtx, p), p.Tenant.ID)
+	enriched := logx.WithTenantID(withPrincipal(auditCtx, p), p.Tenant.ID)
+	return logx.WithActor(enriched, string(p.ActorKind), p.ActorID)
 }
 
 /*

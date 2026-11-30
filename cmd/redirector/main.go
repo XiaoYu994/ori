@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -87,21 +88,31 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	logger, levelVar := cfg.NewLoggerWithService(os.Stdout, "redirector")
 	info := buildinfo.Current()
+	env := strings.TrimSpace(os.Getenv("ORI_ENV"))
+	logger, levelVar := logx.New(os.Stdout, logx.Options{
+		Format:  cfg.LogFormat,
+		Level:   cfg.LogLevel,
+		Service: "redirector",
+		Version: info.Version,
+		Commit:  info.Commit,
+		Env:     env,
+	})
+	slog.SetDefault(logger)
+	redisdb.SetLogger(logger)
 	logger.Info("starting redirector",
-		"version", info.Version,
-		"commit", info.Commit,
 		"build_time", info.BuildTime,
 		"go_version", info.GoVersion,
 	)
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	shutdownTracing, tracingEnabled, err := tracex.Init(initCtx, tracex.Options{
-		ServiceName: "redirector",
-		Endpoint:    cfg.Tracing.Endpoint,
-		SampleRate:  cfg.Tracing.SampleRate,
-		Logger:      logger,
+		ServiceName:    "redirector",
+		ServiceVersion: info.Version,
+		Environment:    env,
+		Endpoint:       cfg.Tracing.Endpoint,
+		SampleRate:     cfg.Tracing.SampleRate,
+		Logger:         logger,
 	})
 	initCancel()
 	if err != nil {
@@ -120,8 +131,10 @@ func run(configPath string) error {
 		logger.Info("tracing disabled: tracing.endpoint / OTEL_EXPORTER_OTLP_ENDPOINT is not set")
 	}
 
+	poolCfg := cfg.Pool
+	poolCfg.ApplicationName = "ori-redirector"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	db, err := pgdb.Open(ctx, cfg.DatabaseURL, cfg.Pool)
+	db, err := pgdb.Open(ctx, cfg.DatabaseURL, poolCfg)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("connect postgres: %w", err)
@@ -139,6 +152,7 @@ func run(configPath string) error {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewDBStatsCollector(db, "ori"),
 		httpx.NewBuildInfoCollector("redirector", info.Version, info.Commit, info.GoVersion),
+		httpx.NewLogLevelCollector(levelVar),
 	)
 
 	pgStore := redirect.NewStore(db)

@@ -4,11 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // APIKeyStore 定义组织内自助管理 API Key 所需的存储能力（3 个方法），由 postgres.Store 实现。
@@ -84,6 +86,7 @@ func (h *apiKeyHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "api_key.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -94,6 +97,7 @@ func (h *apiKeyHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		console.WriteMappedError(h.logger, w, r, "list api keys", err)
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(keys)))
 	now := time.Now().UTC()
 	resp := listAPIKeysResponse{Items: make([]apiKeyResponse, 0, len(keys))}
 	for _, k := range keys {
@@ -106,6 +110,7 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "api_key.issue")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -136,6 +141,7 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 		console.WriteMappedError(h.logger, w, r, "validate api key scopes", err)
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.Int("scopes_count", len(scopes)))
 
 	issued, err := h.apiKeys.IssueOrgAPIKey(r.Context(), identity.IssueOrgAPIKeyParams{
 		TenantID:  p.Tenant.ID,
@@ -148,6 +154,7 @@ func (h *apiKeyHandler) handleIssue(w http.ResponseWriter, r *http.Request) {
 		console.WriteMappedError(h.logger, w, r, "issue api key", err)
 		return
 	}
+	logx.SetResource(r.Context(), "api_key", strconv.FormatInt(issued.Key.ID, 10))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, issueAPIKeyResponse{
 		apiKeyResponse: newAPIKeyResponse(issued.Key, time.Now().UTC()),
 		APIKey:         issued.Plaintext,
@@ -158,6 +165,7 @@ func (h *apiKeyHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "api_key.revoke")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -168,6 +176,7 @@ func (h *apiKeyHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid api key id")
 		return
 	}
+	logx.SetResource(r.Context(), "api_key", strconv.FormatInt(keyID, 10))
 	if err := h.apiKeys.RevokeOrgAPIKey(r.Context(), p.Tenant.ID, keyID); err != nil {
 		console.WriteMappedError(h.logger, w, r, "revoke api key", err)
 		return

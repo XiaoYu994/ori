@@ -14,6 +14,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/safehttp"
 )
 
@@ -247,6 +248,7 @@ func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "webhook.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -261,6 +263,7 @@ func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	for _, sub := range items {
 		resp.Items = append(resp.Items, newWebhookResponse(sub))
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(resp.Items)))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
@@ -268,6 +271,7 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "webhook.create")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -323,6 +327,11 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(h.logger, w, r, "create webhook", err)
 		return
 	}
+	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(created.ID, 10))
+	logx.AddAttrs(r.Context(),
+		slog.String("dest_host", logx.URLHost(created.URL)),
+		slog.Int("events_count", len(created.Events)),
+	)
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, webhookWithSecretResponse{
 		webhookResponse: newWebhookResponse(created),
 		Secret:          plainSecret,
@@ -333,6 +342,7 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "webhook.update")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -343,6 +353,7 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid webhook id")
 		return
 	}
+	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
 		return
@@ -413,6 +424,10 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(h.logger, w, r, "update webhook", err)
 		return
 	}
+	logx.AddAttrs(r.Context(),
+		slog.Bool("enabled", updated.Enabled),
+		slog.Int("events_count", len(updated.Events)),
+	)
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newWebhookResponse(updated))
 }
 
@@ -420,6 +435,7 @@ func (h *apiHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "webhook.delete")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -430,6 +446,7 @@ func (h *apiHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid webhook id")
 		return
 	}
+	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	if err := h.webhooks.DeleteWebhook(r.Context(), p.Tenant.ID, webhookID); err != nil {
 		writeError(h.logger, w, r, "delete webhook", err)
 		return
@@ -441,6 +458,7 @@ func (h *apiHandler) handleRotateSecret(w http.ResponseWriter, r *http.Request) 
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "webhook.rotate_secret")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -451,6 +469,7 @@ func (h *apiHandler) handleRotateSecret(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid webhook id")
 		return
 	}
+	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	plainSecret, prefix, err := GenerateSecret()
 	if err != nil {
 		httpx.HandleStoreError(h.logger, w, r, "generate webhook secret", err)
@@ -476,6 +495,7 @@ func (h *apiHandler) handleTest(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "webhook.test")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -486,11 +506,13 @@ func (h *apiHandler) handleTest(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid webhook id")
 		return
 	}
+	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	res, err := h.webhooks.EnqueueWebhookTest(r.Context(), p.Tenant.ID, webhookID)
 	if err != nil {
 		writeError(h.logger, w, r, "test webhook", err)
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.String("delivery_id", res.DeliveryID))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusAccepted, testWebhookResponse(res))
 }
 
@@ -498,6 +520,7 @@ func (h *apiHandler) handleListDeliveries(w http.ResponseWriter, r *http.Request
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "webhook.list_deliveries")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -508,6 +531,7 @@ func (h *apiHandler) handleListDeliveries(w http.ResponseWriter, r *http.Request
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid webhook id")
 		return
 	}
+	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	opts, err := parseWebhookDeliveryListOptions(r, p.Tenant.ID, webhookID)
 	if err != nil {
 		writeError(h.logger, w, r, "parse webhook deliveries", err)
@@ -532,6 +556,7 @@ func (h *apiHandler) handleListDeliveries(w http.ResponseWriter, r *http.Request
 	if hasNext {
 		resp.NextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(resp.Items)))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 

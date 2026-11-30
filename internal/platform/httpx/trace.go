@@ -54,10 +54,22 @@ func finishRequestSpan(span trace.Span, status, bytesWritten int, snap logx.Requ
 	if snap.RateLimited {
 		attrs = append(attrs, attribute.Bool("ori.rate_limited", true))
 	}
+	if snap.Action != "" {
+		attrs = append(attrs, attribute.String("ori.action", snap.Action))
+	}
+	if snap.Resource != "" {
+		attrs = append(attrs, attribute.String("ori.resource", snap.Resource))
+	}
+	if snap.ErrorCode != "" {
+		attrs = append(attrs, attribute.String("ori.err_code", snap.ErrorCode))
+	}
 	span.SetAttributes(attrs...)
 
 	if status >= http.StatusInternalServerError {
-		desc := snap.ErrorMsg
+		desc := snap.ErrorCode
+		if snap.PanicLogged {
+			desc = "panic"
+		}
 		if desc == "" {
 			desc = http.StatusText(status)
 		}

@@ -2,6 +2,7 @@ package linkapi
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"ori/internal/link"
 	"ori/internal/platform/csvx"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const linkExportBatchSize = 500
@@ -24,6 +26,7 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.export")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -69,6 +72,7 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	exportedRows := 0
 	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
 		batch := firstBatch
 		for {
@@ -80,6 +84,7 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 				if emitErr := emit(formatLinkCSVRow(item, h.analyticsEnabled, exportNow)); emitErr != nil {
 					return emitErr
 				}
+				exportedRows++
 			}
 			if !hasMore || len(batch) == 0 || ctx.Err() != nil {
 				return ctx.Err()
@@ -91,6 +96,10 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
+	logx.AddAttrs(r.Context(),
+		slog.Int("rows", exportedRows),
+		slog.Bool("trashed", opts.Trashed),
+	)
 }
 
 func nextLinkExportCursor(trashed bool, last link.AdminLink) *link.ListCursor {

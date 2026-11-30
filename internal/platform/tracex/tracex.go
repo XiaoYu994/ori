@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -28,10 +30,12 @@ const exportTimeout = 5 * time.Second
 
 // Options 控制进程级 OpenTelemetry TracerProvider 的装配参数。
 type Options struct {
-	ServiceName string
-	Endpoint    string
-	SampleRate  float64
-	Logger      *slog.Logger
+	ServiceName    string
+	ServiceVersion string
+	Environment    string
+	Endpoint       string
+	SampleRate     float64
+	Logger         *slog.Logger
 	// Exporter 仅用于测试注入内存导出器（如 tracetest.NewInMemoryExporter），生产留空使用 OTLP/HTTP。
 	Exporter sdktrace.SpanExporter
 }
@@ -66,8 +70,16 @@ func Init(ctx context.Context, opts Options) (shutdown func(context.Context) err
 		}
 	}
 
+	resAttrs := make([]attribute.KeyValue, 0, 3)
+	resAttrs = append(resAttrs, semconv.ServiceName(opts.ServiceName))
+	if v := strings.TrimSpace(opts.ServiceVersion); v != "" {
+		resAttrs = append(resAttrs, semconv.ServiceVersion(v))
+	}
+	if env := strings.TrimSpace(opts.Environment); env != "" {
+		resAttrs = append(resAttrs, semconv.DeploymentEnvironmentName(env))
+	}
 	// 使用 NewSchemaless 避免 resource.Default() 与不同 semconv 版本的 SchemaURL 冲突报错。
-	res := resource.NewSchemaless(semconv.ServiceName(opts.ServiceName))
+	res := resource.NewSchemaless(resAttrs...)
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exp),
 		sdktrace.WithResource(res),
@@ -75,9 +87,10 @@ func Init(ctx context.Context, opts Options) (shutdown func(context.Context) err
 	)
 
 	if opts.Logger != nil {
-		logger := opts.Logger
+		otelLogger := opts.Logger.With("component", "otel")
+		otel.SetLogger(logr.FromSlogHandler(otelLogger.Handler()))
 		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-			logger.Warn("otel tracing error", "err", err)
+			otelLogger.Warn("otel tracing error", "err", err)
 		}))
 	}
 	otel.SetTracerProvider(tp)

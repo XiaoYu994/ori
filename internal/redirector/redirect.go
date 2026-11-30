@@ -2,12 +2,14 @@ package redirector
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"ori/internal/analytics/click"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 /*
@@ -21,12 +23,14 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	logx.SetAction(r.Context(), "link.redirect")
 	code := r.PathValue("code")
-	// 非法短码不可能存在。先 404，避免超长 code 变成超长缓存 key。
+	// 非法短码不可能存在。先 404，避免超长 code 变成超长缓存 key 或污染日志资源字段。
 	if !link.ValidCode(code) {
 		s.writeNotFound(r, w)
 		return
 	}
+	logx.SetResource(r.Context(), "link", code)
 
 	l, err := s.store.GetByCode(r.Context(), code)
 	if err != nil {
@@ -37,6 +41,12 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request) {
 		httpx.HandleStoreError(s.logger, w, r, "get link", err, "code", code)
 		return
 	}
+
+	logx.SetTenantID(r.Context(), l.TenantID)
+	logx.AddAttrs(r.Context(),
+		slog.Int64("link_id", l.ID),
+		slog.String("dest_host", logx.URLHost(l.URL)),
+	)
 
 	/*
 		查询返回之后再看一次。singleflight 不接收等待者的 ctx，

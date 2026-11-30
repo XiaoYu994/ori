@@ -12,6 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/identity"
 	"ori/internal/link"
@@ -162,6 +165,38 @@ func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
 		}
 		if body.Code != CodeInvalidEmail || body.Message != "please enter a valid work email" || body.Details["field"] != "email" {
 			t.Errorf("body = %+v", body)
+		}
+	})
+
+	t.Run("5xx WriteMappedError with RequestEvent emits single canonical ERROR log", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger, _ := logx.New(&logBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo, Service: "console"})
+		srv := httpx.New(logger, 5*time.Second, prometheus.NewRegistry())
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
+				apiErr := httpx.NewAPIError(http.StatusInternalServerError, CodeInternalError, "internal error").
+					WithCause(errors.New("db write failed"))
+				WriteMappedError(srv.Logger(), w, r, "create link", apiErr, "code", "AbC123xy")
+			})
+		})
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/links", nil))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+
+		lines := bytes.Split(bytes.TrimSpace(logBuf.Bytes()), []byte("\n"))
+		if len(lines) != 1 {
+			t.Fatalf("log lines = %d, want 1:\n%s", len(lines), logBuf.String())
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(lines[0], &entry); err != nil {
+			t.Fatalf("decode log: %v", err)
+		}
+		if entry["level"] != "ERROR" || entry["msg"] != "request" || entry["op"] != "create link" ||
+			entry["err_code"] != CodeInternalError || entry["err"] != "db write failed" || entry["code"] != "AbC123xy" {
+			t.Errorf("canonical log = %+v", entry)
 		}
 	})
 

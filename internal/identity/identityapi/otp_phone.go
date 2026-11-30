@@ -10,6 +10,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/sms"
 )
 
@@ -113,6 +114,8 @@ func (m *PhoneOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "auth.otp_send")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 
 	body, ok := console.ReadSmallRequestBody(logger, w, r)
 	if !ok {
@@ -179,6 +182,8 @@ func (m *PhoneOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 }
 
 func (m *PhoneOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer console.SessionIssuer) {
+	logx.SetAction(r.Context(), "auth.otp_verify")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 	phone, code, id, ok := m.parseVerifyRequest(w, r, logger)
 	if !ok {
 		return
@@ -191,6 +196,8 @@ func (m *PhoneOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request
 }
 
 func (m *PhoneOTPAuthMethod) handleBind(w http.ResponseWriter, r *http.Request, logger *slog.Logger, binder console.IdentityBinder) {
+	logx.SetAction(r.Context(), "auth.otp_bind")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 	phone, code, id, ok := m.parseVerifyRequest(w, r, logger)
 	if !ok {
 		return

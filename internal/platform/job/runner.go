@@ -44,16 +44,21 @@ const (
 	reapedMetricName     = "ori_jobs_reaped_total"
 	oldestPendingAgeName = "ori_jobs_oldest_pending_age_seconds"
 
-	resultDone    = "done"
-	resultSkipped = "skipped"
-	resultRetry   = "retry"
-	resultDead    = "dead"
+	resultDone        = "done"
+	resultSkipped     = "skipped"
+	resultDeferred    = "deferred"
+	resultRetry       = "retry"
+	resultDead        = "dead"
+	resultRequeued    = "requeued"
+	resultCommitError = "commit_error"
 
 	// CommitTimeout 是任务执行结束后写回队列状态的数据库超时上限；配置校验需保证其与 JobTimeout 之和不超过 LeaseDuration。
 	CommitTimeout         = 5 * time.Second
 	reapQueryLimit        = 5 * time.Second
 	maxReapBatchesPerTick = 20
 	periodicTimeout       = 30 * time.Second
+	maxClaimErrorBackoff  = 5 * time.Second
+	claimErrorLogInterval = 10 * time.Second
 )
 
 // 覆盖 1ms 到约 65s，适配空 handler 到 5s+ 外部抓取任务耗时。
@@ -295,14 +300,16 @@ func (r *Runner) pollLoop(ctx, inFlightCtx context.Context, sem chan struct{}, w
 		slotFreed 在任意在途任务提交终态并归还信号量后发非阻塞唤醒信号：
 		单租户积压且 MaxPerTenant < Concurrency 时，单次 Claim 受单租户上限截断返回 len(jobs) < slots，
 		若仅依赖 PollInterval 休眠会把单租户吞吐锁死在 MaxPerTenant / PollInterval。
-		仅在无抢占错误等待时监听 slotFreed，确保数据库故障等待不被在途任务收尾打断。
+		仅在无抢占错误退避时监听 slotFreed，确保数据库故障退避不被在途任务收尾打断。
 	*/
 	slotFreed := make(chan struct{}, 1)
-	claimErrWait := false
+
+	var claimErrBackoff time.Duration
+	claimErrThrottle := logx.NewThrottler(claimErrorLogInterval)
 
 	for {
 		var wakeCh <-chan struct{}
-		if !claimErrWait {
+		if claimErrBackoff == 0 {
 			wakeCh = slotFreed
 		}
 		select {
@@ -339,12 +346,22 @@ func (r *Runner) pollLoop(ctx, inFlightCtx context.Context, sem chan struct{}, w
 			if ctx.Err() != nil {
 				return
 			}
-			claimErrWait = true
-			r.logger.Error("claim jobs", "err", err)
-			timer.Reset(r.opts.PollInterval)
+			if claimErrBackoff == 0 {
+				claimErrBackoff = r.opts.PollInterval
+			} else {
+				claimErrBackoff = min(claimErrBackoff*2, max(maxClaimErrorBackoff, r.opts.PollInterval))
+			}
+			if allowed, suppressed := claimErrThrottle.Allow(); allowed {
+				attrs := []any{"err", err, "backoff", claimErrBackoff}
+				if suppressed > 0 {
+					attrs = append(attrs, "suppressed", suppressed)
+				}
+				r.logger.Error("claim jobs", attrs...)
+			}
+			timer.Reset(claimErrBackoff)
 			continue
 		}
-		claimErrWait = false
+		claimErrBackoff = 0
 
 		if len(jobs) < slots {
 			releaseSlots(sem, slots-len(jobs))
@@ -405,12 +422,14 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 	r.inFlight.WithLabelValues(j.Kind).Inc()
 	defer r.inFlight.WithLabelValues(j.Kind).Dec()
 
-	execCtx, span := startJobSpan(logx.WithJob(parentCtx, j.ID, j.Kind, jobTenantID(j)), j)
+	baseCtx, jobEv := logx.WithJobEvent(logx.WithJob(parentCtx, j.ID, j.Kind, jobTenantID(j)))
+	execCtx, span := startJobSpan(baseCtx, j)
 	defer span.End()
 
 	start := time.Now()
-	err := r.invokeHandler(execCtx, j)
-	r.duration.WithLabelValues(j.Kind).Observe(time.Since(start).Seconds())
+	panicked, panicStack, err := r.invokeHandler(execCtx, j)
+	dur := time.Since(start)
+	r.duration.WithLabelValues(j.Kind).Observe(dur.Seconds())
 
 	// 回写结果脱离 inFlightCtx 的普通取消，给数据库短超时收尾，同时保留任务关联字段与 trace span。
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(execCtx), CommitTimeout)
@@ -419,19 +438,30 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 	switch {
 	case err == nil:
 		if cerr := r.queue.Complete(commitCtx, j.ID, r.opts.WorkerID, j.LockVersion); cerr != nil {
-			r.logCommitError(commitCtx, span, "complete job", j, cerr)
+			r.handleCommitError(commitCtx, span, "complete job", j, dur, jobEv, panicked, panicStack, cerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultDone))
 		r.processed.WithLabelValues(j.Kind, resultDone).Inc()
+		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
+			level:  slog.LevelInfo,
+			result: resultDone,
+			dur:    dur,
+		})
 
 	case IsSkipped(err):
 		if cerr := r.queue.Complete(commitCtx, j.ID, r.opts.WorkerID, j.LockVersion); cerr != nil {
-			r.logCommitError(commitCtx, span, "complete skipped job", j, cerr)
+			r.handleCommitError(commitCtx, span, "complete skipped job", j, dur, jobEv, panicked, panicStack, cerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultSkipped))
 		r.processed.WithLabelValues(j.Kind, resultSkipped).Inc()
+		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
+			level:      slog.LevelInfo,
+			result:     resultSkipped,
+			dur:        dur,
+			skipReason: skipReason(err),
+		})
 
 	case isDeferred(err):
 		delay, _ := DeferDelay(err)
@@ -443,11 +473,18 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			LastError:      err.Error(),
 			ConsumeAttempt: false,
 		}); rerr != nil {
-			r.logCommitError(commitCtx, span, "defer job", j, rerr)
+			r.handleCommitError(commitCtx, span, "defer job", j, dur, jobEv, panicked, panicStack, rerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
+		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
+			level:    slog.LevelDebug,
+			result:   resultDeferred,
+			dur:      dur,
+			delay:    delay,
+			hasDelay: true,
+		})
 
 	case parentCtx.Err() != nil && !IsPermanent(err):
 		if rerr := r.queue.Retry(commitCtx, RetryParams{
@@ -458,23 +495,34 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			LastError:      "worker shutdown canceled in-flight job",
 			ConsumeAttempt: false,
 		}); rerr != nil {
-			r.logCommitError(commitCtx, span, "requeue job on shutdown", j, rerr)
+			r.handleCommitError(commitCtx, span, "requeue job on shutdown", j, dur, jobEv, panicked, panicStack, rerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
-		r.logger.WarnContext(commitCtx, "job requeued on worker shutdown", "attempts", j.Attempts)
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
+		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
+			level:  slog.LevelWarn,
+			result: resultRequeued,
+			dur:    dur,
+		})
 
 	case IsPermanent(err) || j.Attempts >= j.MaxAttempts:
 		if derr := r.queue.Dead(commitCtx, j.ID, r.opts.WorkerID, j.LockVersion, err.Error()); derr != nil {
-			r.logCommitError(commitCtx, span, "mark job dead", j, derr)
+			r.handleCommitError(commitCtx, span, "mark job dead", j, dur, jobEv, panicked, panicStack, derr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultDead))
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
-		r.logger.WarnContext(commitCtx, "job moved to dead", "attempts", j.Attempts, "err", err)
 		r.processed.WithLabelValues(j.Kind, resultDead).Inc()
+		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
+			level:    failureLogLevel(panicked),
+			result:   resultDead,
+			dur:      dur,
+			err:      err,
+			panicked: panicked,
+			stack:    panicStack,
+		})
 
 	default:
 		delay, customDelay := RetryAfterDelay(err)
@@ -489,15 +537,23 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			LastError:      err.Error(),
 			ConsumeAttempt: true,
 		}); rerr != nil {
-			r.logCommitError(commitCtx, span, "retry job", j, rerr)
+			r.handleCommitError(commitCtx, span, "retry job", j, dur, jobEv, panicked, panicStack, rerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
-		r.logger.WarnContext(commitCtx, "job scheduled for retry",
-			"attempts", j.Attempts, "delay", delay, "err", err)
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
+		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
+			level:    failureLogLevel(panicked),
+			result:   resultRetry,
+			dur:      dur,
+			delay:    delay,
+			hasDelay: true,
+			err:      err,
+			panicked: panicked,
+			stack:    panicStack,
+		})
 	}
 }
 
@@ -529,15 +585,109 @@ func startJobSpan(ctx context.Context, j Job) (context.Context, trace.Span) {
 	return otel.Tracer(jobTracerName).Start(ctx, "job.process "+j.Kind, spanOpts...)
 }
 
-func (r *Runner) logCommitError(ctx context.Context, span trace.Span, op string, j Job, err error) {
+type jobLogSummary struct {
+	level      slog.Level
+	result     string
+	dur        time.Duration
+	delay      time.Duration
+	hasDelay   bool
+	skipReason string
+	op         string
+	leaseLost  bool
+	panicked   bool
+	stack      string
+	err        error
+}
+
+func failureLogLevel(panicked bool) slog.Level {
+	if panicked {
+		return slog.LevelError
+	}
+	return slog.LevelWarn
+}
+
+func (r *Runner) handleCommitError(ctx context.Context, span trace.Span, op string, j Job, dur time.Duration, jobEv *logx.JobEvent, panicked bool, panicStack string, err error) {
 	span.RecordError(err)
 	span.SetStatus(codes.Error, err.Error())
-	if errors.Is(err, ErrLeaseLost) {
-		r.logger.WarnContext(ctx, "job lease lost before commit",
-			"op", op, "lock_version", j.LockVersion)
+	leaseLost := errors.Is(err, ErrLeaseLost)
+	level := slog.LevelError
+	if leaseLost && !panicked {
+		level = slog.LevelWarn
+	}
+	r.emitJobLog(ctx, j, jobEv, jobLogSummary{
+		level:     level,
+		result:    resultCommitError,
+		dur:       dur,
+		op:        op,
+		leaseLost: leaseLost,
+		panicked:  panicked,
+		stack:     panicStack,
+		err:       err,
+	})
+}
+
+func (r *Runner) emitJobLog(ctx context.Context, j Job, jobEv *logx.JobEvent, s jobLogSummary) {
+	if !r.logger.Enabled(ctx, s.level) {
 		return
 	}
-	r.logger.ErrorContext(ctx, op, "err", err)
+	extra := jobEv.Attrs()
+	attrs := make([]slog.Attr, 0, 12+len(extra))
+	attrs = append(attrs,
+		slog.String("result", s.result),
+		slog.Float64("duration_ms", durationMillis(s.dur)),
+		slog.Int("attempts", j.Attempts),
+		slog.Int("max_attempts", j.MaxAttempts),
+		slog.String("worker_id", r.opts.WorkerID),
+	)
+	if s.hasDelay {
+		attrs = append(attrs, slog.Duration("delay", s.delay))
+	}
+	if s.skipReason != "" {
+		attrs = append(attrs, slog.String("skip_reason", s.skipReason))
+	}
+	if s.op != "" {
+		attrs = append(attrs, slog.String("op", s.op))
+	}
+	if s.leaseLost {
+		attrs = append(attrs, slog.Int64("lock_version", j.LockVersion))
+	}
+	if s.panicked {
+		attrs = append(attrs, slog.Bool("panic", true))
+		if s.stack != "" {
+			attrs = append(attrs, slog.String("stack", s.stack))
+		}
+	}
+	if s.err != nil {
+		attrs = append(attrs, slog.Any("err", s.err))
+	}
+	for _, a := range extra {
+		if !isReservedJobLogKey(a.Key) {
+			attrs = append(attrs, a)
+		}
+	}
+	r.logger.LogAttrs(ctx, s.level, "job", attrs...)
+}
+
+func isReservedJobLogKey(key string) bool {
+	switch key {
+	case "", "result", "duration_ms", "attempts", "max_attempts", "worker_id",
+		"delay", "skip_reason", "op", "lock_version", "panic", "stack", "err",
+		"job_id", "job_kind", "tenant_id", "trace_id", "span_id", "trace_sampled":
+		return true
+	default:
+		return false
+	}
+}
+
+func skipReason(err error) string {
+	if se, ok := errors.AsType[skipError](err); ok {
+		return se.reason
+	}
+	return ""
+}
+
+func durationMillis(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000.0
 }
 
 func jobTenantID(j Job) int64 {
@@ -554,14 +704,14 @@ func isDeferred(err error) bool {
 
 /*
 invokeHandler 在独立超时和 recover 保护下执行任务处理器。
-handler panic 不会拖垮整个 worker 进程，而是转换成普通错误按重试/死信处理。
+handler panic 不会拖垮整个 worker 进程，而是转换成普通错误并携带栈帧交由单条 Canonical Job Completion Log 输出。
 */
-func (r *Runner) invokeHandler(execCtx context.Context, j Job) (err error) {
+func (r *Runner) invokeHandler(execCtx context.Context, j Job) (panicked bool, stack string, err error) {
 	handler, ok := r.handlers[j.Kind]
 	if !ok {
 		// 纵深防御：正常情况 Claim 已按 r.kinds 过滤；若自定义队列越界返回未知 kind，
 		// 走可重试错误按退避与 MaxAttempts 兜底，绝不绕过重试直接秒杀进 dead。
-		return fmt.Errorf("unknown job kind %q", j.Kind)
+		return false, "", fmt.Errorf("unknown job kind %q", j.Kind)
 	}
 
 	jobCtx, cancel := context.WithTimeout(execCtx, r.opts.JobTimeout)
@@ -569,12 +719,12 @@ func (r *Runner) invokeHandler(execCtx context.Context, j Job) (err error) {
 
 	defer func() {
 		if rec := recover(); rec != nil {
-			r.logger.ErrorContext(jobCtx, "job handler panic",
-				"panic", rec, "stack", string(debug.Stack()))
+			panicked = true
+			stack = string(debug.Stack())
 			err = fmt.Errorf("handler panic: %v", rec)
 		}
 	}()
-	return handler(jobCtx, j)
+	return false, "", handler(jobCtx, j)
 }
 
 func (r *Runner) reapLoop(ctx context.Context) {
@@ -678,21 +828,23 @@ func (r *Runner) runPeriodicTask(ctx context.Context, task PeriodicTask) {
 	tctx, cancel := context.WithTimeout(ctx, periodicTimeout)
 	defer cancel()
 
+	start := time.Now()
 	defer func() {
 		if rec := recover(); rec != nil {
 			r.logger.Error("periodic task panic",
-				"task", task.Name, "panic", rec, "stack", string(debug.Stack()))
+				"task", task.Name, "duration_ms", durationMillis(time.Since(start)), "panic", rec, "stack", string(debug.Stack()))
 		}
 	}()
 
 	n, err := task.Run(tctx)
+	durMs := durationMillis(time.Since(start))
 	if err != nil {
 		if ctx.Err() == nil {
-			r.logger.Error("periodic task failed", "task", task.Name, "err", err)
+			r.logger.Error("periodic task failed", "task", task.Name, "duration_ms", durMs, "err", err)
 		}
 		return
 	}
 	if n > 0 {
-		r.logger.Info("periodic task completed", "task", task.Name, "affected", n)
+		r.logger.Info("periodic task completed", "task", task.Name, "affected", n, "duration_ms", durMs)
 	}
 }

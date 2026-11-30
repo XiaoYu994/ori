@@ -5,12 +5,14 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // InvitationStore 定义组织邀请管理与直兑接口所需的存储能力，由 postgres.Store 实现。
@@ -106,6 +108,7 @@ func (h *invitationHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "invitation.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -116,6 +119,7 @@ func (h *invitationHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		httpx.HandleStoreError(h.logger, w, r, "list invitations", err)
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(items)))
 	now := time.Now().UTC()
 	resp := listInvitationsResponse{Items: make([]invitationResponse, 0, len(items))}
 	for _, inv := range items {
@@ -128,6 +132,7 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "invitation.create")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -161,6 +166,7 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, console.CodeForbidden, "forbidden")
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.String("role", string(role)))
 
 	issued, err := h.invitations.CreateOrgInvitation(r.Context(), identity.CreateInvitationParams{
 		TenantID:  p.Tenant.ID,
@@ -173,6 +179,7 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 		console.WriteMappedError(h.logger, w, r, "create invitation", err)
 		return
 	}
+	logx.SetResource(r.Context(), "invitation", strconv.FormatInt(issued.Invitation.ID, 10))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, createdInvitationResponse{
 		invitationResponse: newInvitationResponse(issued.Invitation, time.Now().UTC()),
 		InviteToken:        issued.Token,
@@ -183,6 +190,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "invitation.revoke")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -197,6 +205,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid invitation id")
 		return
 	}
+	logx.SetResource(r.Context(), "invitation", strconv.FormatInt(invID, 10))
 
 	if err := h.invitations.RevokeInvitation(r.Context(), identity.RevokeInvitationParams{
 		TenantID:     p.Tenant.ID,
@@ -220,6 +229,7 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "invitation.preview")
 	if h.invitations == nil {
 		h.logger.ErrorContext(r.Context(), "preview invitation", "err", errors.New("invitation store is not configured"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
@@ -259,6 +269,10 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 		console.WriteMappedError(h.logger, w, r, "preview invitation", err)
 		return
 	}
+	logx.AddAttrs(r.Context(),
+		slog.String("role", string(preview.Role)),
+		slog.Bool("expired", preview.Expired),
+	)
 	resp := invitationPreviewResponse{
 		OrganizationName:    preview.OrgName,
 		Role:                string(preview.Role),
@@ -283,6 +297,7 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "invitation.accept")
 	if h.invitations == nil {
 		h.logger.ErrorContext(r.Context(), "accept invitation", "err", errors.New("invitation store is not configured"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
@@ -316,6 +331,11 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 		console.WriteMappedError(h.logger, w, r, "accept invitation", err)
 		return
 	}
+	logx.SetResource(r.Context(), "org", strconv.FormatInt(accepted.OrgID, 10))
+	logx.AddAttrs(r.Context(),
+		slog.String("role", string(accepted.Role)),
+		slog.Bool("already_member", accepted.AlreadyMember),
+	)
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, acceptInvitationResponse{
 		OrganizationID:   accepted.OrgID,
 		OrganizationName: accepted.OrgName,

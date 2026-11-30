@@ -591,6 +591,15 @@ func TestAccountSecurityLogSingleRequestID(t *testing.T) {
 		if entry["user_id"] != float64(7) || entry["session_id"] != float64(99) {
 			t.Errorf("security log user_id/session_id = (%v, %v), want (7, 99)", entry["user_id"], entry["session_id"])
 		}
+		if entry["actor"] != "user:7" {
+			t.Errorf("security log actor = %v, want %q", entry["actor"], "user:7")
+		}
+		if _, ok := entry["ip"]; !ok {
+			t.Errorf("security log missing unified ip field: %s", line)
+		}
+		if _, hasLegacy := entry["client_ip"]; hasLegacy {
+			t.Errorf("security log should not emit legacy client_ip field: %s", line)
+		}
 	}
 	if matchedLine == "" {
 		t.Fatalf("missing account.profile_updated log line in %s", buf.String())

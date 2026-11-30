@@ -4,11 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 /*
@@ -68,6 +70,7 @@ func (h *memberHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "member.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -79,6 +82,7 @@ func (h *memberHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(items)))
 	resp := listMembersResponse{Items: make([]memberResponse, 0, len(items))}
 	for _, item := range items {
 		resp.Items = append(resp.Items, newMemberResponse(item))
@@ -95,6 +99,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "member.update_role")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -105,6 +110,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid user_id")
 		return
 	}
+	logx.SetResource(r.Context(), "user", strconv.FormatInt(targetUserID, 10))
 
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
@@ -131,6 +137,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, console.CodeForbidden, "forbidden")
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.String("role", string(newRole)))
 
 	updated, err := h.members.UpdateMemberRole(r.Context(), identity.UpdateMemberRoleParams{
 		TenantID:     p.Tenant.ID,
@@ -153,6 +160,7 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "member.remove")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -167,6 +175,7 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid user_id")
 		return
 	}
+	logx.SetResource(r.Context(), "user", strconv.FormatInt(targetUserID, 10))
 
 	if err := h.members.RemoveMember(r.Context(), identity.RemoveMemberParams{
 		TenantID:     p.Tenant.ID,

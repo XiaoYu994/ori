@@ -10,6 +10,7 @@ import (
 
 	"ori/internal/identity"
 	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/mailer"
 )
 
@@ -37,6 +38,7 @@ func NewHandler(store EmailTargetStore, sender mailer.Sender, consolePublicURL s
 		if p.InvitationID <= 0 {
 			return job.Permanent(errors.New("invitation.email payload missing invitation_id"))
 		}
+		logx.AddJobAttrs(ctx, slog.Int64("invitation_id", p.InvitationID))
 
 		target, err := store.GetInvitationEmailTarget(ctx, p.InvitationID)
 		if err != nil {
@@ -44,6 +46,10 @@ func NewHandler(store EmailTargetStore, sender mailer.Sender, consolePublicURL s
 				return job.Skip("invitation deleted before email send")
 			}
 			return err
+		}
+		emailDomain := emailDomainForLog(target.Email)
+		if emailDomain != "" {
+			logx.AddJobAttrs(ctx, slog.String("email_domain", emailDomain))
 		}
 		if !target.Pending(time.Now().UTC()) {
 			return job.Skip("invitation is no longer pending")
@@ -58,8 +64,7 @@ func NewHandler(store EmailTargetStore, sender mailer.Sender, consolePublicURL s
 		}
 		logger.InfoContext(ctx, "sent invitation email",
 			"invitation_id", target.InvitationID,
-			"tenant_id", target.TenantID,
-			"email_domain", emailDomainForLog(target.Email),
+			"email_domain", emailDomain,
 		)
 		return nil
 	})

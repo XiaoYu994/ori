@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -801,10 +802,15 @@ func TestRunnerInjectsJobContextIntoLogs(t *testing.T) {
 					entry["tenant_id"] != float64(42) || entry["service"] != "console-worker" {
 					t.Errorf("handler log = %+v", entry)
 				}
-			case "job scheduled for retry":
-				sawRetry = true
-				if entry["job_id"] != float64(jobID) || entry["job_kind"] != KindLinkRiskScan || entry["tenant_id"] != float64(42) {
-					t.Errorf("retry log = %+v", entry)
+			case "job":
+				if entry["result"] == resultRetry {
+					sawRetry = true
+					if entry["job_id"] != float64(jobID) || entry["job_kind"] != KindLinkRiskScan || entry["tenant_id"] != float64(42) {
+						t.Errorf("retry log = %+v", entry)
+					}
+					if _, ok := entry["duration_ms"]; !ok {
+						t.Errorf("retry log missing duration_ms: %+v", entry)
+					}
 				}
 			}
 		}
@@ -1009,10 +1015,12 @@ func TestRunnerTracingConsumerSpanLinkAndLogCorrelation(t *testing.T) {
 				t.Errorf("handler log trace mismatch: %+v vs %s/%s",
 					entry, doneSpan.SpanContext.TraceID(), doneSpan.SpanContext.SpanID())
 			}
-		case "job scheduled for retry":
-			sawRetryLog = true
-			if entry["trace_id"] != retrySpan.SpanContext.TraceID().String() {
-				t.Errorf("retry log trace_id = %v, want %s", entry["trace_id"], retrySpan.SpanContext.TraceID())
+		case "job":
+			if entry["result"] == resultRetry {
+				sawRetryLog = true
+				if entry["trace_id"] != retrySpan.SpanContext.TraceID().String() {
+					t.Errorf("retry log trace_id = %v, want %s", entry["trace_id"], retrySpan.SpanContext.TraceID())
+				}
 			}
 		}
 	}
@@ -1218,6 +1226,273 @@ func jobAttrMap(attrs []attribute.KeyValue) map[string]any {
 		out[string(a.Key)] = a.Value.AsInterface()
 	}
 	return out
+}
+
+func TestRunnerCanonicalJobLogAndBusinessAttrs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf lockedBuffer
+		logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		q := newFakeQueue()
+		tid := int64(7)
+		doneID := q.add(Job{Kind: KindLinkRiskScan, TenantID: &tid, MaxAttempts: 5})
+		skipID := q.add(Job{Kind: KindLinkPurgeStats, TenantID: &tid, MaxAttempts: 5})
+		deferID := q.add(Job{Kind: KindLinkBulkImport, TenantID: &tid, MaxAttempts: 5})
+		panicID := q.add(Job{Kind: KindWebhookDeliver, TenantID: &tid, MaxAttempts: 1})
+
+		var count atomic.Int32
+		allDone := make(chan struct{})
+		mark := func() {
+			if count.Add(1) == 4 {
+				close(allDone)
+			}
+		}
+
+		runner := New(q, map[string]Handler{
+			KindLinkRiskScan: func(ctx context.Context, _ Job) error {
+				logx.AddJobAttrs(ctx,
+					slog.String("code", "AbC123xy"),
+					slog.String("verdict_outcome", "safe"),
+					// 保留字段名应被过滤，不覆盖外层 canonical 字段。
+					slog.String("result", "spoofed"),
+				)
+				mark()
+				return nil
+			},
+			KindLinkPurgeStats: func(ctx context.Context, _ Job) error {
+				logx.AddJobAttrs(ctx, slog.Int64("link_id", 99))
+				mark()
+				return Skip("already purged")
+			},
+			KindLinkBulkImport: func(ctx context.Context, _ Job) error {
+				logx.AddJobAttrs(ctx, slog.Int64("import_job_id", 15), slog.Int("processed_rows", 200))
+				mark()
+				return Defer(time.Hour, "more chunks")
+			},
+			KindWebhookDeliver: func(ctx context.Context, _ Job) error {
+				logx.AddJobAttrs(ctx, slog.Int64("webhook_id", 3))
+				defer mark()
+				panic("boom-worker")
+			},
+		}, logger, prometheus.NewRegistry(), Options{
+			WorkerID:        "worker-test-1",
+			Concurrency:     4,
+			PollInterval:    20 * time.Millisecond,
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- runner.Run(ctx) }()
+
+		<-allDone
+		synctest.Wait()
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+
+		byJobID := make(map[int64][]map[string]any)
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal(line, &entry); err != nil {
+				t.Fatalf("decode log: %v\n%s", err, line)
+			}
+			if entry["msg"] != "job" {
+				continue
+			}
+			id := int64(entry["job_id"].(float64))
+			byJobID[id] = append(byJobID[id], entry)
+		}
+
+		for _, id := range []int64{doneID, skipID, deferID, panicID} {
+			if len(byJobID[id]) != 1 {
+				t.Fatalf("job %d expected 1 canonical job log, got %d:\n%s", id, len(byJobID[id]), string(buf.Bytes()))
+			}
+		}
+
+		doneLog := byJobID[doneID][0]
+		if doneLog["level"] != "INFO" || doneLog["result"] != resultDone || doneLog["code"] != "AbC123xy" || doneLog["verdict_outcome"] != "safe" || doneLog["worker_id"] != "worker-test-1" {
+			t.Errorf("done canonical log = %+v", doneLog)
+		}
+		if _, ok := doneLog["duration_ms"]; !ok {
+			t.Errorf("done canonical log missing duration_ms: %+v", doneLog)
+		}
+
+		skipLog := byJobID[skipID][0]
+		if skipLog["level"] != "INFO" || skipLog["result"] != resultSkipped || skipLog["skip_reason"] != "already purged" || skipLog["link_id"] != float64(99) {
+			t.Errorf("skip canonical log = %+v", skipLog)
+		}
+
+		deferLog := byJobID[deferID][0]
+		if deferLog["level"] != "DEBUG" || deferLog["result"] != resultDeferred || deferLog["import_job_id"] != float64(15) || deferLog["processed_rows"] != float64(200) {
+			t.Errorf("defer canonical log = %+v", deferLog)
+		}
+
+		panicLog := byJobID[panicID][0]
+		if panicLog["level"] != "ERROR" || panicLog["result"] != resultDead || panicLog["panic"] != true || panicLog["webhook_id"] != float64(3) {
+			t.Errorf("panic canonical log = %+v", panicLog)
+		}
+		if stack, _ := panicLog["stack"].(string); !strings.Contains(stack, "TestRunnerCanonicalJobLogAndBusinessAttrs") {
+			t.Errorf("panic canonical log missing stack trace: %+v", panicLog)
+		}
+	})
+}
+
+type failingClaimQueue struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (q *failingClaimQueue) Claim(_ context.Context, _ ClaimParams) ([]Job, error) {
+	q.mu.Lock()
+	q.calls++
+	err := q.err
+	q.mu.Unlock()
+	return nil, err
+}
+
+func (q *failingClaimQueue) Complete(context.Context, int64, string, int64) error { return nil }
+func (q *failingClaimQueue) Retry(context.Context, RetryParams) error             { return nil }
+func (q *failingClaimQueue) Dead(context.Context, int64, string, int64, string) error {
+	return nil
+}
+func (q *failingClaimQueue) ReapExpired(context.Context, time.Duration, int) ([]ReapedRecord, error) {
+	return nil, nil
+}
+func (q *failingClaimQueue) OldestPendingAges(context.Context) (map[string]time.Duration, error) {
+	return map[string]time.Duration{}, nil
+}
+
+func TestRunnerClaimErrorBackoffAndThrottle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf lockedBuffer
+		logger := slog.New(slog.NewJSONHandler(&buf, nil))
+		q := &failingClaimQueue{err: errors.New("pg down")}
+
+		runner := New(q, map[string]Handler{
+			KindLinkRiskScan: func(context.Context, Job) error { return nil },
+		}, logger, prometheus.NewRegistry(), Options{
+			Concurrency:     1,
+			PollInterval:    200 * time.Millisecond,
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- runner.Run(ctx) }()
+
+		// 经过 15 秒：退避序列为 0.2, 0.4, 0.8, 1.6, 3.2, 5, 5...，远少于无退避时的 75 次；
+		// 节流窗口 10s，15s 内最多记 2 条 ERROR 且第 2 条带 suppressed > 0。
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+
+		q.mu.Lock()
+		calls := q.calls
+		q.mu.Unlock()
+		if calls < 5 || calls > 15 {
+			t.Fatalf("claim calls during 15s outage = %d, want exponential backoff between 5 and 15", calls)
+		}
+
+		var claimLogs []map[string]any
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal(line, &entry); err != nil {
+				t.Fatalf("decode log: %v\n%s", err, line)
+			}
+			if entry["msg"] == "claim jobs" {
+				claimLogs = append(claimLogs, entry)
+			}
+		}
+		if len(claimLogs) != 2 {
+			t.Fatalf("claim error logs in 15s = %d, want 2 (10s throttle):\n%s", len(claimLogs), string(buf.Bytes()))
+		}
+		if sup, _ := claimLogs[1]["suppressed"].(float64); sup <= 0 {
+			t.Errorf("second throttled claim log missing suppressed > 0: %+v", claimLogs[1])
+		}
+	})
+}
+
+func TestRunnerPeriodicTaskLogsDurationMS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf lockedBuffer
+		logger := slog.New(slog.NewJSONHandler(&buf, nil))
+		q := newFakeQueue()
+
+		var runs atomic.Int32
+		done := make(chan struct{})
+		runner := New(q, map[string]Handler{}, logger, prometheus.NewRegistry(), Options{
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+			PeriodicTasks: []PeriodicTask{
+				{
+					Name:     "cleanup.test",
+					Interval: 100 * time.Millisecond,
+					Run: func(_ context.Context) (int64, error) {
+						n := runs.Add(1)
+						if n == 1 {
+							return 3, nil
+						}
+						if n == 2 {
+							close(done)
+							return 0, errors.New("cleanup boom")
+						}
+						return 0, nil
+					},
+				},
+			},
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- runner.Run(ctx) }()
+
+		<-done
+		synctest.Wait()
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+
+		var sawCompleted, sawFailed bool
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal(line, &entry); err != nil {
+				t.Fatalf("decode log: %v\n%s", err, line)
+			}
+			switch entry["msg"] {
+			case "periodic task completed":
+				sawCompleted = true
+				if _, ok := entry["duration_ms"]; !ok {
+					t.Errorf("periodic completed log missing duration_ms: %+v", entry)
+				}
+			case "periodic task failed":
+				sawFailed = true
+				if _, ok := entry["duration_ms"]; !ok {
+					t.Errorf("periodic failed log missing duration_ms: %+v", entry)
+				}
+			}
+		}
+		if !sawCompleted || !sawFailed {
+			t.Fatalf("sawCompleted=%v sawFailed=%v\n%s", sawCompleted, sawFailed, string(buf.Bytes()))
+		}
+	})
 }
 
 func TestRunnerImmediateWakeupOnSingleTenantCapAndNoIdleSpin(t *testing.T) {

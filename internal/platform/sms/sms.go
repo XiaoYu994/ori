@@ -67,10 +67,10 @@ type WebhookConfig struct {
 	AllowedHostPorts []string
 }
 
-// LogValue 掩码 Token，避免日志泄露短信网关凭据。
+// LogValue 掩码 Token 与 URL 中潜在凭据，避免日志泄露短信网关凭据。
 func (c WebhookConfig) LogValue() slog.Value {
 	return slog.GroupValue(
-		slog.String("url", c.URL),
+		slog.String("url", logx.RedactURL(c.URL)),
 		slog.String("token", logx.RedactSecret(c.Token)),
 		slog.Duration("timeout", c.Timeout),
 		slog.Int("allowed_ports_count", len(c.AllowedPorts)),

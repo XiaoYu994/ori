@@ -13,7 +13,8 @@
   - `cmd/console serve`：管理 HTTP API（按 `feature_*.go` 垂直装配）与可选前端静态托管（`console.web_dist_dir`，严格不拦截 `/api/*`、`/r/*` 与运维路径）；
   - `cmd/console worker`：独立后台任务与定期维护进程；
   - **依赖守护**：由 `Makefile` `arch-check` 自动锁定 `internal/platform/...` 零业务依赖、各底座与业务域单向依赖、隔离 `internal/platform/chaos` 禁入生产二进制、隔离 `otel/sdk` 仅归属 `internal/platform/tracex`。
-- **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；三进程均可通过各自回环 `pprof_addr`（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`）统一挂载 `/debug/pprof/` 与不重启动态日志调级 `GET/PUT /debug/log/level`。
+- **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；三进程均可通过各自回环 `pprof_addr`（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`）统一挂载 `/debug/pprof/` 与不重启动态日志调级 `GET/PUT /debug/log/level`（支持可选 `ttl` 到期自动回滚、强制审计调级变更，并通过 Prometheus `ori_log_level` 暴露当前生效级别）。
+- **边缘代理与 HTTP 安全基线**：`httpx.WriteJSON` 统一附带 `X-Content-Type-Options: nosniff`，`httpx.Serve` / `StartOpsServer` / `StartDebugServer` 统一限制 `MaxHeaderBytes`（`64 KiB`）；`deploy/nginx.conf` 与 `deploy/nginx.stack.conf` 启用上游 `keepalive 32` + HTTP/1.1 长连、剥离公网入站 `traceparent`/`tracestate` 防伪造采样放大，并为 `/api/v1/links/export`、`/api/v1/audit-logs/export` 与 `/api/v1/link-imports/.+/errors.csv` 关闭代理缓冲并将 `proxy_read_timeout` 放宽至 `5m`；`docker-compose.yml` 中 `redirector` `stop_grace_period` 提升至 `45s` 覆盖摘流与点击排空窗口。
 - **迁移加固与镜像安全扫描**：[cmd/migrate](../../cmd/migrate) 通过 `go:embed` 内嵌 [migrations/](../../migrations) 摆脱工作目录依赖，按 `-database > MIGRATE_DATABASE_URL > DATABASE_URL` 支持 DDL/DML 账号隔离，统一在会话级注入 `lock_timeout`（默认 `3s`）与 `statement_timeout`（默认 `30s`），支持 `steps` 与 `force -v <N> -yes` 恢复，并对 `028+` 新增迁移实施增量 DDL 安全静态守门；CI 与每周安全巡检通过 SHA 锁定的 Trivy 扫描容器镜像 `HIGH,CRITICAL` 漏洞。
 
 ## 2. HTTP 洋葱中间件链、错误模型与 OpenAPI 契约
@@ -23,7 +24,7 @@
   - 管理路由（`console`）：`noStore`（会话路径）→ `ipRateLimit` → `authenticate` → `rateLimit` → `requirePerm` → `[requireUser]` → `[requireIdempotency]` → handler；SSE 路由经 `streamConsoleRoute` 在握手期施加短超时、通过后切回基础 `ctx` 并监听 `SetDraining` 停机广播以零阻塞退出；CSV 导出（`/api/v1/links/export`、`/api/v1/audit-logs/export`、`/api/v1/link-imports/{id}/errors.csv`）经 `internal/platform/csvx` 基于 `io.Pipe` 边产边写，在生产者退出或停机信号时先触发 `cancel()` 再 `wg.Wait()` 防协程死锁，并转义公式注入前缀；Nginx 同步放宽 CSV 上传体上限至 `client_max_body_size 3m`。
 - **统一扁平错误模型（不做 2xx 包装信封）**：
   - 2xx 直出资源 JSON 或 `204`（状态码与 `Location`/`ETag`/`Retry-After`/`X-Request-ID`/`Cache-Control` 本身即外层信封）；
-  - 非 2xx 一律返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}`，由 `console` 集中映射表 `writeMappedError` + `httpx.HandleStoreError` 收口（领域包保持零 `net/http` 依赖，`Cause` 仅进后端日志与 Span）。
+  - 非 2xx 一律返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}`，由 `console` 集中映射表 `WriteMappedError` + `httpx.HandleStoreError` 收口（领域包保持零 `net/http` 依赖；当请求挂载了 `RequestEvent` 时，5xx 根因 `op`/`err_code`/`err` 汇总进单条 Canonical Access Log 与入口 Span `RecordError`，消除双打 `ERROR` 日志）。
 - **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口与 **74 个 `ErrorCode`**；后端 `openapi_contract_test.go` 与 `openapi_routes_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
 
 ## 3. `Idempotency-Key` 并发状态机与写幂等
@@ -44,9 +45,9 @@
 
 - **三层配置**：**代码内置默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag**；11 个连接串与密钥严格 Env-only（YAML `KnownFields(true)` 启动拦截误写密钥）；`console config dump` 校验并脱敏输出生效配置；支持仅靠默认值 + `DATABASE_URL` 启动极简模式。
 - **Logs / Metrics / Traces 协同**：
-  - `internal/platform/logx`：根 `slog` 统一包装（本地 `tint` 彩色 text / 生产 JSON），自动把顶层 `request_id`/`tenant_id`/`job_id`/`job_kind`/`trace_id`/`span_id` 带入全部层级日志、`RequestEvent` 汇聚宽访问日志（`redirector` 支持正常 `INFO` 采样与慢请求全保）、`LogValuer` 密钥脱敏；
-  - Prometheus `/metrics`：自建 Registry 注入（含 13 条 `deploy/alerts.yml` 告警，完整指标清单见 [docs/api.md](../api.md)）；
-  - `internal/platform/tracex`：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用（否则零开销 Noop），覆盖 HTTP 入口、`singleflight` 等待者 Span Link、`link/linkmetrics`、`pgx.QueryTracer`（脱敏不记参数值）及 `jobs.traceparent` `SpanKindConsumer` 跨进程异步串联。
+  - `internal/platform/logx`：根 `slog` 统一包装（本地 `tint` 彩色 text / 生产 UTC JSON，附加进程 `version`/`commit`/`env`，并在三进程启动后调用 `slog.SetDefault` + `redisdb.SetLogger` 桥接第三方库日志）；`contextHandler` 去重注入顶层 `request_id`/`client_request_id`/`tenant_id`/`actor`/`job_id`/`job_kind`/`trace_id`/`span_id`/`trace_sampled`；`RequestEvent` 汇聚宽访问日志（`action`/`resource`/`op`/`err_code`/`err` 与最多 8 个低基数业务扩展属性），支持**追踪对齐采样**（已采样 Trace 强制保留访问日志、随机保留的采样 `INFO` 附带 `sample_rate` 便于推算总量）及 `console.access_log_slow_threshold`（默认 `500ms`）；`JobEvent` 由 `job.Runner` 在任务结束时汇聚为单条 Canonical Job Log（`msg="job"`，含 `result`/`duration_ms`/`attempts`/业务属性）；键级 + 值级纵深脱敏拦截常见密钥键名、内嵌令牌前缀（`orik_`/`oris_`/`orii_`/`whsec_`）、`Bearer` 凭据与 URL 密码；`logx.Throttler` 与指数退避保护高频故障循环（`job` Claim、`events` Pub/Sub、`linkcache`、`click`、`console` 限流降级）不触发日志风暴；
+  - Prometheus `/metrics`：自建 Registry 注入（含 `ori_log_level` 与 13 条 `deploy/alerts.yml` 告警，完整指标清单见 [docs/api.md](../api.md)）；
+  - `internal/platform/tracex`：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用（否则零开销 Noop），Resource 携带 `service.version` 与 `deployment.environment.name` 并通过 `otel.SetLogger(logr.FromSlogHandler(...))` 桥接内部诊断日志；覆盖 HTTP 入口、`singleflight` 等待者 Span Link、`link/linkmetrics`、`pgx.QueryTracer`（脱敏不记参数值；三进程连接池分别注入 `application_name` 为 `ori-redirector`/`ori-console`/`ori-worker`）及 `jobs.traceparent` `SpanKindConsumer` 跨进程异步串联。
 
 ## 6. 关键源码
 

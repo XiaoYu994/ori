@@ -1,6 +1,7 @@
 package linkapi
 
 import (
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 type createLinkRequest struct {
@@ -25,6 +27,7 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.create")
 
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
@@ -81,6 +84,13 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		console.WriteMappedError(h.logger, w, r, "create link", err)
 		return
 	}
+
+	logx.SetResource(r.Context(), "link", l.Code)
+	logx.AddAttrs(r.Context(),
+		slog.Int64("link_id", l.ID),
+		slog.String("dest_host", logx.URLHost(l.URL)),
+		slog.Int("tags_count", len(l.TagIDs)),
+	)
 
 	w.Header().Set("Location", redirectPrefix+l.Code)
 	w.Header().Set("ETag", formatLinkETag(l.Version))

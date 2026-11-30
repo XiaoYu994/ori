@@ -16,6 +16,7 @@ import (
 const (
 	defaultReadHeaderTimeout = 5 * time.Second
 	defaultIdleTimeout       = 60 * time.Second
+	defaultMaxHeaderBytes    = 64 << 10
 	// readWriteMargin 加在 RequestTimeout 之外：留出读请求体与把 504 写回客户端的时间。
 	readWriteMargin = 5 * time.Second
 )
@@ -72,6 +73,7 @@ func serve(
 		ReadTimeout:       readWriteTimeout,
 		WriteTimeout:      readWriteTimeout,
 		IdleTimeout:       defaultIdleTimeout,
+		MaxHeaderBytes:    defaultMaxHeaderBytes,
 	}
 
 	addr := cfg.Addr
@@ -140,6 +142,7 @@ func StartOpsServer(addr string, handler http.Handler, logger *slog.Logger) (bou
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       defaultIdleTimeout,
+		MaxHeaderBytes:    defaultMaxHeaderBytes,
 	}
 	errCh := make(chan error, 1)
 	go func() {

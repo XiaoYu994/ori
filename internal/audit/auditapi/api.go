@@ -18,6 +18,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/platform/csvx"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // Reader 定义查询组织审计日志所需的只读存储能力。
@@ -114,6 +115,7 @@ func (h *auditHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "audit.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -145,6 +147,10 @@ func (h *auditHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if hasNext {
 		resp.NextCursor = encodeAuditCursor(items[len(items)-1])
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(resp.Items)))
+	if opts.Action != "" {
+		logx.AddAttrs(r.Context(), slog.String("filter_action", string(opts.Action)))
+	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
@@ -159,6 +165,7 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "audit.export")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -194,6 +201,7 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	exportedRows := 0
 	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
 		batch := firstBatch
 		for {
@@ -205,6 +213,7 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 				if emitErr := emit(formatAuditCSVRow(item)); emitErr != nil {
 					return emitErr
 				}
+				exportedRows++
 			}
 			if !hasMore || len(batch) == 0 || ctx.Err() != nil {
 				return ctx.Err()
@@ -220,6 +229,7 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
+	logx.AddAttrs(r.Context(), slog.Int("rows", exportedRows))
 }
 
 func formatAuditCSVRow(ev audit.Event) []string {

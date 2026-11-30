@@ -3,6 +3,7 @@ package linkapi
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 /*
@@ -36,6 +38,7 @@ func (h *linkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.update")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -44,6 +47,7 @@ func (h *linkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	logx.SetResource(r.Context(), "link", code)
 
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
@@ -53,6 +57,12 @@ func (h *linkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "decode update link", err)
 		return
+	}
+	if update.URL != nil {
+		logx.AddAttrs(r.Context(), slog.String("dest_host", logx.URLHost(*update.URL)))
+	}
+	if update.Disabled != nil {
+		logx.AddAttrs(r.Context(), slog.Bool("disabled", *update.Disabled))
 	}
 
 	updated, err := h.admin.Update(r.Context(), p.Tenant.ID, code, update)

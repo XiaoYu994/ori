@@ -15,6 +15,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/platform/csvx"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const importErrorsCSVBatchSize = 500
@@ -149,6 +150,7 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "import_job.create")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -182,6 +184,8 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeImportError(h.logger, w, r, "create import job", err)
 		return
 	}
+	logx.SetResource(r.Context(), "import_job", strconv.FormatInt(created.ID, 10))
+	logx.AddAttrs(r.Context(), slog.Int("total_rows", created.TotalRows))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusAccepted, newImportJobResponse(created))
 }
 
@@ -189,6 +193,7 @@ func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "import_job.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -222,6 +227,7 @@ func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if hasNext {
 		resp.NextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(resp.Items)))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
@@ -229,6 +235,7 @@ func (h *apiHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "import_job.get")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -239,12 +246,14 @@ func (h *apiHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid import job id")
 		return
 	}
+	logx.SetResource(r.Context(), "import_job", strconv.FormatInt(jobID, 10))
 
 	item, err := h.store.GetImportJob(r.Context(), p.Tenant.ID, jobID)
 	if err != nil {
 		writeImportError(h.logger, w, r, "get import job", err)
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.String("job_status", string(item.Status)))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, newImportJobResponse(item))
 }
 
@@ -252,6 +261,7 @@ func (h *apiHandler) handleListErrors(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "import_job.list_errors")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -262,6 +272,7 @@ func (h *apiHandler) handleListErrors(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid import job id")
 		return
 	}
+	logx.SetResource(r.Context(), "import_job", strconv.FormatInt(jobID, 10))
 
 	pageLimit, cursorVal, ok := parsePaginationParams(h.logger, w, r)
 	if !ok {
@@ -287,6 +298,7 @@ func (h *apiHandler) handleListErrors(w http.ResponseWriter, r *http.Request) {
 	if hasNext {
 		resp.NextCursor = strconv.Itoa(items[len(items)-1].RowNumber)
 	}
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(resp.Items)))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 
@@ -294,6 +306,7 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "import_job.export_errors")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -304,6 +317,7 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid import job id")
 		return
 	}
+	logx.SetResource(r.Context(), "import_job", strconv.FormatInt(jobID, 10))
 
 	firstBatch, err := h.store.ListImportJobErrors(r.Context(), p.Tenant.ID, jobID, 0, importErrorsCSVBatchSize+1)
 	if err != nil {
@@ -322,6 +336,7 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 		},
 	}
 
+	exportedRows := 0
 	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
 		batch := firstBatch
 		for {
@@ -341,6 +356,7 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 				}); emitErr != nil {
 					return emitErr
 				}
+				exportedRows++
 			}
 			if !hasMore || len(batch) == 0 || ctx.Err() != nil {
 				return ctx.Err()
@@ -352,6 +368,7 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	})
+	logx.AddAttrs(r.Context(), slog.Int("rows", exportedRows))
 }
 
 func parsePaginationParams(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (pageLimit int, cursor int64, ok bool) {

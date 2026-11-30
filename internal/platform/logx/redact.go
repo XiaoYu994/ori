@@ -3,11 +3,24 @@ package logx
 import (
 	"log/slog"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
 // Redacted 是敏感字段与凭据脱敏后的统一占位符。
 const Redacted = "[REDACTED]"
+
+var (
+	oriTokenPattern      = regexp.MustCompile(`\b(?:orik|oris|orii|whsec)_[A-Za-z0-9_-]+`)
+	bearerTokenPattern   = regexp.MustCompile(`(?i)\bBearer\s+[^\s"',;]+`)
+	urlCredsPattern      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s"'@]*):([^/\s"'@]*)@`)
+	sensitiveQueryRegexp = regexp.MustCompile(`(?i)([?&](?:password|passwd|secret|token|access_token|refresh_token|api_key|apikey|auth)=)([^&\s"']+)`)
+)
+
+// redactedError 保持 error 类型语义，使 tint 文本模式仍能高亮错误同时 JSON/文本均输出脱敏文本。
+type redactedError string
+
+func (e redactedError) Error() string { return string(e) }
 
 // RedactSecret 对非空敏感字符串返回固定占位符，保留空值以便区分“未配置”与“已配置”。
 func RedactSecret(s string) string {
@@ -33,12 +46,25 @@ func RedactPhone(phone string) string {
 	}
 }
 
+// URLHost 仅提取 URL 的小写主机名用于业务日志（dest_host），绝不输出查询串、路径参数或 userinfo。
+func URLHost(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
 /*
 RedactURL 对数据库连接串、Redis URL 或带查询凭据的 URL 做脱敏：
  1. 借 url.URL.Redacted() 将 userinfo 中的密码掩码为 xxxxx；
  2. 对常见敏感查询参数（如 password、token、secret、api_key）将值替换为 REDACTED，
-    仅在确实命中敏感参数时重写 RawQuery，保证 sslmode=disable 等安全参数原样保留。
- 3. 解析失败时返回 Redacted，防止畸形串携带未转义密码泄漏。
+    仅在确实命中敏感参数时重写 RawQuery，保证 sslmode=disable 等安全参数原样保留；
+ 3. 同步做值级凭据兜底脱敏，防止路径或片段中夹带内置令牌前缀；
+ 4. 解析失败时返回 Redacted，防止畸形串携带未转义密码泄漏。
 */
 func RedactURL(raw string) string {
 	if raw == "" {
@@ -61,7 +87,47 @@ func RedactURL(raw string) string {
 			u.RawQuery = q.Encode()
 		}
 	}
-	return u.Redacted()
+	return RedactText(u.Redacted())
+}
+
+/*
+RedactText 对错误文本或 URL 类字符串做值级纵深脱敏：
+清除意外混入的 ori 令牌前缀（orik_/oris_/orii_/whsec_）、Bearer 凭据、URL 内嵌密码及敏感查询参数。
+正常无敏感标记的短字符串走快速路径零分配返回。
+*/
+func RedactText(s string) string {
+	if s == "" {
+		return ""
+	}
+	hasScheme := strings.Contains(s, "://")
+	hasUnderscore := strings.IndexByte(s, '_') >= 0
+	hasQuery := strings.ContainsAny(s, "?&") && strings.IndexByte(s, '=') >= 0
+	hasBearer := containsBearerFold(s)
+	if !hasScheme && !hasUnderscore && !hasQuery && !hasBearer {
+		return s
+	}
+
+	out := s
+	if hasScheme && strings.IndexByte(out, '@') >= 0 {
+		out = urlCredsPattern.ReplaceAllString(out, "${1}${2}:xxxxx@")
+	}
+	if hasQuery {
+		out = sensitiveQueryRegexp.ReplaceAllString(out, "${1}REDACTED")
+	}
+	if hasBearer {
+		out = bearerTokenPattern.ReplaceAllString(out, "Bearer "+Redacted)
+	}
+	if hasUnderscore {
+		out = oriTokenPattern.ReplaceAllString(out, Redacted)
+	}
+	return out
+}
+
+func containsBearerFold(s string) bool {
+	if len(s) < len("bearer ") {
+		return false
+	}
+	return strings.Contains(strings.ToLower(s), "bearer")
 }
 
 func isSensitiveQueryParam(k string) bool {
@@ -74,25 +140,133 @@ func isSensitiveQueryParam(k string) bool {
 	}
 }
 
+func normalizeAttrKey(key string) string {
+	k := strings.ToLower(strings.TrimSpace(key))
+	if strings.IndexByte(k, '-') >= 0 {
+		k = strings.ReplaceAll(k, "-", "_")
+	}
+	return k
+}
+
+func hasSafeMetadataSuffix(kn string) bool {
+	for _, suffix := range []string{
+		"_count", "_ttl", "_mode", "_enabled", "_id", "_ids", "_prefix", "_at", "_ms", "_seconds",
+	} {
+		if strings.HasSuffix(kn, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveKey(kn string) bool {
+	// 刻意保留 Redis 缓存键名 "key" 及数值/布尔/元数据后缀字段。
+	if kn == "" || kn == "key" || hasSafeMetadataSuffix(kn) {
+		return false
+	}
+	for _, kw := range []string{
+		"password",
+		"passwd",
+		"secret",
+		"token",
+		"api_key",
+		"apikey",
+		"authorization",
+		"cookie",
+		"set_cookie",
+		"visitor_salt",
+		"ori_session",
+		"private_key",
+		"x_api_key",
+		"csrf",
+	} {
+		if strings.Contains(kn, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStrictURLKey(kn string) bool {
+	return kn == "database_url" || kn == "redis_url" || kn == "dsn" || strings.HasSuffix(kn, "_dsn")
+}
+
+func isURLKey(kn string) bool {
+	return isStrictURLKey(kn) || kn == "url" || kn == "endpoint" ||
+		strings.HasSuffix(kn, "_url") || strings.HasSuffix(kn, "_endpoint")
+}
+
+func isScalarMetadataKind(k slog.Kind) bool {
+	switch k {
+	case slog.KindBool, slog.KindInt64, slog.KindUint64, slog.KindFloat64, slog.KindDuration, slog.KindTime:
+		return true
+	default:
+		return false
+	}
+}
+
 /*
-replaceAttr 作为 slog.HandlerOptions.ReplaceAttr 的全局脱敏防线。
-注意：刻意不拦截 "key"（internal/cache/store.go 用 "key" 记录 Redis 缓存键名）。
+replaceAttr 作为 slog.HandlerOptions.ReplaceAttr 的全局脱敏防线：
+1. 键名级：按归一化关键字拦截密码/密钥/令牌/会话/CSRF 等字段，放行缓存键 "key" 与数值/布尔元数据字段；
+2. URL 类键名：走 RedactURL 保留安全参数并隐藏 userinfo 密码与敏感 query；
+3. 值级纵深：对 "err"/"error" 与含 URL 模式的字符串清除意外泄漏的内置令牌、Bearer 与连接串凭据。
 */
 func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 	if a.Value.Kind() == slog.KindGroup {
 		return a
 	}
-	switch strings.ToLower(strings.TrimSpace(a.Key)) {
-	case "database_url", "redis_url", "dsn":
-		if a.Value.Kind() == slog.KindString && a.Value.String() != "" {
-			return slog.String(a.Key, RedactURL(a.Value.String()))
+	kn := normalizeAttrKey(a.Key)
+	if kn == "" {
+		return a
+	}
+
+	if isURLKey(kn) {
+		if a.Value.Kind() == slog.KindString {
+			val := a.Value.String()
+			if val == "" {
+				return a
+			}
+			if isStrictURLKey(kn) || strings.Contains(val, "://") {
+				return slog.String(a.Key, RedactURL(val))
+			}
+			if scrubbed := RedactText(val); scrubbed != val {
+				return slog.String(a.Key, scrubbed)
+			}
 		}
-	case "authorization", "cookie", "set-cookie",
-		"password", "passwd", "secret", "client_secret",
-		"token", "access_token", "refresh_token", "id_token",
-		"api_key", "apikey", "visitor_salt", "ori_session":
+		return a
+	}
+
+	if !isScalarMetadataKind(a.Value.Kind()) && isSensitiveKey(kn) {
 		if a.Value.String() != "" {
 			return slog.String(a.Key, Redacted)
+		}
+		return a
+	}
+
+	if kn == "err" || kn == "error" {
+		switch a.Value.Kind() {
+		case slog.KindString:
+			orig := a.Value.String()
+			if scrubbed := RedactText(orig); scrubbed != orig {
+				return slog.String(a.Key, scrubbed)
+			}
+		case slog.KindAny:
+			if err, ok := a.Value.Any().(error); ok && err != nil {
+				orig := err.Error()
+				if scrubbed := RedactText(orig); scrubbed != orig {
+					return slog.Any(a.Key, redactedError(scrubbed))
+				}
+			}
+		}
+		return a
+	}
+
+	if a.Value.Kind() == slog.KindString {
+		orig := a.Value.String()
+		if strings.Contains(orig, "://") {
+			if scrubbed := RedactText(orig); scrubbed != orig {
+				return slog.String(a.Key, scrubbed)
+			}
 		}
 	}
 	return a

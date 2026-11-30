@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"ori/internal/audit"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const (
@@ -196,6 +198,8 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 		httpx.HandleStoreError(h.logger, w, r, "create session", err)
 		return
 	}
+	logx.SetActor(r.Context(), 0, string(identity.ActorUser), issued.User.ID)
+	logx.SetResource(r.Context(), "user", strconv.FormatInt(issued.User.ID, 10))
 
 	setSessionCookie(w, issued, opts.SecureCookie)
 	if returnTo != "" {
@@ -239,6 +243,7 @@ func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "auth.logout")
 	if h.sessions == nil {
 		h.logger.ErrorContext(r.Context(), "logout", "err", errors.New("session manager is nil"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
@@ -279,6 +284,7 @@ func (h *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "auth.me")
 	info, ok := SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -294,6 +300,7 @@ func (h *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 			LinkQuota: org.LinkQuota,
 		})
 	}
+	logx.AddAttrs(r.Context(), slog.Int("orgs_count", len(orgs)))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, meResponse{
 		User: LoginUserResponse{
 			ID:    info.User.ID,

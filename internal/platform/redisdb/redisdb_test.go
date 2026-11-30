@@ -1,6 +1,10 @@
 package redisdb
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 )
@@ -119,5 +123,20 @@ func TestNewClientRejectsBadURL(t *testing.T) {
 		if _, err := NewClient(redisURL); err == nil {
 			t.Errorf("NewClient(%q) error = nil, want error", redisURL)
 		}
+	}
+}
+
+func TestSlogRedisLoggerBridge(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	bridge := slogRedisLogger{logger: logger}
+	bridge.Printf(context.Background(), "redis: connection closed %d\n", 42)
+
+	var entry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry); err != nil {
+		t.Fatalf("decode json: %v\n%s", err, buf.String())
+	}
+	if entry["level"] != "WARN" || entry["component"] != "go-redis" || entry["msg"] != "redis: connection closed 42" {
+		t.Errorf("entry = %+v", entry)
 	}
 }

@@ -48,12 +48,15 @@ func TestAPIErrorBehaviorAndSerialization(t *testing.T) {
 	}
 }
 
-func TestWriteAPIErrorSetsRequestEventCodeAndOmitsEmptyDetails(t *testing.T) {
+func TestWriteAPIErrorSetsRequestEventCodeCauseSpanAndNosniff(t *testing.T) {
+	exp := setupHTTPTestTracer(t)
+
 	var buf bytes.Buffer
 	srv := New(slog.New(slog.NewJSONHandler(&buf, nil)), 5*time.Second, newTestRegistry())
+	cause := errors.New("db constraint violated")
 	handler := srv.Handler(func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /bad", func(w http.ResponseWriter, r *http.Request) {
-			WriteAPIError(srv.Logger(), r.Context(), w, NewAPIError(http.StatusBadRequest, CodeInvalidRequest, "bad input"))
+			WriteAPIError(srv.Logger(), r.Context(), w, NewAPIError(http.StatusBadRequest, CodeInvalidRequest, "bad input").WithCause(cause))
 		})
 	})
 
@@ -63,11 +66,21 @@ func TestWriteAPIErrorSetsRequestEventCodeAndOmitsEmptyDetails(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rec.Code)
 	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
 	if got, want := rec.Body.String(), `{"code":"INVALID_REQUEST","message":"bad input"}`; got != want {
 		t.Fatalf("body = %q, want %q", got, want)
 	}
 	entry := oneLogEntry(t, &buf)
-	if entry["err_msg"] != CodeInvalidRequest {
-		t.Fatalf("err_msg = %v, want %s", entry["err_msg"], CodeInvalidRequest)
+	if entry["err_code"] != CodeInvalidRequest {
+		t.Fatalf("err_code = %v, want %s", entry["err_code"], CodeInvalidRequest)
+	}
+	if entry["err"] != cause.Error() {
+		t.Fatalf("err = %v, want %q", entry["err"], cause.Error())
+	}
+	spans := exp.GetSpans()
+	if len(spans) != 1 || len(spans[0].Events) == 0 {
+		t.Fatalf("expected span to record cause error event, spans = %+v", spans)
 	}
 }

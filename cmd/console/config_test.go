@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/link/linkcache"
@@ -92,8 +93,9 @@ func defaultConsoleConfig() ConsoleConfig {
 			TLSMode: mailer.TLSModeStartTLS,
 			Timeout: mailer.DefaultSMTPTimeout,
 		},
-		IPRateLimit: defaultConsoleIPRateLimit,
-		IPRateBurst: defaultConsoleIPRateBurst,
+		IPRateLimit:            defaultConsoleIPRateLimit,
+		IPRateBurst:            defaultConsoleIPRateBurst,
+		AccessLogSlowThreshold: console.DefaultAccessLogSlowThreshold,
 	}
 }
 
@@ -1021,7 +1023,8 @@ func consoleConfigEqual(a, b ConsoleConfig) bool {
 		a.Proxy.TrustHeaders == b.Proxy.TrustHeaders &&
 		slices.Equal(a.Proxy.TrustedCIDRs, b.Proxy.TrustedCIDRs) &&
 		a.IPRateLimit == b.IPRateLimit &&
-		a.IPRateBurst == b.IPRateBurst
+		a.IPRateBurst == b.IPRateBurst &&
+		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold
 }
 
 func workerConfigEqual(a, b WorkerConfig) bool {
@@ -1080,8 +1083,8 @@ func TestConsoleConfigRedaction(t *testing.T) {
 		BaseConfig:          base,
 		Concurrency:         8,
 		RiskBlockedKeywords: map[string]link.BanReason{"evil": link.BanReasonPhishing},
-		RiskGSB:             RiskGSBConfig{APIKey: "gsb-top-secret", BaseURL: risk.DefaultGSBBaseURL, Timeout: time.Second},
-		RiskLLM:             RiskLLMConfig{BaseURL: "https://api.deepseek.com", APIKey: "llm-top-secret", Model: "deepseek-chat", Mode: risk.LLMModeBan},
+		RiskGSB:             RiskGSBConfig{APIKey: "gsb-top-secret", BaseURL: "https://gsbuser:gsb-url-pass@safebrowsing.googleapis.com?key=gsb-query-secret", Timeout: time.Second},
+		RiskLLM:             RiskLLMConfig{BaseURL: "https://llmuser:llm-url-pass@api.deepseek.com?token=llm-query-secret", APIKey: "llm-top-secret", Model: "deepseek-chat", Mode: risk.LLMModeBan},
 		WebhookSecretKey:    webhookMasterKey,
 		SMTP: mailer.SMTPConfig{
 			Host:     "smtp.example.com",
@@ -1096,13 +1099,36 @@ func TestConsoleConfigRedaction(t *testing.T) {
 	logger.Info("dump", "console", conCfg, "worker", workerCfg, "oidc", oidcCfg, "github", ghCfg, "phone", phoneCfg)
 
 	combined := buf.String() + "\n" + fmt.Sprintf("%+v %+v %+v %+v %+v", conCfg, workerCfg, oidcCfg, ghCfg, phoneCfg)
-	for _, secret := range []string{"pg-secret", "redis-secret", "oidc-top-secret", "github-top-secret", "sms-top-secret", "gsb-top-secret", "llm-top-secret", webhookMasterKey, "smtp-top-secret"} {
+	for _, secret := range []string{
+		"pg-secret", "redis-secret", "oidc-top-secret", "github-top-secret", "sms-top-secret",
+		"gsb-top-secret", "gsb-url-pass", "gsb-query-secret",
+		"llm-top-secret", "llm-url-pass", "llm-query-secret",
+		webhookMasterKey, "smtp-top-secret",
+	} {
 		if strings.Contains(combined, secret) {
 			t.Errorf("secret %q leaked in config output: %s", secret, combined)
 		}
 	}
 	if !strings.Contains(buf.String(), logx.Redacted) {
 		t.Errorf("expected redacted placeholder: %s", buf.String())
+	}
+}
+
+func TestLoadConsoleAccessLogSlowThreshold(t *testing.T) {
+	applyEnv(t, baseConsoleTestEnv(), nil)
+
+	validPath := writeTempYAML(t, "console:\n  access_log_slow_threshold: \"750ms\"\n")
+	got, err := loadConsoleConfig(validPath)
+	if err != nil {
+		t.Fatalf("loadConsoleConfig valid: %v", err)
+	}
+	if got.AccessLogSlowThreshold != 750*time.Millisecond {
+		t.Fatalf("AccessLogSlowThreshold = %v, want 750ms", got.AccessLogSlowThreshold)
+	}
+
+	invalidPath := writeTempYAML(t, "console:\n  access_log_slow_threshold: \"0s\"\n")
+	if _, err := loadConsoleConfig(invalidPath); err == nil {
+		t.Fatal("expected error for non-positive console.access_log_slow_threshold")
 	}
 }
 

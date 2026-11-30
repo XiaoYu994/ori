@@ -67,6 +67,7 @@ const (
 		若这时跳过 SET，删除的链接会继续跳转，直到正缓存 TTL（最长 5 分钟）。
 	*/
 	committedWriteTimeout = time.Second
+	cacheWarnInterval     = 10 * time.Second
 
 	getsMetricName     = "ori_cache_gets_total"
 	writesMetricName   = "ori_cache_writes_total"
@@ -209,6 +210,7 @@ type Reader struct {
 	// fetchTimeout 是单次回源的上限，独立于请求时限。
 	fetchTimeout time.Duration
 	logger       *slog.Logger
+	warnThrottle *logx.Throttler
 }
 
 // NewReader 构造只读缓存装饰器并把指标注册到 registry。
@@ -219,9 +221,10 @@ func NewReader(next LinkReader, rdb *redis.Client, registry *prometheus.Registry
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	r := &Reader{
-		next:   next,
-		rdb:    rdb,
-		logger: logger,
+		next:         next,
+		rdb:          rdb,
+		logger:       logger,
+		warnThrottle: logx.NewThrottler(cacheWarnInterval),
 		gets: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: getsMetricName,
 			Help: "Total number of cache lookups by result.",
@@ -486,7 +489,7 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 			val = nil
 		}
 		if err := s.writeCache(writeCtx, keyPrefix+item.Code, val, writeOverwrite); err != nil {
-			s.logger.WarnContext(writeCtx, "bulk write cache", "key", keyPrefix+item.Code, "err", err)
+			s.warnWriteCache(writeCtx, "bulk write cache", keyPrefix+item.Code, err)
 			break
 		}
 	}
@@ -650,8 +653,20 @@ func (r *Reader) writeCommittedResult(ctx context.Context, key string, l *link.L
 // writeCacheBestEffort 写失败只记日志和指标，调用方不受影响。
 func (r *Reader) writeCacheBestEffort(ctx context.Context, key string, l *link.Link, mode writeMode) {
 	if err := r.writeCache(ctx, key, l, mode); err != nil {
-		r.logger.WarnContext(ctx, "write cache", "key", key, "err", err)
+		r.warnWriteCache(ctx, "write cache", key, err)
 	}
+}
+
+func (r *Reader) warnWriteCache(ctx context.Context, msg, key string, err error) {
+	allowed, suppressed := r.warnThrottle.Allow()
+	if !allowed {
+		return
+	}
+	if suppressed > 0 {
+		r.logger.WarnContext(ctx, msg, "key", key, "err", err, "suppressed", suppressed)
+		return
+	}
+	r.logger.WarnContext(ctx, msg, "key", key, "err", err)
 }
 
 /*

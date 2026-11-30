@@ -195,7 +195,6 @@ func PublishBestEffort(ctx context.Context, pub Publisher, logger *slog.Logger, 
 	if err := pub.Publish(pubCtx, ev); err != nil && logger != nil {
 		logger.WarnContext(baseCtx, "publish tenant event failed",
 			"event_type", ev.Type,
-			"tenant_id", ev.TenantID,
 			"resource_type", ev.ResourceType,
 			"resource_id", ev.ResourceID,
 			"err", err,

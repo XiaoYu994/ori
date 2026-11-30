@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -76,32 +75,13 @@ func newRateLimitRedisDurationHistogram(registry *prometheus.Registry) *promethe
 	return h
 }
 
-type throttledWarnLogger struct {
-	lastLogUnixNano atomic.Int64
-}
-
-func (t *throttledWarnLogger) warn(logger *slog.Logger, scope string, err error) {
-	if logger == nil {
-		return
-	}
-	now := time.Now().UnixNano()
-	prev := t.lastLogUnixNano.Load()
-	if prev != 0 && now-prev < int64(fallbackWarnInterval) {
-		return
-	}
-	if !t.lastLogUnixNano.CompareAndSwap(prev, now) {
-		return
-	}
-	logger.Warn("rate limit redis fallback to local", "scope", scope, "err", err)
-}
-
 func newRateLimitObserver(
 	logger *slog.Logger,
 	scope string,
 	fallback *prometheus.CounterVec,
 	duration *prometheus.HistogramVec,
 ) func(redisrl.AllowResult, time.Duration, error) {
-	var warnGate throttledWarnLogger
+	warnGate := logx.NewThrottler(fallbackWarnInterval)
 	return func(res redisrl.AllowResult, d time.Duration, err error) {
 		switch res {
 		case redisrl.ResultAllowed, redisrl.ResultRejected:
@@ -115,7 +95,15 @@ func newRateLimitObserver(
 			if duration != nil {
 				duration.WithLabelValues(scope, string(res)).Observe(d.Seconds())
 			}
-			warnGate.warn(logger, scope, err)
+			if logger != nil {
+				if allow, suppressed := warnGate.Allow(); allow {
+					if suppressed > 0 {
+						logger.Warn("rate limit redis fallback to local", "scope", scope, "err", err, "suppressed", suppressed)
+					} else {
+						logger.Warn("rate limit redis fallback to local", "scope", scope, "err", err)
+					}
+				}
+			}
 		case redisrl.ResultLocal, redisrl.ResultCanceled:
 			// 本地模式或调用方 ctx 已取消均不计入 Redis 耗时与降级指标。
 		}

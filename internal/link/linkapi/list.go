@@ -1,6 +1,7 @@
 package linkapi
 
 import (
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 /*
@@ -29,6 +31,7 @@ func (h *linkHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.list")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -59,6 +62,11 @@ func (h *linkHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if hasNext {
 		resp.NextCursor = encodeListCursor(opts.Trashed, opts.Sort, items[len(items)-1])
 	}
+	logx.AddAttrs(r.Context(),
+		slog.Int("rows", len(resp.Items)),
+		slog.String("sort", string(opts.Sort)),
+		slog.Bool("trashed", opts.Trashed),
+	)
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, resp)
 }
 

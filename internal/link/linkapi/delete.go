@@ -6,6 +6,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 /*
@@ -16,6 +17,7 @@ func (h *linkHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.delete")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -24,6 +26,7 @@ func (h *linkHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	logx.SetResource(r.Context(), "link", code)
 
 	if err := h.admin.Delete(r.Context(), p.Tenant.ID, code); err != nil {
 		h.handleAdminStoreError(w, r, "delete link", err, code)
@@ -40,6 +43,7 @@ func (h *linkHandler) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.restore")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -48,6 +52,7 @@ func (h *linkHandler) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	logx.SetResource(r.Context(), "link", code)
 
 	restored, err := h.admin.Restore(r.Context(), p.Tenant.ID, code)
 	if err != nil {
@@ -70,6 +75,7 @@ func (h *linkHandler) handlePermanentDelete(w http.ResponseWriter, r *http.Reque
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.permanent_delete")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -78,6 +84,7 @@ func (h *linkHandler) handlePermanentDelete(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	logx.SetResource(r.Context(), "link", code)
 
 	if err := h.admin.PermanentDelete(r.Context(), p.Tenant.ID, code); err != nil {
 		h.handleAdminStoreError(w, r, "permanent delete link", err, code)

@@ -78,6 +78,7 @@ console:
   # 鉴权前按源 IP 限流（速率/秒 与 突发；0 关闭）。
   ip_rate_limit: 60
   ip_rate_burst: 120
+  access_log_slow_threshold: "500ms"
 
   auth:
     # OIDC 登录（需同时通过环境变量提供 OIDC_CLIENT_SECRET，并配置上面的 console.public_url）。

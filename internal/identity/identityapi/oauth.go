@@ -19,6 +19,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const (
@@ -161,6 +162,8 @@ func (m *OAuthAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, lo
 	if httpx.IsClientGone(logger, r) || !requireGetOnly(logger, w, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "auth.oauth_login")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 
 	returnTo, ok := console.ValidateReturnTo(r.URL.Query().Get("return_to"))
 	if !ok {
@@ -179,6 +182,8 @@ func (m *OAuthAuthMethod) handleLink(w http.ResponseWriter, r *http.Request, log
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "auth.oauth_link")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 	info, ok := console.SessionInfoOrInternalError(logger, w, r)
 	if !ok {
 		return
@@ -255,6 +260,8 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 	if httpx.IsClientGone(logger, r) || !requireGetOnly(logger, w, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "auth.oauth_callback")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 
 	spec := m.flowSpec()
 	w.Header().Set("Cache-Control", "no-store")
@@ -314,6 +321,7 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 }
 
 func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Request, logger *slog.Logger, sessions console.SessionManager, binder console.IdentityBinder, flow authFlowCookie, q url.Values) {
+	logx.SetAction(r.Context(), "auth.oauth_link_callback")
 	if sessions == nil || binder == nil {
 		logger.ErrorContext(r.Context(), "oauth link callback missing session or binder", "provider", m.id)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
@@ -507,19 +515,37 @@ func handleProviderError(logger *slog.Logger, w http.ResponseWriter, r *http.Req
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
+	ctx := r.Context()
+	hasEvent := logx.RequestEventFrom(ctx) != nil
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		logger.WarnContext(r.Context(), "auth callback timed out", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, console.CodeRequestTimeout, "request timed out")
+		if hasEvent {
+			logx.SetOp(ctx, "auth callback timed out")
+		} else {
+			logger.WarnContext(ctx, "auth callback timed out", "err", err)
+		}
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusGatewayTimeout, console.CodeRequestTimeout, "request timed out").WithCause(err))
 	case errors.Is(err, identity.ErrAuthFailed):
-		logger.WarnContext(r.Context(), "external authentication failed", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, console.CodeAuthenticationFailed, "authentication failed")
+		if hasEvent {
+			logx.SetOp(ctx, "external authentication failed")
+		} else {
+			logger.WarnContext(ctx, "external authentication failed", "err", err)
+		}
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusUnauthorized, console.CodeAuthenticationFailed, "authentication failed").WithCause(err))
 	case errors.Is(err, identity.ErrProviderUnavailable):
-		logger.ErrorContext(r.Context(), "identity provider unavailable", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadGateway, console.CodeProviderUnavailable, "identity provider unavailable")
+		if hasEvent {
+			logx.SetOp(ctx, "identity provider unavailable")
+		} else {
+			logger.ErrorContext(ctx, "identity provider unavailable", "err", err)
+		}
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusBadGateway, console.CodeProviderUnavailable, "identity provider unavailable").WithCause(err))
 	default:
-		logger.ErrorContext(r.Context(), "auth callback error", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+		if hasEvent {
+			logx.SetOp(ctx, "auth callback error")
+		} else {
+			logger.ErrorContext(ctx, "auth callback error", "err", err)
+		}
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusInternalServerError, console.CodeInternalError, "internal error").WithCause(err))
 	}
 }
 

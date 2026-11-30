@@ -18,8 +18,35 @@ import (
 const (
 	defaultSubscribeDialTimeout = 2 * time.Second
 	defaultUnsubscribeTimeout   = 1 * time.Second
-	reconnectCooldown           = 200 * time.Millisecond
+	reconnectInitialBackoff     = 200 * time.Millisecond
+	reconnectMaxBackoff         = 5 * time.Second
+	pubsubWarnThrottleInterval  = 10 * time.Second
 )
+
+// events 保持零内部包依赖以符合数据面隔离边界，此处内联单协程时间窗节流器，避免 Redis 故障时刷屏。
+type intervalThrottle struct {
+	interval   time.Duration
+	last       time.Time
+	suppressed int64
+}
+
+func (t *intervalThrottle) allow(now time.Time) (bool, int64) {
+	if t.interval <= 0 || t.last.IsZero() || now.Sub(t.last) >= t.interval {
+		sup := t.suppressed
+		t.suppressed = 0
+		t.last = now
+		return true, sup
+	}
+	t.suppressed++
+	return false, 0
+}
+
+func nextReconnectBackoff(cur time.Duration) time.Duration {
+	if cur <= 0 {
+		return reconnectInitialBackoff
+	}
+	return min(cur*2, reconnectMaxBackoff)
+}
 
 /*
 RedisPublisher 向 Redis Pub/Sub 通道（tenant:<id>:events）发布轻量通知事件，供 console worker 使用。
@@ -277,10 +304,40 @@ func (b *RedisBroker) onTenantEmpty(tenantID int64) {
 func (b *RedisBroker) runLoop() {
 	defer b.wg.Done()
 
+	var (
+		backoff      time.Duration
+		warnThrottle = intervalThrottle{interval: pubsubWarnThrottleInterval}
+	)
+
+	waitBackoff := func(msg string, err error) bool {
+		backoff = nextReconnectBackoff(backoff)
+		if allowed, suppressed := warnThrottle.allow(time.Now()); allowed {
+			attrs := []any{"err", err, "backoff", backoff}
+			if suppressed > 0 {
+				attrs = append(attrs, "suppressed", suppressed)
+			}
+			b.logger.Warn(msg, attrs...)
+		}
+		timer := time.NewTimer(backoff)
+		defer timer.Stop()
+		select {
+		case <-b.rootCtx.Done():
+			return false
+		case <-timer.C:
+			return true
+		}
+	}
+
 	for {
-		ps, ok := b.ensurePubSub()
+		ps, dialOp, ok, dialErr := b.ensurePubSub()
 		if !ok {
 			return
+		}
+		if dialErr != nil {
+			if !waitBackoff(dialOp, dialErr) {
+				return
+			}
+			continue
 		}
 		if ps == nil {
 			select {
@@ -296,17 +353,13 @@ func (b *RedisBroker) runLoop() {
 			if b.rootCtx.Err() != nil {
 				return
 			}
-			b.logger.Warn("redis pubsub receive failed; closing active sse streams for resync", "err", err)
 			b.resetSession(ps, err)
-			timer := time.NewTimer(reconnectCooldown)
-			select {
-			case <-b.rootCtx.Done():
-				timer.Stop()
+			if !waitBackoff("redis pubsub receive failed; closing active sse streams for resync", err) {
 				return
-			case <-timer.C:
 			}
 			continue
 		}
+		backoff = 0
 
 		switch v := msg.(type) {
 		case *redis.Subscription:
@@ -317,16 +370,16 @@ func (b *RedisBroker) runLoop() {
 	}
 }
 
-func (b *RedisBroker) ensurePubSub() (*redis.PubSub, bool) {
+func (b *RedisBroker) ensurePubSub() (*redis.PubSub, string, bool, error) {
 	b.subMu.Lock()
 	if b.closed {
 		b.subMu.Unlock()
-		return nil, false
+		return nil, "", false, nil
 	}
 	if b.ps != nil {
 		ps := b.ps
 		b.subMu.Unlock()
-		return ps, true
+		return ps, "", true, nil
 	}
 	channels := make([]string, 0, len(b.desired))
 	for ch, want := range b.desired {
@@ -337,7 +390,7 @@ func (b *RedisBroker) ensurePubSub() (*redis.PubSub, bool) {
 	b.subMu.Unlock()
 
 	if len(channels) == 0 {
-		return nil, true
+		return nil, "", true, nil
 	}
 
 	dialCtx, cancel := context.WithTimeout(b.rootCtx, defaultSubscribeDialTimeout)
@@ -347,19 +400,18 @@ func (b *RedisBroker) ensurePubSub() (*redis.PubSub, bool) {
 	cancel()
 	if err != nil {
 		_ = ps.Close()
-		if b.rootCtx.Err() != nil {
-			return nil, false
+		if rootErr := b.rootCtx.Err(); rootErr != nil {
+			return nil, "", false, rootErr
 		}
-		b.logger.Warn("redis pubsub dial failed", "err", err)
 		b.resetSession(nil, err)
-		return nil, true
+		return nil, "redis pubsub dial failed", true, err
 	}
 
 	b.subMu.Lock()
 	if b.closed {
 		b.subMu.Unlock()
 		_ = ps.Close()
-		return nil, false
+		return nil, "", false, nil
 	}
 	b.ps = ps
 	var extra []string
@@ -381,15 +433,14 @@ func (b *RedisBroker) ensurePubSub() (*redis.PubSub, bool) {
 		err := ps.Subscribe(subCtx, extra...)
 		subCancel()
 		if err != nil {
-			if b.rootCtx.Err() != nil {
-				return nil, false
+			if rootErr := b.rootCtx.Err(); rootErr != nil {
+				return nil, "", false, rootErr
 			}
-			b.logger.Warn("redis pubsub subscribe extra channels failed", "err", err)
 			b.resetSession(ps, err)
-			return nil, true
+			return nil, "redis pubsub subscribe extra channels failed", true, err
 		}
 	}
-	return ps, true
+	return ps, "", true, nil
 }
 
 func (b *RedisBroker) handleSubscriptionMsg(ps *redis.PubSub, msg *redis.Subscription) {

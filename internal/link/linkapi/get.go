@@ -7,6 +7,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 /*
@@ -17,6 +18,7 @@ func (h *linkHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.get")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -25,6 +27,7 @@ func (h *linkHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	logx.SetResource(r.Context(), "link", code)
 
 	got, err := h.admin.GetForTenant(r.Context(), p.Tenant.ID, code)
 	if err != nil {

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"ori/internal/platform/logx"
 )
 
@@ -97,7 +99,7 @@ func (e *APIError) WithCause(err error) *APIError {
 	return &next
 }
 
-// WriteAPIError 按统一 {code, message, details?} 契约写出 HTTP 错误响应，并将 code 写入请求宽事件。
+// WriteAPIError 按统一 {code, message, details?} 契约写出 HTTP 错误响应，并将错误码与根因同步到请求宽事件和当前 Span。
 func WriteAPIError(logger *slog.Logger, ctx context.Context, w http.ResponseWriter, apiErr *APIError) {
 	if apiErr == nil {
 		apiErr = NewAPIError(http.StatusInternalServerError, CodeInternalError, "internal error")
@@ -122,6 +124,10 @@ func WriteAPIError(logger *slog.Logger, ctx context.Context, w http.ResponseWrit
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logx.SetError(ctx, code)
+	logx.SetErrorCode(ctx, code)
+	if apiErr.Cause != nil {
+		logx.SetErrorCause(ctx, apiErr.Cause)
+		trace.SpanFromContext(ctx).RecordError(apiErr.Cause)
+	}
 	WriteJSON(logger, ctx, w, status, payload)
 }

@@ -3,12 +3,14 @@ package linkcache
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -313,6 +315,38 @@ func TestCommittedWriteErrorIsCountedWhenRequestCanceled(t *testing.T) {
 	if !strings.Contains(logs.String(), "write cache") {
 		t.Errorf("log = %q, want write cache", logs.String())
 	}
+}
+
+func TestWriteCacheWarnIsThrottledWithSuppressedCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+		_ = rdb.Close()
+
+		var logs bytes.Buffer
+		reg := prometheus.NewRegistry()
+		s := New(&fakeStore{}, rdb, reg, Options{
+			Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+		})
+
+		ctx := context.Background()
+		for range 4 {
+			s.writeCacheBestEffort(ctx, keyPrefix+"a", &link.Link{Code: "a", URL: "https://example.com"}, writeOverwrite)
+		}
+		time.Sleep(cacheWarnInterval + time.Millisecond)
+		s.writeCacheBestEffort(ctx, keyPrefix+"b", &link.Link{Code: "b", URL: "https://example.com"}, writeOverwrite)
+
+		lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
+		if len(lines) != 2 {
+			t.Fatalf("warn lines = %d, want 2:\n%s", len(lines), logs.String())
+		}
+		var second map[string]any
+		if err := json.Unmarshal(lines[1], &second); err != nil {
+			t.Fatalf("decode second log: %v", err)
+		}
+		if second["suppressed"] != float64(3) {
+			t.Errorf("second warn suppressed = %v, want 3", second["suppressed"])
+		}
+	})
 }
 
 func assertCacheResult(t *testing.T, s *Store, result string, want float64) {

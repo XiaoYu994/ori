@@ -4,10 +4,35 @@ package redisdb
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
+
+type slogRedisLogger struct {
+	logger *slog.Logger
+}
+
+func (l slogRedisLogger) Printf(ctx context.Context, format string, v ...any) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	msg := strings.TrimSpace(fmt.Sprintf(format, v...))
+	if msg == "" {
+		return
+	}
+	l.logger.WarnContext(ctx, msg, "component", "go-redis")
+}
+
+// SetLogger 将 go-redis 内部日志统一桥接到 slog，避免驱动原始文本直接写往标准错误。
+func SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	redis.SetLogger(slogRedisLogger{logger: logger})
+}
 
 /*
 Open 建立客户端并 Ping。NewClient 不连网络；Ping 失败时关掉客户端，避免留下连接池。

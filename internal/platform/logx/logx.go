@@ -1,9 +1,9 @@
 /*
-Package logx 提供进程级结构化日志构造、context 关联字段注入、请求级宽事件收集（Canonical Log Line）、
-动态日志级别与敏感信息脱敏防线。
+Package logx 提供进程级结构化日志构造、context 关联字段注入、请求级与任务级宽事件收集（Canonical Log Line）、
+动态日志级别、高频失败节流与敏感信息脱敏防线。
 
 本地 text 模式接入 github.com/lmittmann/tint 实现可读的终端彩色输出（仅当输出目标是终端 TTY 且未设 NO_COLOR 时启用颜色）；
-生产 json 模式使用标准库 slog.JSONHandler。本包不依赖任何业务包，避免循环依赖。
+生产 json 模式使用标准库 slog.JSONHandler 并将时间戳统一规范为 UTC。本包不依赖任何业务包，避免循环依赖。
 */
 package logx
 
@@ -25,12 +25,15 @@ const (
 	tintTimeFormat = "15:04:05.000"
 )
 
-// Options 控制根日志器的输出格式、初始级别、动态 LevelVar 与固定 service 标签。
+// Options 控制根日志器的输出格式、初始级别、动态 LevelVar 与进程级固定元数据标签。
 type Options struct {
 	Format  string
 	Level   slog.Level
 	Leveler *slog.LevelVar
 	Service string
+	Version string
+	Commit  string
+	Env     string
 }
 
 /*
@@ -51,7 +54,7 @@ func New(w io.Writer, opts Options) (*slog.Logger, *slog.LevelVar) {
 	if strings.EqualFold(opts.Format, FormatJSON) {
 		base = slog.NewJSONHandler(w, &slog.HandlerOptions{
 			Level:       levelVar,
-			ReplaceAttr: replaceAttr,
+			ReplaceAttr: replaceJSONAttr,
 		})
 	} else {
 		base = tint.NewTextHandler(w, &tint.Options{
@@ -63,8 +66,21 @@ func New(w io.Writer, opts Options) (*slog.Logger, *slog.LevelVar) {
 	}
 
 	logger := slog.New(WrapContext(base))
+	var meta []any
 	if opts.Service != "" {
-		logger = logger.With("service", opts.Service)
+		meta = append(meta, "service", opts.Service)
+	}
+	if opts.Version != "" {
+		meta = append(meta, "version", opts.Version)
+	}
+	if opts.Commit != "" {
+		meta = append(meta, "commit", opts.Commit)
+	}
+	if opts.Env != "" {
+		meta = append(meta, "env", opts.Env)
+	}
+	if len(meta) > 0 {
+		logger = logger.With(meta...)
 	}
 	return logger, levelVar
 }
@@ -91,6 +107,13 @@ func NewFallback(w io.Writer, service string) *slog.Logger {
 		Service: service,
 	})
 	return logger
+}
+
+func replaceJSONAttr(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) == 0 && a.Key == slog.TimeKey && a.Value.Kind() == slog.KindTime {
+		return slog.Time(a.Key, a.Value.Time().UTC())
+	}
+	return replaceAttr(groups, a)
 }
 
 func replaceTintAttr(groups []string, a slog.Attr) slog.Attr {

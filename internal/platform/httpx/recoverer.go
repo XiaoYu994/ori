@@ -2,10 +2,13 @@ package httpx
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+
+	"go.opentelemetry.io/otel/trace"
 
 	"ori/internal/platform/logx"
 )
@@ -28,7 +31,12 @@ func recoverer(logger *slog.Logger) middleware {
 				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(rec)
 				}
-				logx.SetError(r.Context(), "panic")
+				panicErr := fmt.Errorf("panic: %v", rec)
+				logx.MarkPanicLogged(r.Context())
+				logx.SetOp(r.Context(), "panic")
+				logx.SetErrorCode(r.Context(), CodeInternalError)
+				logx.SetErrorCause(r.Context(), panicErr)
+				trace.SpanFromContext(r.Context()).RecordError(panicErr)
 				logger.ErrorContext(r.Context(), "panic",
 					"err", rec,
 					"method", r.Method,
@@ -40,6 +48,7 @@ func recoverer(logger *slog.Logger) middleware {
 					响应已经开始写出时，状态码和 Content-Type 都改不了，这次写入也会失败，都不影响上面的日志。
 				*/
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = io.WriteString(w, `{"code":"`+CodeInternalError+`","message":"internal error"}`+"\n")
 			}()

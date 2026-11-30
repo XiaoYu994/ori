@@ -11,6 +11,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // StatsReader 定义单链点击统计查询所需的只读存储能力。
@@ -143,6 +144,7 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "analytics.link_stats")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -152,12 +154,17 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, console.CodeLinkNotFound, "link not found")
 		return
 	}
+	logx.SetResource(r.Context(), "link", code)
 
 	opts, err := parseStatsOptions(r, time.Now().UTC())
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "parse link stats", err)
 		return
 	}
+	logx.AddAttrs(r.Context(),
+		slog.String("granularity", string(opts.Granularity)),
+		slog.Int("range_days", daysBetween(link.DayStart(opts.From), link.DayStart(opts.To))),
+	)
 
 	stats, err := h.stats.Stats(r.Context(), p.Tenant.ID, code, opts)
 	if err != nil {

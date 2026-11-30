@@ -1,11 +1,13 @@
 package linkapi
 
 import (
+	"log/slog"
 	"net/http"
 
 	"ori/internal/console"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 type bulkActionRequest struct {
@@ -38,6 +40,7 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "link.bulk")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -52,6 +55,10 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidRequestError(console.DecodeErrorMessage(err)))
 		return
 	}
+	logx.AddAttrs(r.Context(),
+		slog.String("bulk_action", req.Action),
+		slog.Int("total", len(req.Codes)),
+	)
 
 	res, err := h.admin.BulkAction(r.Context(), p.Tenant.ID, link.BulkActionRequest{
 		Action: link.BulkAction(req.Action),
@@ -59,7 +66,7 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 		TagIDs: req.TagIDs,
 	})
 	if err != nil {
-		console.WriteMappedError(h.logger, w, r, "bulk link action", err, "action", req.Action)
+		console.WriteMappedError(h.logger, w, r, "bulk link action", err, "bulk_action", req.Action)
 		return
 	}
 
@@ -82,6 +89,12 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	logx.AddAttrs(r.Context(),
+		slog.String("bulk_action", string(res.Action)),
+		slog.Int("total", res.Requested),
+		slog.Int("succeeded", len(succeededCodes)),
+		slog.Int("failed", len(failed)),
+	)
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, bulkActionResponse{
 		Action:         string(res.Action),
 		Requested:      res.Requested,

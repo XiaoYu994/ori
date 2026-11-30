@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"ori/internal/analytics/click"
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const accountSettingsPath = "/settings/account"
@@ -91,10 +93,12 @@ func (h *accountHandler) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "account.update_profile")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
 	}
+	logx.SetResource(r.Context(), "user", strconv.FormatInt(info.User.ID, 10))
 
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
@@ -132,6 +136,7 @@ func (h *accountHandler) handleListIdentities(w http.ResponseWriter, r *http.Req
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "account.list_identities")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -143,6 +148,7 @@ func (h *accountHandler) handleListIdentities(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(items)))
 	resp := listAccountIdentitiesResponse{
 		Items: make([]accountIdentityResponse, 0, len(items)),
 	}
@@ -156,6 +162,7 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "account.unlink_identity")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -166,6 +173,7 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid identity id")
 		return
 	}
+	logx.SetResource(r.Context(), "identity", strconv.FormatInt(identityID, 10))
 
 	removed, err := h.store.UnlinkUserIdentity(r.Context(), info.User.ID, identityID)
 	if err != nil {
@@ -180,11 +188,13 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	provider := providerFromIssuer(removed.Issuer)
+	logx.AddAttrs(r.Context(), slog.String("provider", provider))
 	logAccountSecurityEvent(
 		h.logger, r, slog.LevelInfo, "account.identity_unlinked",
 		info.User.ID, info.SessionID,
 		"identity_id", removed.ID,
-		"provider", providerFromIssuer(removed.Issuer),
+		"provider", provider,
 		"target", maskIdentityTarget(removed.Issuer, removed.Subject, removed.Email),
 	)
 	w.WriteHeader(http.StatusNoContent)
@@ -194,6 +204,7 @@ func (h *accountHandler) handleListSessions(w http.ResponseWriter, r *http.Reque
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "account.list_sessions")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -205,6 +216,7 @@ func (h *accountHandler) handleListSessions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	logx.AddAttrs(r.Context(), slog.Int("rows", len(items)))
 	respItems := make([]accountSessionResponse, 0, len(items))
 	for _, sess := range items {
 		ua := click.SummarizeUserAgent(sess.UserAgent)
@@ -228,6 +240,7 @@ func (h *accountHandler) handleRevokeSession(w http.ResponseWriter, r *http.Requ
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "account.revoke_session")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -238,6 +251,7 @@ func (h *accountHandler) handleRevokeSession(w http.ResponseWriter, r *http.Requ
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid session id")
 		return
 	}
+	logx.SetResource(r.Context(), "session", strconv.FormatInt(sessionID, 10))
 	if sessionID == info.SessionID {
 		console.WriteMappedError(h.logger, w, r, "revoke user session", identity.ErrCannotRevokeCurrentSession)
 		return
@@ -260,6 +274,7 @@ func (h *accountHandler) handleRevokeOtherSessions(w http.ResponseWriter, r *htt
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "account.revoke_other_sessions")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -271,6 +286,7 @@ func (h *accountHandler) handleRevokeOtherSessions(w http.ResponseWriter, r *htt
 		return
 	}
 
+	logx.AddAttrs(r.Context(), slog.Int64("revoked_count", revokedCount))
 	logAccountSecurityEvent(
 		h.logger, r, slog.LevelInfo, "account.other_sessions_revoked",
 		info.User.ID, info.SessionID,
@@ -373,7 +389,7 @@ func logAccountSecurityEvent(logger *slog.Logger, r *http.Request, level slog.Le
 		"event", event,
 		"user_id", userID,
 		"session_id", sessionID,
-		"client_ip", httpx.ClientIPFrom(r.Context()),
+		"ip", httpx.ClientIPFrom(r.Context()),
 	)
 	attrs = append(attrs, extra...)
 	logger.Log(r.Context(), level, event, attrs...)

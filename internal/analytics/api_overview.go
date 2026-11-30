@@ -12,6 +12,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // OverviewReader 定义组织级宏观数据看板接口所需的只读存储能力。
@@ -168,6 +169,7 @@ func (h *overviewHandler) handleOverview(w http.ResponseWriter, r *http.Request)
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "analytics.overview")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
 		return
@@ -178,6 +180,7 @@ func (h *overviewHandler) handleOverview(w http.ResponseWriter, r *http.Request)
 		console.WriteMappedError(h.logger, w, r, "parse org overview", err)
 		return
 	}
+	logx.AddAttrs(r.Context(), slog.Int("range_days", days))
 
 	overview, err := h.overview.OrgOverview(r.Context(), p.Tenant.ID, OrgOverviewOptions{
 		Days: days,

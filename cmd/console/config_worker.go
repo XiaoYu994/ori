@@ -41,11 +41,11 @@ func (c RiskGSBConfig) Enabled() bool {
 	return c.APIKey != ""
 }
 
-// LogValue 掩码 APIKey。
+// LogValue 掩码 APIKey 与 BaseURL 中潜在凭据。
 func (c RiskGSBConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("api_key", logx.RedactSecret(c.APIKey)),
-		slog.String("base_url", c.BaseURL),
+		slog.String("base_url", logx.RedactURL(c.BaseURL)),
 		slog.Duration("timeout", c.Timeout),
 	)
 }
@@ -71,10 +71,10 @@ func (c RiskLLMConfig) Enabled() bool {
 	return c.BaseURL != "" && c.Model != ""
 }
 
-// LogValue 掩码 APIKey。
+// LogValue 掩码 APIKey 与 BaseURL 中潜在凭据。
 func (c RiskLLMConfig) LogValue() slog.Value {
 	return slog.GroupValue(
-		slog.String("base_url", c.BaseURL),
+		slog.String("base_url", logx.RedactURL(c.BaseURL)),
 		slog.String("api_key", logx.RedactSecret(c.APIKey)),
 		slog.String("model", c.Model),
 		slog.String("mode", c.Mode),

@@ -3,11 +3,12 @@ package httpx
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 
 	"ori/internal/platform/logx"
 )
@@ -21,7 +22,7 @@ const (
 
 // AccessLogOptions 控制 HTTP 访问日志（Canonical Log Line）的分级、采样与慢请求门槛。
 type AccessLogOptions struct {
-	// SampleRate 取值 [0, 1]：仅作用于非慢、正常 INFO 流量；5xx、4xx Warn 与慢请求全量保留。
+	// SampleRate 取值 [0, 1]：仅作用于非慢、非追踪采样、正常 INFO 流量；5xx、4xx Warn、慢请求与已采样 Trace 全量保留。
 	SampleRate    float64
 	SlowThreshold time.Duration
 	// Treat404AsInfo 为 true 时（redirector 数据面），未超时的 404 保持 Info，避免公网扫库刷告警。
@@ -66,14 +67,21 @@ func (a accessLogger) log(
 ) {
 	probe := isProbeRequest(r)
 	slow := !probe && !stream && dur >= a.opts.SlowThreshold
-	level := a.classifyLevel(probe, status, slow)
+	level := a.classifyLevel(probe, status, slow, snap.PanicLogged)
 
+	var emittedSampleRate float64
 	if !probe && level == slog.LevelInfo && !slow && status < http.StatusInternalServerError {
-		if a.opts.SampleRate <= 0 {
-			return
-		}
-		if a.opts.SampleRate < 1 && rand.Float64() >= a.opts.SampleRate {
-			return
+		// 已采样的 OTel Trace 始终保留对应访问日志，确保 Trace -> Log 跳转零断链。
+		if !trace.SpanFromContext(ctx).SpanContext().IsSampled() {
+			if a.opts.SampleRate <= 0 {
+				return
+			}
+			if a.opts.SampleRate < 1 {
+				if rand.Float64() >= a.opts.SampleRate {
+					return
+				}
+				emittedSampleRate = a.opts.SampleRate
+			}
 		}
 	}
 
@@ -81,7 +89,7 @@ func (a accessLogger) log(
 		return
 	}
 
-	attrs := make([]slog.Attr, 0, 14)
+	attrs := make([]slog.Attr, 0, 18+len(snap.Attrs))
 	attrs = append(attrs, slog.String("method", r.Method))
 	if route != "" {
 		attrs = append(attrs, slog.String("route", route))
@@ -98,12 +106,14 @@ func (a accessLogger) log(
 	if snap.TenantID > 0 && logx.TenantIDFrom(ctx) == 0 {
 		attrs = append(attrs, slog.Int64("tenant_id", snap.TenantID))
 	}
-	if snap.ActorKind != "" {
-		if snap.ActorID > 0 {
-			attrs = append(attrs, slog.String("actor", fmt.Sprintf("%s:%d", snap.ActorKind, snap.ActorID)))
-		} else {
-			attrs = append(attrs, slog.String("actor", snap.ActorKind))
-		}
+	if actor := logx.FormatActor(snap.ActorKind, snap.ActorID); actor != "" && logx.ActorFrom(ctx) == "" {
+		attrs = append(attrs, slog.String("actor", actor))
+	}
+	if snap.Action != "" {
+		attrs = append(attrs, slog.String("action", snap.Action))
+	}
+	if snap.Resource != "" {
+		attrs = append(attrs, slog.String("resource", snap.Resource))
 	}
 	if snap.Cache != "" {
 		attrs = append(attrs, slog.String("cache", snap.Cache))
@@ -111,17 +121,45 @@ func (a accessLogger) log(
 	if snap.RateLimited {
 		attrs = append(attrs, slog.Int("retry_after", snap.RetryAfter))
 	}
-	if snap.ErrorMsg != "" {
-		attrs = append(attrs, slog.String("err_msg", snap.ErrorMsg))
+	if snap.Op != "" {
+		attrs = append(attrs, slog.String("op", snap.Op))
+	}
+	if snap.ErrorCode != "" {
+		attrs = append(attrs, slog.String("err_code", snap.ErrorCode))
+	}
+	if snap.ErrorCause != nil {
+		attrs = append(attrs, slog.Any("err", snap.ErrorCause))
+	}
+	if snap.PanicLogged {
+		attrs = append(attrs, slog.Bool("panic", true))
 	}
 	if slow {
 		attrs = append(attrs, slog.Bool("slow", true))
+	}
+	if emittedSampleRate > 0 {
+		attrs = append(attrs, slog.Float64("sample_rate", emittedSampleRate))
+	}
+	for _, attr := range snap.Attrs {
+		if !isReservedAccessLogKey(attr.Key) {
+			attrs = append(attrs, attr)
+		}
 	}
 
 	a.logger.LogAttrs(ctx, level, "request", attrs...)
 }
 
-func (a accessLogger) classifyLevel(probe bool, status int, slow bool) slog.Level {
+func isReservedAccessLogKey(key string) bool {
+	switch key {
+	case "", "method", "route", "path", "status", "duration_ms", "bytes", "ip",
+		"tenant_id", "actor", "action", "resource", "cache", "retry_after",
+		"op", "err_code", "err", "panic", "slow", "sample_rate":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a accessLogger) classifyLevel(probe bool, status int, slow, panicLogged bool) slog.Level {
 	if probe {
 		if status >= http.StatusOK && status < http.StatusMultipleChoices {
 			return slog.LevelDebug
@@ -131,6 +169,10 @@ func (a accessLogger) classifyLevel(probe bool, status int, slow bool) slog.Leve
 	}
 	switch {
 	case status >= http.StatusInternalServerError:
+		// recoverer 已单独记录带堆栈的 ERROR 日志，此处降为 Warn 保留完整请求摘要且避免把一次 panic 误计成两条 ERROR。
+		if panicLogged {
+			return slog.LevelWarn
+		}
 		return slog.LevelError
 	case status == statusClientClosedRequest:
 		return slog.LevelInfo

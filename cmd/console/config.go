@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/config"
@@ -44,6 +45,8 @@ type ConsoleConfig struct {
 	// IPRateLimit 与 IPRateBurst 控制管理 API 鉴权前按源 IP 限流（0 表示关闭）。
 	IPRateLimit int
 	IPRateBurst int
+	// AccessLogSlowThreshold 是判定管理面慢请求并升为 Warn 的耗时门槛（默认 500ms）。
+	AccessLogSlowThreshold time.Duration
 }
 
 // StoreFeatures 推导管理进程写路径需要挂载的事务钩子特性集。
@@ -202,6 +205,7 @@ func (cfg ConsoleConfig) LogValue() slog.Value {
 		slog.Any("proxy", cfg.Proxy.LogValue()),
 		slog.Int("ip_rate_limit", cfg.IPRateLimit),
 		slog.Int("ip_rate_burst", cfg.IPRateBurst),
+		slog.Duration("access_log_slow_threshold", cfg.AccessLogSlowThreshold),
 	)
 }
 
@@ -211,15 +215,16 @@ func (cfg ConsoleConfig) String() string {
 }
 
 type consoleSection struct {
-	Addr          string          `yaml:"addr"`
-	OpsAddr       string          `yaml:"ops_addr"`
-	PprofAddr     string          `yaml:"pprof_addr"`
-	PublicURL     string          `yaml:"public_url"`
-	PublicBaseURL string          `yaml:"public_base_url"`
-	WebDistDir    string          `yaml:"web_dist_dir"`
-	IPRateLimit   *int            `yaml:"ip_rate_limit"`
-	IPRateBurst   *int            `yaml:"ip_rate_burst"`
-	Auth          consoleAuthYAML `yaml:"auth"`
+	Addr                   string           `yaml:"addr"`
+	OpsAddr                string           `yaml:"ops_addr"`
+	PprofAddr              string           `yaml:"pprof_addr"`
+	PublicURL              string           `yaml:"public_url"`
+	PublicBaseURL          string           `yaml:"public_base_url"`
+	WebDistDir             string           `yaml:"web_dist_dir"`
+	IPRateLimit            *int             `yaml:"ip_rate_limit"`
+	IPRateBurst            *int             `yaml:"ip_rate_burst"`
+	AccessLogSlowThreshold *config.Duration `yaml:"access_log_slow_threshold"`
+	Auth                   consoleAuthYAML  `yaml:"auth"`
 }
 
 type consoleAuthYAML struct {
@@ -369,15 +374,16 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 			MaxAttempts:   identity.DefaultOTPMaxAttempts,
 			SecureCookies: secureCookies,
 		},
-		SMTP:                 smtpCfg,
-		PublicURL:            publicURL,
-		PublicBaseURL:        publicBaseURL,
-		WebDistDir:           strings.TrimSpace(sec.WebDistDir),
-		WebhookSecretKey:     strings.TrimSpace(os.Getenv("WEBHOOK_SECRET_KEY")),
-		OutboundAllowedPorts: outboundPorts,
-		Proxy:                proxy,
-		IPRateLimit:          defaultConsoleIPRateLimit,
-		IPRateBurst:          defaultConsoleIPRateBurst,
+		SMTP:                   smtpCfg,
+		PublicURL:              publicURL,
+		PublicBaseURL:          publicBaseURL,
+		WebDistDir:             strings.TrimSpace(sec.WebDistDir),
+		WebhookSecretKey:       strings.TrimSpace(os.Getenv("WEBHOOK_SECRET_KEY")),
+		OutboundAllowedPorts:   outboundPorts,
+		Proxy:                  proxy,
+		IPRateLimit:            defaultConsoleIPRateLimit,
+		IPRateBurst:            defaultConsoleIPRateBurst,
+		AccessLogSlowThreshold: console.DefaultAccessLogSlowThreshold,
 	}
 
 	if sec.Auth.PhoneOTP.Timeout != nil {
@@ -417,6 +423,9 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	} else if sec.IPRateLimit != nil && cfg.IPRateLimit > 0 {
 		cfg.IPRateBurst = max(cfg.IPRateLimit*2, 1)
 	}
+	if sec.AccessLogSlowThreshold != nil {
+		cfg.AccessLogSlowThreshold = sec.AccessLogSlowThreshold.Std()
+	}
 
 	if cfg.OpsAddr != "" && cfg.OpsAddr == cfg.Addr {
 		return ConsoleConfig{}, errors.New("console.ops_addr must differ from addr")
@@ -455,6 +464,9 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	}
 	if cfg.IPRateLimit > 0 && cfg.IPRateBurst <= 0 {
 		return ConsoleConfig{}, errors.New("console.ip_rate_burst must be positive when console.ip_rate_limit is enabled")
+	}
+	if cfg.AccessLogSlowThreshold <= 0 {
+		return ConsoleConfig{}, errors.New("console.access_log_slow_threshold must be positive")
 	}
 	return cfg, nil
 }

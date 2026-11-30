@@ -18,6 +18,7 @@ import (
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/events"
 	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/safehttp"
 )
 
@@ -110,6 +111,10 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		if p.Code == "" || p.URL == "" {
 			return job.Permanent(errors.New("risk payload missing code or url"))
 		}
+		logx.AddJobAttrs(ctx,
+			slog.String("code", p.Code),
+			slog.String("dest_host", logx.URLHost(p.URL)),
+		)
 
 		verdict, hit := opts.Cache.Get(ctx, p.URL)
 		if hit {
@@ -118,6 +123,11 @@ func NewHandler(opts HandlerOptions) job.Handler {
 				outcome = OutcomeUnsafe
 			}
 			opts.Metrics.Record(StageCache, outcome)
+			logx.AddJobAttrs(ctx,
+				slog.Bool("cache_hit", true),
+				slog.String("verdict_stage", StageCache),
+				slog.String("verdict_outcome", outcome),
+			)
 			trace.SpanFromContext(ctx).SetAttributes(
 				attribute.Bool("risk.linkcache.hit", true),
 				attribute.String("risk.stage", StageCache),
@@ -138,6 +148,11 @@ func NewHandler(opts HandlerOptions) job.Handler {
 					attribute.String("risk.outcome", OutcomeRateLimited),
 				)
 				span.End()
+				logx.AddJobAttrs(ctx,
+					slog.Bool("cache_hit", false),
+					slog.String("verdict_stage", rle.stage),
+					slog.String("verdict_outcome", OutcomeRateLimited),
+				)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -161,6 +176,11 @@ func NewHandler(opts HandlerOptions) job.Handler {
 				)
 				span.End()
 				opts.Metrics.Record(StageFetch, skipOutcome)
+				logx.AddJobAttrs(ctx,
+					slog.Bool("cache_hit", false),
+					slog.String("verdict_stage", StageFetch),
+					slog.String("verdict_outcome", skipOutcome),
+				)
 				logger.InfoContext(ctx, "risk scan skipped unscannable target url",
 					"code", p.Code, "outcome", skipOutcome, "err", err)
 				return job.Skip(reason)
@@ -175,6 +195,11 @@ func NewHandler(opts HandlerOptions) job.Handler {
 					)
 					span.End()
 					opts.Metrics.Record(StageFetch, OutcomeUnreachable)
+					logx.AddJobAttrs(ctx,
+						slog.Bool("cache_hit", false),
+						slog.String("verdict_stage", StageFetch),
+						slog.String("verdict_outcome", OutcomeUnreachable),
+					)
 					logger.WarnContext(ctx, "risk scan skipped unreachable target after retries",
 						"code", p.Code, "attempts", j.Attempts, "err", err)
 					return job.Skip("target unreachable after retries")
@@ -184,6 +209,11 @@ func NewHandler(opts HandlerOptions) job.Handler {
 					attribute.String("risk.outcome", OutcomeError),
 				)
 				span.End()
+				logx.AddJobAttrs(ctx,
+					slog.Bool("cache_hit", false),
+					slog.String("verdict_stage", StageFetch),
+					slog.String("verdict_outcome", OutcomeError),
+				)
 				if ctx.Err() != nil {
 					return err
 				}
@@ -193,6 +223,11 @@ func NewHandler(opts HandlerOptions) job.Handler {
 
 			stage, outcome := defaultVerdictLabels(verdict)
 			opts.Metrics.Record(stage, outcome)
+			logx.AddJobAttrs(ctx,
+				slog.Bool("cache_hit", false),
+				slog.String("verdict_stage", stage),
+				slog.String("verdict_outcome", outcome),
+			)
 			span.SetAttributes(
 				attribute.Bool("risk.verdict.unsafe", verdict.Unsafe),
 				attribute.String("risk.stage", stage),
@@ -231,6 +266,10 @@ func NewHandler(opts HandlerOptions) job.Handler {
 				})
 			}
 			return nil
+		}
+
+		if verdict.Reason != "" {
+			logx.AddJobAttrs(ctx, slog.String("ban_reason", string(verdict.Reason)))
 		}
 
 		banCtx := audit.EnsureMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))

@@ -23,6 +23,7 @@ const (
 	defaultBatchSize    = 100
 	defaultInterval     = time.Second
 	defaultWriteTimeout = 2 * time.Second
+	flushErrLogInterval = 10 * time.Second
 
 	droppedMetricName = "ori_clicks_dropped_total"
 	writtenMetricName = "ori_clicks_written_total"
@@ -94,6 +95,10 @@ type Recorder struct {
 	stopped  bool
 	exitCtx  context.Context
 	closeErr error
+
+	// 仅由单协程 loop -> flush 读写，避免 click 依赖 logx（维持 arch-check 边界），防止 DB 故障期每秒刷屏。
+	flushErrLast       time.Time
+	flushErrSuppressed int64
 }
 
 /*
@@ -291,8 +296,24 @@ func (r *Recorder) flush(batch []Click) {
 		return
 	}
 	if err != nil {
-		r.logger.ErrorContext(ctx, "flush clicks", "err", err, "clicks", len(batch))
+		r.logFlushError(ctx, err, len(batch))
 	}
+}
+
+func (r *Recorder) logFlushError(ctx context.Context, err error, clicks int) {
+	now := time.Now()
+	if !r.flushErrLast.IsZero() && now.Sub(r.flushErrLast) < flushErrLogInterval {
+		r.flushErrSuppressed++
+		return
+	}
+	suppressed := r.flushErrSuppressed
+	r.flushErrSuppressed = 0
+	r.flushErrLast = now
+	if suppressed > 0 {
+		r.logger.ErrorContext(ctx, "flush clicks", "err", err, "clicks", clicks, "suppressed", suppressed)
+		return
+	}
+	r.logger.ErrorContext(ctx, "flush clicks", "err", err, "clicks", clicks)
 }
 
 /*

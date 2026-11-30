@@ -1,7 +1,9 @@
 package click
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -684,4 +686,57 @@ func (s *tracingStore) RecordClicks(ctx context.Context, _ []Click) error {
 		s.onRecord(ctx)
 	}
 	return nil
+}
+
+type syncLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuf) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func TestFlushErrorLogIsThrottledWithSuppressedCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncLogBuf
+		logger := slog.New(slog.NewJSONHandler(&logs, nil))
+		store := &fnStore{fn: func(context.Context, []Click) error {
+			return errors.New("pg down")
+		}}
+		reg := prometheus.NewRegistry()
+		r := New(store, logger, reg, Options{Buffer: 16, BatchSize: 1, Interval: time.Hour})
+		t.Cleanup(func() {
+			_ = r.Close(context.Background())
+		})
+
+		// 10s 窗口内连续失败 4 次：只应输出第 1 条，抑制 3 条。
+		for range 4 {
+			record(r, 1)
+			synctest.Wait()
+		}
+		time.Sleep(flushErrLogInterval + time.Millisecond)
+		record(r, 1)
+		synctest.Wait()
+
+		lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
+		if len(lines) != 2 {
+			t.Fatalf("flush error logs = %d, want 2:\n%s", len(lines), string(logs.Bytes()))
+		}
+		var second map[string]any
+		if err := json.Unmarshal(lines[1], &second); err != nil {
+			t.Fatalf("decode second log: %v", err)
+		}
+		if second["suppressed"] != float64(3) {
+			t.Errorf("second flush error suppressed = %v, want 3", second["suppressed"])
+		}
+	})
 }

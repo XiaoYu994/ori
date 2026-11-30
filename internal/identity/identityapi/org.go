@@ -5,11 +5,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // OrgStore 定义自助创建组织需要的存储能力，由 postgres.Store 实现。
@@ -51,6 +53,7 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "org.create")
 	if h.orgs == nil {
 		h.logger.ErrorContext(r.Context(), "create org", "err", errors.New("org store is not configured"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
@@ -83,6 +86,7 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	logx.SetResource(r.Context(), "org", strconv.FormatInt(created.ID, 10))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, createOrgResponse{
 		ID:        created.ID,
 		Name:      created.Name,

@@ -32,8 +32,8 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 
 ## 结构化日志与宽访问日志（`internal/platform/logx`）
 
-- **统一根日志装配**：各进程统一通过 `logx.New`（配置加载失败或纯 CLI 兜底路径用 `logx.NewFallback`）构建 `*slog.Logger`，不裸用 `slog.Default()`，确保全局脱敏、`LevelVar` 动态调级与 `context` 顶层字段自动注入（`request_id`、`tenant_id`、`job_id`、`job_kind`、`trace_id`、`span_id`）一致生效。
-- **宽访问日志（Canonical Log Line）**：HTTP 请求期上下文维度通过 `logx.SetActor`、`logx.SetCacheResult`、`logx.SetError`、`logx.SetRateLimited` 汇总进挂载在 `context` 上的 `RequestEvent`（类比 Java MDC 的请求级摘要），请求结束时由外层 `observe` 中间件统一写出唯一一条访问日志；业务 handler 不重复打印请求日志。
+- **统一根日志装配**：各进程统一通过 `logx.New`（配置加载失败或纯 CLI 兜底路径用 `logx.NewFallback`）构建 `*slog.Logger`，并在启动后同步 `slog.SetDefault(logger)` 与 `redisdb.SetLogger(logger)`，确保全局键/值级纵深脱敏、UTC JSON 时间戳、`LevelVar` 动态调级（含 TTL 自动回滚）与 `context` 顶层字段去重自动注入（`request_id`、`client_request_id`、`tenant_id`、`actor`、`job_id`、`job_kind`、`trace_id`、`span_id`、`trace_sampled`）一致生效；内层日志不手动重复传入已由 `context` 注入的 `tenant_id`/`request_id`。
+- **宽访问日志与任务完成日志（Canonical Log Line）**：HTTP 请求期维度通过 `logx.SetActor`、`logx.SetAction`、`logx.SetResource`、`logx.SetOp`、`logx.SetErrorCode`、`logx.SetErrorCause`、`logx.SetCacheResult`、`logx.SetRateLimited` 与有界 `logx.AddAttrs`（上限 8 项，低基数、脱敏、绝不记录明文凭据或查询串）汇总进 `RequestEvent`（类比 Java MDC 的请求级摘要），请求结束时由外层 `observe` 中间件统一写出唯一一条访问日志（5xx 不与内层双打 `ERROR`）；后台任务通过 `logx.AddJobAttrs`（上限 12 项）挂接业务摘要，由 `job.Runner` 收尾输出唯一一条 `msg="job"` 完成日志；高频失败循环统一使用 `logx.Throttler` 节流并上报 `suppressed` 抑制计数。
 
 ## 数据库、SQL 与 PostgreSQL 实践
 

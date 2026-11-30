@@ -144,6 +144,7 @@ func RequireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 
 			ctx := withSessionInfo(reqCtx, info)
 			logx.SetActor(ctx, 0, string(identity.ActorUser), info.User.ID)
+			ctx = logx.WithActor(ctx, string(identity.ActorUser), info.User.ID)
 			if opts.WriteAction {
 				ctx = audit.WithMeta(ctx, audit.UserMeta(info.User.ID, httpx.RequestIDFrom(ctx)))
 			}

@@ -11,6 +11,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // 控制台全量机器可读错误码，与 api/openapi.yaml 中 components.schemas.ErrorCode 一一对应。
@@ -169,28 +170,40 @@ func InvalidFieldError(code, msg, field string) *httpx.APIError {
 
 /*
 WriteMappedError 按固定三步把领域或协议错误收口到统一 {code, message, details} 响应：
-1. 若已是 *httpx.APIError（显式覆盖或解码阶段构建），直接写出并在 >=500 时记录内部错误；
-2. 否则查集中领域错误映射表 mapDomainError；
+1. 若已是 *httpx.APIError（显式覆盖或解码阶段构建），直接写出并在 >=500 时将 op 与根因注入宽事件（未挂载宽事件时回退直接记日志）；
+2. 否则查集中领域错误映射表 mapDomainError（>=500 时同样挂载原始 err 为 Cause）；
 3. 未命中则交由 httpx.HandleStoreError 处理客户端取消、504 超时、503 过载与 500 兜底。
 */
 func WriteMappedError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, attrs ...any) {
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
+	ctx := r.Context()
 	if apiErr, ok := errors.AsType[*httpx.APIError](err); ok {
 		if apiErr.Status >= http.StatusInternalServerError {
-			args := append([]any{"code", apiErr.Code, "err", apiErr}, attrs...)
-			logger.ErrorContext(r.Context(), op, args...)
+			if logx.RequestEventFrom(ctx) != nil {
+				logx.SetOp(ctx, op)
+				httpx.AddEventAnyAttrs(ctx, attrs...)
+			} else {
+				args := append([]any{"code", apiErr.Code, "err", apiErr}, attrs...)
+				logger.ErrorContext(ctx, op, args...)
+			}
 		}
-		httpx.WriteAPIError(logger, r.Context(), w, apiErr)
+		httpx.WriteAPIError(logger, ctx, w, apiErr)
 		return
 	}
 	if mapped, ok := mapDomainError(err); ok {
 		if mapped.Status >= http.StatusInternalServerError {
-			args := append([]any{"code", mapped.Code, "err", err}, attrs...)
-			logger.ErrorContext(r.Context(), op, args...)
+			mapped = mapped.WithCause(err)
+			if logx.RequestEventFrom(ctx) != nil {
+				logx.SetOp(ctx, op)
+				httpx.AddEventAnyAttrs(ctx, attrs...)
+			} else {
+				args := append([]any{"code", mapped.Code, "err", err}, attrs...)
+				logger.ErrorContext(ctx, op, args...)
+			}
 		}
-		httpx.WriteAPIError(logger, r.Context(), w, mapped)
+		httpx.WriteAPIError(logger, ctx, w, mapped)
 		return
 	}
 	httpx.HandleStoreError(logger, w, r, op, err, attrs...)

@@ -24,6 +24,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/platform/events"
 	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/safehttp"
 )
 
@@ -134,6 +135,12 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		if p.WebhookID <= 0 || p.EventID == "" || !p.Event.Valid() {
 			return job.Permanent(errors.New("webhook payload missing required fields or invalid event"))
 		}
+		deliveryID := FormatDeliveryID(j.ID)
+		logx.AddJobAttrs(ctx,
+			slog.Int64("webhook_id", p.WebhookID),
+			slog.String("event", string(p.Event)),
+			slog.String("delivery_id", deliveryID),
+		)
 		isPing := p.Event == EventPing
 
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -161,6 +168,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		if err != nil || u.Hostname() == "" {
 			return job.Permanent(fmt.Errorf("%w: %q", ErrInvalidURL, target.URL))
 		}
+		logx.AddJobAttrs(ctx, slog.String("dest_host", logx.URLHost(target.URL)))
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
 		}
@@ -191,7 +199,6 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			return job.Permanent(fmt.Errorf("marshal webhook envelope: %w", err))
 		}
 
-		deliveryID := FormatDeliveryID(j.ID)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, bytes.NewReader(body))
 		if err != nil {
 			return job.Permanent(fmt.Errorf("build webhook request: %w", err))
@@ -247,6 +254,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			}
 		}
 		if outcome.httpStatus != nil {
+			logx.AddJobAttrs(ctx, slog.Int("http_status", *outcome.httpStatus))
 			httpSpan.SetAttributes(attribute.Int("http.response.status_code", *outcome.httpStatus))
 		}
 		httpSpan.SetAttributes(attribute.String("webhook.result", string(recStatus)))
@@ -283,8 +291,9 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			logger.ErrorContext(ctx, "record webhook delivery", "webhook_id", target.ID, "err", recErr)
 		} else if autoDisabled {
 			m.autoDisabled.Inc()
+			logx.AddJobAttrs(ctx, slog.Bool("auto_disabled", true))
 			logger.WarnContext(ctx, "webhook auto-disabled after consecutive failures",
-				"webhook_id", target.ID, "tenant_id", target.TenantID, "threshold", failureThreshold)
+				"webhook_id", target.ID, "threshold", failureThreshold)
 		}
 
 		if recErr == nil && (outcome.succeeded || terminalFailure) {

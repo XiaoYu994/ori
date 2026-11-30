@@ -13,6 +13,7 @@ import (
 
 	"ori/internal/platform/events"
 	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 	"ori/internal/tenant"
 )
 
@@ -108,6 +109,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 		if p.ImportJobID <= 0 || p.TenantID <= 0 {
 			return job.Permanent(errors.New("link.bulk_import payload missing import_job_id or tenant_id"))
 		}
+		logx.AddJobAttrs(ctx, slog.Int64("import_job_id", p.ImportJobID))
 
 		cur, rawCSV, err := opts.Store.GetImportJobForWorker(ctx, p.ImportJobID)
 		if err != nil {
@@ -117,6 +119,7 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 			}
 			return err
 		}
+		logx.AddJobAttrs(ctx, slog.Int("total_rows", cur.TotalRows))
 		if cur.TenantID != p.TenantID {
 			return job.Permanent(errors.New("import job tenant mismatch"))
 		}
@@ -151,6 +154,11 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 			if finErr != nil {
 				return handleChunkError(ctx, opts.Store, opts.Events, logger, metrics, cur, finErr)
 			}
+			logx.AddJobAttrs(ctx,
+				slog.Int("processed_rows", updated.ProcessedRows),
+				slog.Int("succeeded_rows", updated.SucceededRows),
+				slog.Int("failed_rows", updated.FailedRows),
+			)
 			recordOutcomeMetrics(metrics, updated, outcome)
 			publishImportTerminalOrProgress(ctx, opts.Events, logger, updated)
 			return nil
@@ -164,6 +172,11 @@ func NewWorkerHandler(opts WorkerHandlerOptions) job.Handler {
 			if chunkErr != nil {
 				return handleChunkError(ctx, opts.Store, opts.Events, logger, metrics, cur, chunkErr)
 			}
+			logx.AddJobAttrs(ctx,
+				slog.Int("processed_rows", updated.ProcessedRows),
+				slog.Int("succeeded_rows", updated.SucceededRows),
+				slog.Int("failed_rows", updated.FailedRows),
+			)
 			recordOutcomeMetrics(metrics, updated, outcome)
 			publishImportTerminalOrProgress(ctx, opts.Events, logger, updated)
 

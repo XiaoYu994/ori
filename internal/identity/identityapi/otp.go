@@ -11,6 +11,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const otpRollbackTimeout = 2 * time.Second
@@ -106,13 +107,23 @@ func dispatchOTPChallenge(
 		if httpx.IsClientGone(logger, r) {
 			return
 		}
+		ctx := r.Context()
+		hasEvent := logx.RequestEventFrom(ctx) != nil
 		if errors.Is(err, context.DeadlineExceeded) {
-			logger.WarnContext(r.Context(), "send "+string(channel)+" otp timed out", targetLogKey, maskedTarget, "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusGatewayTimeout, console.CodeRequestTimeout, "request timed out")
+			if hasEvent {
+				logx.SetOp(ctx, "send "+string(channel)+" otp timed out")
+			} else {
+				logger.WarnContext(ctx, "send "+string(channel)+" otp timed out", targetLogKey, maskedTarget, "err", err)
+			}
+			httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusGatewayTimeout, console.CodeRequestTimeout, "request timed out").WithCause(err))
 			return
 		}
-		logger.ErrorContext(r.Context(), "send "+string(channel)+" otp", targetLogKey, maskedTarget, "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadGateway, console.CodeProviderUnavailable, providerUnavailableMsg)
+		if hasEvent {
+			logx.SetOp(ctx, "send "+string(channel)+" otp")
+		} else {
+			logger.ErrorContext(ctx, "send "+string(channel)+" otp", targetLogKey, maskedTarget, "err", err)
+		}
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusBadGateway, console.CodeProviderUnavailable, providerUnavailableMsg).WithCause(err))
 		return
 	}
 

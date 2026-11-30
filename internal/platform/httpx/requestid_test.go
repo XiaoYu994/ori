@@ -107,6 +107,7 @@ func TestRequestIDTiesErrorAndAccessLog(t *testing.T) {
 	handler := srv.Handler(func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /fail", func(w http.ResponseWriter, r *http.Request) {
 			ctxRequestID = RequestIDFrom(r.Context())
+			srv.Logger().WarnContext(r.Context(), "inner warn")
 			HandleStoreError(srv.Logger(), w, r, "load item", errors.New("db down"), "code", "AbC123xy")
 		})
 	})
@@ -121,10 +122,12 @@ func TestRequestIDTiesErrorAndAccessLog(t *testing.T) {
 	if ctxRequestID != id {
 		t.Errorf("RequestIDFrom(ctx) = %q, want %q", ctxRequestID, id)
 	}
-	assertLogsShareRequestID(t, &buf, id, "load item", "request")
+	assertLogsShareRequestID(t, &buf, id, "inner warn", "request")
 	for _, entry := range logEntries(t, &buf) {
-		if entry["msg"] == "load item" && entry["code"] != "AbC123xy" {
-			t.Errorf("code = %v, want AbC123xy", entry["code"])
+		if entry["msg"] == "request" {
+			if entry["op"] != "load item" || entry["code"] != "AbC123xy" || entry["err_code"] != CodeInternalError || entry["err"] != "db down" {
+				t.Errorf("canonical error log = %+v", entry)
+			}
 		}
 	}
 }

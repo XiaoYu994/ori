@@ -9,9 +9,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"ori/internal/platform/job/jobpg"
 	"ori/internal/platform/logx"
 	"ori/internal/platform/pgdb"
+	"ori/internal/platform/redisdb"
 	"ori/internal/platform/tracex"
 	"ori/internal/risk"
 	"ori/internal/webhook"
@@ -71,21 +74,31 @@ func runWorker(cliOpts workerCLIOptions) error {
 	if err != nil {
 		return err
 	}
-	logger, levelVar := cfg.NewLoggerWithService(os.Stdout, "console-worker")
 	info := buildinfo.Current()
+	env := strings.TrimSpace(os.Getenv("ORI_ENV"))
+	logger, levelVar := logx.New(os.Stdout, logx.Options{
+		Format:  cfg.LogFormat,
+		Level:   cfg.LogLevel,
+		Service: "console-worker",
+		Version: info.Version,
+		Commit:  info.Commit,
+		Env:     env,
+	})
+	slog.SetDefault(logger)
+	redisdb.SetLogger(logger)
 	logger.Info("starting console-worker",
-		"version", info.Version,
-		"commit", info.Commit,
 		"build_time", info.BuildTime,
 		"go_version", info.GoVersion,
 	)
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	shutdownTracing, tracingEnabled, err := tracex.Init(initCtx, tracex.Options{
-		ServiceName: "console-worker",
-		Endpoint:    cfg.Tracing.Endpoint,
-		SampleRate:  cfg.Tracing.SampleRate,
-		Logger:      logger,
+		ServiceName:    "console-worker",
+		ServiceVersion: info.Version,
+		Environment:    env,
+		Endpoint:       cfg.Tracing.Endpoint,
+		SampleRate:     cfg.Tracing.SampleRate,
+		Logger:         logger,
 	})
 	initCancel()
 	if err != nil {
@@ -104,8 +117,10 @@ func runWorker(cliOpts workerCLIOptions) error {
 		logger.Info("tracing disabled: tracing.endpoint / OTEL_EXPORTER_OTLP_ENDPOINT is not set")
 	}
 
+	poolCfg := cfg.Pool
+	poolCfg.ApplicationName = "ori-worker"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	db, err := pgdb.Open(ctx, cfg.DatabaseURL, cfg.Pool)
+	db, err := pgdb.Open(ctx, cfg.DatabaseURL, poolCfg)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("connect postgres: %w", err)
@@ -119,6 +134,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewDBStatsCollector(db, "ori"),
 		httpx.NewBuildInfoCollector("console-worker", info.Version, info.Commit, info.GoVersion),
+		httpx.NewLogLevelCollector(levelVar),
 	)
 
 	storeFeatures := cfg.StoreFeatures()

@@ -456,28 +456,41 @@ func TestRedirectGatewayTimeout(t *testing.T) {
 		t.Errorf("body = %q, want it to mention the timeout", rec.Body.String())
 	}
 
-	var accessStatus float64
-	var timeoutCode any
+	var accessEntry map[string]any
+	var logCount int
 	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
 		if len(line) == 0 {
 			continue
 		}
+		logCount++
 		var entry map[string]any
 		if err := json.Unmarshal(line, &entry); err != nil {
 			t.Fatalf("decode log: %v\n%s", err, line)
 		}
-		switch entry["msg"] {
-		case "request":
-			accessStatus, _ = entry["status"].(float64)
-		case "request timed out":
-			timeoutCode = entry["code"]
+		if entry["msg"] == "request" {
+			accessEntry = entry
 		}
 	}
-	if int(accessStatus) != http.StatusGatewayTimeout {
-		t.Errorf("logged status = %v, want %d", accessStatus, http.StatusGatewayTimeout)
+	if logCount != 1 {
+		t.Fatalf("expected 1 canonical access log line, got %d:\n%s", logCount, buf.String())
 	}
-	if timeoutCode != "abc12345" {
-		t.Errorf("timeout log code = %v, want abc12345", timeoutCode)
+	if accessEntry == nil {
+		t.Fatalf("missing canonical request log:\n%s", buf.String())
+	}
+	if status, _ := accessEntry["status"].(float64); int(status) != http.StatusGatewayTimeout {
+		t.Errorf("logged status = %v, want %d", accessEntry["status"], http.StatusGatewayTimeout)
+	}
+	if accessEntry["code"] != "abc12345" {
+		t.Errorf("access log code = %v, want abc12345", accessEntry["code"])
+	}
+	if accessEntry["op"] != "get link" {
+		t.Errorf("access log op = %v, want %q", accessEntry["op"], "get link")
+	}
+	if accessEntry["err_code"] != "REQUEST_TIMEOUT" {
+		t.Errorf("access log err_code = %v, want REQUEST_TIMEOUT", accessEntry["err_code"])
+	}
+	if accessEntry["resource"] != "link:abc12345" {
+		t.Errorf("access log resource = %v, want link:abc12345", accessEntry["resource"])
 	}
 }
 
@@ -654,8 +667,11 @@ func TestRedirectNotFoundHTMLNegotiation(t *testing.T) {
 		if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &entry); err != nil {
 			t.Fatalf("decode access log: %v\n%s", err, logBuf.String())
 		}
-		if entry["err_msg"] != "LINK_NOT_FOUND" {
-			t.Errorf("access log err_msg = %v, want LINK_NOT_FOUND", entry["err_msg"])
+		if entry["err_code"] != "LINK_NOT_FOUND" {
+			t.Errorf("access log err_code = %v, want LINK_NOT_FOUND", entry["err_code"])
+		}
+		if entry["action"] != "link.redirect" || entry["resource"] != "link:AbC123xy" {
+			t.Errorf("access log action/resource = (%v, %v), want (link.redirect, link:AbC123xy)", entry["action"], entry["resource"])
 		}
 	})
 
@@ -739,4 +755,40 @@ func TestRedirectNotFoundHTMLNegotiation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRedirectAccessLogBusinessContext(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	store := &stubStore{links: map[string]*link.Link{
+		"AbC123xy": {
+			ID:       42,
+			TenantID: 9,
+			Code:     "AbC123xy",
+			URL:      "https://Example.COM:8443/path?secret_token=topsecret",
+		},
+	}}
+	srv := New(logger, store, 5*time.Second, newTestRegistry(), Options{})
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/r/AbC123xy", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	raw := logBuf.String()
+	if strings.Contains(raw, "topsecret") || strings.Contains(raw, "secret_token") {
+		t.Fatalf("redirect access log leaked query string: %s", raw)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &entry); err != nil {
+		t.Fatalf("decode access log: %v\n%s", err, raw)
+	}
+	if entry["action"] != "link.redirect" || entry["resource"] != "link:AbC123xy" {
+		t.Errorf("action/resource = (%v, %v), want (link.redirect, link:AbC123xy)", entry["action"], entry["resource"])
+	}
+	if entry["tenant_id"] != float64(9) || entry["link_id"] != float64(42) {
+		t.Errorf("tenant_id/link_id = (%v, %v), want (9, 42)", entry["tenant_id"], entry["link_id"])
+	}
+	if entry["dest_host"] != "example.com" {
+		t.Errorf("dest_host = %v, want example.com", entry["dest_host"])
+	}
 }

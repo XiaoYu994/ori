@@ -125,3 +125,22 @@ func TestQueryTracer(t *testing.T) {
 		t.Errorf("real error span status=%v events=%d, want Error with exception event", spans[3].Status.Code, len(spans[3].Events))
 	}
 }
+
+func TestParseConnConfigApplicationName(t *testing.T) {
+	cfg, err := parseConnConfig("postgres://ori:ori@127.0.0.1:5432/ori?sslmode=disable", PoolConfig{ApplicationName: "ori-console"})
+	if err != nil {
+		t.Fatalf("parseConnConfig: %v", err)
+	}
+	if got := cfg.RuntimeParams["application_name"]; got != "ori-console" {
+		t.Errorf("application_name = %q, want ori-console", got)
+	}
+
+	// DSN 显式指定 application_name 时保留 DSN 值。
+	cfgCustom, err := parseConnConfig("postgres://ori:ori@127.0.0.1:5432/ori?application_name=custom-app", PoolConfig{ApplicationName: "ori-console"})
+	if err != nil {
+		t.Fatalf("parseConnConfig custom: %v", err)
+	}
+	if got := cfgCustom.RuntimeParams["application_name"]; got != "custom-app" {
+		t.Errorf("custom application_name = %q, want custom-app", got)
+	}
+}

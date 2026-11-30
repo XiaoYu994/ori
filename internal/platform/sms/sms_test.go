@@ -14,17 +14,20 @@ import (
 	"time"
 )
 
-func TestWebhookConfigRedactsToken(t *testing.T) {
+func TestWebhookConfigRedactsTokenAndURL(t *testing.T) {
 	cfg := WebhookConfig{
-		URL:     "https://sms.example.com/send",
+		URL:     "https://smsuser:urlpass@sms.example.com/send?token=query-secret&env=prod",
 		Token:   "super-secret-sms-token",
 		Timeout: 3 * time.Second,
 	}
-	if strings.Contains(cfg.String(), "super-secret-sms-token") {
-		t.Fatalf("WebhookConfig.String() leaked token: %s", cfg.String())
+	got := cfg.String()
+	for _, secret := range []string{"super-secret-sms-token", "urlpass", "query-secret"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("WebhookConfig.String() leaked %q: %s", secret, got)
+		}
 	}
-	if !strings.Contains(cfg.String(), "[REDACTED]") {
-		t.Fatalf("WebhookConfig.String() missing redacted marker: %s", cfg.String())
+	if !strings.Contains(got, "[REDACTED]") || !strings.Contains(got, "env=prod") {
+		t.Fatalf("WebhookConfig.String() missing expected markers: %s", got)
 	}
 }
 

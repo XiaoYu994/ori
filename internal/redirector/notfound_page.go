@@ -485,7 +485,7 @@ func (s *Server) writeNotFoundHTML(r *http.Request, w http.ResponseWriter) {
 	}
 
 	// 与 httpx.WriteError 对齐：将业务错误码写入请求宽事件与链路追踪。
-	logx.SetError(r.Context(), "LINK_NOT_FOUND")
+	logx.SetErrorCode(r.Context(), "LINK_NOT_FOUND")
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")

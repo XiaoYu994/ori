@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -33,6 +34,7 @@ import (
 	"ori/internal/platform/logx"
 	"ori/internal/platform/pgdb"
 	"ori/internal/platform/ratelimit/redisrl"
+	"ori/internal/platform/redisdb"
 	"ori/internal/platform/tracex"
 	"ori/internal/sse"
 	"ori/internal/webhook"
@@ -43,21 +45,31 @@ func runServe(cliOpts serveCLIOptions) error {
 	if err != nil {
 		return err
 	}
-	logger, levelVar := cfg.NewLoggerWithService(os.Stdout, "console")
 	info := buildinfo.Current()
+	env := strings.TrimSpace(os.Getenv("ORI_ENV"))
+	logger, levelVar := logx.New(os.Stdout, logx.Options{
+		Format:  cfg.LogFormat,
+		Level:   cfg.LogLevel,
+		Service: "console",
+		Version: info.Version,
+		Commit:  info.Commit,
+		Env:     env,
+	})
+	slog.SetDefault(logger)
+	redisdb.SetLogger(logger)
 	logger.Info("starting console",
-		"version", info.Version,
-		"commit", info.Commit,
 		"build_time", info.BuildTime,
 		"go_version", info.GoVersion,
 	)
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	shutdownTracing, tracingEnabled, err := tracex.Init(initCtx, tracex.Options{
-		ServiceName: "console",
-		Endpoint:    cfg.Tracing.Endpoint,
-		SampleRate:  cfg.Tracing.SampleRate,
-		Logger:      logger,
+		ServiceName:    "console",
+		ServiceVersion: info.Version,
+		Environment:    env,
+		Endpoint:       cfg.Tracing.Endpoint,
+		SampleRate:     cfg.Tracing.SampleRate,
+		Logger:         logger,
 	})
 	initCancel()
 	if err != nil {
@@ -76,8 +88,10 @@ func runServe(cliOpts serveCLIOptions) error {
 		logger.Info("tracing disabled: tracing.endpoint / OTEL_EXPORTER_OTLP_ENDPOINT is not set")
 	}
 
+	poolCfg := cfg.Pool
+	poolCfg.ApplicationName = "ori-console"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	db, err := pgdb.Open(ctx, cfg.DatabaseURL, cfg.Pool)
+	db, err := pgdb.Open(ctx, cfg.DatabaseURL, poolCfg)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("connect postgres: %w", err)
@@ -92,6 +106,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		collectors.NewDBStatsCollector(db, "ori"),
 		httpx.NewBuildInfoCollector("console", info.Version, info.Commit, info.GoVersion),
+		httpx.NewLogLevelCollector(levelVar),
 	)
 
 	storeFeatures := cfg.StoreFeatures()
@@ -215,22 +230,23 @@ func runServe(cliOpts serveCLIOptions) error {
 
 	// 鉴权、会话和成员管理都直接用 identityStore，缓存不参与身份与成员校验。
 	srv := console.New(logger, cfg.RequestTimeout, registry, console.Options{
-		Keys:              identityStore,
-		Authorizer:        identity.NewMapAuthorizer(),
-		Sessions:          sessions,
-		IdentityBinder:    identityBinder,
-		AuthMethods:       authMethods,
-		Modules:           modules,
-		Idempotency:       idemStore,
-		RiskScanEnabled:   cfg.Features.RiskScan,
-		EmailEnabled:      cfg.EmailEnabled,
-		WebDistDir:        cfg.WebDistDir,
-		PublicBaseURL:     cfg.PublicBaseURL,
-		TrustProxyHeaders: cfg.Proxy.TrustHeaders,
-		TrustedProxyCIDRs: cfg.Proxy.TrustedCIDRs,
-		IPRateLimit:       cfg.IPRateLimit,
-		IPRateBurst:       cfg.IPRateBurst,
-		RateLimitRedis:    rlRedis,
+		Keys:                   identityStore,
+		Authorizer:             identity.NewMapAuthorizer(),
+		Sessions:               sessions,
+		IdentityBinder:         identityBinder,
+		AuthMethods:            authMethods,
+		Modules:                modules,
+		Idempotency:            idemStore,
+		RiskScanEnabled:        cfg.Features.RiskScan,
+		EmailEnabled:           cfg.EmailEnabled,
+		WebDistDir:             cfg.WebDistDir,
+		PublicBaseURL:          cfg.PublicBaseURL,
+		TrustProxyHeaders:      cfg.Proxy.TrustHeaders,
+		TrustedProxyCIDRs:      cfg.Proxy.TrustedCIDRs,
+		IPRateLimit:            cfg.IPRateLimit,
+		IPRateBurst:            cfg.IPRateBurst,
+		RateLimitRedis:         rlRedis,
+		AccessLogSlowThreshold: cfg.AccessLogSlowThreshold,
 	})
 	logger.Info("console rate limiter initialized", "mode", srv.RateLimitMode())
 	/*

@@ -14,6 +14,9 @@ import (
 	"ori/internal/platform/ratelimit/redisrl"
 )
 
+// DefaultAccessLogSlowThreshold 是管理进程访问日志判定慢请求并升为 Warn 的默认耗时门槛。
+const DefaultAccessLogSlowThreshold = 500 * time.Millisecond
+
 // Options 是管理进程的鉴权、授权、可插拔认证方式与业务模块装配选项。
 type Options struct {
 	Keys       APIKeyAuthenticator
@@ -46,6 +49,8 @@ type Options struct {
 	// RateLimitRedis 非空时租户与 IP 限流器切换为 Redis Lua 分布式模式，失败时自动降级本地桶。
 	RateLimitRedis   redisrl.Scripter
 	RateLimitTimeout time.Duration
+	// AccessLogSlowThreshold 是管理面访问日志标记 slow=true 并升为 Warn 的耗时门槛（<=0 时用 DefaultAccessLogSlowThreshold）。
+	AccessLogSlowThreshold time.Duration
 }
 
 // Server 持有管理进程壳层核心依赖与已注册的业务模块，复用 httpx 提供的运维端点与通用中间件。
@@ -78,28 +83,29 @@ type Server struct {
 
 // serverDeps 是 newServer 的参数，避免一长串容易错位的位置参数。
 type serverDeps struct {
-	logger            *slog.Logger
-	keys              APIKeyAuthenticator
-	sessions          SessionAuthenticator
-	authorizer        Authorizer
-	sessionMgr        SessionManager
-	identityBinder    IdentityBinder
-	authMethods       []AuthMethod
-	modules           []Module
-	idempotency       IdempotencyStore
-	riskScanEnabled   bool
-	emailEnabled      bool
-	webDistDir        string
-	publicBaseURL     string
-	sessionTTL        time.Duration
-	trustProxyHeaders bool
-	trustedProxyCIDRs []netip.Prefix
-	ipRateLimit       int
-	ipRateBurst       int
-	rateLimitRedis    redisrl.Scripter
-	rateLimitTimeout  time.Duration
-	requestTimeout    time.Duration
-	registry          *prometheus.Registry
+	logger                 *slog.Logger
+	keys                   APIKeyAuthenticator
+	sessions               SessionAuthenticator
+	authorizer             Authorizer
+	sessionMgr             SessionManager
+	identityBinder         IdentityBinder
+	authMethods            []AuthMethod
+	modules                []Module
+	idempotency            IdempotencyStore
+	riskScanEnabled        bool
+	emailEnabled           bool
+	webDistDir             string
+	publicBaseURL          string
+	sessionTTL             time.Duration
+	trustProxyHeaders      bool
+	trustedProxyCIDRs      []netip.Prefix
+	ipRateLimit            int
+	ipRateBurst            int
+	rateLimitRedis         redisrl.Scripter
+	rateLimitTimeout       time.Duration
+	accessLogSlowThreshold time.Duration
+	requestTimeout         time.Duration
+	registry               *prometheus.Registry
 }
 
 /*
@@ -110,34 +116,43 @@ Keys 和 Sessions 都为空时，管理请求返回 500。
 */
 func New(logger *slog.Logger, requestTimeout time.Duration, registry *prometheus.Registry, opts Options) *Server {
 	return newServer(serverDeps{
-		logger:            logger,
-		keys:              opts.Keys,
-		sessions:          opts.Sessions,
-		authorizer:        opts.Authorizer,
-		sessionMgr:        opts.Sessions,
-		identityBinder:    opts.IdentityBinder,
-		authMethods:       opts.AuthMethods,
-		modules:           opts.Modules,
-		idempotency:       opts.Idempotency,
-		riskScanEnabled:   opts.RiskScanEnabled,
-		emailEnabled:      opts.EmailEnabled,
-		webDistDir:        opts.WebDistDir,
-		publicBaseURL:     opts.PublicBaseURL,
-		sessionTTL:        opts.SessionTTL,
-		trustProxyHeaders: opts.TrustProxyHeaders,
-		trustedProxyCIDRs: opts.TrustedProxyCIDRs,
-		ipRateLimit:       opts.IPRateLimit,
-		ipRateBurst:       opts.IPRateBurst,
-		rateLimitRedis:    opts.RateLimitRedis,
-		rateLimitTimeout:  opts.RateLimitTimeout,
-		requestTimeout:    requestTimeout,
-		registry:          registry,
+		logger:                 logger,
+		keys:                   opts.Keys,
+		sessions:               opts.Sessions,
+		authorizer:             opts.Authorizer,
+		sessionMgr:             opts.Sessions,
+		identityBinder:         opts.IdentityBinder,
+		authMethods:            opts.AuthMethods,
+		modules:                opts.Modules,
+		idempotency:            opts.Idempotency,
+		riskScanEnabled:        opts.RiskScanEnabled,
+		emailEnabled:           opts.EmailEnabled,
+		webDistDir:             opts.WebDistDir,
+		publicBaseURL:          opts.PublicBaseURL,
+		sessionTTL:             opts.SessionTTL,
+		trustProxyHeaders:      opts.TrustProxyHeaders,
+		trustedProxyCIDRs:      opts.TrustedProxyCIDRs,
+		ipRateLimit:            opts.IPRateLimit,
+		ipRateBurst:            opts.IPRateBurst,
+		rateLimitRedis:         opts.RateLimitRedis,
+		rateLimitTimeout:       opts.RateLimitTimeout,
+		accessLogSlowThreshold: opts.AccessLogSlowThreshold,
+		requestTimeout:         requestTimeout,
+		registry:               registry,
 	})
 }
 
 func newServer(d serverDeps) *Server {
 	base := httpx.New(d.logger, d.requestTimeout, d.registry)
 	base.SetTrustedProxies(d.trustProxyHeaders, d.trustedProxyCIDRs)
+	slowThreshold := d.accessLogSlowThreshold
+	if slowThreshold <= 0 {
+		slowThreshold = DefaultAccessLogSlowThreshold
+	}
+	base.SetAccessLog(httpx.AccessLogOptions{
+		SampleRate:    1,
+		SlowThreshold: slowThreshold,
+	})
 	logger := base.Logger()
 	csrf := http.NewCrossOriginProtection()
 

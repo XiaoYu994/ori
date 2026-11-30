@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 
 	"ori/internal/platform/logx"
 )
@@ -275,14 +278,18 @@ func TestCanonicalLogLineEnrichmentAndGrading(t *testing.T) {
 			},
 		},
 		{
-			name:      "403 error includes err_msg at warn level",
+			name:      "403 error includes err_code at warn level",
 			wantLevel: "WARN",
 			handle: func(srv *Server, w http.ResponseWriter, r *http.Request) {
 				logx.SetActor(r.Context(), 9, "user", 3)
+				logx.SetAction(r.Context(), "link.delete")
+				logx.SetResource(r.Context(), "link", "AbC123xy")
+				logx.AddAttrs(r.Context(), slog.String("dest_host", "example.com"))
 				WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 			},
 			check: func(t *testing.T, entry map[string]any) {
-				if entry["err_msg"] != CodeForbidden || entry["actor"] != "user:3" || entry["tenant_id"] != float64(9) {
+				if entry["err_code"] != CodeForbidden || entry["actor"] != "user:3" || entry["tenant_id"] != float64(9) ||
+					entry["action"] != "link.delete" || entry["resource"] != "link:AbC123xy" || entry["dest_host"] != "example.com" {
 					t.Errorf("403 entry = %+v", entry)
 				}
 			},
@@ -295,7 +302,7 @@ func TestCanonicalLogLineEnrichmentAndGrading(t *testing.T) {
 				WriteError(srv.Logger(), r.Context(), w, http.StatusTooManyRequests, CodeRateLimitExceeded, "rate limit exceeded")
 			},
 			check: func(t *testing.T, entry map[string]any) {
-				if entry["retry_after"] != float64(5) || entry["err_msg"] != CodeRateLimitExceeded {
+				if entry["retry_after"] != float64(5) || entry["err_code"] != CodeRateLimitExceeded {
 					t.Errorf("429 entry = %+v", entry)
 				}
 			},
@@ -409,4 +416,135 @@ func TestAccessLogSamplingRetainsErrorsAndSlowRequests(t *testing.T) {
 			t.Errorf("missing retained path %s in %+v", want, gotPaths)
 		}
 	}
+}
+
+func TestAccessLogSamplingTraceAlignedAndEmitsSampleRate(t *testing.T) {
+	t.Run("sampled trace always retains info log without sample_rate", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := New(logger, 5*time.Second, newTestRegistry())
+		srv.SetAccessLog(AccessLogOptions{SampleRate: 0, SlowThreshold: time.Hour})
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /ok", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		})
+
+		traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+		spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+		sampledSC := trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID:    traceID,
+			SpanID:     spanID,
+			TraceFlags: trace.FlagsSampled,
+		})
+		req := httptest.NewRequest(http.MethodGet, "/ok", nil)
+		req = req.WithContext(trace.ContextWithSpanContext(req.Context(), sampledSC))
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+
+		entry := oneLogEntry(t, &buf)
+		if entry["status"] != float64(200) || entry["trace_sampled"] != true {
+			t.Errorf("entry = %+v, want status=200 trace_sampled=true", entry)
+		}
+		if _, hasSR := entry["sample_rate"]; hasSR {
+			t.Errorf("trace-forced log should not emit sample_rate: %+v", entry)
+		}
+	})
+
+	t.Run("kept randomly sampled info log emits sample_rate", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := New(logger, 5*time.Second, newTestRegistry())
+		srv.SetAccessLog(AccessLogOptions{SampleRate: 0.999999, SlowThreshold: time.Hour})
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /ok", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+		})
+
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok", nil))
+		entry := oneLogEntry(t, &buf)
+		if entry["sample_rate"] != 0.999999 {
+			t.Errorf("sample_rate = %v, want 0.999999", entry["sample_rate"])
+		}
+	})
+}
+
+func TestHandleStoreErrorSingleErrorLogAndPanicNotDoubleError(t *testing.T) {
+	t.Run("store error emits single ERROR canonical log line when RequestEvent is mounted", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := New(logger, 5*time.Second, newTestRegistry())
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /fail", func(w http.ResponseWriter, r *http.Request) {
+				HandleStoreError(srv.Logger(), w, r, "get link", errors.New("connection refused"), "code", "AbC123xy")
+			})
+		})
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/fail", nil))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+
+		entry := oneLogEntry(t, &buf)
+		if entry["level"] != "ERROR" || entry["msg"] != "request" || entry["op"] != "get link" ||
+			entry["err_code"] != CodeInternalError || entry["err"] != "connection refused" || entry["code"] != "AbC123xy" {
+			t.Errorf("canonical error log = %+v", entry)
+		}
+	})
+
+	t.Run("store error falls back to direct log when RequestEvent is absent", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&buf, nil))
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/fail", nil)
+		HandleStoreError(logger, rec, req, "get link", errors.New("boom"))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		entry := oneLogEntry(t, &buf)
+		if entry["level"] != "ERROR" || entry["msg"] != "get link" || entry["err"] != "boom" {
+			t.Errorf("fallback log = %+v", entry)
+		}
+	})
+
+	t.Run("panic emits recoverer ERROR stack plus WARN canonical log without double ERROR", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := New(logger, 5*time.Second, newTestRegistry())
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /panic", func(http.ResponseWriter, *http.Request) {
+				panic("kaboom")
+			})
+		})
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+
+		entries := logEntries(t, &buf)
+		if len(entries) != 2 {
+			t.Fatalf("entries = %d, want 2: %s", len(entries), buf.String())
+		}
+		errorCount := 0
+		var sawPanic, sawAccess bool
+		for _, e := range entries {
+			if e["level"] == "ERROR" {
+				errorCount++
+			}
+			switch e["msg"] {
+			case "panic":
+				sawPanic = true
+				if e["level"] != "ERROR" {
+					t.Errorf("panic log level = %v, want ERROR", e["level"])
+				}
+			case "request":
+				sawAccess = true
+				if e["level"] != "WARN" || e["panic"] != true || e["op"] != "panic" || e["err_code"] != CodeInternalError {
+					t.Errorf("access log after panic = %+v", e)
+				}
+			}
+		}
+		if errorCount != 1 || !sawPanic || !sawAccess {
+			t.Fatalf("errorCount=%d sawPanic=%v sawAccess=%v entries=%+v", errorCount, sawPanic, sawAccess, entries)
+		}
+	})
 }

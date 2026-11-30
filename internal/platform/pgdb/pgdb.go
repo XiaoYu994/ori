@@ -22,6 +22,8 @@ type PoolConfig struct {
 	MaxIdleConns    int
 	ConnMaxLifetime time.Duration
 	ConnMaxIdleTime time.Duration
+	// ApplicationName 写入 PG 会话的 application_name（DSN 未显式指定时生效），便于在 pg_stat_activity 区分进程来源。
+	ApplicationName string
 }
 
 // DefaultPoolConfig 返回本地开发的默认连接池参数。
@@ -39,11 +41,10 @@ Open 打开 PostgreSQL 连接池并确认能连上。
 DSN 形如 postgres://user:pass@host:5432/db?sslmode=disable。
 */
 func Open(ctx context.Context, dsn string, cfg PoolConfig) (*sql.DB, error) {
-	connCfg, err := pgx.ParseConfig(dsn)
+	connCfg, err := parseConnConfig(dsn, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+		return nil, err
 	}
-	connCfg.Tracer = queryTracer{}
 	db := stdlib.OpenDB(*connCfg)
 	db.SetMaxOpenConns(cfg.MaxOpenConns)
 	db.SetMaxIdleConns(cfg.MaxIdleConns)
@@ -55,6 +56,23 @@ func Open(ctx context.Context, dsn string, cfg PoolConfig) (*sql.DB, error) {
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 	return db, nil
+}
+
+func parseConnConfig(dsn string, cfg PoolConfig) (*pgx.ConnConfig, error) {
+	connCfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	if cfg.ApplicationName != "" {
+		if connCfg.RuntimeParams == nil {
+			connCfg.RuntimeParams = make(map[string]string, 1)
+		}
+		if connCfg.RuntimeParams["application_name"] == "" {
+			connCfg.RuntimeParams["application_name"] = cfg.ApplicationName
+		}
+	}
+	connCfg.Tracer = queryTracer{}
+	return connCfg, nil
 }
 
 // IsUniqueViolation 报告错误是否是 PostgreSQL 的唯一约束冲突（SQLSTATE 23505）。

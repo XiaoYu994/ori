@@ -53,10 +53,12 @@ func TestInitInMemorySamplingAndServiceName(t *testing.T) {
 
 	exp := tracetest.NewInMemoryExporter()
 	shutdown, enabled, err := Init(context.Background(), Options{
-		ServiceName: "console",
-		SampleRate:  1.0,
-		Exporter:    exp,
-		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ServiceName:    "console",
+		ServiceVersion: "v1.4.0",
+		Environment:    "staging",
+		SampleRate:     1.0,
+		Exporter:       exp,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatalf("Init returned error: %v", err)
@@ -88,14 +90,19 @@ func TestInitInMemorySamplingAndServiceName(t *testing.T) {
 		t.Errorf("span name = %q, want root-op", spans[0].Name)
 	}
 
-	var gotService string
+	var gotService, gotVersion, gotEnv string
 	for _, attr := range spans[0].Resource.Attributes() {
-		if attr.Key == semconv.ServiceNameKey {
+		switch attr.Key {
+		case semconv.ServiceNameKey:
 			gotService = attr.Value.AsString()
+		case semconv.ServiceVersionKey:
+			gotVersion = attr.Value.AsString()
+		case semconv.DeploymentEnvironmentNameKey:
+			gotEnv = attr.Value.AsString()
 		}
 	}
-	if gotService != "console" {
-		t.Errorf("service.name = %q, want console", gotService)
+	if gotService != "console" || gotVersion != "v1.4.0" || gotEnv != "staging" {
+		t.Errorf("resource = (service=%q, version=%q, env=%q), want (console, v1.4.0, staging)", gotService, gotVersion, gotEnv)
 	}
 }
 

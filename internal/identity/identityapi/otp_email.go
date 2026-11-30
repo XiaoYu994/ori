@@ -10,6 +10,7 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/mailer"
 )
 
@@ -114,6 +115,8 @@ func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "auth.otp_send")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 
 	body, ok := console.ReadSmallRequestBody(logger, w, r)
 	if !ok {
@@ -177,6 +180,8 @@ func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 }
 
 func (m *EmailOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer console.SessionIssuer) {
+	logx.SetAction(r.Context(), "auth.otp_verify")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 	email, code, id, ok := m.parseVerifyRequest(w, r, logger)
 	if !ok {
 		return
@@ -189,6 +194,8 @@ func (m *EmailOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request
 }
 
 func (m *EmailOTPAuthMethod) handleBind(w http.ResponseWriter, r *http.Request, logger *slog.Logger, binder console.IdentityBinder) {
+	logx.SetAction(r.Context(), "auth.otp_bind")
+	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 	email, code, id, ok := m.parseVerifyRequest(w, r, logger)
 	if !ok {
 		return

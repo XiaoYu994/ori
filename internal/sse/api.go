@@ -20,6 +20,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/platform/events"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const (
@@ -207,6 +208,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
 	}
+	logx.SetAction(r.Context(), "events.stream")
 	if h.rejectIfDraining(w, r) {
 		return
 	}
@@ -234,8 +236,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.metrics.connectionsTotal.WithLabelValues("rejected_broker").Inc()
-		h.logger.WarnContext(r.Context(), "subscribe tenant events failed",
-			"tenant_id", p.Tenant.ID, "err", err)
+		h.logger.WarnContext(r.Context(), "subscribe tenant events failed", "err", err)
 		w.Header().Set("Retry-After", sseRetryAfterHeader)
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, console.CodeServiceOverloaded, "event stream temporarily unavailable")
 		return
@@ -260,8 +261,13 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	defer h.metrics.activeConnections.Dec()
 
 	closeReason := "closed_client"
+	var eventsDelivered int64
 	defer func() {
 		h.metrics.connectionsTotal.WithLabelValues(closeReason).Inc()
+		logx.AddAttrs(r.Context(),
+			slog.String("close_reason", closeReason),
+			slog.Int64("events_delivered", eventsDelivered),
+		)
 	}()
 
 	rc := http.NewResponseController(w)
@@ -277,6 +283,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.metrics.eventsDelivered.WithLabelValues(sseResyncEventType).Inc()
+		eventsDelivered++
 	}
 
 	heartbeat := time.NewTicker(h.opts.HeartbeatInterval)
@@ -336,6 +343,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			h.metrics.eventsDelivered.WithLabelValues(string(ev.Type)).Inc()
+			eventsDelivered++
 		}
 	}
 }
