@@ -9,17 +9,18 @@ Package click 异步累计短链点击，并负责来源、设备、系统、浏
 package click
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"hash"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/medama-io/go-useragent"
 	"github.com/medama-io/go-useragent/agents"
-
-	"ori/internal/link"
 )
 
 /*
@@ -209,13 +210,13 @@ func NewClick(in Input) Click {
 
 func classifyUserAgent(raw string) (UserAgentSummary, bool) {
 	ua := truncate(raw, maxUserAgentBytes)
-	lower := strings.ToLower(ua)
+	hints := scanUAHints(ua)
 
-	cli := isCLI(lower)
-	explicitBot := isExplicitBot(lower)
+	cli := hints&uaHintCLI != 0
+	explicitBot := hints&uaHintExplicitBot != 0
 	var inApp string
 	if !cli && !explicitBot {
-		inApp = inAppBrowser(lower)
+		inApp = inAppBrowserFromHints(hints)
 	}
 
 	var parsed useragent.UserAgent
@@ -225,7 +226,7 @@ func classifyUserAgent(raw string) (UserAgentSummary, bool) {
 	}
 
 	// CLI 工具与已识别的 App 内置浏览器（如 Instagram WebView）不交给库的 Bot 与通用 "bot" 词界判定，避免误伤。
-	bot := explicitBot || (!cli && inApp == "" && (hasWordBoundedBot(lower) || parsed.IsBot()))
+	bot := explicitBot || (!cli && inApp == "" && (hints&uaHintWordBot != 0 || parsed.IsBot()))
 	if bot {
 		return UserAgentSummary{
 			Device:  DeviceBot,
@@ -234,8 +235,8 @@ func classifyUserAgent(raw string) (UserAgentSummary, bool) {
 		}, true
 	}
 
-	osName := resolveOS(lower, parsed, cli)
-	device := resolveDevice(lower, parsed, osName, cli)
+	osName := resolveOS(hints, parsed, cli)
+	device := resolveDevice(hints, parsed, osName, cli)
 	browser := resolveBrowser(parsed, inApp, cli)
 	return UserAgentSummary{
 		Device:  device,
@@ -249,6 +250,13 @@ NormalizeCountry 校验并标准化两位 ISO 3166-1 alpha-2 国家/地区码。
 剔除代理常用占位符 "XX"（未知）与 "T1"（Tor），非法或空值统一返回 CountryUnknown。
 */
 func NormalizeCountry(raw string) string {
+	// 热路径：常见代理头（如 "US"、"CN"）已是大写两位 ASCII，跳过 TrimSpace/ToUpper。
+	if len(raw) == 2 && raw[0] >= 'A' && raw[0] <= 'Z' && raw[1] >= 'A' && raw[1] <= 'Z' {
+		if raw == "XX" {
+			return CountryUnknown
+		}
+		return raw
+	}
 	code := strings.ToUpper(strings.TrimSpace(raw))
 	if len(code) != 2 {
 		return CountryUnknown
@@ -282,6 +290,9 @@ func referrerHost(raw string) string {
 	if len(raw) > maxRefererBytes || !utf8.ValidString(raw) {
 		return ReferrerOther
 	}
+	if host, ok := fastReferrerHost(raw); ok {
+		return host
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ReferrerOther
@@ -294,6 +305,74 @@ func referrerHost(raw string) string {
 	return host
 }
 
+// fastReferrerHost 对常规无转义、无 userinfo、无 IPv6 方括号的 http:// / https:// / // Referer 做零分配 host 提取；
+// authority 中一旦出现主机名/端口以外的字符（含 '@'、'^'、'{'、'%'、方括号、空白或控制符）即回退 url.Parse，
+// 确保对不可信 Referer 头与 url.Parse 的报错及主机名语义完全一致。
+func fastReferrerHost(raw string) (string, bool) {
+	var rest string
+	switch {
+	case strings.HasPrefix(raw, "https://"):
+		rest = raw[len("https://"):]
+	case strings.HasPrefix(raw, "http://"):
+		rest = raw[len("http://"):]
+	case strings.HasPrefix(raw, "//"):
+		rest = raw[len("//"):]
+	default:
+		return "", false
+	}
+	end := len(rest)
+	for i := range len(rest) {
+		c := rest[i]
+		if c == '/' || c == '?' || c == '#' {
+			end = i
+			break
+		}
+		if !isFastHostAuthorityByte(c) {
+			return "", false
+		}
+	}
+	for i := end; i < len(rest); i++ {
+		if rest[i] < 0x20 || rest[i] == 0x7f || rest[i] == '%' {
+			return "", false
+		}
+	}
+	authority := rest[:end]
+	host := authority
+	if colon := strings.IndexByte(authority, ':'); colon >= 0 {
+		if strings.IndexByte(authority[colon+1:], ':') >= 0 {
+			return "", false
+		}
+		for i := colon + 1; i < len(authority); i++ {
+			if authority[i] < '0' || authority[i] > '9' {
+				return "", false
+			}
+		}
+		host = authority[:colon]
+	}
+	hasUpper := false
+	for i := range len(host) {
+		if host[i] >= 'A' && host[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if hasUpper {
+		host = strings.ToLower(host)
+	}
+	host = strings.TrimPrefix(host, "www.")
+	if host == "" || len(host) > 255 {
+		return ReferrerOther, true
+	}
+	return host, true
+}
+
+func isFastHostAuthorityByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') ||
+		(c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') ||
+		c == '.' || c == '-' || c == ':'
+}
+
 func hasASCIIControl(s string) bool {
 	for i := range len(s) {
 		if s[i] < 0x20 || s[i] == 0x7f {
@@ -303,7 +382,7 @@ func hasASCIIControl(s string) bool {
 	return false
 }
 
-func resolveOS(lower string, parsed useragent.UserAgent, cli bool) string {
+func resolveOS(hints uaHintMask, parsed useragent.UserAgent, cli bool) string {
 	if cli {
 		return OSOther
 	}
@@ -322,49 +401,35 @@ func resolveOS(lower string, parsed useragent.UserAgent, cli bool) string {
 		return OSLinux
 	}
 	switch {
-	case strings.Contains(lower, "ipad"),
-		strings.Contains(lower, "iphone"),
-		strings.Contains(lower, "ipod"),
-		strings.Contains(lower, "cpu os "):
+	case hints&(uaHintIPad|uaHintIPhone|uaHintIPod|uaHintCPUOS) != 0:
 		return OSIOS
-	case strings.Contains(lower, "android"):
+	case hints&uaHintAndroid != 0:
 		return OSAndroid
-	case strings.Contains(lower, "windows nt"),
-		strings.Contains(lower, "windows"):
+	case hints&uaHintWindows != 0:
 		return OSWindows
-	case strings.Contains(lower, "macintosh"),
-		strings.Contains(lower, "mac os x"):
+	case hints&uaHintMacOS != 0:
 		return OSMacOS
-	case strings.Contains(lower, "cros"):
+	case hints&uaHintChromeOS != 0:
 		return OSChromeOS
-	case strings.Contains(lower, "linux"),
-		strings.Contains(lower, "x11"):
+	case hints&uaHintLinux != 0:
 		return OSLinux
 	default:
 		return OSOther
 	}
 }
 
-func resolveDevice(lower string, parsed useragent.UserAgent, osName string, cli bool) string {
+func resolveDevice(hints uaHintMask, parsed useragent.UserAgent, osName string, cli bool) string {
 	if cli {
 		return DeviceOther
 	}
 	// 先按平板启发式与库结果判定，防止无 "Mobile" 令牌的 Android 平板漏判为移动或未知设备。
 	if parsed.IsTablet() ||
-		strings.Contains(lower, "ipad") ||
-		strings.Contains(lower, "tablet") ||
-		strings.Contains(lower, "kindle") ||
-		strings.Contains(lower, "silk/") ||
-		(strings.Contains(lower, "android") && !strings.Contains(lower, "mobile")) {
+		hints&(uaHintIPad|uaHintTablet|uaHintKindle|uaHintSilk) != 0 ||
+		(hints&uaHintAndroid != 0 && hints&uaHintMobile == 0) {
 		return DeviceTablet
 	}
 	if parsed.IsMobile() ||
-		strings.Contains(lower, "mobile") ||
-		strings.Contains(lower, "iphone") ||
-		strings.Contains(lower, "ipod") ||
-		strings.Contains(lower, "android") ||
-		strings.Contains(lower, "windows phone") ||
-		strings.Contains(lower, "blackberry") {
+		hints&(uaHintMobile|uaHintIPhone|uaHintIPod|uaHintAndroid|uaHintWinPhone|uaHintBlackberry) != 0 {
 		return DeviceMobile
 	}
 	if parsed.IsDesktop() ||
@@ -450,33 +515,7 @@ func sanitizeBrowserSlug(raw string) string {
 	return s
 }
 
-func inAppBrowser(lower string) string {
-	switch {
-	// 企业微信常同时带 wxwork 与 MicroMessenger，必须先判 wxwork。
-	case strings.Contains(lower, "wxwork"):
-		return BrowserWeCom
-	case strings.Contains(lower, "micromessenger"), strings.Contains(lower, "windowswechat"):
-		return BrowserWeChat
-	case strings.Contains(lower, "dingtalk"):
-		return BrowserDingTalk
-	case hasTokenPrefix(lower, "lark/"), strings.Contains(lower, "feishu"):
-		return BrowserLark
-	case strings.Contains(lower, "mqqbrowser"), strings.Contains(lower, "qq/"):
-		return BrowserQQ
-	case strings.Contains(lower, "weibo"):
-		return BrowserWeibo
-	case strings.Contains(lower, "fban"), strings.Contains(lower, "fbav"):
-		return BrowserFacebook
-	case strings.Contains(lower, "instagram"):
-		return BrowserInstagram
-	case strings.Contains(lower, "telegram"):
-		return BrowserTelegram
-	default:
-		return ""
-	}
-}
-
-// 关键词预先放在包级数组里，避免每次跳转重建切片；通用 "bot" 另走 ASCII 词界判断，避免误伤 cubot/robot 等词。
+// 关键词预先放在包级数组里，由 uamatcher.go 编译为单遍只读 Aho-Corasick 自动机。
 var (
 	explicitBotTokens = [...]string{
 		"crawler", "spider", "slurp", "facebookexternalhit", "facebookcatalog",
@@ -495,61 +534,20 @@ var (
 	}
 )
 
-func isExplicitBot(lower string) bool {
-	return containsAny(lower, explicitBotTokens[:])
+/*
+visitorHMAC 复用单次点击访客哈希所需的 HMAC-SHA256 状态与临时拼装缓冲。
+生命周期严格限定在 visitorHash 单次同步调用内，返回结果复制进独立的 16 字节切片后再归还池，
+杜绝别名共享；生产中 salt 恒定不变，命中率接近 100%，测试传入不同 salt 时自动重建。
+*/
+type visitorHMAC struct {
+	key []byte
+	mac hash.Hash
+	buf [256]byte
+	sum [sha256.Size]byte
 }
 
-func hasWordBoundedBot(lower string) bool {
-	for i := 0; i <= len(lower)-3; {
-		idx := strings.Index(lower[i:], "bot")
-		if idx < 0 {
-			return false
-		}
-		start := i + idx
-		end := start + 3
-		leftOK := start == 0 || !isASCIIAlphaNum(lower[start-1])
-		rightOK := end == len(lower) || !isASCIIAlphaNum(lower[end])
-		if leftOK && rightOK {
-			return true
-		}
-		i = start + 1
-	}
-	return false
-}
-
-func hasTokenPrefix(s, prefix string) bool {
-	if prefix == "" || len(s) < len(prefix) {
-		return false
-	}
-	for i := 0; i <= len(s)-len(prefix); {
-		idx := strings.Index(s[i:], prefix)
-		if idx < 0 {
-			return false
-		}
-		start := i + idx
-		if start == 0 || !isASCIIAlphaNum(s[start-1]) {
-			return true
-		}
-		i = start + 1
-	}
-	return false
-}
-
-func isASCIIAlphaNum(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
-}
-
-func isCLI(lower string) bool {
-	return containsAny(lower, cliTokens[:])
-}
-
-func containsAny(s string, tokens []string) bool {
-	for _, token := range tokens {
-		if strings.Contains(s, token) {
-			return true
-		}
-	}
-	return false
+var visitorHMACPool = sync.Pool{
+	New: func() any { return &visitorHMAC{} },
 }
 
 /*
@@ -563,19 +561,52 @@ func visitorHash(salt []byte, at time.Time, clientIP string, ua UserAgentSummary
 	if len(salt) == 0 || clientIP == "" {
 		return nil
 	}
-	mac := hmac.New(sha256.New, salt)
-	mac.Write([]byte("v2\x00"))
-	mac.Write([]byte(link.DayKey(at)))
-	mac.Write([]byte{0})
-	mac.Write([]byte(clientIP))
-	mac.Write([]byte{0})
-	mac.Write([]byte(ua.Device))
-	mac.Write([]byte{0})
-	mac.Write([]byte(ua.OS))
-	mac.Write([]byte{0})
-	mac.Write([]byte(ua.Browser))
-	sum := mac.Sum(nil)
-	return sum[:VisitorHashBytes]
+	st := visitorHMACPool.Get().(*visitorHMAC)
+	if st.mac == nil || !bytes.Equal(st.key, salt) {
+		st.key = append(st.key[:0], salt...)
+		st.mac = hmac.New(sha256.New, st.key)
+	} else {
+		st.mac.Reset()
+	}
+
+	b := st.buf[:0]
+	b = append(b, 'v', '2', 0)
+	b = appendUTCDayKey(b, at)
+	b = append(b, 0)
+	b = append(b, clientIP...)
+	b = append(b, 0)
+	b = append(b, ua.Device...)
+	b = append(b, 0)
+	b = append(b, ua.OS...)
+	b = append(b, 0)
+	b = append(b, ua.Browser...)
+
+	_, _ = st.mac.Write(b)
+	digest := st.mac.Sum(st.sum[:0])
+	out := make([]byte, VisitorHashBytes)
+	copy(out, digest[:VisitorHashBytes])
+	visitorHMACPool.Put(st)
+	return out
+}
+
+// appendUTCDayKey 将 UTC 日期按 "2006-01-02" 格式追加到 dst，零堆分配（与 link.DayKey 等价）。
+func appendUTCDayKey(dst []byte, t time.Time) []byte {
+	y, m, d := t.UTC().Date()
+	if y >= 0 && y <= 9999 {
+		return append(dst,
+			byte('0'+y/1000),
+			byte('0'+(y/100)%10),
+			byte('0'+(y/10)%10),
+			byte('0'+y%10),
+			'-',
+			byte('0'+int(m)/10),
+			byte('0'+int(m)%10),
+			'-',
+			byte('0'+d/10),
+			byte('0'+d%10),
+		)
+	}
+	return t.UTC().AppendFormat(dst, "2006-01-02")
 }
 
 // truncate 按字节截断，避免恶意超长头放大内存和哈希开销。

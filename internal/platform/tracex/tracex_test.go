@@ -43,6 +43,9 @@ func TestInitDisabledByDefault(t *testing.T) {
 	if err := shutdown(context.Background()); err != nil {
 		t.Fatalf("noop shutdown error: %v", err)
 	}
+	if _, ok := otel.GetTracerProvider().(noop.TracerProvider); !ok {
+		t.Fatalf("tracer provider = %T, want noop.TracerProvider", otel.GetTracerProvider())
+	}
 	if _, span := otel.Tracer("test").Start(context.Background(), "noop"); span.IsRecording() {
 		t.Fatal("expected global tracer provider to remain noop")
 	}

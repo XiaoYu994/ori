@@ -178,15 +178,14 @@ func (s *Server) registerOperational(mux *http.ServeMux) {
 
 /*
 withMiddleware 给一组路由套上中间件。
-requestID 在最外层，里面的 observe、recoverer 和 handler 拿到的 context 里已经有编号。
-observe 合并了客户端 IP 解析、访问日志和 HTTP 指标（共用同一次 statusWriter、客户端 IP 与耗时统计），
-放在 recoverer 外面：panic 被写成 500 之后，访问日志和指标里的状态码也是 500。
+observe 在最外层统一签发 X-Request-Id、解析客户端 IP、挂载 RequestEvent / requestMeta 与可选 OTel Span，
+将原本分散的多次 r.WithContext 浅拷贝收口为一次，并放在 recoverer 外面：
+panic 被写成 500 之后，访问日志、指标和 Span 状态码也都是 500。
 timeout 在最里层：它只约束 handler，日志和 panic 兜底要完整执行，不能被时限打断。
 mux 必须是这组路由自己的，observe 靠它查路由模式。
 */
 func (s *Server) withMiddleware(mux *http.ServeMux) http.Handler {
 	return chain(mux,
-		requestID(),
 		s.observe(mux),
 		recoverer(s.logger),
 		timeoutExceptStream(s.requestTimeout),
@@ -196,41 +195,52 @@ func (s *Server) withMiddleware(mux *http.ServeMux) http.Handler {
 func (s *Server) observe(mux *http.ServeMux) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := attachRequestID(w, r)
 			if isMetricsRequest(r) {
-				next.ServeHTTP(w, r)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 
-			ip := ClientIPWithTrustedProxies(r, s.trustProxy, s.trustedProxies)
-			ctx, ev := logx.WithRequestEvent(r.Context())
-			if ip != "" {
-				ctx = withClientIP(ctx, ip)
+			ip, fromTrusted := resolveClientIP(r, s.trustProxy, s.trustedProxies)
+			ctx, ev := logx.WithRequestEvent(ctx)
+			route := routePattern(mux, r)
+			stream := s.isStreamRoute(route)
+			if ip != "" || fromTrusted || stream {
+				ctx = withRequestMeta(ctx, requestMeta{
+					clientIP:     ip,
+					trustedProxy: fromTrusted,
+					streamRoute:  stream,
+				})
 			}
-			if FromTrustedProxy(r, s.trustProxy, s.trustedProxies) {
-				ctx = withTrustedProxy(ctx, true)
+
+			var span trace.Span
+			if !isProbeRequest(r) {
+				ctx, span = startRequestSpan(ctx, r, route)
 			}
 			r = r.WithContext(ctx)
 
-			route := routePattern(mux, r)
-			stream := s.isStreamRoute(route)
-			if stream {
-				r = r.WithContext(withStreamRoute(r.Context()))
-			}
-			var span trace.Span
-			if !isProbeRequest(r) {
-				r, span = startRequestSpan(r, route)
-			}
-
 			start := time.Now()
-			sw := &statusWriter{ResponseWriter: w}
+			sw := acquireStatusWriter(w)
 			defer func() {
 				dur := time.Since(start)
 				status := responseStatus(sw, r)
-				snap := ev.Snapshot()
+				bytesWritten := sw.bytes
+				releaseStatusWriter(sw)
+
 				s.metrics.observe(route, r.Method, status, dur, stream)
-				s.accessLog.log(r.Context(), r, route, ip, status, sw.bytes, dur, snap, stream)
-				if span != nil {
-					finishRequestSpan(span, status, sw.bytes, snap)
+				level, slow, sampleRate, needLog := s.accessLog.prepare(ctx, r, status, dur, stream, ev)
+				needSpan := span != nil && span.IsRecording()
+				if needLog || needSpan {
+					snap := ev.Snapshot()
+					if needLog {
+						s.accessLog.emit(ctx, r, route, ip, status, bytesWritten, dur, snap, level, slow, sampleRate)
+					}
+					if needSpan {
+						finishRequestSpan(span, status, bytesWritten, snap)
+					}
+				}
+				if span != nil && !needSpan {
+					span.End()
 				}
 			}()
 			next.ServeHTTP(sw, r)

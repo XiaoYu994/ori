@@ -10,6 +10,9 @@ import (
 const (
 	// maxRequestEventAttrs 限制单条 HTTP 宽事件挂载的业务扩展属性上限，防止高基数或滥用撑大单行日志。
 	maxRequestEventAttrs = 8
+	// inlineRequestEventAttrs 为高频 1–2 属性路径（如 redirector 的 link_id + dest_host）保留内联槽位，
+	// 避免把 8 个 slog.Attr（320B）整块内联进 RequestEvent 造成每次请求的 512B 档位结构体膨胀。
+	inlineRequestEventAttrs = 2
 	// maxJobEventAttrs 限制单条后台任务完成日志挂载的业务扩展属性上限。
 	maxJobEventAttrs = 12
 )
@@ -40,22 +43,28 @@ type RequestEventSnapshot struct {
 RequestEvent 是挂在请求 context 上的轻量可变收集槽（对应 Java MDC 的请求摘要能力）。
 外层观察中间件在入口挂载一次，内层鉴权、限流、缓存、业务 handler 和错误处理顺手填入维度，
 请求结束时由外层汇总成唯一一条 Canonical Log Line。
+
+属性采用 Small-Vector 布局（2 槽内联数组 + 溢出切片），resource 延迟到 Snapshot 阶段再拼接：
+既让高频跳转（仅 2 个扩展属性）零切片分配，又把结构体体积收敛在 288B 档位避免 512B 堆膨胀。
 */
 type RequestEvent struct {
-	mu          sync.Mutex
-	tenantID    int64
-	actorKind   string
-	actorID     int64
-	cache       string
-	op          string
-	action      string
-	resource    string
-	errorCode   string
-	errorCause  error
-	retryAfter  int
-	rateLimited bool
-	panicLogged bool
-	attrs       []slog.Attr
+	mu           sync.Mutex
+	tenantID     int64
+	actorID      int64
+	retryAfter   int
+	actorKind    string
+	cache        string
+	op           string
+	action       string
+	resourceKind string
+	resourceID   string
+	errorCode    string
+	errorCause   error
+	inlineAttrs  [inlineRequestEventAttrs]slog.Attr
+	extraAttrs   []slog.Attr
+	inlineLen    uint8
+	rateLimited  bool
+	panicLogged  bool
 }
 
 // WithRequestEvent 在 ctx 上挂载一个新的 RequestEvent，并返回派生 context 与事件指针。
@@ -76,6 +85,17 @@ func RequestEventFrom(ctx context.Context) *RequestEvent {
 	return ev
 }
 
+// PanicLogged 线程安全地报告该请求是否已由 recoverer 记录过带堆栈的 panic 日志。
+func (e *RequestEvent) PanicLogged() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	v := e.panicLogged
+	e.mu.Unlock()
+	return v
+}
+
 // Snapshot 线程安全地复制当前收集到的请求字段。
 func (e *RequestEvent) Snapshot() RequestEventSnapshot {
 	if e == nil {
@@ -84,8 +104,15 @@ func (e *RequestEvent) Snapshot() RequestEventSnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var attrs []slog.Attr
-	if len(e.attrs) > 0 {
-		attrs = slices.Clone(e.attrs)
+	total := int(e.inlineLen) + len(e.extraAttrs)
+	if total > 0 {
+		attrs = make([]slog.Attr, total)
+		copy(attrs, e.inlineAttrs[:e.inlineLen])
+		copy(attrs[e.inlineLen:], e.extraAttrs)
+	}
+	resource := e.resourceKind
+	if e.resourceID != "" {
+		resource = e.resourceKind + ":" + e.resourceID
 	}
 	return RequestEventSnapshot{
 		TenantID:    e.tenantID,
@@ -94,7 +121,7 @@ func (e *RequestEvent) Snapshot() RequestEventSnapshot {
 		Cache:       e.cache,
 		Op:          e.op,
 		Action:      e.action,
-		Resource:    e.resource,
+		Resource:    resource,
 		ErrorCode:   e.errorCode,
 		ErrorCause:  e.errorCause,
 		RetryAfter:  e.retryAfter,
@@ -188,12 +215,9 @@ func SetResource(ctx context.Context, kind, id string) {
 	if ev == nil {
 		return
 	}
-	res := kind
-	if id != "" {
-		res = kind + ":" + id
-	}
 	ev.mu.Lock()
-	ev.resource = res
+	ev.resourceKind = kind
+	ev.resourceID = id
 	ev.mu.Unlock()
 }
 
@@ -261,7 +285,7 @@ func AddAttrs(ctx context.Context, attrs ...slog.Attr) {
 		return
 	}
 	ev.mu.Lock()
-	ev.attrs = upsertBoundedAttrs(ev.attrs, attrs, maxRequestEventAttrs)
+	ev.upsertAttrsLocked(attrs)
 	ev.mu.Unlock()
 }
 
@@ -317,6 +341,44 @@ func (e *JobEvent) Attrs() []slog.Attr {
 		return nil
 	}
 	return slices.Clone(e.attrs)
+}
+
+func (e *RequestEvent) upsertAttrsLocked(incoming []slog.Attr) {
+	for _, a := range incoming {
+		if a.Key == "" {
+			continue
+		}
+		replaced := false
+		for i := range int(e.inlineLen) {
+			if e.inlineAttrs[i].Key == a.Key {
+				e.inlineAttrs[i] = a
+				replaced = true
+				break
+			}
+		}
+		if replaced {
+			continue
+		}
+		for i := range e.extraAttrs {
+			if e.extraAttrs[i].Key == a.Key {
+				e.extraAttrs[i] = a
+				replaced = true
+				break
+			}
+		}
+		if replaced {
+			continue
+		}
+		if int(e.inlineLen)+len(e.extraAttrs) >= maxRequestEventAttrs {
+			break
+		}
+		if int(e.inlineLen) < inlineRequestEventAttrs {
+			e.inlineAttrs[e.inlineLen] = a
+			e.inlineLen++
+			continue
+		}
+		e.extraAttrs = append(e.extraAttrs, a)
+	}
 }
 
 func upsertBoundedAttrs(dst, incoming []slog.Attr, limit int) []slog.Attr {

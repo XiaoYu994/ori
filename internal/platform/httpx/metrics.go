@@ -1,8 +1,11 @@
 package httpx
 
 import (
+	"maps"
 	"net/http"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -23,14 +26,31 @@ const (
 */
 var durationBuckets = prometheus.ExponentialBuckets(0.0001, 2, 18)
 
+type httpMetricKey struct {
+	route  string
+	method string
+	status int
+	stream bool
+}
+
+type httpMetricPair struct {
+	counter  prometheus.Counter
+	observer prometheus.Observer
+}
+
 /*
 httpMetrics 持有两个进程共用的 HTTP 指标。
 New 里创建并注册一次；Handler 每次只组装中间件，
 不能在注册路由时重复注册，否则测试在同一个 Server 上多次调用 Handler 会 panic。
+
+(route, method, status) 基数严格有界（已注册路由模式 + "unmatched"、6 种方法、有限状态码），
+通过写时复制只读快照表缓存已绑定的 Counter/Observer，热路径零锁、零标签切片分配。
 */
 type httpMetrics struct {
 	requests *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+	cacheMu  sync.Mutex
+	cache    atomic.Pointer[map[httpMetricKey]httpMetricPair]
 }
 
 func newHTTPMetrics(registry *prometheus.Registry) *httpMetrics {
@@ -45,16 +65,95 @@ func newHTTPMetrics(registry *prometheus.Registry) *httpMetrics {
 			Buckets: durationBuckets,
 		}, []string{"route", "method", "status"}),
 	}
+	empty := make(map[httpMetricKey]httpMetricPair)
+	m.cache.Store(&empty)
 	registry.MustRegister(m.requests, m.duration)
 	return m
 }
 
 func (m *httpMetrics) observe(route, method string, status int, dur time.Duration, stream bool) {
 	method = methodLabel(method)
-	statusLabel := strconv.Itoa(status)
-	m.requests.WithLabelValues(route, method, statusLabel).Inc()
-	if !stream {
-		m.duration.WithLabelValues(route, method, statusLabel).Observe(dur.Seconds())
+	key := httpMetricKey{route: route, method: method, status: status, stream: stream}
+	cur := *m.cache.Load()
+	pair, ok := cur[key]
+	if !ok {
+		pair = m.loadOrCreate(key)
+	}
+	pair.counter.Inc()
+	if pair.observer != nil {
+		pair.observer.Observe(dur.Seconds())
+	}
+}
+
+func (m *httpMetrics) loadOrCreate(key httpMetricKey) httpMetricPair {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	cur := *m.cache.Load()
+	if pair, ok := cur[key]; ok {
+		return pair
+	}
+	statusLabel := statusCodeLabel(key.status)
+	pair := httpMetricPair{
+		counter: m.requests.WithLabelValues(key.route, key.method, statusLabel),
+	}
+	if !key.stream {
+		pair.observer = m.duration.WithLabelValues(key.route, key.method, statusLabel)
+	}
+	next := make(map[httpMetricKey]httpMetricPair, len(cur)+1)
+	maps.Copy(next, cur)
+	next[key] = pair
+	m.cache.Store(&next)
+	return pair
+}
+
+func statusCodeLabel(status int) string {
+	switch status {
+	case http.StatusOK:
+		return "200"
+	case http.StatusCreated:
+		return "201"
+	case http.StatusAccepted:
+		return "202"
+	case http.StatusNoContent:
+		return "204"
+	case http.StatusMovedPermanently:
+		return "301"
+	case http.StatusFound:
+		return "302"
+	case http.StatusNotModified:
+		return "304"
+	case http.StatusBadRequest:
+		return "400"
+	case http.StatusUnauthorized:
+		return "401"
+	case http.StatusForbidden:
+		return "403"
+	case http.StatusNotFound:
+		return "404"
+	case http.StatusMethodNotAllowed:
+		return "405"
+	case http.StatusConflict:
+		return "409"
+	case http.StatusGone:
+		return "410"
+	case http.StatusRequestEntityTooLarge:
+		return "413"
+	case http.StatusUnprocessableEntity:
+		return "422"
+	case http.StatusTooManyRequests:
+		return "429"
+	case statusClientClosedRequest:
+		return "499"
+	case http.StatusInternalServerError:
+		return "500"
+	case http.StatusBadGateway:
+		return "502"
+	case http.StatusServiceUnavailable:
+		return "503"
+	case http.StatusGatewayTimeout:
+		return "504"
+	default:
+		return strconv.Itoa(status)
 	}
 }
 

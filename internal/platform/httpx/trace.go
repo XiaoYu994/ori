@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -9,35 +10,51 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"ori/internal/platform/logx"
 )
 
 const httpTracerName = "ori/httpx"
 
-func startRequestSpan(r *http.Request, route string) (*http.Request, trace.Span) {
-	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+func tracingActive() bool {
+	_, isNoop := otel.GetTracerProvider().(noop.TracerProvider)
+	return !isNoop
+}
+
+func startRequestSpan(ctx context.Context, r *http.Request, route string) (context.Context, trace.Span) {
+	if !tracingActive() {
+		return ctx, nil
+	}
+	ctx = otel.GetTextMapPropagator().Extract(ctx, propagation.HeaderCarrier(r.Header))
 	method := methodLabel(r.Method)
 	spanName, httpRoute := httpSpanNameAndRoute(method, route)
 
-	attrs := make([]attribute.KeyValue, 0, 3)
-	attrs = append(attrs, attribute.String("http.request.method", method))
-	if httpRoute != "" {
-		attrs = append(attrs, attribute.String("http.route", httpRoute))
-	}
-	if reqID := RequestIDFrom(ctx); reqID != "" {
-		attrs = append(attrs, attribute.String("ori.request_id", reqID))
-	}
-
 	ctx, span := otel.Tracer(httpTracerName).Start(ctx, spanName,
 		trace.WithSpanKind(trace.SpanKindServer),
-		trace.WithAttributes(attrs...),
 	)
-	return r.WithContext(ctx), span
+	if span.IsRecording() {
+		var buf [3]attribute.KeyValue
+		attrs := buf[:0]
+		attrs = append(attrs, attribute.String("http.request.method", method))
+		if httpRoute != "" {
+			attrs = append(attrs, attribute.String("http.route", httpRoute))
+		}
+		if reqID := RequestIDFrom(ctx); reqID != "" {
+			attrs = append(attrs, attribute.String("ori.request_id", reqID))
+		}
+		span.SetAttributes(attrs...)
+	}
+	return ctx, span
 }
 
 func finishRequestSpan(span trace.Span, status, bytesWritten int, snap logx.RequestEventSnapshot) {
-	attrs := make([]attribute.KeyValue, 0, 6)
+	if !span.IsRecording() {
+		span.End()
+		return
+	}
+	var buf [9]attribute.KeyValue
+	attrs := buf[:0]
 	attrs = append(attrs,
 		attribute.Int("http.response.status_code", status),
 		attribute.Int("http.response.body.size", bytesWritten),

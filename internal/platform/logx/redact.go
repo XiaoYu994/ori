@@ -47,15 +47,82 @@ func RedactPhone(phone string) string {
 }
 
 // URLHost 仅提取 URL 的小写主机名用于业务日志（dest_host），绝不输出查询串、路径参数或 userinfo。
+// 对常规 ASCII http:// / https:// URL 走零分配切片快速路径，含转义、IPv6 或非常规格式回退 url.Parse。
 func URLHost(raw string) string {
 	if raw == "" {
 		return ""
+	}
+	if host, ok := fastHTTPURLHost(raw); ok {
+		return host
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
 	}
 	return strings.ToLower(u.Hostname())
+}
+
+// fastHTTPURLHost 对常规无转义、无 userinfo、无 IPv6 方括号的纯 ASCII http/https URL 做零分配 host 提取；
+// authority 中一旦出现主机名/端口以外的字符（含 '@'、'^'、'{'、'%'、方括号、空白或控制符）即回退 url.Parse。
+func fastHTTPURLHost(raw string) (string, bool) {
+	var rest string
+	switch {
+	case strings.HasPrefix(raw, "https://"):
+		rest = raw[len("https://"):]
+	case strings.HasPrefix(raw, "http://"):
+		rest = raw[len("http://"):]
+	default:
+		return "", false
+	}
+	// 截取 authority（到首个 '/'、'?'、'#' 为止），仅接受合法主机名与端口字符。
+	end := len(rest)
+	for i := range len(rest) {
+		c := rest[i]
+		if c == '/' || c == '?' || c == '#' {
+			end = i
+			break
+		}
+		if !isFastHostAuthorityByte(c) {
+			return "", false
+		}
+	}
+	authority := rest[:end]
+	// 校验剩余路径不含 ASCII 控制符与百分号转义，确保与 url.Parse 的非法字符/非法转义报错语义一致。
+	for i := end; i < len(rest); i++ {
+		if rest[i] < 0x20 || rest[i] == 0x7f || rest[i] == '%' {
+			return "", false
+		}
+	}
+	host := authority
+	if colon := strings.IndexByte(authority, ':'); colon >= 0 {
+		// 多个冒号交由 url.Parse 报错。
+		if strings.IndexByte(authority[colon+1:], ':') >= 0 {
+			return "", false
+		}
+		// 端口须为纯数字（允许空端口，与 url.Parse 一致）。
+		for i := colon + 1; i < len(authority); i++ {
+			if authority[i] < '0' || authority[i] > '9' {
+				return "", false
+			}
+		}
+		host = authority[:colon]
+	}
+	if host == "" {
+		return "", true
+	}
+	for i := range len(host) {
+		if host[i] >= 'A' && host[i] <= 'Z' {
+			return strings.ToLower(host), true
+		}
+	}
+	return host, true
+}
+
+func isFastHostAuthorityByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') ||
+		(c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') ||
+		c == '.' || c == '-' || c == ':'
 }
 
 /*

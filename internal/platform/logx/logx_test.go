@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -566,4 +567,39 @@ func decodeSingleJSON(t *testing.T, data []byte) map[string]any {
 		t.Fatalf("decode json log: %v\n%s", err, data)
 	}
 	return entry
+}
+
+func TestURLHostFastPathEquivalence(t *testing.T) {
+	ref := func(raw string) string {
+		if raw == "" {
+			return ""
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return ""
+		}
+		return strings.ToLower(u.Hostname())
+	}
+	cases := []string{
+		"",
+		"https://example.com/landing?utm_source=ori",
+		"https://Example.COM:8443/path?secret=1#top",
+		"http://user:pass@Sub.Example.org:80/a",
+		"https://[::1]:8443/ipv6",
+		"https://example.com/%zz",
+		"https://example.com/\x00bad",
+		"https://example.com:notport/a",
+		"https://example.com:/emptyport",
+		"https://host^bad.com/a",
+		"https://user{bad}@example.com/a",
+		`https://user"bad@example.com/a`,
+		"ftp://Files.Example.com/pub",
+		"mailto:test@example.com",
+		"://bad-url",
+	}
+	for _, raw := range cases {
+		if got, want := URLHost(raw), ref(raw); got != want {
+			t.Errorf("URLHost(%q) = %q, want %q", raw, got, want)
+		}
+	}
 }

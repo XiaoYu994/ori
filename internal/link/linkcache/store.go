@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/sync/singleflight"
 
 	"ori/internal/link"
@@ -200,6 +202,12 @@ type Reader struct {
 	duration *prometheus.HistogramVec
 	shed     *prometheus.CounterVec
 
+	// hitMetricsOnce 在首次缓存命中时懒绑定热路径 Counter/Observer，
+	// 既避免启动前提前创建零值时间序列，又消除每次命中 WithLabelValues 的切片分配与哈希查找。
+	hitMetricsOnce sync.Once
+	getsHit        prometheus.Counter
+	durGetHit      prometheus.Observer
+
 	/*
 		missSlots 是普通未命中的回源许可。和 fallbackSlots 分开：
 		长尾短码和 Redis 故障是两种压力，不能互相占满配额。
@@ -300,16 +308,25 @@ type singleflightResult struct {
 	originSpan trace.SpanContext
 }
 
+func tracingActive() bool {
+	_, isNoop := otel.GetTracerProvider().(noop.TracerProvider)
+	return !isNoop
+}
+
 func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	key := keyPrefix + code
 
-	ctx, span := otel.Tracer(cacheTracerName).Start(ctx, "cache.get")
-	defer span.End()
+	var span trace.Span
+	traceOn := tracingActive()
+	if traceOn {
+		ctx, span = otel.Tracer(cacheTracerName).Start(ctx, "cache.get")
+		defer span.End()
+	}
 
-	cached, result := r.readCache(ctx, key, code)
+	cached, result := r.readCache(ctx, key, code, traceOn)
 	if result == resultHit {
 		/*
 			TTL 到点后 GET 读不到这个 key。这里再按 Servable 判断一次：
@@ -318,18 +335,24 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 		*/
 		if cached == nil || !cached.Servable(time.Now()) {
 			logx.SetCacheResult(ctx, "neg_hit")
-			span.SetAttributes(attribute.String("cache.result", "neg_hit"))
+			if span != nil && span.IsRecording() {
+				span.SetAttributes(attribute.String("cache.result", "neg_hit"))
+			}
 			if cached != nil {
 				_ = r.rdb.Del(ctx, key).Err()
 			}
 			return nil, link.ErrNotFound
 		}
 		logx.SetCacheResult(ctx, resultHit)
-		span.SetAttributes(attribute.String("cache.result", resultHit))
+		if span != nil && span.IsRecording() {
+			span.SetAttributes(attribute.String("cache.result", resultHit))
+		}
 		return cached, nil
 	}
 	if err := ctx.Err(); err != nil {
-		span.SetAttributes(attribute.String("cache.result", "canceled"))
+		if span != nil && span.IsRecording() {
+			span.SetAttributes(attribute.String("cache.result", "canceled"))
+		}
 		return nil, err
 	}
 	logx.SetCacheResult(ctx, result)
@@ -341,22 +364,32 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 		fetchCtx, cancel := fetchContext(ctx, r.fetchTimeout)
 		defer cancel()
 
-		fetchCtx, fetchSpan := otel.Tracer(cacheTracerName).Start(fetchCtx, "cache.origin_fetch",
-			trace.WithAttributes(attribute.String("cache.path", result)),
+		var (
+			fetchSpan trace.Span
+			originSC  trace.SpanContext
 		)
-		defer fetchSpan.End()
+		if traceOn {
+			fetchCtx, fetchSpan = otel.Tracer(cacheTracerName).Start(fetchCtx, "cache.origin_fetch")
+			if fetchSpan.IsRecording() {
+				fetchSpan.SetAttributes(attribute.String("cache.path", result))
+			}
+			originSC = fetchSpan.SpanContext()
+			defer fetchSpan.End()
+		}
 
 		found, err := r.readStore(fetchCtx, code, result)
 		if err != nil && !errors.Is(err, link.ErrNotFound) {
-			if shedErr, ok := errors.AsType[fetchShedError](err); ok {
-				fetchSpan.SetAttributes(
-					attribute.Bool("cache.shed", true),
-					attribute.String("cache.shed.path", shedErr.path),
-				)
+			if fetchSpan != nil && fetchSpan.IsRecording() {
+				if shedErr, ok := errors.AsType[fetchShedError](err); ok {
+					fetchSpan.SetAttributes(
+						attribute.Bool("cache.shed", true),
+						attribute.String("cache.shed.path", shedErr.path),
+					)
+				}
+				fetchSpan.RecordError(err)
+				fetchSpan.SetStatus(codes.Error, err.Error())
 			}
-			fetchSpan.RecordError(err)
-			fetchSpan.SetStatus(codes.Error, err.Error())
-			return singleflightResult{originSpan: fetchSpan.SpanContext()}, err // 真正的错误不写缓存，下次请求应该重试
+			return singleflightResult{originSpan: originSC}, err // 真正的错误不写缓存，下次请求应该重试
 		}
 		/*
 			Redis 读失败走降级通道时不再回写同一个不可达的 Redis，
@@ -369,31 +402,35 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 			*/
 			r.writeCacheBestEffort(fetchCtx, key, found, writeNX)
 		}
-		return singleflightResult{link: found, originSpan: fetchSpan.SpanContext()}, err
+		return singleflightResult{link: found, originSpan: originSC}, err
 	})
 
 	isLeader := leader.Load()
-	span.SetAttributes(
-		attribute.String("cache.result", result),
-		attribute.Bool("cache.singleflight.shared", shared),
-		attribute.Bool("cache.singleflight.leader", isLeader),
-	)
-	if !isLeader && res.originSpan.IsValid() {
-		span.AddLink(trace.Link{
-			SpanContext: res.originSpan,
-			Attributes:  []attribute.KeyValue{attribute.String("cache.link_reason", "singleflight_waiter")},
-		})
+	if span != nil && span.IsRecording() {
+		span.SetAttributes(
+			attribute.String("cache.result", result),
+			attribute.Bool("cache.singleflight.shared", shared),
+			attribute.Bool("cache.singleflight.leader", isLeader),
+		)
+		if !isLeader && res.originSpan.IsValid() {
+			span.AddLink(trace.Link{
+				SpanContext: res.originSpan,
+				Attributes:  []attribute.KeyValue{attribute.String("cache.link_reason", "singleflight_waiter")},
+			})
+		}
 	}
 	if ctx.Err() == nil {
 		if shedErr, ok := errors.AsType[fetchShedError](err); ok {
 			r.shed.WithLabelValues(shedErr.path).Inc()
-			span.SetAttributes(
-				attribute.Bool("cache.shed", true),
-				attribute.String("cache.shed.path", shedErr.path),
-			)
+			if span != nil && span.IsRecording() {
+				span.SetAttributes(
+					attribute.Bool("cache.shed", true),
+					attribute.String("cache.shed.path", shedErr.path),
+				)
+			}
 		}
 	}
-	if err != nil && !errors.Is(err, link.ErrNotFound) && !errors.Is(err, context.Canceled) {
+	if span != nil && span.IsRecording() && err != nil && !errors.Is(err, link.ErrNotFound) && !errors.Is(err, context.Canceled) {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 	}
@@ -633,42 +670,69 @@ readCache 在调用方 ctx 已结束时返回 resultSkipped，不计数也不记
 坏数据删掉后按未命中，让回源重新写入。合法 JSON 缺字段不会报错，
 字段名也不区分大小写，所以 URL 为空或 Code 对不上也算坏数据。
 */
-func (r *Reader) readCache(ctx context.Context, key, code string) (cached *link.Link, result string) {
-	readCtx, span := otel.Tracer(cacheTracerName).Start(ctx, "redis.get",
-		trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(
-			attribute.String("db.system.name", "redis"),
-			attribute.String("db.operation.name", "GET"),
-		),
-	)
-	start := time.Now()
-	defer func() {
-		if result != resultSkipped {
-			r.gets.WithLabelValues(result).Inc()
-			r.duration.WithLabelValues(operationGet, result).Observe(time.Since(start).Seconds())
-			span.SetAttributes(attribute.String("cache.result", result))
-		} else {
-			span.SetAttributes(attribute.String("cache.result", "canceled"))
+func (r *Reader) readCache(ctx context.Context, key, code string, traceOn bool) (cached *link.Link, result string) {
+	readCtx := ctx
+	var span trace.Span
+	if traceOn {
+		readCtx, span = otel.Tracer(cacheTracerName).Start(ctx, "redis.get",
+			trace.WithSpanKind(trace.SpanKindClient),
+		)
+		if span.IsRecording() {
+			span.SetAttributes(
+				attribute.String("db.system.name", "redis"),
+				attribute.String("db.operation.name", "GET"),
+			)
 		}
-		span.End()
-	}()
+	}
+	start := time.Now()
 
 	data, err := r.rdb.Get(readCtx, key).Bytes()
 	switch {
 	case err == nil:
 		if err := json.Unmarshal(data, &cached); err != nil || !usableCachedLink(cached, code) {
 			_ = r.rdb.Del(readCtx, key).Err()
+			r.finishReadCache(start, resultMiss, span)
 			return nil, resultMiss
 		}
+		r.finishReadCache(start, resultHit, span)
 		return cached, resultHit
 	case errors.Is(err, redis.Nil):
+		r.finishReadCache(start, resultMiss, span)
 		return nil, resultMiss
 	case ctx.Err() != nil:
+		r.finishReadCache(start, resultSkipped, span)
 		return nil, resultSkipped
 	default:
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		if span != nil && span.IsRecording() {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		r.finishReadCache(start, resultFallback, span)
 		return nil, resultFallback
+	}
+}
+
+func (r *Reader) finishReadCache(start time.Time, result string, span trace.Span) {
+	if result == resultHit {
+		r.hitMetricsOnce.Do(func() {
+			r.getsHit = r.gets.WithLabelValues(resultHit)
+			r.durGetHit = r.duration.WithLabelValues(operationGet, resultHit)
+		})
+		r.getsHit.Inc()
+		r.durGetHit.Observe(time.Since(start).Seconds())
+	} else if result != resultSkipped {
+		r.gets.WithLabelValues(result).Inc()
+		r.duration.WithLabelValues(operationGet, result).Observe(time.Since(start).Seconds())
+	}
+	if span != nil {
+		if span.IsRecording() {
+			if result != resultSkipped {
+				span.SetAttributes(attribute.String("cache.result", result))
+			} else {
+				span.SetAttributes(attribute.String("cache.result", "canceled"))
+			}
+		}
+		span.End()
 	}
 }
 
@@ -780,21 +844,27 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 		return nil
 	}
 
-	opName := "SET"
-	spanName := "redis.set"
-	if mode == writeNX {
-		opName = "SETNX"
-		spanName = "redis.setnx"
+	writeCtx := ctx
+	var span trace.Span
+	if tracingActive() {
+		opName := "SET"
+		spanName := "redis.set"
+		if mode == writeNX {
+			opName = "SETNX"
+			spanName = "redis.setnx"
+		}
+		writeCtx, span = otel.Tracer(cacheTracerName).Start(ctx, spanName,
+			trace.WithSpanKind(trace.SpanKindClient),
+		)
+		if span.IsRecording() {
+			span.SetAttributes(
+				attribute.String("db.system.name", "redis"),
+				attribute.String("db.operation.name", opName),
+				attribute.Bool("cache.negative", negative),
+			)
+		}
+		defer span.End()
 	}
-	writeCtx, span := otel.Tracer(cacheTracerName).Start(ctx, spanName,
-		trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(
-			attribute.String("db.system.name", "redis"),
-			attribute.String("db.operation.name", opName),
-			attribute.Bool("cache.negative", negative),
-		),
-	)
-	defer span.End()
 
 	start := time.Now()
 	var (
@@ -812,7 +882,9 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 		管理写的 ctx 是独立超时；这段超时也算没写上缓存，要记下来。
 	*/
 	if setErr != nil && ctx.Err() != nil && mode == writeNX {
-		span.SetAttributes(attribute.String("cache.write_result", "canceled"))
+		if span != nil && span.IsRecording() {
+			span.SetAttributes(attribute.String("cache.write_result", "canceled"))
+		}
 		return nil
 	}
 	result := writeSuccess
@@ -824,10 +896,14 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 	}
 	r.writes.WithLabelValues(result).Inc()
 	r.duration.WithLabelValues(operationSet, result).Observe(time.Since(start).Seconds())
-	span.SetAttributes(attribute.String("cache.write_result", result))
+	if span != nil && span.IsRecording() {
+		span.SetAttributes(attribute.String("cache.write_result", result))
+		if setErr != nil {
+			span.RecordError(setErr)
+			span.SetStatus(codes.Error, setErr.Error())
+		}
+	}
 	if setErr != nil {
-		span.RecordError(setErr)
-		span.SetStatus(codes.Error, setErr.Error())
 		return fmt.Errorf("set cache: %w", setErr)
 	}
 	return nil

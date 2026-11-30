@@ -6,17 +6,6 @@ import (
 	"time"
 )
 
-type streamRouteContextKey struct{}
-
-func withStreamRoute(ctx context.Context) context.Context {
-	return context.WithValue(ctx, streamRouteContextKey{}, true)
-}
-
-func isStreamRouteCtx(ctx context.Context) bool {
-	v, _ := ctx.Value(streamRouteContextKey{}).(bool)
-	return v
-}
-
 /*
 timeout 给每个请求的 context 加上处理时限。到点后 handler 里的数据库调用会收到
 DeadlineExceeded，pgx 随即取消正在执行的查询，handler 把错误映射成 504。

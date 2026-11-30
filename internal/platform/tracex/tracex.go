@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 const exportTimeout = 5 * time.Second
@@ -43,13 +44,16 @@ type Options struct {
 /*
 Init 根据配置初始化全局 OpenTelemetry TracerProvider 与 W3C TraceContext 传播器。
 
-当 Endpoint 为空且未注入测试 Exporter 时直接返回 (noop, false, nil)：
-不创建 BatchSpanProcessor、不起后台协程、不连网络，也不改写全局默认 Noop TracerProvider。
+当 Endpoint 为空且未注入测试 Exporter 时显式安装无锁 noop.TracerProvider 与空传播器并返回 (noop, false, nil)：
+不创建 BatchSpanProcessor、不起后台协程、不连网络，同时替换 OTel 默认的带全局互斥锁占位符
+（otel/internal/global.*tracerProvider / *textMapPropagator），避免高并发请求路径在关闭追踪时争抢全局锁。
 */
 func Init(ctx context.Context, opts Options) (shutdown func(context.Context) error, enabled bool, err error) {
-	noop := func(context.Context) error { return nil }
+	noopShutdown := func(context.Context) error { return nil }
 	if strings.TrimSpace(opts.Endpoint) == "" && opts.Exporter == nil {
-		return noop, false, nil
+		otel.SetTracerProvider(noop.NewTracerProvider())
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+		return noopShutdown, false, nil
 	}
 	if strings.TrimSpace(opts.ServiceName) == "" {
 		return nil, false, errors.New("tracex: service name is required")

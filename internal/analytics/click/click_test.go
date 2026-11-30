@@ -2,8 +2,13 @@ package click
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestReferrerHost(t *testing.T) {
@@ -460,5 +465,177 @@ func TestSummarizeUserAgent(t *testing.T) {
 				t.Errorf("SummarizeUserAgent(%q) = %+v, want %+v", tt.ua, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestUAMatcherEquivalence(t *testing.T) {
+	samples := []string{
+		"",
+		"bot",
+		"BOT",
+		"my-bot/1.0",
+		"cubot/1.0",
+		"robot/1.0",
+		"Mozilla/5.0 中文 bot",
+		"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+		"Slackbot-LinkExpanding 1.0",
+		"Lark/7.12.0",
+		"Clark/1.0",
+		"Mozilla/5.0 Feishu/7.0",
+		"WxWork/4.0 MicroMessenger/8.0.47",
+		"WindowsWechat/3.9",
+		"DingTalk/7.0",
+		"MQQBrowser/14.0",
+		"QQ/9.0",
+		"Weibo/14.0",
+		"FBAN/FBIOS; FBAV/450.0",
+		"Instagram 315.0.0.21",
+		"TelegramBot (like TwitterBot)",
+		"curl/8.7.1",
+		"Go-http-client/2.0",
+		"Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+		"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+		"Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)",
+		"Mozilla/5.0 (Windows Phone 10.0; Android 6.0.1)",
+		"Mozilla/5.0 (X11; CrOS x86_64 14541.0.0)",
+		"BlackBerry9700/5.0",
+		"Mozilla/5.0 (Kindle; Silk/100.0)",
+	}
+
+	containsAnyRef := func(s string, toks []string) bool {
+		for _, tok := range toks {
+			if strings.Contains(s, tok) {
+				return true
+			}
+		}
+		return false
+	}
+	isAlphaNum := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+	}
+	hasWordBotRef := func(s string) bool {
+		for i := 0; i <= len(s)-3; {
+			idx := strings.Index(s[i:], "bot")
+			if idx < 0 {
+				return false
+			}
+			start, end := i+idx, i+idx+3
+			if (start == 0 || !isAlphaNum(s[start-1])) && (end == len(s) || !isAlphaNum(s[end])) {
+				return true
+			}
+			i = start + 1
+		}
+		return false
+	}
+	hasLarkPrefixRef := func(s string) bool {
+		for i := 0; i <= len(s)-5; {
+			idx := strings.Index(s[i:], "lark/")
+			if idx < 0 {
+				return false
+			}
+			start := i + idx
+			if start == 0 || !isAlphaNum(s[start-1]) {
+				return true
+			}
+			i = start + 1
+		}
+		return false
+	}
+
+	for _, ua := range samples {
+		lower := strings.ToLower(ua)
+		h := scanUAHints(ua)
+		if got, want := h&uaHintCLI != 0, containsAnyRef(lower, cliTokens[:]); got != want {
+			t.Errorf("CLI(%q) = %v, want %v", ua, got, want)
+		}
+		if got, want := h&uaHintExplicitBot != 0, containsAnyRef(lower, explicitBotTokens[:]); got != want {
+			t.Errorf("ExplicitBot(%q) = %v, want %v", ua, got, want)
+		}
+		if got, want := h&uaHintWordBot != 0, hasWordBotRef(lower); got != want {
+			t.Errorf("WordBot(%q) = %v, want %v", ua, got, want)
+		}
+		if got, want := h&uaHintLark != 0, hasLarkPrefixRef(lower) || strings.Contains(lower, "feishu"); got != want {
+			t.Errorf("Lark(%q) = %v, want %v", ua, got, want)
+		}
+		if got, want := h&uaHintAndroid != 0, strings.Contains(lower, "android"); got != want {
+			t.Errorf("Android(%q) = %v, want %v", ua, got, want)
+		}
+		if got, want := h&uaHintMobile != 0, strings.Contains(lower, "mobile"); got != want {
+			t.Errorf("Mobile(%q) = %v, want %v", ua, got, want)
+		}
+	}
+}
+
+func TestVisitorHashPoolSaltsAndNoAliasing(t *testing.T) {
+	at := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
+	ua := UserAgentSummary{Device: DeviceDesktop, OS: OSWindows, Browser: BrowserChrome}
+	wantHMAC := func(salt []byte, ip string) []byte {
+		mac := hmac.New(sha256.New, salt)
+		mac.Write([]byte("v2\x002026-11-30\x00" + ip + "\x00desktop\x00windows\x00chrome"))
+		return mac.Sum(nil)[:VisitorHashBytes]
+	}
+
+	s1 := []byte("salt-alpha")
+	s2 := []byte("salt-beta-different-len")
+
+	h1 := visitorHash(s1, at, "203.0.113.42", ua)
+	if !bytes.Equal(h1, wantHMAC(s1, "203.0.113.42")) {
+		t.Fatalf("salt1 hash mismatch")
+	}
+	// 篡改已返回切片不应污染池中复用缓冲。
+	for i := range h1 {
+		h1[i] = 0xff
+	}
+
+	h2 := visitorHash(s2, at, "203.0.113.42", ua)
+	if !bytes.Equal(h2, wantHMAC(s2, "203.0.113.42")) {
+		t.Fatalf("salt2 hash mismatch")
+	}
+	h1Again := visitorHash(s1, at, "203.0.113.42", ua)
+	if !bytes.Equal(h1Again, wantHMAC(s1, "203.0.113.42")) {
+		t.Fatalf("salt1 repeated hash mismatch after mutation")
+	}
+}
+
+func TestReferrerHostFastPathEquivalence(t *testing.T) {
+	refImpl := func(raw string) string {
+		if raw == "" {
+			return ReferrerDirect
+		}
+		if len(raw) > maxRefererBytes || !utf8.ValidString(raw) {
+			return ReferrerOther
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return ReferrerOther
+		}
+		host := strings.ToLower(u.Hostname())
+		host = strings.TrimPrefix(host, "www.")
+		if host == "" || len(host) > 255 || hasASCIIControl(host) {
+			return ReferrerOther
+		}
+		return host
+	}
+	cases := []string{
+		"",
+		"https://www.google.com/search?q=ori",
+		"https://WWW.Example.COM:8443/path?a=1#frag",
+		"http://user:pass@Sub.Example.org:8080/a",
+		"https://[::1]:8443/ipv6",
+		"//www.cdn.example.com/a",
+		"https://example.com/%zz",
+		"https://example.com/\x7f",
+		"https://example.com:badport/a",
+		"https://example.com:/empty-port",
+		"https://www.:80/only-www",
+		"https://host^bad.com/a",
+		"https://user{bad}@example.com/a",
+		`https://user"bad@example.com/a`,
+		"ftp://files.example.com/pub",
+	}
+	for _, raw := range cases {
+		if got, want := referrerHost(raw), refImpl(raw); got != want {
+			t.Errorf("referrerHost(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }

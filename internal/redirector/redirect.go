@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"ori/internal/analytics/click"
@@ -59,9 +60,30 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		s.recordClick(r, l.ID)
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	// 入库 URL 已由 link.ValidateURL 保证为合法 http/https 绝对地址且无控制字符；
+	// 常规纯 ASCII URL 直接写 Location + 302，省去 http.Redirect 内部的 url.Parse、HTML 转义与 81B 无效 body。
+	// 含非 ASCII 字符或非标准地址回退 http.Redirect 以保留百分号转义兼容。
+	if isASCIIAbsoluteHTTPURL(l.URL) {
+		h.Set("Location", l.URL)
+		w.WriteHeader(http.StatusFound)
+		return
+	}
 	http.Redirect(w, r, l.URL, http.StatusFound)
+}
+
+func isASCIIAbsoluteHTTPURL(u string) bool {
+	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		return false
+	}
+	for i := range len(u) {
+		if u[i] < 0x21 || u[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) writeNotFound(r *http.Request, w http.ResponseWriter) {
@@ -86,6 +108,14 @@ func (s *Server) recordClick(r *http.Request, id int64) {
 		return
 	}
 	clientIP := httpx.ClientIPFrom(r.Context())
+	trigger := click.TriggerClick
+	if rawQuery := r.URL.RawQuery; rawQuery != "" {
+		if rawQuery == "qr=1" {
+			trigger = click.TriggerQR
+		} else {
+			trigger = click.TriggerFromQuery(r.URL.Query().Get("qr"))
+		}
+	}
 	s.clicks.Record(click.NewClick(click.Input{
 		LinkID:    id,
 		At:        time.Now().UTC(),
@@ -93,7 +123,7 @@ func (s *Server) recordClick(r *http.Request, id int64) {
 		UserAgent: r.UserAgent(),
 		ClientIP:  clientIP,
 		Country:   s.resolveCountry(r, clientIP),
-		Trigger:   click.TriggerFromQuery(r.URL.Query().Get("qr")),
+		Trigger:   trigger,
 		Salt:      s.visitorSalt,
 	}))
 }

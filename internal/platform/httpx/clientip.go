@@ -8,40 +8,43 @@ import (
 	"strings"
 )
 
-type clientIPContextKey struct{}
+type requestMetaContextKey struct{}
 
-type trustedProxyContextKey struct{}
-
-func withClientIP(ctx context.Context, ip string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, clientIPContextKey{}, ip)
+// requestMeta 将入口中间件解析出的客户端 IP、可信代理标志与流式路由标志合并到单个 context 值中，
+// 替代 3 次独立的 context.WithValue，缩短 context 查找链并减少每请求堆分配。
+type requestMeta struct {
+	clientIP     string
+	trustedProxy bool
+	streamRoute  bool
 }
 
-func withTrustedProxy(ctx context.Context, trusted bool) context.Context {
+func withRequestMeta(ctx context.Context, meta requestMeta) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, trustedProxyContextKey{}, trusted)
+	return context.WithValue(ctx, requestMetaContextKey{}, meta)
+}
+
+func requestMetaFrom(ctx context.Context) requestMeta {
+	if ctx == nil {
+		return requestMeta{}
+	}
+	m, _ := ctx.Value(requestMetaContextKey{}).(requestMeta)
+	return m
 }
 
 // ClientIPFrom 从请求 context 取出入口中间件解析好的客户端 IP；未经过 httpx 中间件或无法解析时返回空串。
 func ClientIPFrom(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	ip, _ := ctx.Value(clientIPContextKey{}).(string)
-	return ip
+	return requestMetaFrom(ctx).clientIP
 }
 
 // FromTrustedProxyContext 报告当前请求直连对端是否通过了入口中间件的可信代理校验。
 func FromTrustedProxyContext(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	trusted, _ := ctx.Value(trustedProxyContextKey{}).(bool)
-	return trusted
+	return requestMetaFrom(ctx).trustedProxy
+}
+
+func isStreamRouteCtx(ctx context.Context) bool {
+	return requestMetaFrom(ctx).streamRoute
 }
 
 /*
@@ -57,7 +60,7 @@ func FromTrustedProxy(r *http.Request, trustProxy bool, trustedProxies []netip.P
 	if len(trustedProxies) == 0 {
 		return true
 	}
-	peerIP, peerOK := parseRemoteIP(r.RemoteAddr)
+	peerIP, _, peerOK := parseRemoteIP(r.RemoteAddr)
 	if !peerOK {
 		return false
 	}
@@ -84,72 +87,106 @@ ClientIPWithTrustedProxies 解析真实客户端 IP，兼容单跳代理与多�
     若遇到非法 IP 字符串立即放弃解析并退回 RemoteAddr，防止左侧伪造内容混入。
 */
 func ClientIPWithTrustedProxies(r *http.Request, trustProxy bool, trustedProxies []netip.Prefix) string {
-	peerIP, peerOK := parseRemoteIP(r.RemoteAddr)
+	ip, _ := resolveClientIP(r, trustProxy, trustedProxies)
+	return ip
+}
+
+// resolveClientIP 单次解析客户端 IP 与可信代理判定，避免 observe 入口对 RemoteAddr 和 CIDR 列表做两次解析。
+func resolveClientIP(r *http.Request, trustProxy bool, trustedProxies []netip.Prefix) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	peerIP, peerRaw, peerOK := parseRemoteIP(r.RemoteAddr)
 	if !trustProxy {
 		if peerOK {
-			return peerIP.String()
+			return formatNetIP(peerIP, peerRaw), false
 		}
-		return ""
+		return "", false
 	}
 
 	/*
-		用 Values 拿到所有行再拼起来，不用 Get：Get 只返回第一行。
-		有的代理不是在原来那行末尾追加，而是另起一行；这时第一行是客户端自己带的。
-		多行等价于用逗号连成一行，最右一段仍是离我们最近的代理写的。
+		直接逆序遍历 r.Header["X-Forwarded-For"] 所有行，等价于用逗号连接后从右向左切分：
+		避免 strings.Join 与 strings.Split 的切片与字符串分配。
 	*/
-	forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+	xffHeaders := r.Header["X-Forwarded-For"]
 	if len(trustedProxies) == 0 {
-		if ip, ok := rightmostForwardedIP(forwarded); ok {
-			return ip
+		if ip, ok := rightmostForwardedIPHeaders(xffHeaders); ok {
+			return ip, true
 		}
 		if peerOK {
-			return peerIP.String()
+			return formatNetIP(peerIP, peerRaw), true
 		}
-		return ""
+		return "", true
 	}
 
 	if !peerOK {
-		return ""
+		return "", false
 	}
 	if !isTrustedProxy(peerIP, trustedProxies) {
-		return peerIP.String()
+		return formatNetIP(peerIP, peerRaw), false
 	}
 
-	parts := strings.Split(forwarded, ",")
-	var leftmostValid netip.Addr
-	hasValid := false
-	for i := len(parts) - 1; i >= 0; i-- {
-		field := strings.TrimSpace(parts[i])
-		if field == "" {
-			continue
-		}
-		ip, err := netip.ParseAddr(field)
-		if err != nil {
-			return peerIP.String()
-		}
-		ip = ip.Unmap()
-		leftmostValid = ip
-		hasValid = true
-		if !isTrustedProxy(ip, trustedProxies) {
-			return ip.String()
+	var (
+		leftmostValid netip.Addr
+		leftmostRaw   string
+		hasValid      bool
+	)
+	for hIdx := len(xffHeaders) - 1; hIdx >= 0; hIdx-- {
+		rest := xffHeaders[hIdx]
+		for {
+			var part string
+			comma := strings.LastIndexByte(rest, ',')
+			if comma >= 0 {
+				part = rest[comma+1:]
+			} else {
+				part = rest
+			}
+			field := strings.TrimSpace(part)
+			if field != "" {
+				ip, err := netip.ParseAddr(field)
+				if err != nil {
+					return formatNetIP(peerIP, peerRaw), true
+				}
+				ip = ip.Unmap()
+				leftmostValid = ip
+				leftmostRaw = field
+				hasValid = true
+				if !isTrustedProxy(ip, trustedProxies) {
+					return formatNetIP(ip, field), true
+				}
+			}
+			if comma < 0 {
+				break
+			}
+			rest = rest[:comma]
 		}
 	}
 	if hasValid {
-		return leftmostValid.String()
+		return formatNetIP(leftmostValid, leftmostRaw), true
 	}
-	return peerIP.String()
+	return formatNetIP(peerIP, peerRaw), true
 }
 
-func parseRemoteIP(remoteAddr string) (netip.Addr, bool) {
+func parseRemoteIP(remoteAddr string) (netip.Addr, string, bool) {
 	host := remoteAddr
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		return netip.Addr{}, false
+		return netip.Addr{}, "", false
 	}
-	return ip.Unmap(), true
+	return ip.Unmap(), host, true
+}
+
+// formatNetIP 在输入文本已经与规范 IP 字符串完全一致时直接复用原子串，消除 netip.Addr.String 堆分配。
+func formatNetIP(ip netip.Addr, raw string) string {
+	var buf [64]byte
+	b := ip.AppendTo(buf[:0])
+	if string(b) == raw {
+		return raw
+	}
+	return string(b)
 }
 
 func isTrustedProxy(ip netip.Addr, prefixes []netip.Prefix) bool {
@@ -162,23 +199,50 @@ func isTrustedProxy(ip netip.Addr, prefixes []netip.Prefix) bool {
 	return false
 }
 
+func rightmostForwardedIPHeaders(headers []string) (string, bool) {
+	for i := len(headers) - 1; i >= 0; i-- {
+		ip, found, invalid := scanRightmostForwardedIP(headers[i])
+		if invalid {
+			return "", false
+		}
+		if found {
+			return ip, true
+		}
+	}
+	return "", false
+}
+
 /*
 rightmostForwardedIP 取最右一段非空字段。
 空段可以跳过（末尾多一个逗号）。遇到非 IP 立刻放弃，
 不再使用它左边的值。
 */
 func rightmostForwardedIP(header string) (string, bool) {
-	parts := strings.Split(header, ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		field := strings.TrimSpace(parts[i])
-		if field == "" {
-			continue
+	ip, found, _ := scanRightmostForwardedIP(header)
+	return ip, found
+}
+
+func scanRightmostForwardedIP(header string) (ipStr string, found bool, invalid bool) {
+	rest := header
+	for {
+		var part string
+		comma := strings.LastIndexByte(rest, ',')
+		if comma >= 0 {
+			part = rest[comma+1:]
+		} else {
+			part = rest
 		}
-		ip, err := netip.ParseAddr(field)
-		if err != nil {
-			return "", false
+		field := strings.TrimSpace(part)
+		if field != "" {
+			ip, err := netip.ParseAddr(field)
+			if err != nil {
+				return "", false, true
+			}
+			return formatNetIP(ip.Unmap(), field), true, false
 		}
-		return ip.Unmap().String(), true
+		if comma < 0 {
+			return "", false, false
+		}
+		rest = rest[:comma]
 	}
-	return "", false
 }

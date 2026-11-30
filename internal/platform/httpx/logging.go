@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -54,7 +55,43 @@ func newAccessLogger(logger *slog.Logger, opts AccessLogOptions) accessLogger {
 	}
 }
 
-func (a accessLogger) log(
+// prepare 在对 RequestEvent 做完整快照之前判定本条请求是否需要写出访问日志，
+// 让高吞吐采样丢弃路径零成本跳过 ev.Snapshot() 的切片拷贝与字符串拼接。
+func (a accessLogger) prepare(
+	ctx context.Context,
+	r *http.Request,
+	status int,
+	dur time.Duration,
+	stream bool,
+	ev *logx.RequestEvent,
+) (level slog.Level, slow bool, emittedSampleRate float64, ok bool) {
+	probe := isProbeRequest(r)
+	slow = !probe && !stream && dur >= a.opts.SlowThreshold
+	panicLogged := status >= http.StatusInternalServerError && ev.PanicLogged()
+	level = a.classifyLevel(probe, status, slow, panicLogged)
+
+	if !probe && level == slog.LevelInfo && !slow && status < http.StatusInternalServerError {
+		// 已采样的 OTel Trace 始终保留对应访问日志，确保 Trace -> Log 跳转零断链。
+		if !trace.SpanFromContext(ctx).SpanContext().IsSampled() {
+			if a.opts.SampleRate <= 0 {
+				return 0, false, 0, false
+			}
+			if a.opts.SampleRate < 1 {
+				if rand.Float64() >= a.opts.SampleRate {
+					return 0, false, 0, false
+				}
+				emittedSampleRate = a.opts.SampleRate
+			}
+		}
+	}
+
+	if !a.logger.Enabled(ctx, level) {
+		return 0, false, 0, false
+	}
+	return level, slow, emittedSampleRate, true
+}
+
+func (a accessLogger) emit(
 	ctx context.Context,
 	r *http.Request,
 	route string,
@@ -63,33 +100,12 @@ func (a accessLogger) log(
 	bytesWritten int,
 	dur time.Duration,
 	snap logx.RequestEventSnapshot,
-	stream bool,
+	level slog.Level,
+	slow bool,
+	emittedSampleRate float64,
 ) {
-	probe := isProbeRequest(r)
-	slow := !probe && !stream && dur >= a.opts.SlowThreshold
-	level := a.classifyLevel(probe, status, slow, snap.PanicLogged)
-
-	var emittedSampleRate float64
-	if !probe && level == slog.LevelInfo && !slow && status < http.StatusInternalServerError {
-		// 已采样的 OTel Trace 始终保留对应访问日志，确保 Trace -> Log 跳转零断链。
-		if !trace.SpanFromContext(ctx).SpanContext().IsSampled() {
-			if a.opts.SampleRate <= 0 {
-				return
-			}
-			if a.opts.SampleRate < 1 {
-				if rand.Float64() >= a.opts.SampleRate {
-					return
-				}
-				emittedSampleRate = a.opts.SampleRate
-			}
-		}
-	}
-
-	if !a.logger.Enabled(ctx, level) {
-		return
-	}
-
-	attrs := make([]slog.Attr, 0, 18+len(snap.Attrs))
+	var attrsBuf [26]slog.Attr
+	attrs := attrsBuf[:0]
 	attrs = append(attrs, slog.String("method", r.Method))
 	if route != "" {
 		attrs = append(attrs, slog.String("route", route))
@@ -197,12 +213,31 @@ func durationMillis(d time.Duration) float64 {
 /*
 statusWriter 记住第一个写出的状态码并累计响应字节数。
 后面再调用 WriteHeader 不再覆盖：net/http 也只认第一次，日志和指标要和客户端实际看到的一致。
+生命周期严格限于单次 ServeHTTP 同步调用，回收前清零 ResponseWriter 指针防止钉住连接对象。
 */
 type statusWriter struct {
 	http.ResponseWriter
 	status int
 	bytes  int
 	wrote  bool
+}
+
+var statusWriterPool = sync.Pool{
+	New: func() any { return &statusWriter{} },
+}
+
+func acquireStatusWriter(w http.ResponseWriter) *statusWriter {
+	sw := statusWriterPool.Get().(*statusWriter)
+	sw.ResponseWriter = w
+	sw.status = 0
+	sw.bytes = 0
+	sw.wrote = false
+	return sw
+}
+
+func releaseStatusWriter(sw *statusWriter) {
+	sw.ResponseWriter = nil
+	statusWriterPool.Put(sw)
 }
 
 func (w *statusWriter) WriteHeader(code int) {

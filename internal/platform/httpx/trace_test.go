@@ -2,10 +2,12 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,4 +188,73 @@ func attrMap(attrs []attribute.KeyValue) map[string]any {
 		out[string(a.Key)] = a.Value.AsInterface()
 	}
 	return out
+}
+
+type nonRecordingSpyProvider struct {
+	noop.TracerProvider
+	ended    *atomic.Int64
+	setAttrs *atomic.Int64
+}
+
+func (p nonRecordingSpyProvider) Tracer(string, ...trace.TracerOption) trace.Tracer {
+	return nonRecordingSpyTracer{ended: p.ended, setAttrs: p.setAttrs}
+}
+
+type nonRecordingSpyTracer struct {
+	noop.Tracer
+	ended    *atomic.Int64
+	setAttrs *atomic.Int64
+}
+
+func (t nonRecordingSpyTracer) Start(ctx context.Context, _ string, _ ...trace.SpanStartOption) (context.Context, trace.Span) {
+	sp := nonRecordingSpySpan{ended: t.ended, setAttrs: t.setAttrs}
+	return trace.ContextWithSpan(ctx, sp), sp
+}
+
+type nonRecordingSpySpan struct {
+	noop.Span
+	ended    *atomic.Int64
+	setAttrs *atomic.Int64
+}
+
+func (s nonRecordingSpySpan) End(...trace.SpanEndOption) {
+	s.ended.Add(1)
+}
+
+func (s nonRecordingSpySpan) SetAttributes(...attribute.KeyValue) {
+	s.setAttrs.Add(1)
+}
+
+func TestObserveEndsNonRecordingSpanWhenAccessLogEmitted(t *testing.T) {
+	var ended, setAttrs atomic.Int64
+	otel.SetTracerProvider(nonRecordingSpyProvider{ended: &ended, setAttrs: &setAttrs})
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTracerProvider(noop.NewTracerProvider())
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
+	})
+
+	var buf bytes.Buffer
+	logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo, Service: "console"})
+	srv := New(logger, 5*time.Second, newTestRegistry())
+	handler := srv.Handler(func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /ok", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if buf.Len() == 0 {
+		t.Fatal("expected access log line to be emitted")
+	}
+	if got := ended.Load(); got != 1 {
+		t.Fatalf("non-recording span End calls = %d, want 1", got)
+	}
+	if got := setAttrs.Load(); got != 0 {
+		t.Fatalf("non-recording span SetAttributes calls = %d, want 0", got)
+	}
 }

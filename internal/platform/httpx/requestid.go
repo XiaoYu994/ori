@@ -10,31 +10,28 @@ import (
 )
 
 // requestIDHeader 是响应里带回的请求编号，调用方报障时可以拿出这个值来查日志。
-const requestIDHeader = "X-Request-ID"
+// 预规范化为 CanonicalMIMEHeaderKey 形式（"X-Request-Id"），与 HTTP 线上传输一致且避免热路径每次 Header Get/Set 重复分配规范化字符串。
+const requestIDHeader = "X-Request-Id"
 
 // maxRequestIDLen 限制调用方传入的编号长度，避免超长字符串把日志撑爆。
 const maxRequestIDLen = 128
 
 /*
-requestID 为每个请求生成服务端权威编号，写进响应头和 context。
+attachRequestID 为每个请求生成服务端权威编号，写进响应头并返回挂载了 request_id 的 context。
 客户端传来的 X-Request-ID 即使字符合法也不再覆写服务端 request_id 或审计表 request_id，
 而是在通过字符校验后额外挂进 client_request_id 日志字段，保留跨系统排障线索。
 
-这个中间件要放在 observe 外面。它通过 WithContext 交出一个新的 Request，
-外层函数里原来的那个 Request 看不到这次放进去的编号。
+由 observe 中间件在入口统一调用并与 RequestEvent / requestMeta 合并为单次 r.WithContext，
+避免多中间件层重复浅拷贝 http.Request。
 */
-func requestID() middleware {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id := newRequestID()
-			ctx := withRequestID(r.Context(), id)
-			if clientID := r.Header.Get(requestIDHeader); validRequestID(clientID) {
-				ctx = logx.WithClientRequestID(ctx, clientID)
-			}
-			w.Header().Set(requestIDHeader, id)
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
+func attachRequestID(w http.ResponseWriter, r *http.Request) context.Context {
+	id := newRequestID()
+	ctx := withRequestID(r.Context(), id)
+	if clientID := r.Header.Get(requestIDHeader); validRequestID(clientID) {
+		ctx = logx.WithClientRequestID(ctx, clientID)
 	}
+	w.Header().Set(requestIDHeader, id)
+	return ctx
 }
 
 func withRequestID(ctx context.Context, id string) context.Context {
@@ -70,8 +67,11 @@ func validRequestID(id string) bool {
 }
 
 // newRequestID 生成 32 位十六进制编号；Go 1.24+ 保证 crypto/rand.Read 永不返回错误。
+// 使用栈上 [32]byte 数组编码再转 string，省去 hex.EncodeToString 的中间堆切片分配。
 func newRequestID() string {
 	var buf [16]byte
 	_, _ = rand.Read(buf[:])
-	return hex.EncodeToString(buf[:])
+	var dst [32]byte
+	hex.Encode(dst[:], buf[:])
+	return string(dst[:])
 }

@@ -801,3 +801,24 @@ func TestRedirectAccessLogBusinessContext(t *testing.T) {
 		t.Errorf("dest_host = %v, want example.com", entry["dest_host"])
 	}
 }
+
+func TestRedirectNonASCIIURLEscapesLocation(t *testing.T) {
+	store := &stubStore{links: map[string]*link.Link{
+		"AbC123xy": {
+			ID:       42,
+			TenantID: 9,
+			Code:     "AbC123xy",
+			URL:      "https://example.com/文档?q=短链",
+		},
+	}}
+	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), store, 5*time.Second, newTestRegistry(), Options{})
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/r/AbC123xy", nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("status = %d, want 302", rec.Code)
+	}
+	want := "https://example.com/%e6%96%87%e6%a1%a3?q=%e7%9f%ad%e9%93%be"
+	if got := rec.Header().Get("Location"); got != want {
+		t.Errorf("Location = %q, want %q", got, want)
+	}
+}
