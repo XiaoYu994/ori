@@ -40,6 +40,9 @@ func WriteJSON(logger *slog.Logger, ctx context.Context, w http.ResponseWriter, 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	if _, err := w.Write(data); err != nil {
+		if errors.Is(err, http.ErrBodyNotAllowed) {
+			return
+		}
 		if isClientDisconnect(ctx, err) {
 			logger.DebugContext(ctx, "write JSON response canceled by client", "err", err)
 			return

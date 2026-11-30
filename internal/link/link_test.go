@@ -365,6 +365,7 @@ func TestNormalizeSearchQuery(t *testing.T) {
 		{name: "too long", raw: strings.Repeat("a", MaxSearchQueryBytes+1), wantErr: "longer than"},
 		{name: "control newline", raw: "abc\ndef", wantErr: "control characters"},
 		{name: "control tab", raw: "abc\tdef", wantErr: "control characters"},
+		{name: "invalid utf8", raw: "bad\xffquery", wantErr: "valid UTF-8"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -386,5 +387,12 @@ func TestNormalizeSearchQuery(t *testing.T) {
 				t.Errorf("NormalizeSearchQuery(%q) = %q, want %q", tt.raw, got, tt.want)
 			}
 		})
+	}
+
+	if _, err := ValidateURL("https://example.com/\xff"); err == nil {
+		t.Error("ValidateURL accepted invalid UTF-8")
+	}
+	if _, err := ValidateURL("https://example.com/\u0085x"); err == nil {
+		t.Error("ValidateURL accepted C1 control rune")
 	}
 }

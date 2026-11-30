@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,21 @@ import (
 	"testing"
 	"time"
 )
+
+func runStreamHTTPExpectAbort(t *testing.T, fn func()) {
+	t.Helper()
+	var panicked any
+	func() {
+		defer func() {
+			panicked = recover()
+		}()
+		fn()
+	}()
+	err, ok := panicked.(error)
+	if !ok || !errors.Is(err, http.ErrAbortHandler) || errors.Unwrap(err) != nil {
+		t.Fatalf("panic = %v, want unwrapped http.ErrAbortHandler", panicked)
+	}
+}
 
 func TestSanitizeCellAndRow(t *testing.T) {
 	cases := []struct {
@@ -153,24 +169,26 @@ func TestStreamHTTPClientDisconnectCancelsProducerAndAvoidsExtraBatches(t *testi
 	var batchesFetched atomic.Int32
 	producerDone := make(chan struct{})
 
-	StreamHTTP(w, req, StreamOptions{
-		Filename: "links.csv",
-		Header:   []string{"code", "url"},
-	}, func(ctx context.Context, emit func([]string) error) error {
-		defer close(producerDone)
-		for batch := range 10 {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			batchesFetched.Add(1)
-			for range csvFlushIntervalRows {
-				if err := emit([]string{"code" + strings.Repeat("x", 100), "https://example.com/" + strings.Repeat("y", 100)}); err != nil {
-					return err
+	runStreamHTTPExpectAbort(t, func() {
+		StreamHTTP(w, req, StreamOptions{
+			Filename: "links.csv",
+			Header:   []string{"code", "url"},
+		}, func(ctx context.Context, emit func([]string) error) error {
+			defer close(producerDone)
+			for batch := range 10 {
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
+				batchesFetched.Add(1)
+				for range csvFlushIntervalRows {
+					if err := emit([]string{"code" + strings.Repeat("x", 100), "https://example.com/" + strings.Repeat("y", 100)}); err != nil {
+						return err
+					}
+				}
+				_ = batch
 			}
-			_ = batch
-		}
-		return nil
+			return nil
+		})
 	})
 
 	select {
@@ -195,17 +213,19 @@ func TestStreamHTTPShutdownChCancelsAndReportsProduceError(t *testing.T) {
 	}()
 
 	var gotOnError atomic.Bool
-	StreamHTTP(rec, req, StreamOptions{
-		Filename:   "audit.csv",
-		Header:     []string{"id"},
-		ShutdownCh: shutdownCh,
-		OnError: func(error) {
-			gotOnError.Store(true)
-		},
-	}, func(ctx context.Context, _ func([]string) error) error {
-		close(started)
-		<-ctx.Done()
-		return ctx.Err()
+	runStreamHTTPExpectAbort(t, func() {
+		StreamHTTP(rec, req, StreamOptions{
+			Filename:   "audit.csv",
+			Header:     []string{"id"},
+			ShutdownCh: shutdownCh,
+			OnError: func(error) {
+				gotOnError.Store(true)
+			},
+		}, func(ctx context.Context, _ func([]string) error) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
 	})
 	if gotOnError.Load() {
 		t.Fatal("expected context.Canceled from shutdown not to trigger OnError")
@@ -226,21 +246,64 @@ func TestStreamHTTPShutdownChCancelsAndReportsProduceError(t *testing.T) {
 		t.Fatalf("unexpected open ShutdownCh response: status=%d body=%q", recOpen.Code, recOpen.Body.String())
 	}
 
-	// 非取消型错误应回调 OnError。
+	// 非取消型错误应回调 OnError，并通过 panic(http.ErrAbortHandler) 阻断正常 200 EOF。
 	wantErr := errors.New("db query failed")
 	var recorded error
 	req2 := httptest.NewRequest(http.MethodGet, "/export", nil)
 	rec2 := httptest.NewRecorder()
-	StreamHTTP(rec2, req2, StreamOptions{
-		Filename: "audit.csv",
-		Header:   []string{"id"},
-		OnError: func(err error) {
-			recorded = err
-		},
-	}, func(context.Context, func([]string) error) error {
-		return wantErr
+	runStreamHTTPExpectAbort(t, func() {
+		StreamHTTP(rec2, req2, StreamOptions{
+			Filename: "audit.csv",
+			Header:   []string{"id"},
+			OnError: func(err error) {
+				recorded = err
+			},
+		}, func(context.Context, func([]string) error) error {
+			return wantErr
+		})
 	})
 	if !errors.Is(recorded, wantErr) {
 		t.Fatalf("OnError got %v, want %v", recorded, wantErr)
+	}
+}
+
+func TestStreamHTTPMidStreamErrorAbortsWireConnection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		StreamHTTP(w, r, StreamOptions{
+			Filename: "partial.csv",
+			Header:   []string{"id", "val"},
+		}, func(_ context.Context, emit func([]string) error) error {
+			for range csvFlushIntervalRows {
+				if err := emit([]string{"1", strings.Repeat("x", 64)}); err != nil {
+					return err
+				}
+			}
+			return errors.New("mid-stream db error")
+		})
+	}))
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL)
+	if err != nil {
+		t.Fatalf("Get error = %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if _, err := io.ReadAll(resp.Body); err == nil {
+		t.Fatal("io.ReadAll succeeded cleanly on aborted mid-stream CSV, want error (truncated stream must not return EOF)")
+	}
+}
+
+func TestWithFirstBatchContextShutdownAndTimeout(t *testing.T) {
+	shutdownCh := make(chan struct{})
+	ctx, cancel, isShutdown := WithFirstBatchContext(context.Background(), shutdownCh, time.Second)
+	defer cancel()
+	if isShutdown() {
+		t.Fatal("expected isShutdown false initially")
+	}
+	close(shutdownCh)
+	<-ctx.Done()
+	if !isShutdown() {
+		t.Fatal("expected isShutdown true after ShutdownCh close")
 	}
 }

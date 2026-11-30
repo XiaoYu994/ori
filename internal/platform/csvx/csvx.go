@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -23,9 +24,47 @@ const (
 	defaultFilename          = "export.csv"
 	defaultChunkWriteTimeout = 30 * time.Second
 	defaultMaxDuration       = 5 * time.Minute
+	FirstBatchTimeout        = 30 * time.Second
 	pipeReadBufSize          = 32 * 1024
 	csvFlushIntervalRows     = 64
 )
+
+/*
+WithFirstBatchContext 为流式导出发响应头前的首包查询绑定有界超时并监听 ShutdownCh 优雅退出信号，
+防止恶意宽泛查询无限挂死无超时控制面 goroutine；returned cancel 会清理监听协程防止泄漏。
+*/
+func WithFirstBatchContext(
+	parent context.Context,
+	shutdownCh <-chan struct{},
+	timeout time.Duration,
+) (context.Context, context.CancelFunc, func() bool) {
+	if timeout <= 0 {
+		timeout = FirstBatchTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	var shutdownTriggered atomic.Bool
+	var wg sync.WaitGroup
+	if shutdownCh != nil {
+		select {
+		case <-shutdownCh:
+			shutdownTriggered.Store(true)
+			cancel()
+		default:
+			wg.Go(func() {
+				select {
+				case <-shutdownCh:
+					shutdownTriggered.Store(true)
+					cancel()
+				case <-ctx.Done():
+				}
+			})
+		}
+	}
+	return ctx, func() {
+		cancel()
+		wg.Wait()
+	}, shutdownTriggered.Load
+}
 
 // StreamOptions 控制 HTTP 流式 CSV 导出的文件名、表头、单块写超时、总时长上限与关停退出信号。
 type StreamOptions struct {
@@ -211,7 +250,7 @@ func StreamHTTP(
 		}
 	}
 	if writeErr == nil && chunkWriteTimeout > 0 {
-		if err := rc.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		if err := rc.SetWriteDeadline(time.Now().Add(chunkWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			writeErr = err
 		}
 	}
@@ -225,6 +264,12 @@ func StreamHTTP(
 		} else if prodErr == nil && writeErr != nil && !errors.Is(writeErr, context.Canceled) {
 			opts.OnError(writeErr)
 		}
+	}
+
+	// 流式中途发生错误或被提前打断时绝不让 net/http 正常收尾发送 HTTP 200 EOF 终结块，
+	// 直接 panic(http.ErrAbortHandler) 切断底层连接或发送 RST_STREAM，防客户端误把半截 CSV 当完整文件。
+	if writeErr != nil || prodErr != nil {
+		panic(http.ErrAbortHandler)
 	}
 }
 

@@ -104,6 +104,7 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 			}
 		}
 
+		var purgedLinkIDs []int64
 		for _, code := range codes {
 			cur, ok := lockedByCode[code]
 			if !ok {
@@ -132,7 +133,15 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: itemFailErr})
 				continue
 			}
+			if req.Action == link.BulkActionPermanentDelete {
+				purgedLinkIDs = append(purgedLinkIDs, cur.ID)
+			}
 			res.Succeeded = append(res.Succeeded, updated)
+		}
+		if len(purgedLinkIDs) > 0 {
+			if _, err := tx.ExecContext(ctx, deleteLinkTagsByTenantLinksSQL, tenantID, purgedLinkIDs); err != nil {
+				return fmt.Errorf("bulk link action (permanent_delete): delete link_tags: %w", err)
+			}
 		}
 		return nil
 	})
@@ -290,9 +299,6 @@ func (s *Store) applyBulkItemTx(
 		var purgedAt time.Time
 		if err := tx.QueryRowContext(ctx, permanentDeleteLinkRowSQL, cur.ID).Scan(&purgedAt); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)
-		}
-		if _, err := tx.ExecContext(ctx, deleteLinkTagsByLinkSQL, tenantID, cur.ID); err != nil {
-			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): delete link_tags: %w", cur.Code, err)
 		}
 		purgedAt = purgedAt.UTC()
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, cur.Code, map[string]any{

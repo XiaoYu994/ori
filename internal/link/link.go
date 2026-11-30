@@ -242,19 +242,23 @@ Limit 是硬上限，调用方想判断有没有下一页时可以多要一条�
 Cursor 为 nil 表示第一页；Trashed 为 true 时仅查询回收站列表。
 */
 type ListOptions struct {
-	TenantID int64
-	Limit    int
-	Sort     Sort
-	Cursor   *ListCursor
-	Status   Status
-	Query    string
-	Trashed  bool
-	TagIDs   []int64
-	TagMode  TagMatchMode
+	TenantID        int64
+	Limit           int
+	Sort            Sort
+	Cursor          *ListCursor
+	Status          Status
+	Query           string
+	Trashed         bool
+	TagIDs          []int64
+	TagMode         TagMatchMode
+	SkipSearchProbe bool
 }
 
-// NormalizeSearchQuery 去除首尾空白并校验搜索关键词长度与控制字符；允许空串。
+// NormalizeSearchQuery 去除首尾空白并校验搜索关键词 UTF-8 合法性、长度与控制字符；允许空串。
 func NormalizeSearchQuery(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", &ValidationError{Field: "q", Reason: "must be valid UTF-8"}
+	}
 	q := strings.TrimSpace(raw)
 	if len(q) > MaxSearchQueryBytes {
 		return "", &ValidationError{Field: "q", Reason: fmt.Sprintf("longer than %d bytes", MaxSearchQueryBytes)}
@@ -364,6 +368,9 @@ ValidateURL 校验原始 URL，返回去掉首尾空白后的值。
 创建和修改共用这一份规则，避免两处漂移；失败返回 *ValidationError。
 */
 func ValidateURL(rawURL string) (string, error) {
+	if !utf8.ValidString(rawURL) {
+		return "", &ValidationError{Field: "url", Reason: "must be valid UTF-8"}
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return "", &ValidationError{Field: "url", Reason: "must not be empty"}
@@ -375,8 +382,8 @@ func ValidateURL(rawURL string) (string, error) {
 		TrimSpace 只去掉首尾空白；url.Parse 对 path 和 query 里的空格很宽容，
 		会悄悄接受，这里显式拒绝，保证存进库的都是写明白的 URL。
 	*/
-	if strings.ContainsFunc(rawURL, unicode.IsSpace) {
-		return "", &ValidationError{Field: "url", Reason: "must not contain whitespace"}
+	if strings.ContainsFunc(rawURL, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "", &ValidationError{Field: "url", Reason: "must not contain whitespace or control characters"}
 	}
 
 	u, err := url.Parse(rawURL)

@@ -49,8 +49,14 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 		TagMode:  filters.TagMode,
 	}
 
-	firstBatch, err := h.admin.List(r.Context(), opts)
+	firstCtx, cancelFirst, isShutdown := csvx.WithFirstBatchContext(r.Context(), h.shutdownCh, csvx.FirstBatchTimeout)
+	firstBatch, err := h.admin.List(firstCtx, opts)
+	cancelFirst()
 	if err != nil {
+		if isShutdown() && r.Context().Err() == nil {
+			httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, httpx.CodeServiceOverloaded, "server is shutting down")
+			return
+		}
 		console.WriteMappedError(h.logger, w, r, "export links", err)
 		return
 	}
@@ -73,6 +79,13 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	exportedRows := 0
+	trashed := opts.Trashed
+	defer func() {
+		logx.AddAttrs(r.Context(),
+			slog.Int("rows", exportedRows),
+			slog.Bool("trashed", trashed),
+		)
+	}()
 	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
 		batch := firstBatch
 		for {
@@ -89,6 +102,9 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 			if !hasMore || len(batch) == 0 || ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if opts.Query != "" && exportedRows >= 1000 {
+				opts.SkipSearchProbe = true
+			}
 			opts.Cursor = nextLinkExportCursor(opts.Trashed, batch[len(batch)-1])
 			batch, err = h.admin.List(ctx, opts)
 			if err != nil {
@@ -96,10 +112,6 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
-	logx.AddAttrs(r.Context(),
-		slog.Int("rows", exportedRows),
-		slog.Bool("trashed", opts.Trashed),
-	)
 }
 
 func nextLinkExportCursor(trashed bool, last link.AdminLink) *link.ListCursor {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"ori/internal/audit"
 	"ori/internal/link"
@@ -290,8 +291,7 @@ func appendLinkFilters(b *strings.Builder, args *[]any, status link.Status, quer
 	if query != "" {
 		*args = append(*args, "%"+likeEscaper.Replace(query)+"%")
 		idx := len(*args)
-		// 不附加多余 ESCAPE 子句（PostgreSQL 默认 \ 转义），配合组合表达式条件触发 idx_links_search_trgm 并消除跨列拼接误匹配。
-		fmt.Fprintf(b, ` AND (l.code || ' ' || l.url || ' ' || l.title) ILIKE $%d AND (l.code ILIKE $%d OR l.url ILIKE $%d OR l.title ILIKE $%d)`, idx, idx, idx, idx)
+		fmt.Fprintf(b, ` AND (l.code ILIKE $%d OR l.url ILIKE $%d OR l.title ILIKE $%d)`, idx, idx, idx)
 		if useCandidates && len(candidateIDs) > 0 {
 			*args = append(*args, candidateIDs)
 			fmt.Fprintf(b, ` AND l.id = ANY($%d::bigint[])`, len(*args))
@@ -311,9 +311,25 @@ func appendLinkFilters(b *strings.Builder, args *[]any, status link.Status, quer
 	return nil
 }
 
+// hasTrgmWord 判断检索词是否包含至少 3 个连续字母/数字字符，低于该阈值 pg_trgm 无法抽取三元组。
+func hasTrgmWord(q string) bool {
+	run := 0
+	for _, r := range q {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			run++
+			if run >= 3 {
+				return true
+			}
+			continue
+		}
+		run = 0
+	}
+	return false
+}
+
 // probeSearchLinkIDsTx 调用只读 SECURITY DEFINER 探针利用 idx_links_search_trgm 预先收敛候选短链主键。
 func probeSearchLinkIDsTx(ctx context.Context, tx *sql.Tx, query string, trashed bool) ([]int64, bool, error) {
-	if query == "" {
+	if query == "" || !hasTrgmWord(query) {
 		return nil, false, nil
 	}
 	pattern := "%" + likeEscaper.Replace(query) + "%"
@@ -516,13 +532,20 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 				out = exact
 				return nil
 			}
-			candidateIDs, useCandidates, pErr := probeSearchLinkIDsTx(ctx, tx, opts.Query, true)
-			if pErr != nil {
-				return pErr
-			}
-			if useCandidates && len(candidateIDs) == 0 {
-				out = []link.AdminLink{}
-				return nil
+			var (
+				candidateIDs  []int64
+				useCandidates bool
+			)
+			if !opts.SkipSearchProbe {
+				var pErr error
+				candidateIDs, useCandidates, pErr = probeSearchLinkIDsTx(ctx, tx, opts.Query, true)
+				if pErr != nil {
+					return pErr
+				}
+				if useCandidates && len(candidateIDs) == 0 {
+					out = []link.AdminLink{}
+					return nil
+				}
 			}
 			query, args, qErr := buildListTrashedLinksQuery(opts.Cursor, opts.TenantID, opts.Limit, opts.Query, candidateIDs, useCandidates, normTagIDs, opts.TagMode, s.analyticsEnabled)
 			if qErr != nil {
@@ -566,13 +589,20 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 			out = exact
 			return nil
 		}
-		candidateIDs, useCandidates, pErr := probeSearchLinkIDsTx(ctx, tx, opts.Query, false)
-		if pErr != nil {
-			return pErr
-		}
-		if useCandidates && len(candidateIDs) == 0 {
-			out = []link.AdminLink{}
-			return nil
+		var (
+			candidateIDs  []int64
+			useCandidates bool
+		)
+		if !opts.SkipSearchProbe {
+			var pErr error
+			candidateIDs, useCandidates, pErr = probeSearchLinkIDsTx(ctx, tx, opts.Query, false)
+			if pErr != nil {
+				return pErr
+			}
+			if useCandidates && len(candidateIDs) == 0 {
+				out = []link.AdminLink{}
+				return nil
+			}
 		}
 		query, args, qErr := buildListLinksQuery(opts.Sort, opts.Cursor, opts.TenantID, opts.Limit, opts.Status, opts.Query, candidateIDs, useCandidates, normTagIDs, opts.TagMode, s.analyticsEnabled)
 		if qErr != nil {
@@ -599,13 +629,20 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions, ta
 		afterID := opts.Cursor.ID
 		var out []link.AdminLink
 		if err := s.withTenantReadTx(ctx, opts.TenantID, func(tx *sql.Tx) error {
-			candidateIDs, useCandidates, pErr := probeSearchLinkIDsTx(ctx, tx, opts.Query, false)
-			if pErr != nil {
-				return pErr
-			}
-			if useCandidates && len(candidateIDs) == 0 {
-				out = []link.AdminLink{}
-				return nil
+			var (
+				candidateIDs  []int64
+				useCandidates bool
+			)
+			if !opts.SkipSearchProbe {
+				var pErr error
+				candidateIDs, useCandidates, pErr = probeSearchLinkIDsTx(ctx, tx, opts.Query, false)
+				if pErr != nil {
+					return pErr
+				}
+				if useCandidates && len(candidateIDs) == 0 {
+					out = []link.AdminLink{}
+					return nil
+				}
 			}
 			query, args, qErr := buildUnclickedTodayQuery(&afterID, opts.TenantID, opts.Limit, opts.Status, opts.Query, candidateIDs, useCandidates, tagIDs, opts.TagMode)
 			if qErr != nil {
@@ -637,13 +674,20 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions, ta
 			result = exact
 			return nil
 		}
-		candidateIDs, useCandidates, pErr := probeSearchLinkIDsTx(ctx, tx, opts.Query, false)
-		if pErr != nil {
-			return pErr
-		}
-		if useCandidates && len(candidateIDs) == 0 {
-			result = []link.AdminLink{}
-			return nil
+		var (
+			candidateIDs  []int64
+			useCandidates bool
+		)
+		if !opts.SkipSearchProbe {
+			var pErr error
+			candidateIDs, useCandidates, pErr = probeSearchLinkIDsTx(ctx, tx, opts.Query, false)
+			if pErr != nil {
+				return pErr
+			}
+			if useCandidates && len(candidateIDs) == 0 {
+				result = []link.AdminLink{}
+				return nil
+			}
 		}
 		query, args, err := buildClickedTodayQuery(opts.Cursor, opts.TenantID, opts.Limit, opts.Status, opts.Query, candidateIDs, useCandidates, tagIDs, opts.TagMode)
 		if err != nil {

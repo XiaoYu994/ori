@@ -333,6 +333,9 @@ func TestBulkImportAPIListGetErrorsAndCSVStream(t *testing.T) {
 	if recErrs.Code != http.StatusOK {
 		t.Fatalf("errors list = %d", recErrs.Code)
 	}
+	if badCursor := doGet("/link-imports/7/errors?cursor=9999999999"); badCursor.Code != http.StatusBadRequest {
+		t.Fatalf("errors list cursor>int32 = %d %s, want 400", badCursor.Code, badCursor.Body.String())
+	}
 	var er listImportJobErrorsResponse
 	if err := json.Unmarshal(recErrs.Body.Bytes(), &er); err != nil || len(er.Items) != 1 || er.NextCursor != "2" {
 		t.Fatalf("errors resp = (%+v, %v)", er, err)

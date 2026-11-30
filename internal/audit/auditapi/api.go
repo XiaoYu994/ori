@@ -184,8 +184,14 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 		opts.To = &toAnchor
 	}
 
-	firstBatch, err := h.logs.ListAuditLogs(r.Context(), opts)
+	firstCtx, cancelFirst, isShutdown := csvx.WithFirstBatchContext(r.Context(), h.shutdownCh, csvx.FirstBatchTimeout)
+	firstBatch, err := h.logs.ListAuditLogs(firstCtx, opts)
+	cancelFirst()
 	if err != nil {
+		if isShutdown() && r.Context().Err() == nil {
+			httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, httpx.CodeServiceOverloaded, "server is shutting down")
+			return
+		}
 		httpx.HandleStoreError(h.logger, w, r, "export audit logs", err)
 		return
 	}
@@ -202,6 +208,9 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	exportedRows := 0
+	defer func() {
+		logx.AddAttrs(r.Context(), slog.Int("rows", exportedRows))
+	}()
 	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
 		batch := firstBatch
 		for {
@@ -229,7 +238,6 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
-	logx.AddAttrs(r.Context(), slog.Int("rows", exportedRows))
 }
 
 func formatAuditCSVRow(ev audit.Event) []string {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -440,6 +441,10 @@ func (s *Store) ListImportJobErrors(ctx context.Context, tenantID, jobID int64, 
 				return ErrNotFound
 			}
 			return fmt.Errorf("list import job errors: check job: %w", checkErr)
+		}
+		if afterRow > math.MaxInt32 {
+			out = []ImportJobError{}
+			return nil
 		}
 
 		var (

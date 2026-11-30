@@ -52,9 +52,42 @@ FROM link_tags lt
 JOIN links l ON l.id = lt.link_id AND l.tenant_id = lt.tenant_id AND l.deleted_at IS NULL
 WHERE lt.tenant_id = $1 AND lt.tag_id = $2`
 
-	deleteLinkTagsByTagSQL  = `DELETE FROM link_tags WHERE tenant_id = $1 AND tag_id = $2`
-	deleteLinkTagsByLinkSQL = `DELETE FROM link_tags WHERE tenant_id = $1 AND link_id = $2`
-	deleteTagSQL            = `DELETE FROM tags WHERE id = $1 AND tenant_id = $2`
+	// 所有 link_tags 删除路径统一经由 ORDER BY link_id ASC, tag_id ASC FOR UPDATE 锁定后再删，
+	// 彻底消除 DeleteTag（原本逆序扫描二级索引）与 BulkAction(permanent_delete)/CleanupTrashedLinks 的 AB-BA 死锁。
+	deleteLinkTagsByTagSQL = `WITH locked AS (
+    SELECT link_id, tag_id
+    FROM link_tags
+    WHERE tenant_id = $1 AND tag_id = $2
+    ORDER BY link_id ASC, tag_id ASC
+    FOR UPDATE
+)
+DELETE FROM link_tags lt
+USING locked
+WHERE lt.tenant_id = $1 AND lt.link_id = locked.link_id AND lt.tag_id = locked.tag_id`
+
+	deleteLinkTagsByLinkSQL = `WITH locked AS (
+    SELECT link_id, tag_id
+    FROM link_tags
+    WHERE tenant_id = $1 AND link_id = $2
+    ORDER BY link_id ASC, tag_id ASC
+    FOR UPDATE
+)
+DELETE FROM link_tags lt
+USING locked
+WHERE lt.tenant_id = $1 AND lt.link_id = locked.link_id AND lt.tag_id = locked.tag_id`
+
+	deleteLinkTagsByTenantLinksSQL = `WITH locked AS (
+    SELECT link_id, tag_id
+    FROM link_tags
+    WHERE tenant_id = $1 AND link_id = ANY($2::bigint[])
+    ORDER BY link_id ASC, tag_id ASC
+    FOR UPDATE
+)
+DELETE FROM link_tags lt
+USING locked
+WHERE lt.tenant_id = $1 AND lt.link_id = locked.link_id AND lt.tag_id = locked.tag_id`
+
+	deleteTagSQL = `DELETE FROM tags WHERE id = $1 AND tenant_id = $2`
 
 	/*
 		lockTagsForLinkSyncSQL 对已按升序归一化的 tag_id 集合加 FOR SHARE 行锁：
@@ -77,8 +110,17 @@ JOIN tags t ON t.id = lt.tag_id AND t.tenant_id = lt.tenant_id
 WHERE lt.tenant_id = $1 AND lt.link_id = ANY($2::bigint[])
 ORDER BY lt.link_id ASC, lower(t.name) ASC, t.id ASC`
 
-	// cleanupTrashedLinks 在表属主跨租户后台事务里分批删除过期链接，同批清理其 link_tags。
-	deleteLinkTagsByLinkIDsSQL = `DELETE FROM link_tags WHERE link_id = ANY($1::bigint[])`
+	// cleanupTrashedLinks 在表属主跨租户后台事务里分批删除过期链接，同批按统一主键升序锁序清理 link_tags。
+	deleteLinkTagsByLinkIDsSQL = `WITH locked AS (
+    SELECT link_id, tag_id
+    FROM link_tags
+    WHERE link_id = ANY($1::bigint[])
+    ORDER BY link_id ASC, tag_id ASC
+    FOR UPDATE
+)
+DELETE FROM link_tags lt
+USING locked
+WHERE lt.link_id = locked.link_id AND lt.tag_id = locked.tag_id`
 )
 
 func nullableTagColorParam(p *link.TagColor) any {

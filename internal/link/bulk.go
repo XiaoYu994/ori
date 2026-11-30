@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // MaxBulkActionCodes 限制单次批量短链操作允许传入的去重短码上限。
@@ -79,6 +80,9 @@ func NormalizeBulkRequest(req BulkActionRequest) (codes []string, tagIDs []int64
 	seen := make(map[string]struct{}, len(req.Codes))
 	codes = make([]string, 0, len(req.Codes))
 	for _, raw := range req.Codes {
+		if !utf8.ValidString(raw) {
+			return nil, nil, &ValidationError{Field: "codes", Reason: "contains invalid code"}
+		}
 		code := strings.TrimSpace(raw)
 		if code == "" || len(code) > 64 || strings.ContainsFunc(code, unicode.IsControl) {
 			return nil, nil, &ValidationError{Field: "codes", Reason: "contains invalid code"}

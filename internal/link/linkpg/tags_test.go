@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,6 +299,58 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 	}
 	if len(afterTagDel.Tags) != 1 || afterTagDel.Tags[0].ID != tSale.ID {
 		t.Fatalf("lBlogOnly tags after DeleteTag = %+v, want only tSale", afterTagDel.Tags)
+	}
+}
+
+func TestDeleteTagAndBulkPermanentDeleteNoDeadlock(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	const rounds = 15
+	for i := range rounds {
+		tag, err := store.CreateTag(ctx, tenantID, "dl-"+string(rune('a'+i)), link.TagColorMint)
+		if err != nil {
+			t.Fatalf("round %d CreateTag: %v", i, err)
+		}
+		var codes []string
+		for j := range 4 {
+			l := mustLink(t, "https://example.com/dl/"+string(rune('0'+j)), tenantID)
+			l.TagIDs = []int64{tag.ID}
+			if err := store.Create(ctx, l); err != nil {
+				t.Fatalf("round %d Create link %d: %v", i, j, err)
+			}
+			if err := store.Delete(ctx, tenantID, l.Code); err != nil {
+				t.Fatalf("round %d Delete link %d: %v", i, j, err)
+			}
+			codes = append(codes, l.Code)
+		}
+		// 故意按降序传 codes，模拟此前与 DeleteTag 逆序扫描二级索引形成的 AB-BA 行锁环。
+		slices.Reverse(codes)
+
+		start := make(chan struct{})
+		errCh := make(chan error, 2)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			if err := store.DeleteTag(ctx, tenantID, tag.ID); err != nil {
+				errCh <- fmt.Errorf("DeleteTag: %w", err)
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if _, err := store.BulkAction(ctx, tenantID, link.BulkActionRequest{
+				Action: link.BulkActionPermanentDelete,
+				Codes:  codes,
+			}); err != nil {
+				errCh <- fmt.Errorf("BulkAction(permanent_delete): %w", err)
+			}
+		})
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for gotErr := range errCh {
+			t.Fatalf("round %d concurrent tag/bulk delete error: %v", i, gotErr)
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"strconv"
@@ -278,6 +279,10 @@ func (h *apiHandler) handleListErrors(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if cursorVal > math.MaxInt32 {
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "invalid cursor")
+		return
+	}
 
 	items, err := h.store.ListImportJobErrors(r.Context(), p.Tenant.ID, jobID, int(cursorVal), pageLimit+1)
 	if err != nil {
@@ -319,8 +324,14 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 	}
 	logx.SetResource(r.Context(), "import_job", strconv.FormatInt(jobID, 10))
 
-	firstBatch, err := h.store.ListImportJobErrors(r.Context(), p.Tenant.ID, jobID, 0, importErrorsCSVBatchSize+1)
+	firstCtx, cancelFirst, isShutdown := csvx.WithFirstBatchContext(r.Context(), h.shutdownCh, csvx.FirstBatchTimeout)
+	firstBatch, err := h.store.ListImportJobErrors(firstCtx, p.Tenant.ID, jobID, 0, importErrorsCSVBatchSize+1)
+	cancelFirst()
 	if err != nil {
+		if isShutdown() && r.Context().Err() == nil {
+			httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, httpx.CodeServiceOverloaded, "server is shutting down")
+			return
+		}
 		writeImportError(h.logger, w, r, "export import job errors csv", err)
 		return
 	}
@@ -337,6 +348,9 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 	}
 
 	exportedRows := 0
+	defer func() {
+		logx.AddAttrs(r.Context(), slog.Int("rows", exportedRows))
+	}()
 	csvx.StreamHTTP(w, r, streamOpts, func(ctx context.Context, emit func([]string) error) error {
 		batch := firstBatch
 		for {
@@ -368,7 +382,6 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	})
-	logx.AddAttrs(r.Context(), slog.Int("rows", exportedRows))
 }
 
 func parsePaginationParams(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (pageLimit int, cursor int64, ok bool) {
