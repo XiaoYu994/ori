@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"sync"
 	"time"
 
@@ -16,11 +17,13 @@ import (
 )
 
 const (
-	defaultSubscribeDialTimeout = 2 * time.Second
-	defaultUnsubscribeTimeout   = 1 * time.Second
-	reconnectInitialBackoff     = 200 * time.Millisecond
-	reconnectMaxBackoff         = 5 * time.Second
-	pubsubWarnThrottleInterval  = 10 * time.Second
+	defaultSubscribeDialTimeout   = 2 * time.Second
+	defaultUnsubscribeTimeout     = 1 * time.Second
+	defaultPubSubIdlePingInterval = 30 * time.Second
+	defaultPubSubPongTimeout      = 5 * time.Second
+	reconnectInitialBackoff       = 200 * time.Millisecond
+	reconnectMaxBackoff           = 5 * time.Second
+	pubsubWarnThrottleInterval    = 10 * time.Second
 )
 
 // events 保持零内部包依赖以符合数据面隔离边界，此处内联单协程时间窗节流器，避免 Redis 故障时刷屏。
@@ -101,9 +104,11 @@ func (p *RedisPublisher) Publish(ctx context.Context, ev Event) error {
 
 // RedisBrokerOptions 配置跨副本 Redis 事件总线。
 type RedisBrokerOptions struct {
-	BufferSize int
-	Logger     *slog.Logger
-	Registry   *prometheus.Registry
+	BufferSize       int
+	Logger           *slog.Logger
+	Registry         *prometheus.Registry
+	IdlePingInterval time.Duration
+	PongTimeout      time.Duration
 }
 
 type pendingSub struct {
@@ -130,11 +135,13 @@ RedisBroker 在单个进程内复用唯一一条 *redis.PubSub 连接承接全�
   - Redis 读循环异常断连时主动关闭现存本地订阅（ReasonBrokerReconnect），迫使 SSE 客户端携带 Last-Event-ID 重连触发 resync。
 */
 type RedisBroker struct {
-	rdb       *redis.Client
-	publisher *RedisPublisher
-	hub       *tenantHub
-	metrics   *Metrics
-	logger    *slog.Logger
+	rdb              *redis.Client
+	publisher        *RedisPublisher
+	hub              *tenantHub
+	metrics          *Metrics
+	logger           *slog.Logger
+	idlePingInterval time.Duration
+	pongTimeout      time.Duration
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -155,20 +162,30 @@ func NewRedisBroker(rdb *redis.Client, opts RedisBrokerOptions) *RedisBroker {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	idlePing := opts.IdlePingInterval
+	if idlePing <= 0 {
+		idlePing = defaultPubSubIdlePingInterval
+	}
+	pongTimeout := opts.PongTimeout
+	if pongTimeout <= 0 {
+		pongTimeout = defaultPubSubPongTimeout
+	}
 	m := NewMetrics(opts.Registry)
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	b := &RedisBroker{
-		rdb:        rdb,
-		publisher:  newRedisPublisherWithMetrics(rdb, m),
-		hub:        newTenantHub(opts.BufferSize, m),
-		metrics:    m,
-		logger:     logger,
-		rootCtx:    rootCtx,
-		rootCancel: rootCancel,
-		wakeCh:     make(chan struct{}, 1),
-		desired:    make(map[string]bool),
-		confirmed:  make(map[string]bool),
-		waiters:    make(map[string]*pendingSub),
+		rdb:              rdb,
+		publisher:        newRedisPublisherWithMetrics(rdb, m),
+		hub:              newTenantHub(opts.BufferSize, m),
+		metrics:          m,
+		logger:           logger,
+		idlePingInterval: idlePing,
+		pongTimeout:      pongTimeout,
+		rootCtx:          rootCtx,
+		rootCancel:       rootCancel,
+		wakeCh:           make(chan struct{}, 1),
+		desired:          make(map[string]bool),
+		confirmed:        make(map[string]bool),
+		waiters:          make(map[string]*pendingSub),
 	}
 	b.wg.Add(1)
 	go b.runLoop()
@@ -328,18 +345,21 @@ func (b *RedisBroker) runLoop() {
 		}
 	}
 
+	awaitingPong := false
 	for {
 		ps, dialOp, ok, dialErr := b.ensurePubSub()
 		if !ok {
 			return
 		}
 		if dialErr != nil {
+			awaitingPong = false
 			if !waitBackoff(dialOp, dialErr) {
 				return
 			}
 			continue
 		}
 		if ps == nil {
+			awaitingPong = false
 			select {
 			case <-b.rootCtx.Done():
 				return
@@ -348,11 +368,44 @@ func (b *RedisBroker) runLoop() {
 			}
 		}
 
-		msg, err := ps.Receive(b.rootCtx)
+		waitTimeout := b.idlePingInterval
+		if awaitingPong {
+			waitTimeout = b.pongTimeout
+		}
+		// 用 ReceiveTimeout 代替 context.WithTimeout：go-redis 遇到 DeadlineExceeded 会直接把连接标坏销毁，
+		// 而 ReceiveTimeout 会在网络超时后保持连接可读，便于发起主动 PING/PONG 探活半开死连接。
+		msg, err := ps.ReceiveTimeout(b.rootCtx, waitTimeout)
 		if err != nil {
 			if b.rootCtx.Err() != nil {
 				return
 			}
+			if isNetTimeout(err) {
+				if awaitingPong {
+					awaitingPong = false
+					pongErr := fmt.Errorf("redis pubsub pong timeout after %s", b.pongTimeout)
+					b.resetSession(ps, pongErr)
+					if !waitBackoff("redis pubsub pong timeout; closing active sse streams for resync", pongErr) {
+						return
+					}
+					continue
+				}
+				pingCtx, pingCancel := context.WithTimeout(b.rootCtx, b.pongTimeout)
+				pingErr := ps.Ping(pingCtx)
+				pingCancel()
+				if pingErr != nil {
+					if b.rootCtx.Err() != nil {
+						return
+					}
+					b.resetSession(ps, pingErr)
+					if !waitBackoff("redis pubsub ping failed; closing active sse streams for resync", pingErr) {
+						return
+					}
+					continue
+				}
+				awaitingPong = true
+				continue
+			}
+			awaitingPong = false
 			b.resetSession(ps, err)
 			if !waitBackoff("redis pubsub receive failed; closing active sse streams for resync", err) {
 				return
@@ -360,14 +413,30 @@ func (b *RedisBroker) runLoop() {
 			continue
 		}
 		backoff = 0
+		awaitingPong = false
 
 		switch v := msg.(type) {
 		case *redis.Subscription:
-			b.handleSubscriptionMsg(ps, v)
+			if subErr := b.handleSubscriptionMsg(ps, v); subErr != nil {
+				if b.rootCtx.Err() != nil {
+					return
+				}
+				b.resetSession(ps, subErr)
+				if !waitBackoff("redis pubsub subscription sync failed; closing active sse streams for resync", subErr) {
+					return
+				}
+			}
 		case *redis.Message:
 			b.handleDataMsg(v)
+		case *redis.Pong:
+			// PING 探活收到 PONG，awaitingPong 已在上方复位。
 		}
 	}
+}
+
+func isNetTimeout(err error) bool {
+	netErr, ok := errors.AsType[net.Error](err)
+	return ok && netErr.Timeout()
 }
 
 func (b *RedisBroker) ensurePubSub() (*redis.PubSub, string, bool, error) {
@@ -443,7 +512,7 @@ func (b *RedisBroker) ensurePubSub() (*redis.PubSub, string, bool, error) {
 	return ps, "", true, nil
 }
 
-func (b *RedisBroker) handleSubscriptionMsg(ps *redis.PubSub, msg *redis.Subscription) {
+func (b *RedisBroker) handleSubscriptionMsg(ps *redis.PubSub, msg *redis.Subscription) error {
 	switch msg.Kind {
 	case "subscribe":
 		var needUnsub bool
@@ -463,8 +532,11 @@ func (b *RedisBroker) handleSubscriptionMsg(ps *redis.PubSub, msg *redis.Subscri
 
 		if needUnsub {
 			unsubCtx, cancel := context.WithTimeout(b.rootCtx, defaultUnsubscribeTimeout)
-			_ = ps.Unsubscribe(unsubCtx, msg.Channel)
+			err := ps.Unsubscribe(unsubCtx, msg.Channel)
 			cancel()
+			if err != nil {
+				return fmt.Errorf("redis pubsub unsubscribe %s: %w", msg.Channel, err)
+			}
 		}
 	case "unsubscribe":
 		var needResub bool
@@ -479,10 +551,14 @@ func (b *RedisBroker) handleSubscriptionMsg(ps *redis.PubSub, msg *redis.Subscri
 
 		if needResub {
 			subCtx, cancel := context.WithTimeout(b.rootCtx, defaultSubscribeDialTimeout)
-			_ = ps.Subscribe(subCtx, msg.Channel)
+			err := ps.Subscribe(subCtx, msg.Channel)
 			cancel()
+			if err != nil {
+				return fmt.Errorf("redis pubsub resubscribe %s: %w", msg.Channel, err)
+			}
 		}
 	}
+	return nil
 }
 
 func (b *RedisBroker) handleDataMsg(msg *redis.Message) {
@@ -518,6 +594,8 @@ func (b *RedisBroker) resetSession(expected *redis.PubSub, cause error) {
 	waiters := make(map[string]*pendingSub, len(b.waiters))
 	maps.Copy(waiters, b.waiters)
 	clear(b.waiters)
+	// 在 subMu 锁内关闭全部本地订阅，与 Close() 同序，防止解锁窗口期新进的 Subscribe 被误杀。
+	b.hub.closeAll(ReasonBrokerReconnect, false)
 	b.subMu.Unlock()
 
 	if toClose != nil {
@@ -526,7 +604,6 @@ func (b *RedisBroker) resetSession(expected *redis.PubSub, cause error) {
 	for _, w := range waiters {
 		w.resolve(cause)
 	}
-	b.hub.closeAll(ReasonBrokerReconnect, false)
 }
 
 // Close 关闭 Redis Pub/Sub 连接并终止所有本地活跃订阅者。

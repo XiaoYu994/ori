@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	randv2 "math/rand/v2"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -38,11 +39,13 @@ const (
 	DefaultShutdownTimeout = 10 * time.Second
 	DefaultMetricsInterval = 5 * time.Second
 
-	processedMetricName  = "ori_jobs_processed_total"
-	durationMetricName   = "ori_job_duration_seconds"
-	inFlightMetricName   = "ori_jobs_in_flight"
-	reapedMetricName     = "ori_jobs_reaped_total"
-	oldestPendingAgeName = "ori_jobs_oldest_pending_age_seconds"
+	processedMetricName           = "ori_jobs_processed_total"
+	durationMetricName            = "ori_job_duration_seconds"
+	inFlightMetricName            = "ori_jobs_in_flight"
+	reapedMetricName              = "ori_jobs_reaped_total"
+	oldestPendingAgeName          = "ori_jobs_oldest_pending_age_seconds"
+	periodicRunsMetricName        = "ori_periodic_task_runs_total"
+	periodicLastSuccessMetricName = "ori_periodic_task_last_success_timestamp_seconds"
 
 	resultDone        = "done"
 	resultSkipped     = "skipped"
@@ -152,11 +155,13 @@ type Runner struct {
 	logger   *slog.Logger
 	opts     Options
 
-	processed     *prometheus.CounterVec
-	duration      *prometheus.HistogramVec
-	inFlight      *prometheus.GaugeVec
-	reaped        *prometheus.CounterVec
-	oldestPending *prometheus.GaugeVec
+	processed           *prometheus.CounterVec
+	duration            *prometheus.HistogramVec
+	inFlight            *prometheus.GaugeVec
+	reaped              *prometheus.CounterVec
+	oldestPending       *prometheus.GaugeVec
+	periodicRuns        *prometheus.CounterVec
+	periodicLastSuccess *prometheus.GaugeVec
 
 	mu        sync.Mutex
 	seenKinds map[string]struct{}
@@ -211,16 +216,33 @@ func New(queue Queue, handlers map[string]Handler, logger *slog.Logger, registry
 			Name: oldestPendingAgeName,
 			Help: "Age in seconds of the oldest pending background job by kind.",
 		}, []string{"kind"}),
+		periodicRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: periodicRunsMetricName,
+			Help: "Total number of periodic maintenance task runs by task and result.",
+		}, []string{"task", "result"}),
+		periodicLastSuccess: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: periodicLastSuccessMetricName,
+			Help: "Unix timestamp in seconds of the last successful run of each periodic maintenance task.",
+		}, []string{"task"}),
 	}
 
-	// 预热已知 kind 的零值序列，启动后 /metrics 就能直接看到。
+	// 预热已知 kind 与周期任务的零值序列，启动后 /metrics 就能直接看到。
 	for kind := range copiedHandlers {
 		r.inFlight.WithLabelValues(kind).Set(0)
 		r.oldestPending.WithLabelValues(kind).Set(0)
 		r.reaped.WithLabelValues(kind)
 	}
+	for _, task := range opts.PeriodicTasks {
+		if task.Run == nil || task.Interval <= 0 || task.Name == "" {
+			continue
+		}
+		for _, res := range []string{"success", "error", "panic"} {
+			r.periodicRuns.WithLabelValues(task.Name, res)
+		}
+		r.periodicLastSuccess.WithLabelValues(task.Name).Set(0)
+	}
 	if registry != nil {
-		registry.MustRegister(r.processed, r.duration, r.inFlight, r.reaped, r.oldestPending)
+		registry.MustRegister(r.processed, r.duration, r.inFlight, r.reaped, r.oldestPending, r.periodicRuns, r.periodicLastSuccess)
 	}
 	return r
 }
@@ -811,6 +833,21 @@ func (r *Runner) refreshOldestPending(ctx context.Context) {
 }
 
 func (r *Runner) periodicLoop(ctx context.Context, task PeriodicTask) {
+	// 启动首次执行在 [Interval/2, Interval) 内均匀抖动，避免多副本同频启动对齐惊群。
+	firstDelay := task.Interval
+	if half := task.Interval / 2; half > 0 {
+		firstDelay = half + randv2.N(task.Interval-half)
+	}
+	timer := time.NewTimer(firstDelay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+		r.runPeriodicTask(ctx, task)
+	}
+
 	ticker := time.NewTicker(task.Interval)
 	defer ticker.Stop()
 
@@ -831,6 +868,9 @@ func (r *Runner) runPeriodicTask(ctx context.Context, task PeriodicTask) {
 	start := time.Now()
 	defer func() {
 		if rec := recover(); rec != nil {
+			if task.Name != "" {
+				r.periodicRuns.WithLabelValues(task.Name, "panic").Inc()
+			}
 			r.logger.Error("periodic task panic",
 				"task", task.Name, "duration_ms", durationMillis(time.Since(start)), "panic", rec, "stack", string(debug.Stack()))
 		}
@@ -840,9 +880,16 @@ func (r *Runner) runPeriodicTask(ctx context.Context, task PeriodicTask) {
 	durMs := durationMillis(time.Since(start))
 	if err != nil {
 		if ctx.Err() == nil {
+			if task.Name != "" {
+				r.periodicRuns.WithLabelValues(task.Name, "error").Inc()
+			}
 			r.logger.Error("periodic task failed", "task", task.Name, "duration_ms", durMs, "err", err)
 		}
 		return
+	}
+	if task.Name != "" {
+		r.periodicRuns.WithLabelValues(task.Name, "success").Inc()
+		r.periodicLastSuccess.WithLabelValues(task.Name).Set(float64(time.Now().Unix()))
 	}
 	if n > 0 {
 		r.logger.Info("periodic task completed", "task", task.Name, "affected", n, "duration_ms", durMs)

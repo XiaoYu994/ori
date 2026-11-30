@@ -28,6 +28,8 @@ groups:
           sum by (job) (rate(ori_http_requests_total{status=~"5.."}[5m]))
           /
           clamp_min(sum by (job) (rate(ori_http_requests_total[5m])), 1e-9) > 0.01
+          and
+          sum by (job) (rate(ori_http_requests_total[5m])) > 0.1
         for: 2m
         labels:
           severity: critical
@@ -130,3 +132,84 @@ groups:
         annotations:
           summary: console worker 不可达
           description: Prometheus 连续 1 分钟无法抓取 worker /metrics，异步风控与清理已停止。
+
+      - alert: OriRedirectorDown
+        expr: up{job="redirector"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: redirector 不可达
+          description: Prometheus 连续 1 分钟无法抓取 redirector /metrics，公开短链跳转可能已中断。
+
+      - alert: OriConsoleDown
+        expr: up{job="console"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: console API 不可达
+          description: Prometheus 连续 1 分钟无法抓取 console /metrics，控制台与管理 API 可能已中断。
+
+      - alert: OriWorkerStartupDegraded
+        expr: max(ori_worker_startup_degraded) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: worker 启动钩子降级
+          description: worker 启动期分区预创建钩子失败，已降级启动；请检查数据库锁等待或权限并确认后续周期维护任务是否自愈。
+
+      - alert: OriPeriodicTaskFailed
+        expr: sum by (task, result) (increase(ori_periodic_task_runs_total{result=~"error|panic"}[15m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: 周期维护任务执行失败或 panic
+          description: 周期任务 {{ $labels.task }} 最近 15 分钟出现 {{ $labels.result }}，请排查 worker 日志与数据库状态。
+
+      - alert: OriPeriodicTaskStale
+        expr: ori_periodic_task_last_success_timestamp_seconds > 0 and (time() - ori_periodic_task_last_success_timestamp_seconds) > 7200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 周期维护任务长时间未成功
+          description: 周期任务 {{ $labels.task }} 已超过 2 小时无成功完成记录。
+
+      - alert: OriJobReapedSpike
+        expr: sum by (kind) (increase(ori_jobs_reaped_total[15m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 后台任务租约频繁超时回收
+          description: 任务类型 {{ $labels.kind }} 最近 15 分钟被回收租约超过 5 次，可能存在 worker 崩溃或任务处理卡顿。
+
+      - alert: OriJobCommitErrors
+        expr: sum by (kind) (increase(ori_jobs_processed_total{result="commit_error"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: 后台任务状态回写失败
+          description: 任务类型 {{ $labels.kind }} 最近 10 分钟出现结果写回数据库失败，请排查数据库可用性或连接池超时。
+
+      - alert: OriBulkImportFailed
+        expr: increase(ori_bulk_import_jobs_total{status="failed"}[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: 存在批量导入任务进入失败终态
+          description: 最近 15 分钟有 CSV 批量导入作业进入 failed 终态，请结合 worker 日志与 error_message 排查原因。
+
+      - alert: OriEventsDropped
+        expr: sum by (reason) (increase(ori_events_dropped_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 实时事件总线存在消息丢弃
+          description: 最近 5 分钟 Redis Pub/Sub / SSE 事件因 {{ $labels.reason }} 被丢弃，前端实时同步可能出现滞后或重连 resync。

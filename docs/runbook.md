@@ -82,7 +82,7 @@ console:
 
 ### Prometheus & Jaeger 链路追踪
 
-- **Prometheus（http://localhost:9090）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（13 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriRateLimitFallback` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
+- **Prometheus（http://localhost:9090）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（22 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriWorkerStartupDegraded`、`OriPeriodicTaskFailed`、`OriRateLimitFallback` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
   ```bash
   curl -s localhost:8080/metrics | grep -E '^(ori_http_|ori_cache_|ori_clicks_|go_sql_)'
   curl -s localhost:8081/metrics | grep -E '^(ori_http_|ori_rate_|ori_ratelimit_|ori_sse_|ori_store_|go_sql_)'

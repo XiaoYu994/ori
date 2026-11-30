@@ -1,9 +1,16 @@
 package events
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
+	"net"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -378,4 +385,199 @@ func TestRedisBrokerConcurrentSubscribeCancelAndWaiterCleanup(t *testing.T) {
 	if leakedWaiter != nil {
 		t.Fatalf("expected failed waiter for %s to be deleted even when hub retains sibling subscriber", Channel(tenantB))
 	}
+}
+
+func startFakeRESPBlackholeServer(t *testing.T) (addr string, pings *atomic.Int32) {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake redis: %v", err)
+	}
+	pings = &atomic.Int32{}
+
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		close(done)
+		_ = ln.Close()
+		mu.Lock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		mu.Unlock()
+	})
+
+	go func() {
+		for {
+			c, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+			go serveFakeRESPConn(c, done, pings)
+		}
+	}()
+
+	return ln.Addr().String(), pings
+}
+
+func serveFakeRESPConn(c net.Conn, done <-chan struct{}, pings *atomic.Int32) {
+	defer func() { _ = c.Close() }()
+	r := bufio.NewReader(c)
+	subCount := 0
+	for {
+		args, err := readRESPCommand(r)
+		if err != nil {
+			return
+		}
+		if len(args) == 0 {
+			continue
+		}
+		cmd := strings.ToUpper(args[0])
+		switch cmd {
+		case "HELLO":
+			_, _ = io.WriteString(c, "-ERR unknown command 'HELLO'\r\n")
+		case "CLIENT", "AUTH":
+			_, _ = io.WriteString(c, "+OK\r\n")
+		case "SUBSCRIBE":
+			for _, ch := range args[1:] {
+				subCount++
+				_, _ = fmt.Fprintf(c, "*3\r\n$9\r\nsubscribe\r\n$%d\r\n%s\r\n:%d\r\n", len(ch), ch, subCount)
+			}
+		case "UNSUBSCRIBE":
+			for _, ch := range args[1:] {
+				if subCount > 0 {
+					subCount--
+				}
+				_, _ = fmt.Fprintf(c, "*3\r\n$11\r\nunsubscribe\r\n$%d\r\n%s\r\n:%d\r\n", len(ch), ch, subCount)
+			}
+		case "PING":
+			if pings.Add(1) == 1 {
+				// Reply only to the initial dial PING so Subscribe completes; blackhole subsequent watchdog PINGs.
+				_, _ = io.WriteString(c, "*2\r\n$4\r\npong\r\n$0\r\n\r\n")
+				continue
+			}
+			<-done
+			return
+		default:
+			_, _ = io.WriteString(c, "+OK\r\n")
+		}
+	}
+}
+
+func readRESPCommand(r *bufio.Reader) ([]string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	if !strings.HasPrefix(line, "*") {
+		return strings.Fields(line), nil
+	}
+	n, err := strconv.Atoi(line[1:])
+	if err != nil || n < 0 {
+		return nil, fmt.Errorf("invalid resp array length %q", line)
+	}
+	args := make([]string, 0, n)
+	for range n {
+		hdr, err := r.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		hdr = strings.TrimSuffix(strings.TrimSuffix(hdr, "\n"), "\r")
+		if !strings.HasPrefix(hdr, "$") {
+			return nil, fmt.Errorf("expected bulk string, got %q", hdr)
+		}
+		sz, err := strconv.Atoi(hdr[1:])
+		if err != nil || sz < 0 {
+			return nil, fmt.Errorf("invalid bulk length %q", hdr)
+		}
+		buf := make([]byte, sz+2)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, err
+		}
+		args = append(args, string(buf[:sz]))
+	}
+	return args, nil
+}
+
+func TestRedisBrokerWatchdogDetectsBlackholedPubSubAndReconnects(t *testing.T) {
+	addr, pings := startFakeRESPBlackholeServer(t)
+	rdb := redis.NewClient(&redis.Options{
+		Addr:            addr,
+		Protocol:        2,
+		DisableIdentity: true,
+		DialTimeout:     500 * time.Millisecond,
+		ReadTimeout:     500 * time.Millisecond,
+		WriteTimeout:    500 * time.Millisecond,
+	})
+	defer func() { _ = rdb.Close() }()
+
+	broker := NewRedisBroker(rdb, RedisBrokerOptions{
+		Registry:         prometheus.NewRegistry(),
+		IdlePingInterval: 60 * time.Millisecond,
+		PongTimeout:      60 * time.Millisecond,
+	})
+	defer func() { _ = broker.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	sub, err := broker.Subscribe(ctx, 4242)
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	select {
+	case <-sub.Done():
+		if reason := sub.CloseReason(); reason != ReasonBrokerReconnect {
+			t.Fatalf("CloseReason = %q, want %q", reason, ReasonBrokerReconnect)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("watchdog did not reset blackholed pubsub connection (pings=%d)", pings.Load())
+	}
+	if pings.Load() < 2 {
+		t.Fatalf("expected initial + watchdog ping >= 2, got %d", pings.Load())
+	}
+}
+
+func TestRedisBrokerResetSessionRaceWithSubscribe(t *testing.T) {
+	addr, _ := startFakeRESPBlackholeServer(t)
+	rdb := redis.NewClient(&redis.Options{
+		Addr:            addr,
+		Protocol:        2,
+		DisableIdentity: true,
+		DialTimeout:     500 * time.Millisecond,
+		ReadTimeout:     500 * time.Millisecond,
+		WriteTimeout:    500 * time.Millisecond,
+	})
+	defer func() { _ = rdb.Close() }()
+
+	broker := NewRedisBroker(rdb, RedisBrokerOptions{
+		Registry: prometheus.NewRegistry(),
+	})
+	defer func() { _ = broker.Close() }()
+
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Go(func() {
+			for j := range 5 {
+				c, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+				sub, err := broker.Subscribe(c, int64(100+i))
+				cancel()
+				if err == nil {
+					if j%2 == 0 {
+						broker.resetSession(nil, context.DeadlineExceeded)
+					}
+					sub.Close()
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

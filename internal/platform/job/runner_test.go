@@ -1619,3 +1619,56 @@ func TestRunnerSlotFreedDoesNotBypassClaimErrorBackoff(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerPeriodicTaskMetrics(t *testing.T) {
+	okTask := PeriodicTask{
+		Name:     "ok-task",
+		Interval: time.Minute,
+		Run:      func(context.Context) (int64, error) { return 3, nil },
+	}
+	errTask := PeriodicTask{
+		Name:     "err-task",
+		Interval: time.Minute,
+		Run:      func(context.Context) (int64, error) { return 0, errors.New("boom") },
+	}
+	panicTask := PeriodicTask{
+		Name:     "panic-task",
+		Interval: time.Minute,
+		Run:      func(context.Context) (int64, error) { panic("unexpected panic") },
+	}
+
+	reg := prometheus.NewRegistry()
+	runner := New(newFakeQueue(), nil, nil, reg, Options{
+		PeriodicTasks: []PeriodicTask{okTask, errTask, panicTask},
+	})
+
+	// Pre-warmed zero last-success series exists before any run.
+	if got := testutil.ToFloat64(runner.periodicLastSuccess.WithLabelValues("ok-task")); got != 0 {
+		t.Fatalf("pre-warmed last_success = %v, want 0", got)
+	}
+
+	runner.runPeriodicTask(context.Background(), okTask)
+	if got := testutil.ToFloat64(runner.periodicRuns.WithLabelValues("ok-task", "success")); got != 1 {
+		t.Fatalf("ok success = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(runner.periodicLastSuccess.WithLabelValues("ok-task")); got <= 0 {
+		t.Fatalf("ok last_success = %v, want > 0", got)
+	}
+
+	runner.runPeriodicTask(context.Background(), errTask)
+	if got := testutil.ToFloat64(runner.periodicRuns.WithLabelValues("err-task", "error")); got != 1 {
+		t.Fatalf("err count = %v, want 1", got)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runner.runPeriodicTask(canceledCtx, errTask)
+	if got := testutil.ToFloat64(runner.periodicRuns.WithLabelValues("err-task", "error")); got != 1 {
+		t.Fatalf("err count after shutdown cancel = %v, want 1", got)
+	}
+
+	runner.runPeriodicTask(context.Background(), panicTask)
+	if got := testutil.ToFloat64(runner.periodicRuns.WithLabelValues("panic-task", "panic")); got != 1 {
+		t.Fatalf("panic count = %v, want 1", got)
+	}
+}
