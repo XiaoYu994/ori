@@ -104,6 +104,7 @@ test: ## 跑全部测试，使用当前 .env 里的 TEST_*（带竞争检测，�
 
 test-unit: ## 只跑不依赖 PostgreSQL/Redis 的测试
 	TEST_DATABASE_URL= TEST_REDIS_URL= go test -race -count=1 ./...
+	TEST_DATABASE_URL= TEST_REDIS_URL= go test -race -tags devtest -count=1 ./cmd/console
 
 cover: ## 测试覆盖率
 	go test -cover ./...
@@ -496,7 +497,8 @@ test-integration: test-db ## 跑全部测试，包含需要 PostgreSQL/Redis 的
 	go test -race -count=1 ./...
 
 smoke: test-db build ## 启动真实进程做冒烟测试（独立端口，使用测试库）
-	./scripts/smoke.sh
+	go build -tags devtest -ldflags "$(BUILD_LDFLAGS)" -o bin/console-smoke ./cmd/console
+	CONSOLE_BIN=./bin/console-smoke ./scripts/smoke.sh
 
 selfcheck: ## agent 自测：完整检查、集成测试和冒烟
 	$(MAKE) verify

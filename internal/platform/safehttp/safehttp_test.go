@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -43,6 +44,12 @@ func TestIsBlockedAddr(t *testing.T) {
 		{"2001::1", true},
 		{"fec0::1", true},
 		{"100::1", true},
+		{"::127.0.0.1", true},
+		{"::ffff:0:127.0.0.1", true},
+		{"3fff::1", true},
+		{"2001:2::1", true},
+		{"64:ff9b::169.254.169.254%eth0", true},
+		{"2606:2800::1%eth0", true},
 		{"93.184.216.34", false},
 		{"1.1.1.1", false},
 		{"2606:2800:220:1:248:1893:25c8:1946", false},
@@ -57,6 +64,9 @@ func TestIsBlockedAddr(t *testing.T) {
 				t.Errorf("IsBlockedAddr(%q) = %v, want %v", tt.ip, got, tt.blocked)
 			}
 		})
+	}
+	if !IsBlockedAddr(netip.Addr{}) {
+		t.Error("IsBlockedAddr(zero) = false, want true")
 	}
 }
 
@@ -81,6 +91,9 @@ func TestValidateURL(t *testing.T) {
 		{name: "sub-localhost trailing dot blocked", rawURL: "https://api.localhost./hook", wantErr: ErrBlockedAddress},
 		{name: "loopback ip blocked", rawURL: "http://127.0.0.1/hook", wantErr: ErrBlockedAddress},
 		{name: "ipv4 mapped ipv6 blocked", rawURL: "http://[::ffff:127.0.0.1]/hook", wantErr: ErrBlockedAddress},
+		{name: "ipv6 zone id nat64 blocked", rawURL: "http://[64:ff9b::169.254.169.254%25eth0]/", wantErr: ErrBlockedAddress},
+		{name: "ipv6 zone id public addr blocked", rawURL: "http://[2606:2800::1%25eth0]/", wantErr: ErrBlockedAddress},
+		{name: "ipv4 compatible ipv6 blocked", rawURL: "http://[::127.0.0.1]/", wantErr: ErrBlockedAddress},
 		{name: "private ip blocked", rawURL: "https://10.0.0.5/hook", wantErr: ErrBlockedAddress},
 		{name: "disallowed port blocked", rawURL: "https://hooks.example.com:8443/hook", wantErr: ErrBlockedPort},
 		{
@@ -117,6 +130,13 @@ func TestNewClientDisableRedirectsAndDialChecks(t *testing.T) {
 			w.WriteHeader(http.StatusFound)
 		case "/redirect-chain":
 			http.Redirect(w, r, "/redirect-chain", http.StatusFound)
+		case "/redirect-oversized":
+			http.Redirect(w, r, "/x?"+strings.Repeat("a", DefaultMaxURLLength+64), http.StatusFound)
+		case "/redirect-userinfo":
+			http.Redirect(w, r, "https://user:pass@hooks.example.com/final", http.StatusFound)
+		case "/huge-headers":
+			w.Header().Set("X-Large", strings.Repeat("b", DefaultMaxResponseHeaderBytes+1024))
+			w.WriteHeader(http.StatusOK)
 		case "/final":
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("final"))
@@ -158,6 +178,8 @@ func TestNewClientDisableRedirectsAndDialChecks(t *testing.T) {
 		{"/redirect-loopback", ErrBlockedAddress},
 		{"/redirect-file", ErrInvalidScheme},
 		{"/redirect-chain", ErrTooManyRedirects},
+		{"/redirect-oversized", ErrInvalidURL},
+		{"/redirect-userinfo", ErrInvalidURL},
 	} {
 		r, rerr := redirClient.Get(srv.URL + tc.path)
 		if r != nil {
@@ -166,6 +188,11 @@ func TestNewClientDisableRedirectsAndDialChecks(t *testing.T) {
 		if !errors.Is(rerr, tc.wantErr) {
 			t.Fatalf("Get %s error = %v, want %v", tc.path, rerr, tc.wantErr)
 		}
+	}
+
+	if r, herr := redirClient.Get(srv.URL + "/huge-headers"); herr == nil {
+		_ = r.Body.Close()
+		t.Fatal("Get /huge-headers expected error for oversized response headers, got nil")
 	}
 
 	rebindClient := NewClient(ClientOptions{

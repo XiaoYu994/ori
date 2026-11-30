@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -561,4 +564,54 @@ func TestWebhookHandlerPublishesEventsByOutcome(t *testing.T) {
 			t.Fatalf("handler err when publish fails = %v, want nil", err)
 		}
 	})
+}
+
+func TestClassifyOutcomeSanitizesInternalNetworkErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		permanent bool
+		wantSub   string
+		forbidSub string
+	}{
+		{
+			name:      "blocked resolved private ip",
+			err:       &url.Error{Op: "Post", URL: "https://internal.svc/hook", Err: fmt.Errorf("%w: internal.svc resolved to 10.0.0.5", safehttp.ErrBlockedAddress)},
+			permanent: true,
+			wantSub:   "blocked by egress policy",
+			forbidSub: "10.0.0.5",
+		},
+		{
+			name:      "internal dns server leaked",
+			err:       &url.Error{Op: "Post", URL: "https://missing.internal/hook", Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "missing.internal", Server: "10.96.0.10:53"}}},
+			permanent: false,
+			wantSub:   "resolve target host",
+			forbidSub: "10.96.0.10",
+		},
+		{
+			name:      "blocked port",
+			err:       fmt.Errorf("%w: port 6379 is not allowed", safehttp.ErrBlockedPort),
+			permanent: true,
+			wantSub:   "target port is not allowed",
+			forbidSub: "6379",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := classifyOutcome(nil, tt.err)
+			if out.permanent != tt.permanent {
+				t.Errorf("permanent = %v, want %v", out.permanent, tt.permanent)
+			}
+			if !strings.Contains(out.errMsg, tt.wantSub) {
+				t.Errorf("errMsg = %q, want substring %q", out.errMsg, tt.wantSub)
+			}
+			if strings.Contains(out.errMsg, tt.forbidSub) {
+				t.Errorf("errMsg = %q leaked forbidden internal detail %q", out.errMsg, tt.forbidSub)
+			}
+			if out.err == nil {
+				t.Error("expected internal out.err to remain preserved for server tracing")
+			}
+		})
+	}
 }

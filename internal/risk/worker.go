@@ -323,8 +323,8 @@ func classifyUnscannableError(err error) (outcome, reason string, ok bool) {
 		return OutcomeBlockedAddress, "target address blocked by ssrf guard", true
 	case errors.Is(err, safehttp.ErrBlockedPort):
 		return OutcomeBlockedPort, "target port blocked by egress allowlist", true
-	case errors.Is(err, safehttp.ErrInvalidScheme):
-		return OutcomeInvalidScheme, "target scheme or host invalid", true
+	case errors.Is(err, safehttp.ErrInvalidScheme), errors.Is(err, safehttp.ErrInvalidURL):
+		return OutcomeInvalidScheme, "target scheme, url, or host invalid", true
 	case errors.Is(err, safehttp.ErrTooManyRedirects):
 		return OutcomeTooManyRedirects, "target exceeded max redirects", true
 	default:

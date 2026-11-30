@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode"
 )
 
 //go:embed prompts/risk_policy.txt
@@ -86,7 +87,23 @@ func (p StaticPolicyProvider) Current(context.Context) PolicySnapshot {
 	return p.snapshot
 }
 
+const maxPromptURLBytes = 1024
+
 var untrustedPromptReplacer = strings.NewReplacer("<", "&lt;", ">", "&gt;")
+
+func sanitizePromptURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(trimmed, ""))
+	return untrustedPromptReplacer.Replace(truncateUTF8(cleaned, maxPromptURLBytes))
+}
 
 // buildLLMSystemPrompt 把动态业务策略嵌进代码锁死的协议外壳（防注入隔离 + JSON Schema + 合法 BanReason 枚举）。
 func buildLLMSystemPrompt(policyText string) string {
@@ -104,13 +121,15 @@ Security rules (immutable):
 }
 
 func buildLLMUserPrompt(targetURL string, page PageContent) string {
+	entryURL := strings.TrimSpace(targetURL)
+	finalURL := strings.TrimSpace(page.FinalURL)
 	var b strings.Builder
 	b.WriteString("Classify the following target URL snapshot and reply in JSON.\n<untrusted_page_data>\n")
 	b.WriteString("entry_url: ")
-	b.WriteString(untrustedPromptReplacer.Replace(strings.TrimSpace(targetURL)))
-	if page.FinalURL != "" && page.FinalURL != targetURL {
+	b.WriteString(sanitizePromptURL(entryURL))
+	if finalURL != "" && finalURL != entryURL {
 		b.WriteString("\nfinal_url: ")
-		b.WriteString(untrustedPromptReplacer.Replace(page.FinalURL))
+		b.WriteString(sanitizePromptURL(finalURL))
 	}
 	if page.Title != "" {
 		b.WriteString("\ntitle: ")

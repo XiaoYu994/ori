@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	DefaultTimeout      = 5 * time.Second
-	DefaultMaxRedirects = 5
-	DefaultMaxURLLength = 2048
+	DefaultTimeout                = 5 * time.Second
+	DefaultMaxRedirects           = 5
+	DefaultMaxURLLength           = 2048
+	DefaultMaxResponseHeaderBytes = 32 << 10
 )
 
 var (
@@ -39,7 +40,9 @@ var (
 	ErrInvalidURL = errors.New("safehttp: invalid url")
 )
 
-// 额外封禁的保留网段（IsPrivate/IsLoopback 之外的 CGNAT、文档、过渡隧道、NAT64、基准和保留地址）。
+var globalUnicastV6 = netip.MustParsePrefix("2000::/3")
+
+// 额外封禁的保留网段（IsPrivate/IsLoopback 及 2000::/3 内的特殊用途过渡/文档/基准网段）。
 var extraBlockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT
@@ -50,9 +53,13 @@ var extraBlockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
 	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved / Broadcast
 	netip.MustParsePrefix("100::/64"),        // RFC 6666 Discard-Only
-	netip.MustParsePrefix("2001:db8::/32"),   // IPv6 Documentation
 	netip.MustParsePrefix("2001::/32"),       // RFC 4380 Teredo
+	netip.MustParsePrefix("2001:2::/48"),     // RFC 5180 Benchmarking
+	netip.MustParsePrefix("2001:10::/28"),    // RFC 4843 ORCHID (deprecated)
+	netip.MustParsePrefix("2001:20::/28"),    // RFC 7343 ORCHIDv2
+	netip.MustParsePrefix("2001:db8::/32"),   // IPv6 Documentation
 	netip.MustParsePrefix("2002::/16"),       // RFC 3056 6to4
+	netip.MustParsePrefix("3fff::/20"),       // RFC 9637 IPv6 Documentation
 	netip.MustParsePrefix("64:ff9b::/96"),    // RFC 6052 NAT64
 	netip.MustParsePrefix("64:ff9b:1::/48"),  // RFC 8215 Local-Use NAT64
 	netip.MustParsePrefix("fec0::/10"),       // RFC 3879 Site-Local (deprecated)
@@ -60,10 +67,11 @@ var extraBlockedPrefixes = []netip.Prefix{
 
 /*
 IsBlockedAddr 报告目标 IP 是否属于禁止出站访问的内网、回环或保留地址。
-先调用 Unmap() 把 ::ffff:127.0.0.1 这类 IPv4-mapped IPv6 还原成 IPv4 再判断，避免绕过。
+先拒绝带 Zone ID 的地址（netip.Prefix.Contains 对带 zone 地址恒返回 false），
+再调用 Unmap() 把 ::ffff:127.0.0.1 这类 IPv4-mapped IPv6 还原成 IPv4 并对 IPv6 强制收口到 2000::/3 白名单。
 */
 func IsBlockedAddr(addr netip.Addr) bool {
-	if !addr.IsValid() {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return true
 	}
 	addr = addr.Unmap()
@@ -74,6 +82,9 @@ func IsBlockedAddr(addr netip.Addr) bool {
 		addr.IsInterfaceLocalMulticast() ||
 		addr.IsMulticast() ||
 		addr.IsUnspecified() {
+		return true
+	}
+	if addr.Is6() && !globalUnicastV6.Contains(addr) {
 		return true
 	}
 	for _, prefix := range extraBlockedPrefixes {
@@ -208,11 +219,12 @@ func NewClient(opts ClientOptions) *http.Client {
 	}
 
 	transport := &http.Transport{
-		Proxy:                 nil, // 禁止走环境变量 HTTP_PROXY，避免绕过本地拨号校验
-		MaxIdleConns:          32,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   timeout,
-		ResponseHeaderTimeout: timeout,
+		Proxy:                  nil, // 禁止走环境变量 HTTP_PROXY，避免绕过本地拨号校验
+		MaxIdleConns:           32,
+		IdleConnTimeout:        30 * time.Second,
+		TLSHandshakeTimeout:    timeout,
+		ResponseHeaderTimeout:  timeout,
+		MaxResponseHeaderBytes: DefaultMaxResponseHeaderBytes,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			return safeDialContext(ctx, dialer, resolver, allowedPorts, allowed, network, address)
 		},
@@ -225,6 +237,12 @@ func NewClient(opts ClientOptions) *http.Client {
 		scheme := strings.ToLower(req.URL.Scheme)
 		if scheme != "http" && scheme != "https" {
 			return fmt.Errorf("%w: got %q", ErrInvalidScheme, req.URL.Scheme)
+		}
+		if req.URL.User != nil {
+			return fmt.Errorf("%w: userinfo is not allowed in redirect URL", ErrInvalidURL)
+		}
+		if len(req.URL.String()) > DefaultMaxURLLength {
+			return fmt.Errorf("%w: redirect URL exceeds %d bytes", ErrInvalidURL, DefaultMaxURLLength)
 		}
 		return nil
 	}

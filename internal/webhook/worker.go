@@ -3,11 +3,14 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -386,10 +389,11 @@ func classifyOutcome(resp *http.Response, reqErr error) deliveryOutcome {
 	if reqErr != nil {
 		permanent := errors.Is(reqErr, safehttp.ErrBlockedAddress) ||
 			errors.Is(reqErr, safehttp.ErrBlockedPort) ||
-			errors.Is(reqErr, safehttp.ErrInvalidScheme)
+			errors.Is(reqErr, safehttp.ErrInvalidScheme) ||
+			errors.Is(reqErr, safehttp.ErrInvalidURL)
 		return deliveryOutcome{
 			permanent: permanent,
-			errMsg:    reqErr.Error(),
+			errMsg:    sanitizeDeliveryError(reqErr),
 			err:       reqErr,
 		}
 	}
@@ -398,7 +402,7 @@ func classifyOutcome(resp *http.Response, reqErr error) deliveryOutcome {
 	rawSnippet, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseReadBytes))
 	snippet := string(rawSnippet)
 	if readErr != nil && snippet == "" {
-		snippet = "(read response failed: " + readErr.Error() + ")"
+		snippet = "(read response body failed)"
 	}
 	code := resp.StatusCode
 	statusPtr := &code
@@ -438,6 +442,48 @@ func classifyOutcome(resp *http.Response, reqErr error) deliveryOutcome {
 		errMsg:     err.Error(),
 		err:        err,
 	}
+}
+
+// sanitizeDeliveryError 对写给租户查看的投递错误信息脱敏，避免把内网 DNS 解析 IP、私有网段或本地拓扑暴露为探测信号。
+func sanitizeDeliveryError(err error) string {
+	switch {
+	case errors.Is(err, safehttp.ErrBlockedAddress):
+		return "target address is blocked by egress policy"
+	case errors.Is(err, safehttp.ErrBlockedPort):
+		return "target port is not allowed by egress policy"
+	case errors.Is(err, safehttp.ErrInvalidScheme):
+		return "target URL scheme is not allowed"
+	case errors.Is(err, safehttp.ErrInvalidURL):
+		return "target URL is invalid"
+	case errors.Is(err, safehttp.ErrTooManyRedirects):
+		return "redirects are not allowed"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "request timed out"
+	case errors.Is(err, context.Canceled):
+		return "request canceled"
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "failed to resolve target host"
+	}
+	if opErr, ok := errors.AsType[*net.OpError](err); ok {
+		if opErr.Timeout() {
+			return "connection to target host timed out"
+		}
+		return "failed to connect to target host"
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return "TLS handshake failed with target host"
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return "TLS handshake failed with target host"
+	}
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		return "TLS handshake failed with target host"
+	}
+	if _, ok := errors.AsType[tls.RecordHeaderError](err); ok {
+		return "TLS handshake failed with target host"
+	}
+	return "failed to deliver webhook request"
 }
 
 func sanitizeAndTruncate(s string, maxBytes int) string {

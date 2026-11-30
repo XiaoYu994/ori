@@ -428,6 +428,12 @@ echo 'smoke: version'
 grep -Fq 'redirector ' "$TMP/version_redirector.txt" || fail "redirector --version 输出异常: $(cat "$TMP/version_redirector.txt")"
 "$CONSOLE_BIN" version >"$TMP/version_console.txt" || fail 'console version 失败'
 grep -Fq 'console ' "$TMP/version_console.txt" || fail "console version 输出异常: $(cat "$TMP/version_console.txt")"
+if ./bin/console serve --allow-test-host 127.0.0.1:18089 >"$TMP/prod_allowtest_serve.txt" 2>&1; then
+	fail '正式版 ./bin/console serve 不应支持 --allow-test-host'
+fi
+if ./bin/console worker --allow-test-host 127.0.0.1:18089 >"$TMP/prod_allowtest_worker.txt" 2>&1; then
+	fail '正式版 ./bin/console worker 不应支持 --allow-test-host'
+fi
 ./bin/migrate --version >"$TMP/version_migrate.txt" || fail 'migrate --version 失败'
 grep -Fq 'migrate ' "$TMP/version_migrate.txt" || fail "migrate --version 输出异常: $(cat "$TMP/version_migrate.txt")"
 ( cd "$TMP" && "$ROOT/bin/migrate" version -database "$TEST_DATABASE_URL" ) >"$TMP/migrate_cwd.txt" \
