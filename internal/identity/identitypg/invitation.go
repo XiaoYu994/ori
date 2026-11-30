@@ -139,6 +139,8 @@ type CreateInvitationParams struct {
 	Role      identity.Role
 	InvitedBy *int64
 	ExpiresAt *time.Time
+
+	enforceActorMembership bool
 }
 
 /*
@@ -169,6 +171,18 @@ func (s *Store) CreateInvitation(ctx context.Context, p CreateInvitationParams) 
 
 	var inv identity.Invitation
 	err = s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
+		if p.enforceActorMembership {
+			if p.InvitedBy == nil {
+				return identity.ErrForbidden
+			}
+			actorRole, err := lockActorMembershipRoleTx(ctx, tx, p.TenantID, *p.InvitedBy)
+			if err != nil {
+				return err
+			}
+			if !identity.CanAssignMemberRole(actorRole, p.Role) {
+				return identity.ErrForbidden
+			}
+		}
 		var exists bool
 		if err := tx.QueryRowContext(ctx, tenantExistsSQL, p.TenantID).Scan(&exists); err != nil {
 			return fmt.Errorf("create invitation: check tenant: %w", err)
@@ -291,18 +305,22 @@ func insertInvitationTx(ctx context.Context, tx *sql.Tx, p CreateInvitationParam
 	return inv, nil
 }
 
-// CreateOrgInvitation 给 HTTP 管理接口使用，复用 CreateInvitation 并记录发起人 user_id。
+// CreateOrgInvitation 给 HTTP 管理接口使用，实时复核发起人成员角色后复用 CreateInvitation 并记录 invited_by。
 func (s *Store) CreateOrgInvitation(ctx context.Context, p identity.CreateInvitationParams) (identity.IssuedInvitation, error) {
+	if p.TenantID <= 0 {
+		return identity.IssuedInvitation{}, identity.ErrOrgNotFound
+	}
 	if p.InvitedBy <= 0 {
 		return identity.IssuedInvitation{}, errors.New("create invitation: invited_by must be positive")
 	}
 	invitedBy := p.InvitedBy
 	issued, err := s.CreateInvitation(ctx, CreateInvitationParams{
-		TenantID:  p.TenantID,
-		Email:     p.Email,
-		Role:      p.Role,
-		InvitedBy: &invitedBy,
-		ExpiresAt: p.ExpiresAt,
+		TenantID:               p.TenantID,
+		Email:                  p.Email,
+		Role:                   p.Role,
+		InvitedBy:              &invitedBy,
+		ExpiresAt:              p.ExpiresAt,
+		enforceActorMembership: true,
 	})
 	if errors.Is(err, ErrTenantNotFound) {
 		return identity.IssuedInvitation{}, identity.ErrOrgNotFound
@@ -373,8 +391,8 @@ admin 撤销 owner 邀请返回 identity.ErrMemberForbidden；
 已兑现或已撤销返回 identity.ErrInvitationNotPending。
 */
 func (s *Store) RevokeInvitation(ctx context.Context, p identity.RevokeInvitationParams) error {
-	if p.TenantID <= 0 || p.InvitationID <= 0 {
-		return identity.ErrInvitationNotFound
+	if p.TenantID <= 0 {
+		return identity.ErrOrgNotFound
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -384,6 +402,16 @@ func (s *Store) RevokeInvitation(ctx context.Context, p identity.RevokeInvitatio
 	}
 
 	return s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
+		actorRole, err := lockActorMembershipRoleTx(ctx, tx, p.TenantID, p.ActorUserID)
+		if err != nil {
+			return err
+		}
+		if !identity.CanManageMembers(actorRole) {
+			return identity.ErrForbidden
+		}
+		if p.InvitationID <= 0 {
+			return identity.ErrInvitationNotFound
+		}
 		var (
 			email        string
 			roleStr      string
@@ -392,7 +420,7 @@ func (s *Store) RevokeInvitation(ctx context.Context, p identity.RevokeInvitatio
 			supersededAt sql.NullTime
 			expired      bool
 		)
-		err := tx.QueryRowContext(ctx, lockInvitationForRevokeSQL, p.InvitationID, p.TenantID).Scan(
+		err = tx.QueryRowContext(ctx, lockInvitationForRevokeSQL, p.InvitationID, p.TenantID).Scan(
 			&email, &roleStr, &acceptedAt, &revokedAt, &supersededAt, &expired,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -402,7 +430,7 @@ func (s *Store) RevokeInvitation(ctx context.Context, p identity.RevokeInvitatio
 			return fmt.Errorf("revoke invitation: %w", err)
 		}
 		targetRole := identity.Role(roleStr)
-		if !identity.CanAssignMemberRole(p.ActorRole, targetRole) {
+		if !identity.CanAssignMemberRole(actorRole, targetRole) {
 			return identity.ErrMemberForbidden
 		}
 		if acceptedAt.Valid || revokedAt.Valid || supersededAt.Valid || expired {

@@ -18,10 +18,12 @@ import (
 )
 
 type stubOTPStore struct {
-	createCalls int
-	deleteCalls int
-	verifyCalls int
-	deletedIDs  []int64
+	createCalls           int
+	deleteCalls           int
+	invalidateCalls       int
+	verifyCalls           int
+	deletedIDs            []int64
+	rollbackPreserveQuota []bool
 
 	nextID        int64
 	activeChannel identity.OTPChannel
@@ -46,8 +48,13 @@ func (s *stubOTPStore) CreateOTPChallenge(_ context.Context, p identity.OTPChall
 	return s.nextID, nil
 }
 
-func (s *stubOTPStore) DeleteUnsentOTPChallenge(_ context.Context, id int64) error {
-	s.deleteCalls++
+func (s *stubOTPStore) RollbackUnsentOTPChallenge(_ context.Context, id int64, preserveQuota bool) error {
+	s.rollbackPreserveQuota = append(s.rollbackPreserveQuota, preserveQuota)
+	if preserveQuota {
+		s.invalidateCalls++
+	} else {
+		s.deleteCalls++
+	}
 	s.deletedIDs = append(s.deletedIDs, id)
 	if id == s.nextID {
 		s.activeSalt = nil
@@ -256,7 +263,25 @@ func TestPhoneOTPAuthMethodBoundariesAndNegativeSideEffects(t *testing.T) {
 	}
 	sender.err = nil
 
-	// 5. 请求 ctx 已取消时零 DB 调用、零 SMS 调用。
+	// 5. 发送中途客户端断开时，回滚挑战必须保留限流与冷却额度（preserveQuota=true），禁止物理删除绕过防刷。
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	sender.err = nil
+	inFlightSender := &cancelingSMSSender{cancel: cancelReq}
+	cancelMethod, err := NewPhoneOTPAuthMethod("phone", PhoneOTPOptions{Store: otpStore, Sender: inFlightSender})
+	if err != nil {
+		t.Fatalf("NewPhoneOTPAuthMethod(cancel): %v", err)
+	}
+	hCancel := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer:  identity.NewMapAuthorizer(),
+		Sessions:    sessions,
+		AuthMethods: []console.AuthMethod{cancelMethod},
+	}).Routes()
+	hCancel.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/auth/phone/send-code", strings.NewReader(`{"phone":"+8613800138000"}`)).WithContext(reqCtx))
+	if otpStore.invalidateCalls != 1 || otpStore.deleteCalls != 1 {
+		t.Fatalf("client cancel during SMS: invalidateCalls=%d deleteCalls=%d, want (1, 1)", otpStore.invalidateCalls, otpStore.deleteCalls)
+	}
+
+	// 6. 请求 ctx 已取消时零 DB 调用、零 SMS 调用。
 	prevCreate, prevSMS := otpStore.createCalls, sender.calls
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -265,4 +290,13 @@ func TestPhoneOTPAuthMethodBoundariesAndNegativeSideEffects(t *testing.T) {
 	if otpStore.createCalls != prevCreate || sender.calls != prevSMS {
 		t.Fatalf("canceled send-code ran downstream calls: create %d->%d sms %d->%d", prevCreate, otpStore.createCalls, prevSMS, sender.calls)
 	}
+}
+
+type cancelingSMSSender struct {
+	cancel context.CancelFunc
+}
+
+func (s *cancelingSMSSender) SendOTP(ctx context.Context, _ sms.Message) error {
+	s.cancel()
+	return ctx.Err()
 }

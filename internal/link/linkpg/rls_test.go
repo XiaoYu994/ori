@@ -227,6 +227,18 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		t.Fatalf("seed user-scoped idempotency_key: %v", err)
 	}
 
+	var jobAID int64
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO jobs (kind, tenant_id, payload) VALUES ('link.risk_scan', $1, '{}'::jsonb) RETURNING id`, tenantA,
+	).Scan(&jobAID); err != nil {
+		t.Fatalf("seed jobA: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx,
+		`INSERT INTO jobs (kind, tenant_id, payload) VALUES ('link.risk_scan', $1, '{}'::jsonb), ('links.cleanup_trashed', NULL, '{}'::jsonb)`, tenantB,
+	); err != nil {
+		t.Fatalf("seed jobB and platform job: %v", err)
+	}
+
 	err := store.withTenantTx(ctx, tenantA, nil, func(tx *sql.Tx) error {
 		// 1. 故意不写 WHERE tenant_id：14 张受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
 		expectedCounts := map[string]int{
@@ -250,6 +262,38 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			if total != wantCount || len(tenantsSeen) != 1 || tenantsSeen[0] != tenantA {
 				t.Fatalf("%s bare SELECT under tenantA = (total=%d, tenants=%v), want (%d, [%d])", table, total, tenantsSeen, wantCount, tenantA)
 			}
+		}
+
+		// jobs 仅向 ori_tenant 开放受限列读（不暴露 payload/last_error），且受 RLS 按租户隔离（不可见他租户与平台级 NULL 任务）。
+		visibleJobIDs := func() []int64 {
+			jobRows, err := tx.QueryContext(ctx, `SELECT id FROM jobs`)
+			if err != nil {
+				t.Fatalf("SELECT id FROM jobs: %v", err)
+			}
+			defer func() { _ = jobRows.Close() }()
+
+			var ids []int64
+			for jobRows.Next() {
+				var jid int64
+				if err := jobRows.Scan(&jid); err != nil {
+					t.Fatalf("scan jobs.id: %v", err)
+				}
+				ids = append(ids, jid)
+			}
+			if err := jobRows.Err(); err != nil {
+				t.Fatalf("iterate jobs: %v", err)
+			}
+			return ids
+		}()
+		if len(visibleJobIDs) != 1 || visibleJobIDs[0] != jobAID {
+			t.Fatalf("jobs bare SELECT under tenantA = %v, want [%d]", visibleJobIDs, jobAID)
+		}
+		queryExpectDenied(t, ctx, tx, "select jobs payload", `SELECT payload FROM jobs`)
+		var insertedTenantAJobID int64
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO jobs (kind, tenant_id, payload) VALUES ('link.risk_scan', $1, '{}'::jsonb) RETURNING id`, tenantA,
+		).Scan(&insertedTenantAJobID); err != nil || insertedTenantAJobID <= 0 {
+			t.Fatalf("insert jobs tenantA = (%d, %v), want success", insertedTenantAJobID, err)
 		}
 
 		// 2. 故意不带 tenant_id 的 UPDATE/DELETE 指向 tenantB 主键：影响行数必须为 0。
@@ -306,6 +350,10 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			`INSERT INTO import_jobs (tenant_id, actor_kind, actor_id, filename) VALUES ($1, 'user', $2, 'evil.csv')`, tenantB, userA)
 		execExpectDenied(t, ctx, tx, "insert import_job_errors B",
 			`INSERT INTO import_job_errors (tenant_id, import_job_id, row_number, raw_url, error_code, error_message) VALUES ($1, $2, 2, 'bad', 'INVALID_URL', 'invalid')`, tenantB, importBID)
+		execExpectDenied(t, ctx, tx, "insert jobs B",
+			`INSERT INTO jobs (kind, tenant_id, payload) VALUES ('link.risk_scan', $1, '{}'::jsonb)`, tenantB)
+		execExpectDenied(t, ctx, tx, "insert platform job as tenant role",
+			`INSERT INTO jobs (kind, tenant_id, payload) VALUES ('links.cleanup_trashed', NULL, '{}'::jsonb)`)
 
 		execExpectDenied(t, ctx, tx, "steal link tenant_id", `UPDATE links SET tenant_id = $1 WHERE id = $2`, tenantB, linkAID)
 		execExpectDenied(t, ctx, tx, "steal tag tenant_id", `UPDATE tags SET tenant_id = $1 WHERE id = $2`, tenantB, tagAID)
@@ -446,6 +494,17 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 				t.Fatalf("%s visible rows without tenant_id = %d, want 0 (fail-closed)", table, total)
 			}
 		}
+		var jobsVisible int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM jobs`).Scan(&jobsVisible); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("count jobs without tenant_id: %v", err)
+		}
+		if jobsVisible != 0 {
+			_ = tx.Rollback()
+			t.Fatalf("jobs visible rows without tenant_id = %d, want 0 (fail-closed)", jobsVisible)
+		}
+		execExpectDenied(t, ctx, tx, "insert jobs fail-closed",
+			`INSERT INTO jobs (kind, tenant_id, payload) VALUES ('link.risk_scan', $1, '{}'::jsonb)`, tenantA)
 		execExpectDenied(t, ctx, tx, "insert links fail-closed",
 			`INSERT INTO links (code, url, tenant_id) VALUES ('rlsfail2', 'https://example.com/2', $1)`, tenantA)
 		execExpectDenied(t, ctx, tx, "insert webhooks fail-closed",
@@ -673,7 +732,7 @@ func TestWithTenantTxGuardrails(t *testing.T) {
 		t.Fatalf("withTenantTx(canceled) callback calls = %d, want 0", calls)
 	}
 
-	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors"} {
+	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors", "jobs"} {
 		var rlsEnabled, rlsForced bool
 		if err := store.db.QueryRowContext(ctx,
 			`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)`,

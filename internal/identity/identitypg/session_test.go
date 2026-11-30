@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -693,5 +694,59 @@ FROM generate_series(1, 5000) AS g`); err != nil {
 	plan := explainTxQuery(t, ctx, tx, findVerifiedUserByEmailSQL, "v4200@example.com")
 	if !strings.Contains(plan, "idx_user_identities_verified_email") || strings.Contains(plan, "Seq Scan on user_identities") {
 		t.Errorf("findVerifiedUserByEmailSQL missed idx_user_identities_verified_email:\n%s", plan)
+	}
+}
+
+func TestCreateSessionForIdentityConcurrentWithAccountMutationsNoDeadlock(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	primary := identity.ExternalIdentity{
+		Issuer:        "https://dex.example",
+		Subject:       "lock-order-primary",
+		Email:         "lockorder@example.com",
+		Name:          "Lock Order",
+		EmailVerified: true,
+	}
+	sess, err := store.CreateSessionForIdentity(ctx, primary, time.Hour)
+	if err != nil {
+		t.Fatalf("seed primary identity: %v", err)
+	}
+
+	const rounds = 20
+	for i := range rounds {
+		extra := identity.ExternalIdentity{
+			Issuer:        "https://github.com",
+			Subject:       fmt.Sprintf("gh-extra-%d", i),
+			Email:         "lockorder@example.com",
+			EmailVerified: true,
+		}
+		bound, err := store.BindIdentityToUser(ctx, sess.User.ID, extra)
+		if err != nil {
+			t.Fatalf("round %d bind: %v", i, err)
+		}
+
+		start := make(chan struct{})
+		errCh := make(chan error, 2)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			_, loginErr := store.CreateSessionForIdentity(ctx, extra, time.Hour)
+			if loginErr != nil && !errors.Is(loginErr, identity.ErrIdentityNotFound) {
+				errCh <- loginErr
+			}
+		})
+		wg.Go(func() {
+			<-start
+			if _, unlinkErr := store.UnlinkUserIdentity(ctx, sess.User.ID, bound.Identity.ID); unlinkErr != nil {
+				errCh <- unlinkErr
+			}
+		})
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for gotErr := range errCh {
+			t.Fatalf("round %d concurrent login/unlink error = %v", i, gotErr)
+		}
 	}
 }

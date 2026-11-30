@@ -124,8 +124,9 @@ func TestCreateInvitation(t *testing.T) {
 			t.Errorf("superseded expired invitation status = %q, want expired", item.Status(time.Now().UTC()))
 		}
 	}
+	ownerID := seedOrgMemberForTest(t, store, ctx, tenant1, "inv-owner1@example.com", identity.RoleOwner)
 	if err := store.RevokeInvitation(ctx, identity.RevokeInvitationParams{
-		TenantID: tenant1, InvitationID: second.ID, ActorRole: identity.RoleOwner,
+		TenantID: tenant1, InvitationID: second.ID, ActorUserID: ownerID,
 	}); !errors.Is(err, identity.ErrInvitationNotPending) {
 		t.Errorf("revoke superseded invitation err = %v, want ErrInvitationNotPending", err)
 	}
@@ -520,10 +521,11 @@ func TestCreateInvitationEmailLessAndDirectRedeem(t *testing.T) {
 		t.Fatalf("missing link audit metadata: create=%v redeem=%v events=%+v", sawCreate, sawRedeem, events)
 	}
 
+	ownerID := seedOrgMemberForTest(t, store, ctx, tenant1, "inv-owner2@example.com", identity.RoleOwner)
 	if err := store.RevokeInvitation(ctx, identity.RevokeInvitationParams{
 		TenantID:     tenant1,
 		InvitationID: issued2.Invitation.ID,
-		ActorRole:    identity.RoleOwner,
+		ActorUserID:  ownerID,
 	}); err != nil {
 		t.Fatalf("RevokeInvitation email-less: %v", err)
 	}
@@ -663,8 +665,11 @@ func TestInvitationPreviewAndAcceptStates(t *testing.T) {
 	}
 
 	// 已撤销、被取代、所属租户不存在 -> ErrInvitationInvalid。
+	ownerID := seedOrgMemberForTest(t, store, ctx, tenant1, "inv-owner3@example.com", identity.RoleOwner)
 	invRev, _ := store.CreateInvitation(ctx, CreateInvitationParams{TenantID: tenant1, Role: identity.RoleMember})
-	_ = store.RevokeInvitation(ctx, identity.RevokeInvitationParams{TenantID: tenant1, InvitationID: invRev.Invitation.ID, ActorRole: identity.RoleOwner})
+	if err := store.RevokeInvitation(ctx, identity.RevokeInvitationParams{TenantID: tenant1, InvitationID: invRev.Invitation.ID, ActorUserID: ownerID}); err != nil {
+		t.Fatalf("revoke invRev: %v", err)
+	}
 	if _, err := store.PreviewInvitation(ctx, invRev.Token, user1.User.ID); !errors.Is(err, identity.ErrInvitationInvalid) {
 		t.Fatalf("revoked preview err = %v, want ErrInvitationInvalid", err)
 	}

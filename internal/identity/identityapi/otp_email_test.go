@@ -216,8 +216,8 @@ func TestEmailOTPAuthMethodBoundariesAndNegativeSideEffects(t *testing.T) {
 	sender.err = context.DeadlineExceeded
 	timeoutRec := httptest.NewRecorder()
 	h.ServeHTTP(timeoutRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/email/send-code", strings.NewReader(`{"email":"alice@example.com"}`)))
-	if timeoutRec.Code != http.StatusGatewayTimeout || otpStore.deleteCalls != 2 {
-		t.Fatalf("mailer timeout = %d deleteCalls=%d, want 504 deleteCalls=2", timeoutRec.Code, otpStore.deleteCalls)
+	if timeoutRec.Code != http.StatusGatewayTimeout || otpStore.deleteCalls != 1 || otpStore.invalidateCalls != 1 {
+		t.Fatalf("mailer timeout = %d deleteCalls=%d invalidateCalls=%d, want 504 (1, 1)", timeoutRec.Code, otpStore.deleteCalls, otpStore.invalidateCalls)
 	}
 	sender.err = nil
 

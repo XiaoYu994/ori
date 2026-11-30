@@ -74,7 +74,7 @@ func (contractIdentityStore) ListOrgAPIKeys(context.Context, int64) ([]identity.
 func (contractIdentityStore) IssueOrgAPIKey(context.Context, identity.IssueOrgAPIKeyParams) (identity.IssuedOrgAPIKey, error) {
 	return identity.IssuedOrgAPIKey{}, nil
 }
-func (contractIdentityStore) RevokeOrgAPIKey(context.Context, int64, int64) error { return nil }
+func (contractIdentityStore) RevokeOrgAPIKey(context.Context, int64, int64, int64) error { return nil }
 func (contractIdentityStore) UpdateUserProfile(context.Context, int64, string) (identity.User, error) {
 	return identity.User{}, nil
 }
@@ -97,7 +97,9 @@ func (contractIdentityStore) BindIdentityToUser(context.Context, int64, identity
 func (contractIdentityStore) CreateOTPChallenge(context.Context, identity.OTPChallengeParams) (int64, error) {
 	return 0, nil
 }
-func (contractIdentityStore) DeleteUnsentOTPChallenge(context.Context, int64) error { return nil }
+func (contractIdentityStore) RollbackUnsentOTPChallenge(context.Context, int64, bool) error {
+	return nil
+}
 func (contractIdentityStore) VerifyOTPChallenge(context.Context, identity.OTPChannel, string, string) error {
 	return nil
 }

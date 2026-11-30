@@ -119,6 +119,8 @@ type IssueAPIKeyParams struct {
 	CreatedBy  *int64
 	ExpiresAt  *time.Time
 	Scopes     []identity.Perm
+
+	enforceActorMembership bool
 }
 
 /*
@@ -151,6 +153,18 @@ func (s *Store) IssueAPIKey(ctx context.Context, p IssueAPIKeyParams) (IssuedAPI
 	}
 
 	issueInTx := func(tx *sql.Tx) (IssuedAPIKey, error) {
+		if p.enforceActorMembership {
+			if p.CreatedBy == nil {
+				return IssuedAPIKey{}, identity.ErrForbidden
+			}
+			role, err := lockActorMembershipRoleTx(ctx, tx, p.TenantID, *p.CreatedBy)
+			if err != nil {
+				return IssuedAPIKey{}, err
+			}
+			if !identity.RoleCan(role, identity.PermAPIKeysWrite) {
+				return IssuedAPIKey{}, identity.ErrForbidden
+			}
+		}
 		tn, err := tenantForIssue(ctx, tx, p)
 		if err != nil {
 			return IssuedAPIKey{}, err
@@ -463,18 +477,22 @@ func (s *Store) ListOrgAPIKeys(ctx context.Context, tenantID int64) ([]identity.
 	return out, nil
 }
 
-// IssueOrgAPIKey 给 HTTP 管理接口使用，在当前组织内签发密钥并记录 created_by。
+// IssueOrgAPIKey 给 HTTP 管理接口使用，在当前组织内实时复核执行者角色后签发密钥并记录 created_by。
 func (s *Store) IssueOrgAPIKey(ctx context.Context, p identity.IssueOrgAPIKeyParams) (identity.IssuedOrgAPIKey, error) {
+	if p.TenantID <= 0 {
+		return identity.IssuedOrgAPIKey{}, identity.ErrOrgNotFound
+	}
 	if p.CreatedBy <= 0 {
 		return identity.IssuedOrgAPIKey{}, errors.New("issue api key: created_by must be positive")
 	}
 	createdBy := p.CreatedBy
 	issued, err := s.IssueAPIKey(ctx, IssueAPIKeyParams{
-		TenantID:  p.TenantID,
-		KeyName:   p.Name,
-		CreatedBy: &createdBy,
-		ExpiresAt: p.ExpiresAt,
-		Scopes:    p.Scopes,
+		TenantID:               p.TenantID,
+		KeyName:                p.Name,
+		CreatedBy:              &createdBy,
+		ExpiresAt:              p.ExpiresAt,
+		Scopes:                 p.Scopes,
+		enforceActorMembership: true,
 	})
 	if errors.Is(err, ErrTenantNotFound) {
 		return identity.IssuedOrgAPIKey{}, identity.ErrOrgNotFound
@@ -488,9 +506,30 @@ func (s *Store) IssueOrgAPIKey(ctx context.Context, p identity.IssueOrgAPIKeyPar
 	}, nil
 }
 
-// RevokeOrgAPIKey 给 HTTP 管理接口使用，按组织隔离吊销 API Key。
-func (s *Store) RevokeOrgAPIKey(ctx context.Context, tenantID, keyID int64) error {
-	return s.RevokeAPIKeyForTenant(ctx, tenantID, keyID)
+// RevokeOrgAPIKey 给 HTTP 管理接口使用，在事务内复核执行者角色并按组织隔离吊销 API Key。
+func (s *Store) RevokeOrgAPIKey(ctx context.Context, tenantID, actorUserID, keyID int64) error {
+	if tenantID <= 0 {
+		return identity.ErrOrgNotFound
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, _, _, err := requireAuditMeta(ctx); err != nil {
+		return fmt.Errorf("revoke api key: %w", err)
+	}
+	return s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+		role, err := lockActorMembershipRoleTx(ctx, tx, tenantID, actorUserID)
+		if err != nil {
+			return err
+		}
+		if !identity.RoleCan(role, identity.PermAPIKeysWrite) {
+			return identity.ErrForbidden
+		}
+		if keyID <= 0 {
+			return ErrAPIKeyNotFound
+		}
+		return revokeAPIKeyTx(ctx, tx, keyID, tenantID)
+	})
 }
 
 func toAPIKeyInfo(k APIKey) identity.APIKeyInfo {

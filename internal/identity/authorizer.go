@@ -84,3 +84,10 @@ func (a *MapAuthorizer) Can(p Principal, perm Perm) bool {
 		return false
 	}
 }
+
+var defaultAuthorizer = NewMapAuthorizer()
+
+// RoleCan 按全局角色权限矩阵校验指定角色是否拥有给定权限，供存储层高权限写事务内实时复核。
+func RoleCan(role Role, perm Perm) bool {
+	return defaultAuthorizer.Can(Principal{ActorKind: ActorUser, Role: role}, perm)
+}

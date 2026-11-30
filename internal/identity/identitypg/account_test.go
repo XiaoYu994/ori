@@ -142,13 +142,14 @@ func TestAccountProfileBindUnlinkAndConcurrency(t *testing.T) {
 	}
 
 	// 预先存在一条发给 alice-bind@example.com 的邀请，验证绑定不会静默兑现邀请。
-	if _, err := store.CreateOrgInvitation(ctx, identity.CreateInvitationParams{
+	inviterID := phoneUser.User.ID
+	if _, err := store.CreateInvitation(ctx, CreateInvitationParams{
 		TenantID:  tenantID,
 		Email:     "alice-bind@example.com",
 		Role:      identity.RoleMember,
-		InvitedBy: phoneUser.User.ID,
+		InvitedBy: &inviterID,
 	}); err != nil {
-		t.Fatalf("CreateOrgInvitation: %v", err)
+		t.Fatalf("CreateInvitation: %v", err)
 	}
 
 	// 绑定邮箱 OTP（users.email 原为空，应回填为 alice-bind@example.com，但不能静默入组）。

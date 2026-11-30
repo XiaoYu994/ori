@@ -22,7 +22,7 @@ OTPStore 封装手机或邮箱验证码登录插件所需的挑战持久化和�
 */
 type OTPStore interface {
 	CreateOTPChallenge(ctx context.Context, p identity.OTPChallengeParams) (int64, error)
-	DeleteUnsentOTPChallenge(ctx context.Context, id int64) error
+	RollbackUnsentOTPChallenge(ctx context.Context, id int64, preserveQuota bool) error
 	VerifyOTPChallenge(ctx context.Context, channel identity.OTPChannel, target, code string) error
 }
 
@@ -97,9 +97,11 @@ func dispatchOTPChallenge(
 	}
 
 	if err := sendFn(r.Context(), code); err != nil {
-		// 发送失败时立即回滚刚写入的挑战，避免白白占用用户冷却期与小时额度。
+		// 仅明确由上游渠道失败返错且连接未断开时物理删除释放额度；
+		// 客户端主动断连或请求超时期间无法确定短信/邮件是否已发出，保留记录作废验证码以防刷。
+		preserveQuota := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || r.Context().Err() != nil
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), otpRollbackTimeout)
-		if delErr := store.DeleteUnsentOTPChallenge(rollbackCtx, challengeID); delErr != nil {
+		if delErr := store.RollbackUnsentOTPChallenge(rollbackCtx, challengeID, preserveQuota); delErr != nil {
 			logger.ErrorContext(r.Context(), "rollback unsent "+string(channel)+" otp challenge", targetLogKey, maskedTarget, "err", delErr)
 		}
 		cancel()

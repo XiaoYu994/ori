@@ -91,7 +91,7 @@ type CreateInvitationParams struct {
 type RevokeInvitationParams struct {
 	TenantID     int64
 	InvitationID int64
-	ActorRole    Role
+	ActorUserID  int64
 }
 
 // CreatedOrg 是自助创建组织成功后的结果。

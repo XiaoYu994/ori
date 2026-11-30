@@ -32,6 +32,10 @@ WHERE id = $1
   AND revoked_at IS NULL
   AND last_seen_at < now() - interval '5 minutes'`
 
+	findIdentityUserIDSQL = `SELECT user_id
+FROM user_identities
+WHERE issuer = $1 AND subject = $2`
+
 	updateUserIdentitySQL = `UPDATE user_identities
 SET email = CASE WHEN $1 <> '' THEN $1 ELSE email END,
     email_verified = CASE
@@ -39,8 +43,16 @@ SET email = CASE WHEN $1 <> '' THEN $1 ELSE email END,
         WHEN $1 = email AND email_verified THEN TRUE
         ELSE $2
     END
-WHERE issuer = $3 AND subject = $4
+WHERE issuer = $3 AND subject = $4 AND user_id = $5
 RETURNING user_id`
+
+	hasVerifiedEmailForUserSQL = `SELECT 1
+FROM user_identities
+WHERE user_id = $1
+  AND email <> ''
+  AND email = $2
+  AND email_verified = TRUE
+LIMIT 1`
 
 	updateUserProfileSQL = `UPDATE users
 SET email = CASE WHEN email = '' AND $1 <> '' THEN $1 ELSE email END,
@@ -239,27 +251,57 @@ func (s *Store) createSessionForIdentityTx(ctx context.Context, id identity.Exte
 }
 
 func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity) (identity.User, error) {
-	var userID int64
-	err := tx.QueryRowContext(ctx, updateUserIdentitySQL, id.Email, id.EmailVerified, id.Issuer, id.Subject).Scan(&userID)
+	var existingUserID int64
+	findErr := tx.QueryRowContext(ctx, findIdentityUserIDSQL, id.Issuer, id.Subject).Scan(&existingUserID)
 	switch {
-	case err == nil:
+	case findErr == nil:
+		// 严格对齐全局 users -> user_identities 锁偏序，避免与解绑/绑定的 AB-BA 行锁死锁。
+		if err := lockUserRowTx(ctx, tx, existingUserID, "create session for identity"); err != nil {
+			if errors.Is(err, identity.ErrUserNotFound) {
+				return identity.User{}, errIdentityConflict
+			}
+			return identity.User{}, err
+		}
+		var userID int64
+		err := tx.QueryRowContext(ctx, updateUserIdentitySQL, id.Email, id.EmailVerified, id.Issuer, id.Subject, existingUserID).Scan(&userID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return identity.User{}, errIdentityConflict
+		}
+		if err != nil {
+			return identity.User{}, fmt.Errorf("create session for identity: upsert identity: %w", err)
+		}
 		return updateUserProfileTx(ctx, tx, userID, id)
 
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(findErr, sql.ErrNoRows):
 		if id.LinkByVerifiedEmail {
-			var existingUserID int64
-			findErr := tx.QueryRowContext(ctx, findVerifiedUserByEmailSQL, id.Email).Scan(&existingUserID)
+			var verifiedUserID int64
+			vErr := tx.QueryRowContext(ctx, findVerifiedUserByEmailSQL, id.Email).Scan(&verifiedUserID)
 			switch {
-			case findErr == nil:
-				return linkExternalIdentityTx(ctx, tx, existingUserID, id)
-			case !errors.Is(findErr, sql.ErrNoRows):
-				return identity.User{}, fmt.Errorf("create session for identity: find verified user: %w", findErr)
+			case vErr == nil:
+				if err := lockUserRowTx(ctx, tx, verifiedUserID, "create session for identity"); err != nil {
+					if errors.Is(err, identity.ErrUserNotFound) {
+						return identity.User{}, errIdentityConflict
+					}
+					return identity.User{}, err
+				}
+				var stillVerified int
+				checkErr := tx.QueryRowContext(ctx, hasVerifiedEmailForUserSQL, verifiedUserID, id.Email).Scan(&stillVerified)
+				switch {
+				case checkErr == nil:
+					return linkExternalIdentityTx(ctx, tx, verifiedUserID, id)
+				case errors.Is(checkErr, sql.ErrNoRows):
+					return insertExternalUserTx(ctx, tx, id)
+				default:
+					return identity.User{}, fmt.Errorf("create session for identity: verify locked user email: %w", checkErr)
+				}
+			case !errors.Is(vErr, sql.ErrNoRows):
+				return identity.User{}, fmt.Errorf("create session for identity: find verified user: %w", vErr)
 			}
 		}
 		return insertExternalUserTx(ctx, tx, id)
 
 	default:
-		return identity.User{}, fmt.Errorf("create session for identity: upsert identity: %w", err)
+		return identity.User{}, fmt.Errorf("create session for identity: find identity: %w", findErr)
 	}
 }
 

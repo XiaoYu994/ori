@@ -6,6 +6,8 @@ import (
 )
 
 var (
+	// ErrForbidden 表示当前执行者在实时角色复核中不具备对应租户操作权限。
+	ErrForbidden = errors.New("forbidden")
 	// ErrMemberNotFound 表示目标用户不是当前组织的成员。
 	ErrMemberNotFound = errors.New("member not found")
 	// ErrMemberForbidden 表示当前执行者无权对目标成员执行该操作。

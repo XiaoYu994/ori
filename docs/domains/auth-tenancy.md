@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-29 -->
+<!-- last-reviewed: 2026-11-30 -->
 
 # 认证、多身份、组织 RBAC 与租户隔离域
 
@@ -38,7 +38,7 @@
   - 仅 `EmailOTP`（`urn:ori:email`，核验即证实收件箱控制权）允许在首次登录时沿部分索引 `idx_user_identities_verified_email` 向上挂载到平台内已有且 `email_verified = TRUE` 的最早 `user_id`；对 `email_verified = FALSE` 记录拒绝合并。
 - **统一 `otp_challenges (channel, target)` 状态机**：
   - 通道 `phone`（严格 E.164 `^\+[1-9][0-9]{6,14}$`，`internal/platform/sms` 支持 `webhook` / `log`）与 `email`（小写去空白，复用顶层 `smtp` 或 `log`，由 `console.auth.email_otp.provider` 显式开启，不从 `smtp.host` 隐式激活）。
-  - 挑战表存随机盐 + 纳入 `channel` 隔离的 `HMAC-SHA256` 摘要；发码前以 `pg_advisory_xact_lock` 串行化同目标，校验冷却（`60s`）与小时上限（`5` 次，超限返回 `429` + `Retry-After`）；**事务外同步发信**，失败或 `ctx` 取消则用独立短超时 `ctx` 删除刚插入的挑战行不扣冷却；核验时 `FOR UPDATE` 锁唯一活跃挑战、`hmac.Equal` 常量时间比对、错试达 `5` 次立即作废。`otp.cleanup` 定期清理过期挑战（固定保留 `24h`）。
+  - 挑战表存随机盐 + 纳入 `channel` 隔离的 `HMAC-SHA256` 摘要；发码前以 `pg_advisory_xact_lock` 串行化同目标，校验冷却（`60s`）与小时上限（`5` 次，超限返回 `429` + `Retry-After`）；**事务外同步发信**，若明确未发出且连接未断开则物理删除释放额度，若遇客户端断连或超时（送达未知）则仅标 `invalidated_at` 阻断核验并保留冷却/小时额度计数防刷；核验时 `FOR UPDATE` 锁唯一活跃挑战、`hmac.Equal` 常量时间比对、错试达 `5` 次立即作废。`otp.cleanup` 定期清理过期挑战（固定保留 `24h`）。
 
 ## 4. 个人账号设置、多身份绑定与多设备会话
 
@@ -57,9 +57,9 @@
   - 无邮箱邀请：不限登录方式（专通 Phone OTP），只能经直兑链接加入；已是成员时返回幂等 `already_member: true` 且**不消耗该一次性链接**。
 - **防枚举与锁序**：`POST /api/v1/invitations/preview` 与 `/accept` 用 JSON 请求体传令牌（避免进访问日志与 `Referer`）；不存在/非法/撤销/重邀取代（`superseded_at`）/他人已兑现统一返回 `404 INVITATION_INVALID`；已过期在接受时返回 `410 INVITATION_EXPIRED`。`AcceptInvitation` 统一按 `users FOR UPDATE → invitations FOR UPDATE` 加锁，与登录建会话、建组织偏序一致零死锁。
 
-## 6. 多租户 RLS 边界（14 张受保护表）
+## 6. 多租户 RLS 边界（15 张受保护表）
 
-所有租户作用域读写必须走 `withTenantTx` / `withTenantReadTx`（事务内 `SET LOCAL ROLE ori_tenant` + `set_config('app.tenant_id', $1, true)`），目前已覆盖全部 **14 张业务与计费外围表**：`tenants`、`links`、`link_clicks_daily`、`tags`、`link_tags`、`api_keys`、`memberships`、`invitations`、`audit_logs`、`webhooks`、`webhook_deliveries`、`idempotency_keys`、`import_jobs`、`import_job_errors`（另登录前/跨租户白名单路径见 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）。
+所有租户作用域读写必须走 `withTenantTx` / `withTenantReadTx`（事务内 `SET LOCAL ROLE ori_tenant` + `set_config('app.tenant_id', $1, true)`），目前已覆盖全部 **15 张业务与计费外围表**：`tenants`、`links`、`link_clicks_daily`、`tags`、`link_tags`、`api_keys`、`memberships`、`invitations`、`audit_logs`、`webhooks`、`webhook_deliveries`、`idempotency_keys`、`import_jobs`、`import_job_errors`、`jobs`（另登录前/跨租户白名单路径见 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）。
 
 ## 7. 关键源码
 

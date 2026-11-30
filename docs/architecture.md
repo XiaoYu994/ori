@@ -25,7 +25,7 @@
 | 业务域 | 覆盖能力与不变量 | 权威文档 |
 | --- | --- | --- |
 | 短链、标签与缓存 | 随机短码、CRUD/批量操作/排序、月创建配额、4 态优先级、乐观锁、30 天回收站、多对多标签（`FOR SHARE`）、`pg_trgm` 双路搜索、CSV 流式导出/异步导入、Redis 读缓存 | [domains/links.md](domains/links.md) |
-| 认证、多身份与多租户 | 双轨鉴权（API Key vs 会话+CSRF）、RBAC、OIDC/GitHub/Phone&Email OTP、多身份防锁死、多设备会话、直兑邀请、14 表 RLS 隔离 | [domains/auth-tenancy.md](domains/auth-tenancy.md) |
+| 认证、多身份与多租户 | 双轨鉴权（API Key vs 会话+CSRF）、RBAC、OIDC/GitHub/Phone&Email OTP、多身份防锁死、多设备会话、直兑邀请、15 表 RLS 隔离 | [domains/auth-tenancy.md](domains/auth-tenancy.md) |
 | 点击分析与分区治理 | 异步单写入者、Bot 去噪、6 维体系、零 I/O GeoIP、按天盐 UV、`link_clicks_hourly`/日表月分区淘汰、单链统计与组织宏观看板 | [domains/analytics.md](domains/analytics.md) |
 | 后台任务与集成 | `jobs` Outbox（`SKIP LOCKED`/`kind` 白名单/Fencing Token）、`link.bulk_import`（`unnest` 分块）、4 层 URL 风控漏斗（`safehttp`+GSB+LLM）、Webhook 签名熔断、邀请邮件、审计分区检索/导出 | [domains/jobs-integrations.md](domains/jobs-integrations.md) |
 | 平台底座与契约 | 运维端口、HTTP 两段洋葱链、扁平错误模型、`csvx` 流式 CSV 导出、OpenAPI 3.1、`Idempotency-Key`、分布式 Redis 限流、分层配置与 Logs/Metrics/Traces | [domains/platform.md](domains/platform.md) |

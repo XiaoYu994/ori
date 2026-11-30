@@ -58,21 +58,36 @@ func TestOTPChallengeLifecycleCooldownAndRateLimit(t *testing.T) {
 				t.Fatalf("cooldown RetryAfter = (%v, %v), want positive", retryAfter, ok)
 			}
 
-			// 2. 删除未送达挑战后，冷却与小时额度一并回滚，立即重发成功。
-			if err := store.DeleteUnsentOTPChallenge(ctx, id1); err != nil {
-				t.Fatalf("DeleteUnsentOTPChallenge: %v", err)
+			// 2. 删除未送达挑战（preserveQuota=false）后，冷却与小时额度一并回滚，立即重发成功。
+			if err := store.RollbackUnsentOTPChallenge(ctx, id1, false); err != nil {
+				t.Fatalf("RollbackUnsentOTPChallenge(preserveQuota=false): %v", err)
 			}
 			id2, err := store.CreateOTPChallenge(ctx, mustOTPParams(t, tc.channel, tc.target, "222222", 5*time.Minute, time.Minute, 2, 5))
 			if err != nil || id2 <= 0 {
 				t.Fatalf("create after rollback = (%d, %v)", id2, err)
 			}
 
-			// 3. 跳过冷却重发新码时，旧码自动作废，只有新码有效；达到每小时上限 2 次后触发 ErrOTPRateLimited。
-			id3, err := store.CreateOTPChallenge(ctx, mustOTPParams(t, tc.channel, tc.target, "333333", 5*time.Minute, 0, 2, 5))
+			// 2b. 断连/超时保留额度回滚（preserveQuota=true）：立即作废验证码（不能核验），但保留冷却拦截。
+			idPreserved, err := store.CreateOTPChallenge(ctx, mustOTPParams(t, tc.channel, tc.target, "222222", 5*time.Minute, 0, 5, 5))
+			if err != nil || idPreserved <= 0 {
+				t.Fatalf("create before preserved rollback = (%d, %v)", idPreserved, err)
+			}
+			if err := store.RollbackUnsentOTPChallenge(ctx, idPreserved, true); err != nil {
+				t.Fatalf("RollbackUnsentOTPChallenge(preserveQuota=true): %v", err)
+			}
+			if err := store.VerifyOTPChallenge(ctx, tc.channel, tc.target, "222222"); !errors.Is(err, identity.ErrOTPInvalid) {
+				t.Fatalf("verify invalidated preserved challenge err = %v, want ErrOTPInvalid", err)
+			}
+			if _, err := store.CreateOTPChallenge(ctx, mustOTPParams(t, tc.channel, tc.target, "222222", 5*time.Minute, time.Minute, 5, 5)); !errors.Is(err, identity.ErrOTPCooldown) {
+				t.Fatalf("create during cooldown after preserveQuota rollback err = %v, want ErrOTPCooldown", err)
+			}
+
+			// 3. 跳过冷却重发新码时，旧码自动作废，只有新码有效；达到每小时上限 3 次（含保留额度的 idPreserved）后触发 ErrOTPRateLimited。
+			id3, err := store.CreateOTPChallenge(ctx, mustOTPParams(t, tc.channel, tc.target, "333333", 5*time.Minute, 0, 3, 5))
 			if err != nil || id3 <= 0 {
 				t.Fatalf("second create within hourly cap = (%d, %v)", id3, err)
 			}
-			_, err = store.CreateOTPChallenge(ctx, mustOTPParams(t, tc.channel, tc.target, "444444", 5*time.Minute, 0, 2, 5))
+			_, err = store.CreateOTPChallenge(ctx, mustOTPParams(t, tc.channel, tc.target, "444444", 5*time.Minute, 0, 3, 5))
 			if !errors.Is(err, identity.ErrOTPRateLimited) {
 				t.Fatalf("third create over hourly cap err = %v, want ErrOTPRateLimited", err)
 			}

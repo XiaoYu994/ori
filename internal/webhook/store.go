@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ori/internal/audit"
+	"ori/internal/identity"
 	"ori/internal/pgtx"
 	"ori/internal/platform/job"
 	"ori/internal/platform/pgdb"
@@ -26,6 +27,8 @@ WHERE tenant_id = $1
 ORDER BY id DESC`
 
 	lockTenantForWebhookCreateSQL = `SELECT id FROM tenants WHERE id = $1 FOR UPDATE`
+
+	lockWebhookActorRoleSQL = `SELECT role FROM memberships WHERE tenant_id = $1 AND user_id = $2 FOR SHARE`
 
 	countWebhooksByTenantSQL = `SELECT count(*) FROM webhooks WHERE tenant_id = $1`
 
@@ -196,6 +199,9 @@ func (s *Store) CreateWebhook(ctx context.Context, p CreateParams) (Subscription
 
 	var sub Subscription
 	err := pgtx.WithTenantTx(ctx, s.db, p.TenantID, nil, func(tx *sql.Tx) error {
+		if err := requireWebhookManagerTx(ctx, tx, p.TenantID, p.CreatedBy); err != nil {
+			return err
+		}
 		var lockedTenantID int64
 		err := tx.QueryRowContext(ctx, lockTenantForWebhookCreateSQL, p.TenantID).Scan(&lockedTenantID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -259,6 +265,9 @@ func (s *Store) UpdateWebhook(ctx context.Context, p UpdateParams) (Subscription
 
 	var updated Subscription
 	err := pgtx.WithTenantTx(ctx, s.db, p.TenantID, nil, func(tx *sql.Tx) error {
+		if err := requireWebhookManagerTx(ctx, tx, p.TenantID, nil); err != nil {
+			return err
+		}
 		cur, err := scanWebhookSubscription(tx.QueryRowContext(ctx, lockWebhookSQL, p.WebhookID, p.TenantID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -344,6 +353,9 @@ func (s *Store) DeleteWebhook(ctx context.Context, tenantID, webhookID int64) er
 	}
 
 	return pgtx.WithTenantTx(ctx, s.db, tenantID, nil, func(tx *sql.Tx) error {
+		if err := requireWebhookManagerTx(ctx, tx, tenantID, nil); err != nil {
+			return err
+		}
 		cur, err := scanWebhookSubscription(tx.QueryRowContext(ctx, lockWebhookSQL, webhookID, tenantID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -377,6 +389,9 @@ func (s *Store) RotateWebhookSecret(ctx context.Context, tenantID, webhookID int
 
 	var updated Subscription
 	err := pgtx.WithTenantTx(ctx, s.db, tenantID, nil, func(tx *sql.Tx) error {
+		if err := requireWebhookManagerTx(ctx, tx, tenantID, nil); err != nil {
+			return err
+		}
 		res, err := scanWebhookSubscription(tx.QueryRowContext(ctx, rotateWebhookSecretSQL, webhookID, tenantID, ciphertext, prefix))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -412,6 +427,9 @@ func (s *Store) EnqueueWebhookTest(ctx context.Context, tenantID, webhookID int6
 
 	var out TestEnqueueResult
 	err := pgtx.WithTenantTx(ctx, s.db, tenantID, nil, func(tx *sql.Tx) error {
+		if err := requireWebhookManagerTx(ctx, tx, tenantID, nil); err != nil {
+			return err
+		}
 		var exists bool
 		if err := tx.QueryRowContext(ctx, webhookExistsForTenantSQL, webhookID, tenantID).Scan(&exists); err != nil {
 			return fmt.Errorf("enqueue webhook test: check webhook: %w", err)
@@ -650,6 +668,38 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, p RecordDeliveryParam
 // CleanupWebhookDeliveries 分批删除早于 retention 的历史投递明细，控制表膨胀。
 func (s *Store) CleanupWebhookDeliveries(ctx context.Context, retention time.Duration, limit int) (int64, error) {
 	return pgdb.ExecRetentionCleanup(ctx, s.db, "cleanup webhook deliveries", cleanupWebhookDeliveriesSQL, retention, limit)
+}
+
+// requireWebhookManagerTx 对由浏览器用户发起的 Webhook 写事务复核实时组织成员身份与管理权限。
+func requireWebhookManagerTx(ctx context.Context, tx *sql.Tx, tenantID int64, explicitUserID *int64) error {
+	meta, ok := audit.MetaFrom(ctx)
+	var actorUserID int64
+	switch {
+	case ok && meta.ActorKind == audit.ActorUser && meta.ActorID != nil:
+		actorUserID = *meta.ActorID
+		if explicitUserID != nil && *explicitUserID != actorUserID {
+			return identity.ErrForbidden
+		}
+	case ok && meta.ActorKind != audit.ActorUser:
+		return nil
+	case explicitUserID != nil && *explicitUserID > 0:
+		actorUserID = *explicitUserID
+	default:
+		return identity.ErrForbidden
+	}
+
+	var roleStr string
+	err := tx.QueryRowContext(ctx, lockWebhookActorRoleSQL, tenantID, actorUserID).Scan(&roleStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.ErrOrgNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("check webhook actor role: %w", err)
+	}
+	if !identity.RoleCan(identity.Role(roleStr), identity.PermWebhooksWrite) {
+		return identity.ErrForbidden
+	}
+	return nil
 }
 
 func scanWebhookSubscription(scanner pgdb.RowScanner) (Subscription, error) {

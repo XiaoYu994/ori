@@ -210,7 +210,7 @@ func (h *invitationHandler) handleRevoke(w http.ResponseWriter, r *http.Request)
 	if err := h.invitations.RevokeInvitation(r.Context(), identity.RevokeInvitationParams{
 		TenantID:     p.Tenant.ID,
 		InvitationID: invID,
-		ActorRole:    p.Role,
+		ActorUserID:  p.ActorID,
 	}); err != nil {
 		console.WriteMappedError(h.logger, w, r, "revoke invitation", err)
 		return

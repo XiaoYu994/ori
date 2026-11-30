@@ -273,7 +273,19 @@ func TestIssueSessionRejectsInvalidReturnTo(t *testing.T) {
 	})
 	h := srv.Routes()
 
-	for _, bad := range []string{"//evil.com", "https://evil.com", "/api/v1/me", "/r/AbC123xy"} {
+	for _, bad := range []string{
+		"//evil.com",
+		"https://evil.com",
+		"/api/v1/me",
+		"/r/AbC123xy",
+		"/%72/AbC123xy",
+		"/%52/AbC123xy",
+		"/%61pi/v1/me",
+		"/a/%2e%2e/r/AbC123xy",
+		"/%2f/evil.com",
+		"/%5cevil.com",
+		"/%ZZ",
+	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/return-to-probe/verify?return_to="+url.QueryEscape(bad), nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

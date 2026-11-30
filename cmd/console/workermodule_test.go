@@ -138,7 +138,7 @@ type stubOTPConsoleStore struct{}
 func (stubOTPConsoleStore) CreateOTPChallenge(context.Context, identity.OTPChallengeParams) (int64, error) {
 	return 1, nil
 }
-func (stubOTPConsoleStore) DeleteUnsentOTPChallenge(context.Context, int64) error {
+func (stubOTPConsoleStore) RollbackUnsentOTPChallenge(context.Context, int64, bool) error {
 	return nil
 }
 func (stubOTPConsoleStore) VerifyOTPChallenge(context.Context, identity.OTPChannel, string, string) error {

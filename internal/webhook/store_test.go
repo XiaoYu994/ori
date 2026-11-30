@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ori/internal/audit"
+	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/pgtx"
 	"ori/internal/platform/job"
@@ -541,4 +542,74 @@ WHERE tenant_id = $1
 	if !strings.Contains(cleanupPlan, "idx_webhook_deliveries_created_at_id") || strings.Contains(cleanupPlan, "Seq Scan on webhook_deliveries") {
 		t.Errorf("cleanupWebhookDeliveriesSQL missed idx_webhook_deliveries_created_at_id:\n%s", cleanupPlan)
 	}
+}
+
+func TestWebhookWriteLiveActorMembershipCheck(t *testing.T) {
+	store, tenantID := newTestWebhookStore(t)
+	ctx := context.Background()
+
+	var adminID, memberID, outsiderID int64
+	if err := store.db.QueryRowContext(ctx, `INSERT INTO users (email, name) VALUES ('wh-admin@example.com', 'Admin') RETURNING id`).Scan(&adminID); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx, `INSERT INTO users (email, name) VALUES ('wh-member@example.com', 'Member') RETURNING id`).Scan(&memberID); err != nil {
+		t.Fatalf("seed member: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx, `INSERT INTO users (email, name) VALUES ('wh-out@example.com', 'Out') RETURNING id`).Scan(&outsiderID); err != nil {
+		t.Fatalf("seed outsider: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $3, 'admin'), ($2, $3, 'member')`, adminID, memberID, tenantID); err != nil {
+		t.Fatalf("seed memberships: %v", err)
+	}
+
+	adminCtx := audit.WithMeta(ctx, audit.UserMeta(adminID, "req-wh-admin"))
+	memberCtx := audit.WithMeta(ctx, audit.UserMeta(memberID, "req-wh-member"))
+	outsiderCtx := audit.WithMeta(ctx, audit.UserMeta(outsiderID, "req-wh-out"))
+
+	sub, err := store.CreateWebhook(adminCtx, CreateParams{
+		TenantID:         tenantID,
+		URL:              "https://hooks.example.com/rbac",
+		Events:           []EventType{EventLinkCreated},
+		SecretCiphertext: bytesRepeat(0xab, 40),
+		SecretPrefix:     "whsec_rbac01",
+		CreatedBy:        &adminID,
+	})
+	if err != nil {
+		t.Fatalf("admin CreateWebhook: %v", err)
+	}
+
+	newDesc := "blocked"
+	if _, err := store.CreateWebhook(memberCtx, CreateParams{
+		TenantID:         tenantID,
+		URL:              "https://hooks.example.com/member",
+		Events:           []EventType{EventLinkCreated},
+		SecretCiphertext: bytesRepeat(0xab, 40),
+		SecretPrefix:     "whsec_rbac02",
+		CreatedBy:        &memberID,
+	}); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("member CreateWebhook err = %v, want identity.ErrForbidden", err)
+	}
+	if _, err := store.UpdateWebhook(memberCtx, UpdateParams{TenantID: tenantID, WebhookID: sub.ID, Description: &newDesc}); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("member UpdateWebhook err = %v, want identity.ErrForbidden", err)
+	}
+	if _, err := store.RotateWebhookSecret(memberCtx, tenantID, sub.ID, bytesRepeat(0xcd, 40), "whsec_rbac03"); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("member RotateWebhookSecret err = %v, want identity.ErrForbidden", err)
+	}
+	if _, err := store.EnqueueWebhookTest(memberCtx, tenantID, sub.ID); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("member EnqueueWebhookTest err = %v, want identity.ErrForbidden", err)
+	}
+	if err := store.DeleteWebhook(memberCtx, tenantID, sub.ID); !errors.Is(err, identity.ErrForbidden) {
+		t.Fatalf("member DeleteWebhook err = %v, want identity.ErrForbidden", err)
+	}
+	if err := store.DeleteWebhook(outsiderCtx, tenantID, sub.ID); !errors.Is(err, identity.ErrOrgNotFound) {
+		t.Fatalf("outsider DeleteWebhook err = %v, want identity.ErrOrgNotFound", err)
+	}
+}
+
+func bytesRepeat(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+	return out
 }

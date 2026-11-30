@@ -17,7 +17,7 @@ import (
 type APIKeyStore interface {
 	ListOrgAPIKeys(ctx context.Context, tenantID int64) ([]identity.APIKeyInfo, error)
 	IssueOrgAPIKey(ctx context.Context, p identity.IssueOrgAPIKeyParams) (identity.IssuedOrgAPIKey, error)
-	RevokeOrgAPIKey(ctx context.Context, tenantID, keyID int64) error
+	RevokeOrgAPIKey(ctx context.Context, tenantID, actorUserID, keyID int64) error
 }
 
 /*
@@ -177,7 +177,7 @@ func (h *apiKeyHandler) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logx.SetResource(r.Context(), "api_key", strconv.FormatInt(keyID, 10))
-	if err := h.apiKeys.RevokeOrgAPIKey(r.Context(), p.Tenant.ID, keyID); err != nil {
+	if err := h.apiKeys.RevokeOrgAPIKey(r.Context(), p.Tenant.ID, p.ActorID, keyID); err != nil {
 		console.WriteMappedError(h.logger, w, r, "revoke api key", err)
 		return
 	}

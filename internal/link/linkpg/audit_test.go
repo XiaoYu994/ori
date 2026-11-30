@@ -99,7 +99,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err := identitypg.NewStore(store.db).RevokeInvitation(userCtx, identity.RevokeInvitationParams{
 		TenantID:     tenant1,
 		InvitationID: invPending.ID,
-		ActorRole:    identity.RoleOwner,
+		ActorUserID:  ownerID,
 	}); err != nil {
 		t.Fatalf("RevokeInvitation: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IssueOrgAPIKey: %v", err)
 	}
-	if err := identitypg.NewStore(store.db).RevokeOrgAPIKey(userCtx, tenant1, issuedOrgKey.Key.ID); err != nil {
+	if err := identitypg.NewStore(store.db).RevokeOrgAPIKey(userCtx, tenant1, ownerID, issuedOrgKey.Key.ID); err != nil {
 		t.Fatalf("RevokeOrgAPIKey: %v", err)
 	}
 
@@ -324,7 +324,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("noop UpdateMemberRole err = %v, want nil", err)
 	}
-	if err := identitypg.NewStore(store.db).RevokeOrgAPIKey(userCtx, tenant1, issuedOrgKey.Key.ID); !errors.Is(err, identity.ErrAPIKeyRevoked) {
+	if err := identitypg.NewStore(store.db).RevokeOrgAPIKey(userCtx, tenant1, ownerID, issuedOrgKey.Key.ID); !errors.Is(err, identity.ErrAPIKeyRevoked) {
 		t.Fatalf("repeat revoke api key err = %v, want identitypg.ErrAPIKeyRevoked", err)
 	}
 	if err := identitypg.NewStore(store.db).RemoveMember(userCtx, identity.RemoveMemberParams{
@@ -438,7 +438,7 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 			return identitypg.NewStore(store.db).RevokeInvitation(ctx, identity.RevokeInvitationParams{
 				TenantID:     tenantID,
 				InvitationID: inv.ID,
-				ActorRole:    identity.RoleOwner,
+				ActorUserID:  1,
 			})
 		}},
 	}

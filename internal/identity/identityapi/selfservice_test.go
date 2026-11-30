@@ -74,7 +74,7 @@ func (f *fakeInvitationStore) AcceptInvitation(ctx context.Context, p identity.A
 type fakeAPIKeyStore struct {
 	listFn   func(ctx context.Context, tenantID int64) ([]identity.APIKeyInfo, error)
 	issueFn  func(ctx context.Context, p identity.IssueOrgAPIKeyParams) (identity.IssuedOrgAPIKey, error)
-	revokeFn func(ctx context.Context, tenantID, keyID int64) error
+	revokeFn func(ctx context.Context, tenantID, actorUserID, keyID int64) error
 }
 
 func (f *fakeAPIKeyStore) ListOrgAPIKeys(ctx context.Context, tenantID int64) ([]identity.APIKeyInfo, error) {
@@ -85,8 +85,8 @@ func (f *fakeAPIKeyStore) IssueOrgAPIKey(ctx context.Context, p identity.IssueOr
 	return f.issueFn(ctx, p)
 }
 
-func (f *fakeAPIKeyStore) RevokeOrgAPIKey(ctx context.Context, tenantID, keyID int64) error {
-	return f.revokeFn(ctx, tenantID, keyID)
+func (f *fakeAPIKeyStore) RevokeOrgAPIKey(ctx context.Context, tenantID, actorUserID, keyID int64) error {
+	return f.revokeFn(ctx, tenantID, actorUserID, keyID)
 }
 
 type selfServiceSessionStore struct {
@@ -195,8 +195,20 @@ func TestCapabilitiesAndReturnTo(t *testing.T) {
 		t.Fatalf("capabilities = %+v", caps)
 	}
 
-	// 2. 非法 return_to（含路径穿越）返回 400。
-	for _, bad := range []string{"https://evil.com", "//evil.com", `/\evil`, "/api/v1/me", "/r/abc12345", "/x/../api/v1/me", "/./r/abc"} {
+	// 2. 非法 return_to（含路径穿越与百分号编码绕过）返回 400。
+	for _, bad := range []string{
+		"https://evil.com",
+		"//evil.com",
+		`/\evil`,
+		"/api/v1/me",
+		"/r/abc12345",
+		"/x/../api/v1/me",
+		"/./r/abc",
+		"/%72/abc12345",
+		"/%61pi/v1/me",
+		"/a/%2e%2e/r/abc12345",
+		"/%2f/evil.com",
+	} {
 		rec = httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?return_to="+bad, nil))
 		if rec.Code != http.StatusBadRequest {
@@ -339,7 +351,7 @@ func TestInvitationsAndAPIKeysPermissions(t *testing.T) {
 				Plaintext: apiKeyTok,
 			}, nil
 		},
-		revokeFn: func(_ context.Context, _, id int64) error {
+		revokeFn: func(_ context.Context, _, _, id int64) error {
 			if id == 404 {
 				return identity.ErrAPIKeyNotFound
 			}

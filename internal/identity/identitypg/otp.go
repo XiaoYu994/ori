@@ -79,7 +79,7 @@ WHERE id IN (
 /*
 CreateOTPChallenge 在短事务内按通道与目标串行化校验冷却期与小时发送上限，
 作废同一 (channel, target) 旧的活跃挑战并写入新的加盐摘要挑战。
-事务内不做外网发信 I/O；若随后同步发送失败，调用方应调用 DeleteUnsentOTPChallenge 回滚本行。
+事务内不做外网发信 I/O；若随后同步发送失败，调用方应调用 RollbackUnsentOTPChallenge 回滚本行。
 */
 func (s *Store) CreateOTPChallenge(ctx context.Context, p identity.OTPChallengeParams) (int64, error) {
 	if err := ctx.Err(); err != nil {
@@ -161,16 +161,24 @@ func (s *Store) CreateOTPChallenge(ctx context.Context, p identity.OTPChallengeP
 	return id, nil
 }
 
-// DeleteUnsentOTPChallenge 删除尚未被消费的指定挑战行，用于同步发送失败时回滚冷却与额度。
-func (s *Store) DeleteUnsentOTPChallenge(ctx context.Context, id int64) error {
+/*
+RollbackUnsentOTPChallenge 在发信失败或取消时回滚刚写入的未消费挑战：
+- preserveQuota == false：明确未发出时物理删除该行，不占用冷却期与小时额度；
+- preserveQuota == true：断连/超时送达未知时仅标 invalidated_at 阻断核验，同时保留冷却与小时限流计数防刷。
+*/
+func (s *Store) RollbackUnsentOTPChallenge(ctx context.Context, id int64, preserveQuota bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if id <= 0 {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx, deleteUnsentOTPChallengeSQL, id); err != nil {
-		return fmt.Errorf("delete unsent otp challenge: %w", err)
+	query := deleteUnsentOTPChallengeSQL
+	if preserveQuota {
+		query = invalidateOTPChallengeByIDSQL
+	}
+	if _, err := s.db.ExecContext(ctx, query, id); err != nil {
+		return fmt.Errorf("rollback unsent otp challenge: %w", err)
 	}
 	return nil
 }

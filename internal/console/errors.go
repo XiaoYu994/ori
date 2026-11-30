@@ -294,6 +294,8 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 		return httpx.NewAPIError(http.StatusConflict, CodeOrgLimitExceeded, identity.ErrOrgLimitExceeded.Error()), true
 	case errors.Is(err, identity.ErrMemberNotFound):
 		return httpx.NewAPIError(http.StatusNotFound, CodeMemberNotFound, identity.ErrMemberNotFound.Error()), true
+	case errors.Is(err, identity.ErrForbidden):
+		return httpx.NewAPIError(http.StatusForbidden, CodeForbidden, "forbidden"), true
 	case errors.Is(err, identity.ErrMemberForbidden):
 		return httpx.NewAPIError(http.StatusForbidden, CodeMemberForbidden, identity.ErrMemberForbidden.Error()), true
 	case errors.Is(err, identity.ErrInvalidRole):

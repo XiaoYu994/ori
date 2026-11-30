@@ -4,7 +4,9 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
+	"strconv"
 	"strings"
 
 	"ori/internal/identity"
@@ -93,7 +95,8 @@ func ValidAuthMethodID(id string) bool {
 
 /*
 ValidateReturnTo 只允许空串或站内前端相对路径，防止开放重定向攻击。
-拒绝协议相对路径（//evil.com）、反斜杠、控制字符，以及指向 /api/ 或 /r/ 的路径。
+拒绝协议相对路径（//evil.com）、反斜杠、控制字符、百分号编码绕过（如 /%72/、/%2e%2e/、/%2f），
+以及指向 /api/ 或 /r/ 的路径。
 */
 func ValidateReturnTo(raw string) (string, bool) {
 	if raw == "" {
@@ -108,13 +111,57 @@ func ValidateReturnTo(raw string) (string, bool) {
 			return "", false
 		}
 	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Opaque != "" || u.User != nil {
+		return "", false
+	}
+
 	pathOnly := raw
 	if idx := strings.IndexAny(pathOnly, "?#"); idx >= 0 {
 		pathOnly = pathOnly[:idx]
 	}
-	cleanPath := path.Clean(pathOnly)
-	if cleanPath == "/api" || strings.HasPrefix(cleanPath, "/api/") || cleanPath == "/r" || strings.HasPrefix(cleanPath, "/r/") {
+	if !hasSafePercentEscapes(pathOnly) {
+		return "", false
+	}
+	unescaped, err := url.PathUnescape(pathOnly)
+	if err != nil || strings.HasPrefix(unescaped, "//") {
+		return "", false
+	}
+	for i := range len(unescaped) {
+		c := unescaped[i]
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return "", false
+		}
+	}
+
+	if isBlockedReturnToPath(pathOnly) || isBlockedReturnToPath(unescaped) {
 		return "", false
 	}
 	return raw, true
+}
+
+func hasSafePercentEscapes(p string) bool {
+	for i := 0; i < len(p); i++ {
+		if p[i] != '%' {
+			continue
+		}
+		if i+2 >= len(p) {
+			return false
+		}
+		v, err := strconv.ParseUint(p[i+1:i+3], 16, 8)
+		if err != nil {
+			return false
+		}
+		b := byte(v)
+		if b < 0x20 || b == 0x7f || b == '/' || b == '\\' || b == '.' || b == '%' {
+			return false
+		}
+		i += 2
+	}
+	return true
+}
+
+func isBlockedReturnToPath(p string) bool {
+	clean := strings.ToLower(path.Clean(p))
+	return clean == "/api" || strings.HasPrefix(clean, "/api/") || clean == "/r" || strings.HasPrefix(clean, "/r/")
 }

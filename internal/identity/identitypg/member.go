@@ -26,6 +26,11 @@ WHERE tenant_id = $1
 ORDER BY user_id
 FOR UPDATE`
 
+	lockActorMembershipRoleSQL = `SELECT role
+FROM memberships
+WHERE tenant_id = $1 AND user_id = $2
+FOR SHARE`
+
 	getMemberSQL = `SELECT m.user_id, u.email, u.name, m.role, m.created_at
 FROM memberships m
 JOIN users u ON u.id = m.user_id
@@ -132,6 +137,26 @@ func lockMemberScopeTx(ctx context.Context, tx *sql.Tx, tenantID, actorUserID, t
 		return identity.MemberScope{}, fmt.Errorf("lock member scope: %w", err)
 	}
 	return scope, nil
+}
+
+// lockActorMembershipRoleTx 在高权限组织写事务内用 FOR SHARE 实时复核操作者当前成员身份与角色，收窄鉴权与落库之间的降权/踢人竞态窗口。
+func lockActorMembershipRoleTx(ctx context.Context, tx *sql.Tx, tenantID, actorUserID int64) (identity.Role, error) {
+	if actorUserID <= 0 {
+		return "", identity.ErrForbidden
+	}
+	var roleStr string
+	err := tx.QueryRowContext(ctx, lockActorMembershipRoleSQL, tenantID, actorUserID).Scan(&roleStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", identity.ErrOrgNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("lock actor membership: %w", err)
+	}
+	role := identity.Role(roleStr)
+	if !role.Valid() {
+		return "", fmt.Errorf("lock actor membership: invalid role %q for user %d", roleStr, actorUserID)
+	}
+	return role, nil
 }
 
 /*
