@@ -1,6 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Link, Route, Routes } from 'react-router';
+import { Link, Route, Routes, useLocation } from 'react-router';
 import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Role } from '@/features/auth/api';
@@ -530,5 +530,187 @@ describe('LinkStatsPage', () => {
       );
     });
     expect(toastSuccessSpy).toHaveBeenCalledWith('已撤销删除，/r/AbC12345 已恢复');
+  });
+
+  it('supports custom UTC date range (multi-day and single-day), validates bounds without firing bad requests, and clears params on preset switch', async () => {
+    const user = userEvent.setup();
+    const statsRequests: string[] = [];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: true, risk_scan: true, email: false },
+        });
+      }
+      if (url === '/api/v1/links/AbC12345') {
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://example.com/promo',
+          status: 'active',
+          created_at: '2026-10-01T08:00:00Z',
+        });
+      }
+      if (url.startsWith('/api/v1/links/AbC12345/stats')) {
+        statsRequests.push(url);
+        const parsed = new URL(url, 'http://localhost');
+        const from = parsed.searchParams.get('from') ?? '2026-11-10T00:00:00Z';
+        const to = parsed.searchParams.get('to') ?? '2026-11-12T00:00:00Z';
+        const fromDay = from.slice(0, 10);
+        const toDay = to.slice(0, 10);
+        const singleDay = fromDay === toDay;
+        return jsonResponse({
+          code: 'AbC12345',
+          granularity: 'day',
+          total_clicks: 100,
+          range_clicks: singleDay ? 9 : 24,
+          range_bot_clicks: 0,
+          from,
+          to,
+          clicks: singleDay
+            ? [{ day: fromDay, clicks: 9, bot_clicks: 0 }]
+            : [
+                { day: fromDay, clicks: 10, bot_clicks: 0 },
+                { day: toDay, clicks: 14, bot_clicks: 0 },
+              ],
+          referrers: [{ referrer: 'google.com', clicks: singleDay ? 9 : 24 }],
+          countries: [{ country: 'CN', clicks: singleDay ? 9 : 24 }],
+          devices: [{ device: 'mobile', clicks: singleDay ? 9 : 24 }],
+          os: [{ os: 'ios', clicks: singleDay ? 9 : 24 }],
+          browsers: [{ browser: 'safari', clicks: singleDay ? 9 : 24 }],
+          triggers: [{ trigger: 'click', clicks: singleDay ? 9 : 24 }],
+          daily_visitors: singleDay
+            ? [{ day: fromDay, visitors: 7 }]
+            : [
+                { day: fromDay, visitors: 8 },
+                { day: toDay, visitors: 11 },
+              ],
+          unique_visitors: singleDay ? 7 : 19,
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    function LocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="location-probe">{loc.pathname + loc.search}</div>;
+    }
+
+    renderWithOrg(
+      <Routes>
+        <Route
+          path={ROUTE_PATTERNS.orgLinkStats}
+          element={
+            <>
+              <LinkStatsPage />
+              <LocationProbe />
+            </>
+          }
+        />
+      </Routes>,
+      {
+        orgId: 1,
+        role: 'owner',
+        route: routes.linkStats(1, 'AbC12345'),
+      },
+    );
+
+    expect(await screen.findByText('近 7 天点击')).toBeInTheDocument();
+
+    // 切换到「自定义」后自动填默认区间并展示日期选择条。
+    await user.click(screen.getByRole('button', { name: '自定义' }));
+    const fromInput = await screen.findByLabelText('起始日期');
+    const toInput = screen.getByLabelText('结束日期');
+    expect(screen.getByTestId('location-probe')).toHaveTextContent(/range=custom&from=.*&to=/);
+
+    // 输入非法区间（起始晚于结束）：提示中文错误且不触发额外请求。
+    const callsBeforeInvalid = statsRequests.length;
+    await user.clear(fromInput);
+    await user.type(fromInput, '2026-11-15');
+    await user.clear(toInput);
+    await user.type(toInput, '2026-11-10');
+    await user.click(screen.getByRole('button', { name: '应用' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('起始日期不能晚于结束日期');
+    expect(statsRequests).toHaveLength(callsBeforeInvalid);
+
+    // 输入超 90 天区间：拦截并不发请求。
+    await user.clear(fromInput);
+    await user.type(fromInput, '2026-07-01');
+    await user.clear(toInput);
+    await user.type(toInput, '2026-11-15');
+    await user.click(screen.getByRole('button', { name: '应用' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('单次查询跨度不能超过 90 天');
+    expect(statsRequests).toHaveLength(callsBeforeInvalid);
+
+    // 应用合法多日区间：精确发起 UTC 零点请求并更新 URL 与趋势日期徽章。
+    await user.clear(fromInput);
+    await user.type(fromInput, '2026-11-10');
+    await user.clear(toInput);
+    await user.type(toInput, '2026-11-12');
+    await user.click(screen.getByRole('button', { name: '应用' }));
+
+    await waitFor(() => {
+      expect(statsRequests.at(-1)).toContain(
+        'granularity=day&from=2026-11-10T00%3A00%3A00Z&to=2026-11-12T00%3A00%3A00Z',
+      );
+    });
+    expect(screen.getByTestId('location-probe')).toHaveTextContent(
+      `${routes.linkStats(1, 'AbC12345')}?range=custom&from=2026-11-10&to=2026-11-12`,
+    );
+    expect(await screen.findByText('所选区间点击')).toBeInTheDocument();
+    expect(screen.getByText('2026-11-10 至 2026-11-12 (UTC)')).toBeInTheDocument();
+
+    // 应用单日区间：支持 from == to，KPI 切换为「所选日期」并渲染单日徽章。
+    await user.clear(fromInput);
+    await user.type(fromInput, '2026-11-11');
+    await user.clear(toInput);
+    await user.type(toInput, '2026-11-11');
+    await user.click(screen.getByRole('button', { name: '应用' }));
+
+    await waitFor(() => {
+      expect(statsRequests.at(-1)).toContain(
+        'granularity=day&from=2026-11-11T00%3A00%3A00Z&to=2026-11-11T00%3A00%3A00Z',
+      );
+    });
+    expect(await screen.findByText('所选日期点击')).toBeInTheDocument();
+    expect(screen.getByText('2026-11-11 (UTC)')).toBeInTheDocument();
+
+    // 切回默认近 7 天：清理 URL 中的 range/from/to 并隐藏自定义条。
+    await user.click(screen.getByRole('button', { name: '近 7 天' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('location-probe')).toHaveTextContent(
+        routes.linkStats(1, 'AbC12345'),
+      );
+      expect(screen.getByTestId('location-probe')).not.toHaveTextContent('from=');
+    });
+    expect(screen.queryByLabelText('起始日期')).not.toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalled();
+  });
+
+  it('blocks stats fetch and displays validation alert when opened with invalid custom URL params', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: true, risk_scan: true, email: false },
+        });
+      }
+      if (url === '/api/v1/links/AbC12345') {
+        return jsonResponse({
+          code: 'AbC12345',
+          url: 'https://example.com/promo',
+          status: 'active',
+          created_at: '2026-10-01T08:00:00Z',
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderStatsPage(1, 'AbC12345', 'owner', '?range=custom&from=2026-11-20&to=2026-11-10');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('起始日期不能晚于结束日期');
+    expect(fetchSpy.mock.calls.some(([input]) => String(input).includes('/stats'))).toBe(false);
   });
 });

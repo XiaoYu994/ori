@@ -40,7 +40,7 @@
 
 ## 4. 单链统计与组织级宏观数据看板
 
-- **单链详情（`GET /api/v1/links/{code}/stats`）**：在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内读取；支持 `granularity=day`（默认 8 个 UTC 日、最大 90 天）与 `granularity=hour`（默认 24 小时、最大 168 小时；小时模式下维度与 UV 按覆盖的 UTC 自然日返回）；前端提供「隐藏机器人流量」实时减法切换。
+- **单链详情（`GET /api/v1/links/{code}/stats`）**：在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内读取；支持 `granularity=day`（默认 8 个 UTC 日、支持任意 `from <= to` 闭区间含单日、最大跨度 90 天）与 `granularity=hour`（默认 24 小时、支持 `from <= to` 含单小时、最大 168 小时；小时模式下维度与 UV 按覆盖的 UTC 自然日返回）；前端提供快捷窗口（`24h`/`7d`/`30d`/`90d`）、自定义 UTC 日期区间选择（URL 同步 `?range=custom&from=...&to=...`）与「隐藏机器人流量」实时减法切换。
 - **组织级宏观看板（`GET /api/v1/analytics/overview?days=7|30|90`）**：
   - 由 `analytics.NewOverviewModule` 挂载（鉴权 `stats:read`，支持会话与 API Key），在 `console serve` 入口经 `analytics.NewCachedOverviewReader` 包装；
   - **短 TTL Redis 缓存 + 进程内 `singleflight`**：按 `ori:analytics:overview:v1:<tenant_id>:<days>:<utc_day>` 缓存 `30s`（显式编入 UTC 自然日防跨零点脏读），fail-open 降级（Redis 不可达时不回写，指标记入 `ori_overview_cache_lookups_total{result}`），无 Redis 模式下仍保留进程内 `singleflight` 合并并发回源；

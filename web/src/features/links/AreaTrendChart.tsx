@@ -450,6 +450,44 @@ export function AreaTrendChart({
               strokeWidth="1.9"
             />
           )}
+          {/* 单日查询仅有一个数据点，折线路径长度为零；补绘垂直虚线与纸墨圆点使其直观可见 */}
+          {points.length === 1 && firstPt && safeActiveIdx !== 0 && (
+            <g>
+              <line
+                x1={firstPt.x}
+                x2={firstPt.x}
+                y1={Math.min(
+                  showClicks ? firstPt.yClicks : baseY,
+                  showVisitors ? firstPt.yVisitors : baseY,
+                )}
+                y2={baseY}
+                stroke="#1F1E1B"
+                strokeDasharray="3 3"
+                strokeOpacity="0.45"
+                strokeWidth="1.2"
+              />
+              {showVisitors && (
+                <circle
+                  cx={firstPt.x}
+                  cy={firstPt.yVisitors}
+                  r="4.2"
+                  fill="#A7F3D0"
+                  stroke="#059669"
+                  strokeWidth="2"
+                />
+              )}
+              {showClicks && (
+                <circle
+                  cx={firstPt.x}
+                  cy={firstPt.yClicks}
+                  r="4.8"
+                  fill="#FEF08A"
+                  stroke="#1F1E1B"
+                  strokeWidth="2.2"
+                />
+              )}
+            </g>
+          )}
 
           {/* X 轴时间刻度 */}
           {xLabels.map((pt, idx) => (

@@ -10,7 +10,7 @@ import {
 import { auditKeys } from '@/features/audit/api';
 import { authKeys } from '@/features/auth/api';
 import { apiDownloadFile, apiRequest } from '@/lib/api-client';
-import { DEFAULT_LINKS_PAGE_SIZE } from '@/lib/constants';
+import { DEFAULT_LINKS_PAGE_SIZE, MAX_STATS_RANGE_DAYS } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { useEventStreamStatus } from '@/lib/event-source';
 import type { components } from '@/lib/openapi.generated';
@@ -21,7 +21,14 @@ export type LinkSort = 'id' | 'clicks' | 'clicks_today';
 export type TagColor = 'slate' | 'yellow' | 'mint' | 'peach' | 'sky' | 'rose' | 'violet';
 export type TagMatchMode = 'all' | 'any';
 export type StatsGranularity = 'day' | 'hour';
-export type StatsRange = '24h' | '7d' | '30d' | '90d';
+export type StatsPresetRange = '24h' | '7d' | '30d' | '90d';
+export type StatsRange = StatsPresetRange | 'custom';
+
+export interface StatsCustomWindow {
+  // UTC 自然日起止日期（YYYY-MM-DD，闭区间）。
+  from: string;
+  to: string;
+}
 export type BulkLinkAction = components['schemas']['BulkLinkAction'];
 export type BulkLinkActionRequest = components['schemas']['BulkLinkActionRequest'];
 export type BulkLinkActionResponse = components['schemas']['BulkLinkActionResponse'];
@@ -147,8 +154,19 @@ export const linkKeys = {
       tagMode,
     ] as const,
   detail: (orgId: number, code: string) => ['orgs', orgId, 'links', 'detail', code] as const,
-  stats: (orgId: number, code: string, range: StatsRange) =>
-    ['orgs', orgId, 'links', 'stats', code, range] as const,
+  stats: (orgId: number, code: string, range: StatsRange, custom?: StatsCustomWindow) =>
+    range === 'custom'
+      ? ([
+          'orgs',
+          orgId,
+          'links',
+          'stats',
+          code,
+          'custom',
+          custom?.from ?? '',
+          custom?.to ?? '',
+        ] as const)
+      : (['orgs', orgId, 'links', 'stats', code, range] as const),
 };
 
 export const linkImportKeys = {
@@ -324,16 +342,62 @@ export function permanentDeleteLink(orgId: number, code: string): Promise<void> 
   });
 }
 
-const RANGE_DAYS_MAP: Record<Exclude<StatsRange, '24h'>, number> = {
+const RANGE_DAYS_MAP: Record<Exclude<StatsPresetRange, '24h'>, number> = {
   '7d': 7,
   '30d': 30,
   '90d': 90,
 };
 
+const UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// formatUTCDateInput 返回 YYYY-MM-DD（UTC），与后端 link_clicks_daily.day 分区口径保持一致。
+export function formatUTCDateInput(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+// parseUTCDateInput 严格解析 YYYY-MM-DD 为 UTC 零点时间，拒绝如 2026-02-31 的溢出日期。
+export function parseUTCDateInput(raw: string): Date | null {
+  if (!UTC_DATE_RE.test(raw)) return null;
+  const parsed = new Date(`${raw}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || formatUTCDateInput(parsed) !== raw) {
+    return null;
+  }
+  return parsed;
+}
+
+export function defaultCustomStatsWindow(now = new Date()): StatsCustomWindow {
+  const toUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const fromUtc = new Date(toUtc.getTime() - 6 * DAY_MS);
+  return {
+    from: formatUTCDateInput(fromUtc),
+    to: formatUTCDateInput(toUtc),
+  };
+}
+
+export function validateCustomStatsWindow(window: StatsCustomWindow): string | null {
+  if (!window.from || !window.to) {
+    return '请选择完整的起始和结束日期';
+  }
+  const fromDate = parseUTCDateInput(window.from);
+  const toDate = parseUTCDateInput(window.to);
+  if (!fromDate || !toDate) {
+    return '自定义日期格式无效';
+  }
+  if (fromDate.getTime() > toDate.getTime()) {
+    return '起始日期不能晚于结束日期';
+  }
+  if (toDate.getTime() - fromDate.getTime() > MAX_STATS_RANGE_DAYS * DAY_MS) {
+    return `单次查询跨度不能超过 ${MAX_STATS_RANGE_DAYS} 天`;
+  }
+  return null;
+}
+
 export function fetchLinkStats(
   orgId: number,
   code: string,
   range: StatsRange,
+  custom?: StatsCustomWindow,
   signal?: AbortSignal,
 ): Promise<LinkStats> {
   if (range === '24h') {
@@ -343,9 +407,20 @@ export function fetchLinkStats(
       signal,
     });
   }
+  if (range === 'custom') {
+    const q = new URLSearchParams({
+      granularity: 'day',
+      from: `${custom?.from ?? ''}T00:00:00Z`,
+      to: `${custom?.to ?? ''}T00:00:00Z`,
+    });
+    return apiRequest<LinkStats>(`${ENDPOINTS.links.stats(code)}?${q.toString()}`, {
+      orgId,
+      signal,
+    });
+  }
   const days = RANGE_DAYS_MAP[range];
   const to = new Date();
-  const from = new Date(to.getTime() - Math.max(days - 1, 0) * 24 * 60 * 60 * 1000);
+  const from = new Date(to.getTime() - Math.max(days - 1, 0) * DAY_MS);
   const q = new URLSearchParams({
     granularity: 'day',
     from: from.toISOString(),
@@ -424,10 +499,16 @@ export function usePrefetchLinkDetail(orgId: number) {
   );
 }
 
-export function useLinkStats(orgId: number, code: string, range: StatsRange, enabled = true) {
+export function useLinkStats(
+  orgId: number,
+  code: string,
+  range: StatsRange,
+  custom?: StatsCustomWindow,
+  enabled = true,
+) {
   return useQuery({
-    queryKey: linkKeys.stats(orgId, code, range),
-    queryFn: ({ signal }) => fetchLinkStats(orgId, code, range, signal),
+    queryKey: linkKeys.stats(orgId, code, range, custom),
+    queryFn: ({ signal }) => fetchLinkStats(orgId, code, range, custom, signal),
     enabled: Boolean(code) && enabled,
   });
 }

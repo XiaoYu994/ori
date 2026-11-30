@@ -221,8 +221,8 @@ func parseDailyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, time
 	if !hasFrom {
 		from = to.AddDate(0, 0, -defaultStatsDays)
 	}
-	if !from.Before(to) {
-		return time.Time{}, time.Time{}, console.InvalidRequestError("from must be before to")
+	if from.After(to) {
+		return time.Time{}, time.Time{}, console.InvalidRequestError("from must not be after to")
 	}
 	if to.Sub(from) > maxStatsRange {
 		return time.Time{}, time.Time{}, console.InvalidRequestError("range must not exceed 90 days")
@@ -246,8 +246,8 @@ func parseHourlyStatsRange(rawFrom, rawTo string, now time.Time) (time.Time, tim
 	if !hasFrom {
 		from = to.Add(-defaultStatsHours * time.Hour)
 	}
-	if !from.Before(to) {
-		return time.Time{}, time.Time{}, console.InvalidRequestError("from must be before to")
+	if from.After(to) {
+		return time.Time{}, time.Time{}, console.InvalidRequestError("from must not be after to")
 	}
 	if to.Sub(from) > maxStatsHourlyRange {
 		return time.Time{}, time.Time{}, console.InvalidRequestError("range must not exceed 168 hours")

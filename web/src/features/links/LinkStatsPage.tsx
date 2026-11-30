@@ -39,16 +39,20 @@ import { extractHost, formatDateTime } from '@/lib/format';
 import { buildShortUrl } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
+  defaultCustomStatsWindow,
+  type StatsCustomWindow,
   type StatsRange,
   useDeleteLink,
   useLinkDetail,
   useLinkStats,
   useRestoreLink,
   useUpdateLink,
+  validateCustomStatsWindow,
 } from './api';
 import { formatBanReason } from './link-labels';
 import { LinkFormDialog } from './LinkFormDialog';
 import { LinkHistoryTab } from './LinkHistoryTab';
+import { LinkStatsCustomRangeBar } from './LinkStatsCustomRangeBar';
 import { LinkStatsTab } from './LinkStatsTab';
 import { LinkStatusBadge } from './LinkStatusBadge';
 import { TagBadge } from './TagBadge';
@@ -62,7 +66,7 @@ function backLabelFor(target: string): string {
 }
 
 function parseRangeParam(raw: string | null): StatsRange {
-  if (raw === '24h' || raw === '30d' || raw === '90d') return raw;
+  if (raw === '24h' || raw === '30d' || raw === '90d' || raw === 'custom') return raw;
   return '7d';
 }
 
@@ -96,6 +100,11 @@ export function LinkStatsPage() {
 
   const activeTab: DetailTab = searchParams.get('tab') === 'history' ? 'history' : 'stats';
   const range = parseRangeParam(searchParams.get('range'));
+  const customWindow: StatsCustomWindow = {
+    from: range === 'custom' ? (searchParams.get('from') ?? '') : '',
+    to: range === 'custom' ? (searchParams.get('to') ?? '') : '',
+  };
+  const customRangeError = range === 'custom' ? validateCustomStatsWindow(customWindow) : null;
   const [hideBots, setHideBots] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -113,7 +122,8 @@ export function LinkStatsPage() {
     org.id,
     code,
     range,
-    analyticsEnabled && !detailNotFound && activeTab === 'stats',
+    range === 'custom' ? customWindow : undefined,
+    analyticsEnabled && !detailNotFound && activeTab === 'stats' && !customRangeError,
   );
   const updateLink = useUpdateLink(org.id);
   const deleteLink = useDeleteLink(org.id);
@@ -145,8 +155,30 @@ export function LinkStatsPage() {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
+        if (nextRange === 'custom') {
+          const fallback = defaultCustomStatsWindow();
+          next.set('range', 'custom');
+          if (!next.get('from')) next.set('from', fallback.from);
+          if (!next.get('to')) next.set('to', fallback.to);
+          return next;
+        }
+        next.delete('from');
+        next.delete('to');
         if (nextRange === '7d') next.delete('range');
         else next.set('range', nextRange);
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
+  function handleApplyCustomRange(nextWindow: StatsCustomWindow) {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set('range', 'custom');
+        next.set('from', nextWindow.from);
+        next.set('to', nextWindow.to);
         return next;
       },
       { replace: true },
@@ -383,7 +415,7 @@ export function LinkStatsPage() {
                         disabled={isRefreshing}
                         onClick={() => {
                           void detailQuery.refetch();
-                          if (analyticsEnabled) {
+                          if (analyticsEnabled && !customRangeError) {
                             void statsQuery.refetch();
                           }
                         }}
@@ -417,6 +449,7 @@ export function LinkStatsPage() {
                           { value: '7d', label: '近 7 天' },
                           { value: '30d', label: '近 30 天' },
                           { value: '90d', label: '近 90 天' },
+                          { value: 'custom', label: '自定义' },
                         ]}
                       />
                     </>
@@ -473,11 +506,20 @@ export function LinkStatsPage() {
           </TabsList>
 
           <TabsContent value="stats" className="space-y-4">
+            {analyticsEnabled && range === 'custom' && (
+              <LinkStatsCustomRangeBar
+                window={customWindow}
+                urlError={customRangeError}
+                onApply={handleApplyCustomRange}
+              />
+            )}
             <LinkStatsTab
               capabilitiesQuery={capabilitiesQuery}
               statsQuery={statsQuery}
               analyticsDisabledByServer={analyticsDisabledByServer}
               range={range}
+              customWindow={range === 'custom' ? customWindow : undefined}
+              customRangeError={customRangeError}
               hideBots={hideBots}
               fullShortUrl={fullShortUrl}
             />

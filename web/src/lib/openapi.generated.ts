@@ -2745,7 +2745,9 @@ export interface paths {
     parameters: {
       query?: {
         granularity?: 'day' | 'hour';
+        /** @description Inclusive start timestamp in RFC3339 (aligned to UTC day or hour start; from <= to, max span 90 days / 168 hours) */
         from?: string;
+        /** @description Inclusive end timestamp in RFC3339 (aligned to UTC day or hour start; from <= to, max span 90 days / 168 hours) */
         to?: string;
       };
       header?: {
@@ -2762,7 +2764,9 @@ export interface paths {
       parameters: {
         query?: {
           granularity?: 'day' | 'hour';
+          /** @description Inclusive start timestamp in RFC3339 (aligned to UTC day or hour start; from <= to, max span 90 days / 168 hours) */
           from?: string;
+          /** @description Inclusive end timestamp in RFC3339 (aligned to UTC day or hour start; from <= to, max span 90 days / 168 hours) */
           to?: string;
         };
         header?: {

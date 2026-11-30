@@ -238,10 +238,9 @@ func TestStatsBadRangeAndInvalidCode(t *testing.T) {
 		{"invalid granularity", "?granularity=minute", "invalid granularity"},
 		{"invalid from", "?from=2026-11-01", "invalid from"},
 		{"invalid to", "?to=tomorrow", "invalid to"},
-		{"from after to", "?from=2026-11-10T00:00:00Z&to=2026-11-08T00:00:00Z", "from must be before to"},
-		{"same day", "?from=2026-11-08T00:00:00Z&to=2026-11-08T00:00:00Z", "from must be before to"},
+		{"from after to", "?from=2026-11-10T00:00:00Z&to=2026-11-08T00:00:00Z", "from must not be after to"},
 		{"too wide daily", "?from=2026-01-01T00:00:00Z&to=2026-06-01T00:00:00Z", "must not exceed 90 days"},
-		{"same hour", "?granularity=hour&from=2026-11-08T10:15:00Z&to=2026-11-08T10:45:00Z", "from must be before to"},
+		{"hourly from after to", "?granularity=hour&from=2026-11-08T12:00:00Z&to=2026-11-08T10:00:00Z", "from must not be after to"},
 		{"too wide hourly", "?granularity=hour&from=2026-11-01T00:00:00Z&to=2026-11-10T00:00:00Z", "must not exceed 168 hours"},
 	}
 	for _, tt := range tests {
@@ -261,6 +260,74 @@ func TestStatsBadRangeAndInvalidCode(t *testing.T) {
 	if badCodeRec.Code != http.StatusNotFound || reader.calls != 0 {
 		t.Fatalf("invalid code = (%d, calls=%d), want (404, 0)", badCodeRec.Code, reader.calls)
 	}
+}
+
+func TestStatsSingleDayAndSingleHourRange(t *testing.T) {
+	t.Run("single day", func(t *testing.T) {
+		wantDay := time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
+		reader := &stubStatsReader{fn: func(_ context.Context, _ int64, _ string, opts StatsOptions) (*Stats, error) {
+			if !opts.From.Equal(wantDay) || !opts.To.Equal(wantDay) || opts.Granularity != StatsGranularityDay {
+				t.Fatalf("opts = %+v, want single day %v", opts, wantDay)
+			}
+			return &Stats{
+				Code:           "AbC123xy",
+				Granularity:    StatsGranularityDay,
+				TotalClicks:    10,
+				RangeClicks:    6,
+				RangeBotClicks: 1,
+				From:           opts.From,
+				To:             opts.To,
+				Clicks:         []DayClicks{{Day: wantDay, Clicks: 6, BotClicks: 1}},
+				DailyVisitors:  []DayVisitors{{Day: wantDay, Visitors: 4}},
+				UniqueVisitors: 4,
+			}, nil
+		}}
+
+		rec := doAPIRequest(t, newStatsTestHandler(reader), http.MethodGet,
+			"/api/v1/links/AbC123xy/stats?from=2026-11-11T00:00:00Z&to=2026-11-11T23:59:59Z")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+		}
+		var resp linkStatsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.Clicks) != 1 || resp.Clicks[0].Day != "2026-11-11" || resp.Clicks[0].Clicks != 6 {
+			t.Errorf("clicks = %+v, want single day 2026-11-11 with 6 clicks", resp.Clicks)
+		}
+		if len(resp.DailyVisitors) != 1 || resp.DailyVisitors[0].Visitors != 4 {
+			t.Errorf("daily_visitors = %+v, want single day with 4 visitors", resp.DailyVisitors)
+		}
+	})
+
+	t.Run("single hour", func(t *testing.T) {
+		wantHour := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
+		reader := &stubStatsReader{fn: func(_ context.Context, _ int64, _ string, opts StatsOptions) (*Stats, error) {
+			if !opts.From.Equal(wantHour) || !opts.To.Equal(wantHour) || opts.Granularity != StatsGranularityHour {
+				t.Fatalf("opts = %+v, want single hour %v", opts, wantHour)
+			}
+			return &Stats{
+				Code:         "AbC123xy",
+				Granularity:  StatsGranularityHour,
+				From:         opts.From,
+				To:           opts.To,
+				HourlyClicks: []HourClicks{{Hour: wantHour, Clicks: 3, BotClicks: 0}},
+			}, nil
+		}}
+
+		rec := doAPIRequest(t, newStatsTestHandler(reader), http.MethodGet,
+			"/api/v1/links/AbC123xy/stats?granularity=hour&from=2026-11-11T10:15:00Z&to=2026-11-11T10:45:00Z")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+		}
+		var resp linkStatsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.HourlyClicks) != 1 || resp.HourlyClicks[0].Clicks != 3 {
+			t.Errorf("hourly_clicks = %+v, want single hour with 3 clicks", resp.HourlyClicks)
+		}
+	})
 }
 
 func TestStatsNotFoundAndPermGuard(t *testing.T) {

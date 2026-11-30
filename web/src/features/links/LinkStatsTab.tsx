@@ -28,7 +28,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { Capabilities } from '@/features/auth/api';
 import { getErrorMessage } from '@/lib/api-client';
 import { formatNumber } from '@/lib/format';
-import type { LinkStats, StatsRange } from './api';
+import type { LinkStats, StatsCustomWindow, StatsPresetRange, StatsRange } from './api';
 import { AreaTrendChart } from './AreaTrendChart';
 import { BreakdownBarList } from './BreakdownBarList';
 import {
@@ -42,12 +42,28 @@ import {
 
 type EnvDimTab = 'devices' | 'os' | 'browsers' | 'triggers';
 
-const RANGE_DISPLAY_LABEL: Record<StatsRange, string> = {
+const RANGE_DISPLAY_LABEL: Record<StatsPresetRange, string> = {
   '24h': '近 24 小时',
   '7d': '近 7 天',
   '30d': '近 30 天',
   '90d': '近 90 天',
 };
+
+function resolveRangeDisplayLabel(range: StatsRange, customWindow?: StatsCustomWindow): string {
+  if (range !== 'custom') return RANGE_DISPLAY_LABEL[range];
+  if (customWindow && customWindow.from && customWindow.from === customWindow.to) {
+    return '所选日期';
+  }
+  return '所选区间';
+}
+
+function formatCustomWindowBadge(customWindow?: StatsCustomWindow): string | null {
+  if (!customWindow || !customWindow.from || !customWindow.to) return null;
+  if (customWindow.from === customWindow.to) {
+    return `${customWindow.from} (UTC)`;
+  }
+  return `${customWindow.from} 至 ${customWindow.to} (UTC)`;
+}
 
 function getDeviceIcon(device: string) {
   switch (device) {
@@ -96,6 +112,8 @@ interface LinkStatsTabProps {
   statsQuery: UseQueryResult<LinkStats>;
   analyticsDisabledByServer: boolean;
   range: StatsRange;
+  customWindow?: StatsCustomWindow;
+  customRangeError?: string | null;
   hideBots: boolean;
   fullShortUrl: string;
 }
@@ -105,6 +123,8 @@ export function LinkStatsTab({
   statsQuery,
   analyticsDisabledByServer,
   range,
+  customWindow,
+  customRangeError,
   hideBots,
   fullShortUrl,
 }: LinkStatsTabProps) {
@@ -132,6 +152,9 @@ export function LinkStatsTab({
   }
 
   const stats = statsQuery.data;
+  const rangeLabel = resolveRangeDisplayLabel(range, customWindow);
+  const customBadge =
+    range === 'custom' && !customRangeError ? formatCustomWindowBadge(customWindow) : null;
   const displayedRangeClicks = stats
     ? hideBots
       ? Math.max(0, stats.range_clicks - stats.range_bot_clicks)
@@ -160,7 +183,7 @@ export function LinkStatsTab({
         />
       )}
 
-      {statsQuery.isPending ? (
+      {statsQuery.isPending && !customRangeError ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Skeleton className="h-24 rounded-2xl" />
@@ -190,7 +213,7 @@ export function LinkStatsTab({
             <Card className="min-w-0">
               <CardHeader className="flex-row items-center justify-between pb-1">
                 <CardDescription className="text-xs font-medium text-ink-secondary">
-                  {RANGE_DISPLAY_LABEL[range]}点击
+                  {rangeLabel}点击
                 </CardDescription>
                 <span className="flex size-7 items-center justify-center rounded-lg border border-ink/50 bg-hl-mint/80 text-ink">
                   <TrendingUp className="size-3.5" />
@@ -212,7 +235,7 @@ export function LinkStatsTab({
             <Card className="min-w-0">
               <CardHeader className="flex-row items-center justify-between pb-1">
                 <CardDescription className="flex items-center gap-1 text-xs font-medium text-ink-secondary">
-                  {range === '24h' ? '近 24 小时访客' : `${RANGE_DISPLAY_LABEL[range]}访客`}
+                  {rangeLabel}访客
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -243,8 +266,8 @@ export function LinkStatsTab({
 
           <Card className="min-w-0">
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-4">
-              <CardTitle className="flex items-center gap-1.5">
-                访问趋势
+              <CardTitle className="flex flex-wrap items-center gap-2">
+                <span>访问趋势</span>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -261,6 +284,11 @@ export function LinkStatsTab({
                       : '按每日零点（UTC）统计；独立访客、来源、国家/地区与系统/浏览器/访问方式口径已自动排除爬虫，设备栏单独统计。'}
                   </TooltipContent>
                 </Tooltip>
+                {customBadge && (
+                  <span className="rounded-md border border-ink/40 bg-paper-warm px-2 py-0.5 font-mono text-xs font-normal tabular-nums text-ink-secondary">
+                    {customBadge}
+                  </span>
+                )}
               </CardTitle>
               <CourierCat pose="analytics" className="hidden h-11 w-14 shrink-0 sm:block" />
             </CardHeader>
