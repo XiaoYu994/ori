@@ -295,6 +295,46 @@ func TestConcurrentRecordClicksAccumulate(t *testing.T) {
 	}
 }
 
+func TestRecordClicksClampsFarFutureTimestamp(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+	created := createLink(t, store, tenantID, "https://example.com/future-clamp")
+
+	var dbNow time.Time
+	if err := store.db.QueryRowContext(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
+		t.Fatalf("select now(): %v", err)
+	}
+	dbNow = dbNow.UTC()
+	farFuture := dbNow.AddDate(0, 6, 0)
+
+	clicks := []click.Click{
+		{
+			LinkID: created.ID, At: dbNow, Referrer: click.ReferrerDirect,
+			Device: click.DeviceDesktop, OS: click.OSWindows, Browser: click.BrowserChrome,
+			Country: "US", Trigger: click.TriggerClick,
+		},
+		{
+			LinkID: created.ID, At: farFuture, Referrer: click.ReferrerDirect,
+			Device: click.DeviceDesktop, OS: click.OSWindows, Browser: click.BrowserChrome,
+			Country: "US", Trigger: click.TriggerClick,
+		},
+	}
+	if err := store.RecordClicks(ctx, clicks); err != nil {
+		t.Fatalf("RecordClicks with future timestamp: %v", err)
+	}
+
+	assertLinkClicks(t, store, created.ID, 2)
+	assertDailyClicks(t, store, created.ID, link.DayKey(dbNow), 2, 0)
+
+	var futureRows int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM link_clicks_daily WHERE link_id = $1 AND day = $2::date`, created.ID, link.DayKey(farFuture)).Scan(&futureRows); err != nil {
+		t.Fatalf("check future rows: %v", err)
+	}
+	if futureRows != 0 {
+		t.Fatalf("future daily rows = %d, want 0", futureRows)
+	}
+}
+
 func assertLinkClicks(t *testing.T, store *Store, id, want int64) {
 	t.Helper()
 	var got int64

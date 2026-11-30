@@ -750,3 +750,46 @@ func labelsMatch(pairs []*dto.LabelPair, want map[string]string) bool {
 	}
 	return true
 }
+
+func TestWorkerStartupContinuesOnNonCancelErrorAndSetsDegradedGauge(t *testing.T) {
+	secondRan := false
+	errFirst := errors.New("audit ensure lock timeout")
+	assembled := assembledWorker{
+		startup: []workerStartupHook{
+			{
+				name: "first",
+				run: func(context.Context) error {
+					return errFirst
+				},
+			},
+			{
+				name: "second",
+				run: func(context.Context) error {
+					secondRan = true
+					return nil
+				},
+			},
+		},
+	}
+
+	reg := prometheus.NewRegistry()
+	degraded := registerWorkerStartupDegradedGauge(reg)
+	runWorkerStartup(context.Background(), context.Background(), assembled, degraded, nil)
+
+	if !secondRan {
+		t.Fatal("second startup hook did not run after non-cancel error in first hook")
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	var got float64 = -1
+	for _, mf := range families {
+		if mf.GetName() == "ori_worker_startup_degraded" && len(mf.GetMetric()) > 0 {
+			got = mf.GetMetric()[0].GetGauge().GetValue()
+		}
+	}
+	if got != 1 {
+		t.Fatalf("ori_worker_startup_degraded = %v, want 1", got)
+	}
+}

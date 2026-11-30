@@ -384,12 +384,12 @@ func (s *Store) PurgeLinkStatsBatch(ctx context.Context, linkID int64, limit int
 
 // EnsureStatsPartitions 为点击日统计表与小时统计表预创建从当月起到未来 monthsAhead 个月的月分区。
 func (s *Store) EnsureStatsPartitions(ctx context.Context, now time.Time, monthsAhead int) (int, error) {
-	dailyCreated, err := pgtx.EnsureMonthlyPartitions(ctx, s.db, dailyStatsPartitionSpecs, now, monthsAhead)
-	if err != nil {
-		return dailyCreated, err
+	dailyCreated, dailyErr := pgtx.EnsureMonthlyPartitions(ctx, s.db, dailyStatsPartitionSpecs, now, monthsAhead)
+	if err := ctx.Err(); err != nil {
+		return dailyCreated, errors.Join(dailyErr, err)
 	}
-	hourlyCreated, err := pgtx.EnsureMonthlyPartitions(ctx, s.db, hourlyStatsPartitionSpecs, now, monthsAhead)
-	return dailyCreated + hourlyCreated, err
+	hourlyCreated, hourlyErr := pgtx.EnsureMonthlyPartitions(ctx, s.db, hourlyStatsPartitionSpecs, now, monthsAhead)
+	return dailyCreated + hourlyCreated, errors.Join(dailyErr, hourlyErr)
 }
 
 // DropExpiredStatsPartitions 按天数保留期整月 DROP TABLE 过期日统计分区（link_clicks_daily、link_dimension_daily、link_visitors_daily）。

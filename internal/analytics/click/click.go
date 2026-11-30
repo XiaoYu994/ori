@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/medama-io/go-useragent"
 	"github.com/medama-io/go-useragent/agents"
@@ -162,7 +163,7 @@ SummarizeUserAgent 复用统一 User-Agent 解析器归类客户端设备、操�
 供管理台多设备活跃会话展示复用，避免维护第二套解析规则。
 */
 func SummarizeUserAgent(raw string) UserAgentSummary {
-	summary, _, _ := classifyUserAgent(raw)
+	summary, _ := classifyUserAgent(raw)
 	return summary
 }
 
@@ -173,11 +174,15 @@ Bot 流量会被标记为 IsBot=true 且不生成 VisitorHash、不写入人类�
 分类仅用于看板统计，不能作为安全边界。
 */
 func NewClick(in Input) Click {
-	summary, ua, bot := classifyUserAgent(in.UserAgent)
+	at := in.At.UTC()
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	summary, bot := classifyUserAgent(in.UserAgent)
 	if bot {
 		return Click{
 			LinkID: in.LinkID,
-			At:     in.At,
+			At:     at,
 			IsBot:  true,
 			Device: DeviceBot,
 		}
@@ -190,7 +195,7 @@ func NewClick(in Input) Click {
 
 	return Click{
 		LinkID:      in.LinkID,
-		At:          in.At,
+		At:          at,
 		IsBot:       false,
 		Referrer:    referrerHost(in.Referer),
 		Device:      summary.Device,
@@ -198,16 +203,16 @@ func NewClick(in Input) Click {
 		Browser:     summary.Browser,
 		Country:     NormalizeCountry(in.Country),
 		Trigger:     trigger,
-		VisitorHash: visitorHash(in.Salt, in.At, in.ClientIP, ua),
+		VisitorHash: visitorHash(in.Salt, at, in.ClientIP, summary),
 	}
 }
 
-func classifyUserAgent(raw string) (UserAgentSummary, string, bool) {
+func classifyUserAgent(raw string) (UserAgentSummary, bool) {
 	ua := truncate(raw, maxUserAgentBytes)
 	lower := strings.ToLower(ua)
 
 	cli := isCLI(lower)
-	explicitBot := isBot(lower)
+	explicitBot := isExplicitBot(lower)
 	var inApp string
 	if !cli && !explicitBot {
 		inApp = inAppBrowser(lower)
@@ -219,14 +224,14 @@ func classifyUserAgent(raw string) (UserAgentSummary, string, bool) {
 		parsed = uaParser.Parse(ua)
 	}
 
-	// CLI 工具与已识别的 App 内置浏览器（如 Instagram WebView）不交给库的 Bot 判定，避免误伤。
-	bot := explicitBot || (!cli && inApp == "" && parsed.IsBot())
+	// CLI 工具与已识别的 App 内置浏览器（如 Instagram WebView）不交给库的 Bot 与通用 "bot" 词界判定，避免误伤。
+	bot := explicitBot || (!cli && inApp == "" && (hasWordBoundedBot(lower) || parsed.IsBot()))
 	if bot {
 		return UserAgentSummary{
 			Device:  DeviceBot,
 			OS:      OSOther,
 			Browser: BrowserOther,
-		}, ua, true
+		}, true
 	}
 
 	osName := resolveOS(lower, parsed, cli)
@@ -236,7 +241,7 @@ func classifyUserAgent(raw string) (UserAgentSummary, string, bool) {
 		Device:  device,
 		OS:      osName,
 		Browser: browser,
-	}, ua, false
+	}, false
 }
 
 /*
@@ -274,7 +279,7 @@ func referrerHost(raw string) string {
 	if raw == "" {
 		return ReferrerDirect
 	}
-	if len(raw) > maxRefererBytes {
+	if len(raw) > maxRefererBytes || !utf8.ValidString(raw) {
 		return ReferrerOther
 	}
 	u, err := url.Parse(raw)
@@ -283,10 +288,19 @@ func referrerHost(raw string) string {
 	}
 	host := strings.ToLower(u.Hostname())
 	host = strings.TrimPrefix(host, "www.")
-	if host == "" || len(host) > 255 {
+	if host == "" || len(host) > 255 || hasASCIIControl(host) {
 		return ReferrerOther
 	}
 	return host
+}
+
+func hasASCIIControl(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveOS(lower string, parsed useragent.UserAgent, cli bool) string {
@@ -445,7 +459,7 @@ func inAppBrowser(lower string) string {
 		return BrowserWeChat
 	case strings.Contains(lower, "dingtalk"):
 		return BrowserDingTalk
-	case strings.Contains(lower, "lark"), strings.Contains(lower, "feishu"):
+	case hasTokenPrefix(lower, "lark/"), strings.Contains(lower, "feishu"):
 		return BrowserLark
 	case strings.Contains(lower, "mqqbrowser"), strings.Contains(lower, "qq/"):
 		return BrowserQQ
@@ -462,10 +476,10 @@ func inAppBrowser(lower string) string {
 	}
 }
 
-// 关键词预先放在包级数组里，避免每次跳转重建切片。
+// 关键词预先放在包级数组里，避免每次跳转重建切片；通用 "bot" 另走 ASCII 词界判断，避免误伤 cubot/robot 等词。
 var (
-	botTokens = [...]string{
-		"bot", "crawler", "spider", "slurp", "facebookexternalhit", "facebookcatalog",
+	explicitBotTokens = [...]string{
+		"crawler", "spider", "slurp", "facebookexternalhit", "facebookcatalog",
 		"embedly", "pinterest", "headlesschrome", "lighthouse",
 		"pingdom", "uptime", "gtmetrix",
 		"whatsapp", "slack-imgproxy", "slackbot", "skypeuripreview",
@@ -481,8 +495,48 @@ var (
 	}
 )
 
-func isBot(lower string) bool {
-	return containsAny(lower, botTokens[:])
+func isExplicitBot(lower string) bool {
+	return containsAny(lower, explicitBotTokens[:])
+}
+
+func hasWordBoundedBot(lower string) bool {
+	for i := 0; i <= len(lower)-3; {
+		idx := strings.Index(lower[i:], "bot")
+		if idx < 0 {
+			return false
+		}
+		start := i + idx
+		end := start + 3
+		leftOK := start == 0 || !isASCIIAlphaNum(lower[start-1])
+		rightOK := end == len(lower) || !isASCIIAlphaNum(lower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		i = start + 1
+	}
+	return false
+}
+
+func hasTokenPrefix(s, prefix string) bool {
+	if prefix == "" || len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i <= len(s)-len(prefix); {
+		idx := strings.Index(s[i:], prefix)
+		if idx < 0 {
+			return false
+		}
+		start := i + idx
+		if start == 0 || !isASCIIAlphaNum(s[start-1]) {
+			return true
+		}
+		i = start + 1
+	}
+	return false
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
 func isCLI(lower string) bool {
@@ -499,24 +553,27 @@ func containsAny(s string, tokens []string) bool {
 }
 
 /*
-visitorHash 计算 HMAC-SHA256(salt, "v1\x00" + UTC 日期 + "\x00" + IP + "\x00" + UA)
-并取前 16 字节。日期参与哈希，同一访客跨天得到不同值，跨天不可关联；
-每日 UV 精确，区间 UV 是每日 UV 相加。
+visitorHash 计算 HMAC-SHA256(salt, "v2\x00" + UTC 日期 + "\x00" + IP + "\x00" + device + "\x00" + os + "\x00" + browser)
+并取前 16 字节。日期与归类三元组参与哈希，既隔离跨天关联又收敛小版本号差异带来的 UV 虚高。
 
 不存原始 IP 和 User-Agent。盐是密钥，不能提交到仓库；换盐会让当天的
 新旧哈希分裂，UV 可能偏高，所以安排在 UTC 零点后换。
 */
-func visitorHash(salt []byte, at time.Time, clientIP, ua string) []byte {
+func visitorHash(salt []byte, at time.Time, clientIP string, ua UserAgentSummary) []byte {
 	if len(salt) == 0 || clientIP == "" {
 		return nil
 	}
 	mac := hmac.New(sha256.New, salt)
-	mac.Write([]byte("v1\x00"))
+	mac.Write([]byte("v2\x00"))
 	mac.Write([]byte(link.DayKey(at)))
 	mac.Write([]byte{0})
 	mac.Write([]byte(clientIP))
 	mac.Write([]byte{0})
-	mac.Write([]byte(ua))
+	mac.Write([]byte(ua.Device))
+	mac.Write([]byte{0})
+	mac.Write([]byte(ua.OS))
+	mac.Write([]byte{0})
+	mac.Write([]byte(ua.Browser))
 	sum := mac.Sum(nil)
 	return sum[:VisitorHashBytes]
 }

@@ -19,6 +19,8 @@ func TestReferrerHost(t *testing.T) {
 		{"keep second www", "https://www.www.example.com/path", "www.example.com"},
 		{"no scheme", "//example.com/path", "example.com"},
 		{"invalid", "://bad", ReferrerOther},
+		{"invalid utf8", "https://example.com/\xff", ReferrerOther},
+		{"control char in host", "https://evil\x00.example/path", ReferrerOther},
 		{"no host", "not a url", ReferrerOther},
 		{"too long", "https://example.com/" + string(bytes.Repeat([]byte("a"), maxRefererBytes)), ReferrerOther},
 		{"host too long", "https://" + string(bytes.Repeat([]byte("a"), 256)) + ".com", ReferrerOther},
@@ -176,6 +178,30 @@ func TestNewClickUserAgentClassification(t *testing.T) {
 			wantBrowser: BrowserLark,
 			wantCountry: CountryUnknown,
 			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "cubot android phone not misclassified as bot",
+			ua:          "Mozilla/5.0 (Linux; Android 13; CUBOT NOTE 20) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+			wantDevice:  DeviceMobile,
+			wantOS:      OSAndroid,
+			wantBrowser: BrowserChrome,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:        "skylark token not misclassified as lark browser",
+			ua:          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Skylark/1.0",
+			wantDevice:  DeviceDesktop,
+			wantOS:      OSLinux,
+			wantBrowser: BrowserChrome,
+			wantCountry: CountryUnknown,
+			wantTrigger: TriggerClick,
+		},
+		{
+			name:       "word bounded custom bot",
+			ua:         "Acme my-bot/1.0 (+https://example.com)",
+			wantBot:    true,
+			wantDevice: DeviceBot,
 		},
 		{
 			name:        "qq webview",
@@ -343,31 +369,52 @@ func TestNormalizeCountryAndTrigger(t *testing.T) {
 func TestVisitorHashChangesByDayAndMetadata(t *testing.T) {
 	salt := []byte("test-salt")
 	day := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	chromeWin := UserAgentSummary{Device: DeviceDesktop, OS: OSWindows, Browser: BrowserChrome}
+	firefoxLinux := UserAgentSummary{Device: DeviceDesktop, OS: OSLinux, Browser: BrowserFirefox}
 
-	base := visitorHash(salt, day, "203.0.113.7", "Mozilla/5.0")
+	base := visitorHash(salt, day, "203.0.113.7", chromeWin)
 	if len(base) != VisitorHashBytes {
 		t.Fatalf("hash length = %d, want %d", len(base), VisitorHashBytes)
 	}
-	if !bytes.Equal(base, visitorHash(salt, day.Add(time.Hour), "203.0.113.7", "Mozilla/5.0")) {
+	if !bytes.Equal(base, visitorHash(salt, day.Add(time.Hour), "203.0.113.7", chromeWin)) {
 		t.Error("hash changed within the same UTC day")
 	}
-	if bytes.Equal(base, visitorHash(salt, day.AddDate(0, 0, 1), "203.0.113.7", "Mozilla/5.0")) {
+	if bytes.Equal(base, visitorHash(salt, day.AddDate(0, 0, 1), "203.0.113.7", chromeWin)) {
 		t.Error("hash did not change across UTC days")
 	}
-	if bytes.Equal(base, visitorHash(salt, day, "203.0.113.8", "Mozilla/5.0")) {
+	if bytes.Equal(base, visitorHash(salt, day, "203.0.113.8", chromeWin)) {
 		t.Error("hash did not change with IP")
 	}
-	if bytes.Equal(base, visitorHash(salt, day, "203.0.113.7", "Mozilla/5.0 (X11)")) {
-		t.Error("hash did not change with User-Agent")
+	if bytes.Equal(base, visitorHash(salt, day, "203.0.113.7", firefoxLinux)) {
+		t.Error("hash did not change with normalized UA triple")
 	}
-	if bytes.Equal(base, visitorHash([]byte("other-salt"), day, "203.0.113.7", "Mozilla/5.0")) {
+	if bytes.Equal(base, visitorHash([]byte("other-salt"), day, "203.0.113.7", chromeWin)) {
 		t.Error("hash did not change with salt")
 	}
-	if got := visitorHash(nil, day, "203.0.113.7", "Mozilla/5.0"); got != nil {
+	if got := visitorHash(nil, day, "203.0.113.7", chromeWin); got != nil {
 		t.Errorf("hash without salt = %v, want nil", got)
 	}
-	if got := visitorHash(salt, day, "", "Mozilla/5.0"); got != nil {
+	if got := visitorHash(salt, day, "", chromeWin); got != nil {
 		t.Errorf("hash without IP = %v, want nil", got)
+	}
+
+	// 同设备/系统/浏览器的不同 Chrome 小版本号应收敛到同一 VisitorHash。
+	ua120 := NewClick(Input{
+		LinkID: 1, At: day, ClientIP: "203.0.113.7", Salt: salt,
+		UserAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+	})
+	ua121 := NewClick(Input{
+		LinkID: 1, At: day, ClientIP: "203.0.113.7", Salt: salt,
+		UserAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
+	})
+	if !bytes.Equal(ua120.VisitorHash, ua121.VisitorHash) {
+		t.Error("same client across browser minor version did not converge to same VisitorHash")
+	}
+
+	// Zero At defaults to current UTC timestamp.
+	zeroClick := NewClick(Input{LinkID: 1, ClientIP: "203.0.113.7", Salt: salt})
+	if zeroClick.At.IsZero() {
+		t.Error("NewClick zero At was not defaulted")
 	}
 }
 

@@ -28,7 +28,8 @@
   - `country`：ISO 3166-1 alpha-2 大写两位代码或 `unknown`；
   - `trigger`：控制台二维码带内部 `?qr=1` 标记触发 `trigger = 'qr'`（**302 `Location` 始终输出原始 `l.URL`，绝不透传 `?qr=1`**），否则为 `click`。
 - **零外部 I/O 地理定位（GeoIP）**：优先读取可信代理注入的国家头（`redirector.geoip.country_header`），若配置该项但 `trusted_proxies` 为空则 **`redirector` 启动期直接报错退出**；其次回退本地 mmap 离线 MMDB（`redirector.geoip.mmdb_path`，损坏或缺失同样启动期 fail-fast）。
-- **每日去重访客（UV）**：`HMAC-SHA256(VISITOR_SALT, "v1\x00" + UTC 日期 + "\x00" + IP + "\x00" + User-Agent)` 取前 16 字节存入 `link_visitors_daily`。跨天不可关联，区间 `unique_visitors` 为每日去重数之和。
+- **每日去重访客（UV）**：`HMAC-SHA256(VISITOR_SALT, "v2\x00" + UTC 日期 + "\x00" + IP + "\x00" + device + "\x00" + os + "\x00" + browser)` 取前 16 字节存入 `link_visitors_daily`（基于归一化客户端三元组防小版本号基数膨胀；跨天不可关联，区间 `unique_visitors` 为每日去重数之和）。
+- **未来点击时间收敛**：`RecordClicks` 写库事务内以数据库 `now()` 为准，仅将超过 `dbNow + 5m` 的未来异常时间戳收敛为 `dbNow`，防止溢出到未来月表/默认分区或触发同批 `unnest` 主键冲突；历史回溯测试时间不受影响。
 
 ## 3. 分区治理与保留期
 

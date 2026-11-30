@@ -110,8 +110,7 @@ RecordClicks 把一个点击批次写进四张统计表（日点击、小时点�
 先按 id 升序锁 links，再写四张统计表，避免多写入者并发锁序交叉，同时确保已删除链接直接跳过。
 */
 func (s *Store) RecordClicks(ctx context.Context, clicks []click.Click) error {
-	daily, hourly, dimensions, visitors, totals := aggregateClicks(clicks)
-	if len(daily) == 0 {
+	if len(clicks) == 0 {
 		return nil
 	}
 
@@ -120,6 +119,15 @@ func (s *Store) RecordClicks(ctx context.Context, clicks []click.Click) error {
 		return fmt.Errorf("record clicks: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	var dbNow time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
+		return fmt.Errorf("record clicks: db now: %w", err)
+	}
+	daily, hourly, dimensions, visitors, totals := aggregateClicks(clicks, dbNow.UTC())
+	if len(daily) == 0 {
+		return nil
+	}
 
 	if err := lockLinks(ctx, tx, totals); err != nil {
 		return err
@@ -147,7 +155,7 @@ func (s *Store) RecordClicks(ctx context.Context, clicks []click.Click) error {
 }
 
 // aggregateClicks 在 Go 里按键去重聚合；Bot 只记总点击/bot_clicks 与 device=bot，不污染访客和人类分析维度。
-func aggregateClicks(clicks []click.Click) (
+func aggregateClicks(clicks []click.Click, dbNow time.Time) (
 	daily map[clickDayKey]clickCountPair,
 	hourly map[clickHourKey]clickCountPair,
 	dimensions map[clickDimensionKey]int64,
@@ -160,6 +168,12 @@ func aggregateClicks(clicks []click.Click) (
 	visitors = make(map[clickVisitorKey]struct{})
 	totals = make(map[int64]linkTotalUpdate)
 
+	nowUTC := dbNow.UTC()
+	if nowUTC.IsZero() {
+		nowUTC = time.Now().UTC()
+	}
+	maxFutureAt := nowUTC.Add(5 * time.Minute)
+
 	for _, c := range clicks {
 		if c.LinkID <= 0 {
 			continue
@@ -167,7 +181,10 @@ func aggregateClicks(clicks []click.Click) (
 		at := c.At.UTC()
 		if at.IsZero() {
 			// Recorder 会补时间；直接调用存储的测试也兜底一次，避免落到公元 1 年。
-			at = time.Now().UTC()
+			at = nowUTC
+		} else if at.After(maxFutureAt) {
+			// 仅收敛远超时钟容差（5m）的未来时间戳，避免写进 *_default 分区且避免 unnest 主键重复。
+			at = nowUTC
 		}
 		day := link.DayKey(at)
 		hour := link.HourStart(at)

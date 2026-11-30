@@ -45,15 +45,17 @@ type assembledWorker struct {
 }
 
 func (w assembledWorker) runStartup(ctx context.Context) error {
+	var errs []error
 	for _, hook := range w.startup {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("startup %s: %w", hook.name, err)
+			errs = append(errs, fmt.Errorf("startup %s: %w", hook.name, err))
+			return errors.Join(errs...)
 		}
 		if err := hook.run(ctx); err != nil {
-			return fmt.Errorf("startup %s: %w", hook.name, err)
+			errs = append(errs, fmt.Errorf("startup %s: %w", hook.name, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 type workerRegistry struct {
@@ -247,10 +249,12 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		Interval: m.cleanupInterval,
 		Run: func(ctx context.Context) (int64, error) {
 			now := time.Now().UTC()
-			if _, err := m.audit.EnsureAuditPartitions(ctx, now, partitionMonthsAhead); err != nil {
-				return 0, err
+			_, ensureErr := m.audit.EnsureAuditPartitions(ctx, now, partitionMonthsAhead)
+			if err := ctx.Err(); err != nil {
+				return 0, errors.Join(ensureErr, err)
 			}
-			return m.audit.DropExpiredAuditPartitions(ctx, now, m.auditRetentionDays)
+			dropped, dropErr := m.audit.DropExpiredAuditPartitions(ctx, now, m.auditRetentionDays)
+			return dropped, errors.Join(ensureErr, dropErr)
 		},
 	})
 	return nil

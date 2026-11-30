@@ -179,6 +179,6 @@ func BenchmarkAggregateClicks(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		aggregateClicks(clicks)
+		aggregateClicks(clicks, time.Now().UTC())
 	}
 }

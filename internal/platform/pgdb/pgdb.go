@@ -81,6 +81,12 @@ func IsUniqueViolation(err error) bool {
 	return ok && pgErr.Code == "23505"
 }
 
+// IsDuplicateTable 报告错误是否是 PostgreSQL 的重复表冲突（SQLSTATE 42P07）。
+func IsDuplicateTable(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == "42P07"
+}
+
 // IsUniqueConstraintViolation 报告错误是否命中了指定名称的唯一约束（SQLSTATE 23505）。
 func IsUniqueConstraintViolation(err error, constraint string) bool {
 	return IsConstraintViolation(err, "23505", constraint)

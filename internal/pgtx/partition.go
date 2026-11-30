@@ -3,10 +3,13 @@ package pgtx
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"time"
+
+	"ori/internal/platform/pgdb"
 )
 
 // PartitionKeyKind 描述按月范围分区表的主分区键类型。
@@ -68,20 +71,28 @@ func EnsureMonthlyPartitions(ctx context.Context, db *sql.DB, specs []PartitionS
 		return 0, fmt.Errorf("ensure monthly partitions: negative monthsAhead %d", monthsAhead)
 	}
 	base := UTCMonthStart(now)
-	var created int
+	var (
+		created int
+		errs    []error
+	)
 	for _, spec := range specs {
 		for offset := 0; offset <= monthsAhead; offset++ {
+			if err := ctx.Err(); err != nil {
+				errs = append(errs, err)
+				return created, errors.Join(errs...)
+			}
 			monthStart := base.AddDate(0, offset, 0)
 			didCreate, err := ensureSingleMonthPartition(ctx, db, spec, monthStart)
 			if err != nil {
-				return created, err
+				errs = append(errs, err)
+				continue
 			}
 			if didCreate {
 				created++
 			}
 		}
 	}
-	return created, nil
+	return created, errors.Join(errs...)
 }
 
 func ensureSingleMonthPartition(ctx context.Context, db *sql.DB, spec PartitionSpec, monthStart time.Time) (bool, error) {
@@ -102,6 +113,13 @@ func ensureSingleMonthPartition(ctx context.Context, db *sql.DB, spec PartitionS
 
 	created := false
 	err := WithTx(ctx, db, nil, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
+			return fmt.Errorf("ensure partition %s: lock_timeout: %w", childName, err)
+		}
+		// 对同一月子表名加事务级 advisory lock 串行化并发建表，且先置 lock_timeout 避免长期等锁。
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, childName); err != nil {
+			return fmt.Errorf("ensure partition %s: advisory lock: %w", childName, err)
+		}
 		var existing sql.NullString
 		if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1)`, childName).Scan(&existing); err != nil {
 			return fmt.Errorf("ensure partition %s: check exists: %w", childName, err)
@@ -109,14 +127,14 @@ func ensureSingleMonthPartition(ctx context.Context, db *sql.DB, spec PartitionS
 		if existing.Valid {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
-			return fmt.Errorf("ensure partition %s: lock_timeout: %w", childName, err)
-		}
 		ddl := fmt.Sprintf(
 			`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
 			childName, spec.name, fromLiteral, toLiteral,
 		)
 		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			if pgdb.IsUniqueViolation(err) || pgdb.IsDuplicateTable(err) {
+				return nil
+			}
 			return fmt.Errorf("ensure partition %s: create: %w", childName, err)
 		}
 		created = true
@@ -138,15 +156,22 @@ func DropExpiredMonthlyPartitions(ctx context.Context, db *sql.DB, specs []Parti
 	}
 	cutoff := UTCDayStart(now).AddDate(0, 0, -retentionDays)
 
-	var dropped int64
+	var (
+		dropped int64
+		errs    []error
+	)
 	for _, spec := range specs {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			return dropped, errors.Join(errs...)
+		}
 		n, err := dropExpiredForSpec(ctx, db, spec, cutoff)
 		dropped += n
 		if err != nil {
-			return dropped, err
+			errs = append(errs, err)
 		}
 	}
-	return dropped, nil
+	return dropped, errors.Join(errs...)
 }
 
 func dropExpiredForSpec(ctx context.Context, db *sql.DB, spec PartitionSpec, cutoff time.Time) (int64, error) {
@@ -155,14 +180,22 @@ func dropExpiredForSpec(ctx context.Context, db *sql.DB, spec PartitionSpec, cut
 		return 0, err
 	}
 
-	var dropped int64
+	var (
+		dropped int64
+		errs    []error
+	)
 	for _, childName := range candidates {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			return dropped, errors.Join(errs...)
+		}
 		if err := dropSinglePartition(ctx, db, childName); err != nil {
-			return dropped, err
+			errs = append(errs, err)
+			continue
 		}
 		dropped++
 	}
-	return dropped, nil
+	return dropped, errors.Join(errs...)
 }
 
 func listExpiredPartitions(ctx context.Context, db *sql.DB, spec PartitionSpec, cutoff time.Time) ([]string, error) {

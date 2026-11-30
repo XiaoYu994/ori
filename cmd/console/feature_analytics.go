@@ -80,15 +80,16 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		Interval: m.cleanupInterval,
 		Run: func(ctx context.Context) (int64, error) {
 			now := time.Now().UTC()
-			if _, err := m.store.EnsureStatsPartitions(ctx, now, partitionMonthsAhead); err != nil {
-				return 0, err
+			_, ensureErr := m.store.EnsureStatsPartitions(ctx, now, partitionMonthsAhead)
+			if err := ctx.Err(); err != nil {
+				return 0, errors.Join(ensureErr, err)
 			}
-			droppedDaily, err := m.store.DropExpiredStatsPartitions(ctx, now, m.retentionDays)
-			if err != nil {
-				return droppedDaily, err
+			droppedDaily, dailyErr := m.store.DropExpiredStatsPartitions(ctx, now, m.retentionDays)
+			if err := ctx.Err(); err != nil {
+				return droppedDaily, errors.Join(ensureErr, dailyErr, err)
 			}
-			droppedHourly, err := m.store.DropExpiredHourlyStatsPartitions(ctx, now, m.hourlyRetentionDays)
-			return droppedDaily + droppedHourly, err
+			droppedHourly, hourlyErr := m.store.DropExpiredHourlyStatsPartitions(ctx, now, m.hourlyRetentionDays)
+			return droppedDaily + droppedHourly, errors.Join(ensureErr, dailyErr, hourlyErr)
 		},
 	})
 	return nil

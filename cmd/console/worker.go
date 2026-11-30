@@ -129,6 +129,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	logger.Info("connected to postgres")
 
 	registry := prometheus.NewRegistry()
+	startupDegraded := registerWorkerStartupDegradedGauge(registry)
 	registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -246,11 +247,8 @@ func runWorker(cliOpts workerCLIOptions) error {
 	}
 
 	startupCtx, cancelStartup := context.WithTimeout(context.Background(), workerStartupTimeout)
-	startupErr := assembled.runStartup(startupCtx)
+	runWorkerStartup(context.Background(), startupCtx, assembled, startupDegraded, logger)
 	cancelStartup()
-	if startupErr != nil {
-		return fmt.Errorf("run worker startup: %w", startupErr)
-	}
 
 	runner := job.New(jobStore, assembled.handlers, logger, registry, job.Options{
 		Concurrency:     cfg.Concurrency,
@@ -311,4 +309,35 @@ func runWorker(cliOpts workerCLIOptions) error {
 		opsErr = <-opsErrCh
 	}
 	return errors.Join(runErr, opsErr)
+}
+
+func registerWorkerStartupDegradedGauge(registry prometheus.Registerer) prometheus.Gauge {
+	g := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "ori_worker_startup_degraded",
+		Help: "1 if worker startup hooks failed and worker started in degraded mode, 0 otherwise.",
+	})
+	g.Set(0)
+	if registry != nil {
+		registry.MustRegister(g)
+	}
+	return g
+}
+
+func runWorkerStartup(parentCtx, startupCtx context.Context, assembled assembledWorker, degraded prometheus.Gauge, logger *slog.Logger) {
+	startupErr := assembled.runStartup(startupCtx)
+	if startupErr == nil {
+		if degraded != nil {
+			degraded.Set(0)
+		}
+		return
+	}
+	if parentCtx.Err() != nil {
+		return
+	}
+	if degraded != nil {
+		degraded.Set(1)
+	}
+	if logger != nil {
+		logger.Error("worker startup hooks failed; continuing in degraded mode", "err", startupErr)
+	}
 }

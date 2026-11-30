@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"ori/internal/audit"
+	"ori/internal/platform/pgdb"
 )
 
 func TestRequireAuditMetaFailClosedAndFallback(t *testing.T) {
@@ -103,5 +106,50 @@ func TestEnqueueJobsBatchValidation(t *testing.T) {
 	}
 	if err := EnqueueJobsBatch(ctx, nil, "link.risk_scan", 1, []int{1}); err == nil {
 		t.Fatal("nil tx with non-empty payloads = nil, want error")
+	}
+}
+
+func TestPartitionValidationAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	specs := []PartitionSpec{NewPartitionSpec("audit_logs", PartitionKeyTimestamptz)}
+	now := time.Now().UTC()
+
+	if _, err := EnsureMonthlyPartitions(ctx, nil, specs, now, -1); err == nil {
+		t.Fatal("EnsureMonthlyPartitions(-1) = nil, want error")
+	}
+	if _, err := DropExpiredMonthlyPartitions(ctx, nil, specs, now, 0); err == nil {
+		t.Fatal("DropExpiredMonthlyPartitions(0) = nil, want error")
+	}
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		return
+	}
+	db, err := pgdb.Open(ctx, dsn, pgdb.PoolConfig{ApplicationName: "pgtx-test"})
+	if err != nil {
+		t.Fatalf("pgdb.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// EnsureMonthlyPartitions 应允许多个并发副本同时调用而不会触发建表竞争错误。
+	const workers = 4
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range workers {
+		wg.Go(func() {
+			<-start
+			_, ensureErr := EnsureMonthlyPartitions(ctx, db, specs, now.AddDate(0, 1, 0), 2)
+			errCh <- ensureErr
+		})
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for ensureErr := range errCh {
+		if ensureErr != nil {
+			t.Fatalf("concurrent EnsureMonthlyPartitions error: %v", ensureErr)
+		}
 	}
 }

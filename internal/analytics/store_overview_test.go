@@ -402,6 +402,17 @@ JOIN tags t ON t.tenant_id = $1 AND ((l.id % 8) + 1) = (right(t.name, 1))::int
 WHERE l.tenant_id = $1 AND l.id % 5 <> 0`, tenantA); err != nil {
 		t.Fatalf("seed link_tags: %v", err)
 	}
+	if _, err := store.db.ExecContext(ctx, `
+INSERT INTO link_tags (tenant_id, link_id, tag_id)
+SELECT $1, l.id, t.id
+FROM links l
+JOIN tags t ON t.tenant_id = $1 AND t.name IN (
+    'other-tag-' || ((l.id % 200) + 1),
+    'other-tag-' || (((l.id + 1) % 200) + 1)
+)
+WHERE l.tenant_id = $1`, tenantB); err != nil {
+		t.Fatalf("seed tenantB link_tags: %v", err)
+	}
 
 	today := link.DayStart(now)
 	from30 := today.AddDate(0, 0, -29)
