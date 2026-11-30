@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ori
       POSTGRES_DB: ori
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     # 表结构不在容器第一次启动时执行。数据卷起来之后，在仓库根目录 make migrate。
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -20,7 +20,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -33,7 +33,7 @@ services:
     image: ghcr.io/dexidp/dex:v2.41.1
     command: ["dex", "serve", "/etc/dex/dex.yaml"]
     ports:
-      - "127.0.0.1:5556:5556"
+      - "127.0.0.1:${DEX_PORT:-5556}:5556"
     volumes:
       - ./deploy:/etc/dex:ro
     healthcheck:
@@ -48,7 +48,7 @@ services:
     image: nginx:1.27-alpine
     profiles: ["edge"]
     ports:
-      - "127.0.0.1:8088:80"
+      - "127.0.0.1:${NGINX_PORT:-8088}:80"
     volumes:
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     extra_hosts:
@@ -93,7 +93,7 @@ services:
       LOG_FORMAT: json
       LOG_LEVEL: info
     ports:
-      - "127.0.0.1:28080:8080"
+      - "127.0.0.1:${STACK_REDIRECTOR_PORT:-28080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -126,7 +126,7 @@ services:
       LOG_FORMAT: json
       LOG_LEVEL: info
     ports:
-      - "127.0.0.1:28081:8081"
+      - "127.0.0.1:${STACK_CONSOLE_PORT:-28081}:8081"
     depends_on:
       postgres:
         condition: service_healthy
@@ -157,7 +157,7 @@ services:
       LOG_FORMAT: json
       LOG_LEVEL: info
     ports:
-      - "127.0.0.1:28082:8082"
+      - "127.0.0.1:${STACK_WORKER_PORT:-28082}:8082"
     depends_on:
       postgres:
         condition: service_healthy
@@ -177,7 +177,7 @@ services:
     profiles: ["app"]
     image: nginx:1.27-alpine
     ports:
-      - "127.0.0.1:28088:80"
+      - "127.0.0.1:${STACK_GATEWAY_PORT:-28088}:80"
     volumes:
       - ./deploy/nginx.stack.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
@@ -196,7 +196,7 @@ services:
       - --web.console.libraries=/usr/share/prometheus/console_libraries
       - --web.console.templates=/usr/share/prometheus/consoles
     ports:
-      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - ./deploy:/etc/prometheus:ro
     extra_hosts:
@@ -210,8 +210,8 @@ services:
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
-      - "127.0.0.1:16686:16686"
-      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
+      - "127.0.0.1:${JAEGER_OTLP_PORT:-4318}:4318"
 
   # 可选本地 Grafana 看板（仅绑定回环 :3000，自动加载 Prometheus 数据源与 Ori 总览仪表盘）。
   # 需要时执行 make grafana，直接打开 http://127.0.0.1:3000 即可查看。
@@ -224,7 +224,7 @@ services:
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ori-overview.json
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     volumes:
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro

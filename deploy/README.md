@@ -43,7 +43,7 @@
    # 编辑 deploy/prod/.env.prod（填入域名、ACME 邮箱、DATABASE_URL / MIGRATE_DATABASE_URL、REDIS_URL、VISITOR_SALT 等）
    # 编辑 deploy/prod/config.prod.yaml（更新 console.public_url 与 console.public_base_url 为你的 HTTPS 域名）
    ```
-   > 若希望单域名同时承载短链与控制台，可将 `deploy/prod/Caddyfile` 的两个站点块合并到同一域名下（保持 `/r/*` 转 `redirector:8080`、`/api/*` 与 `/` 转 `console:8081`、`/metrics|/healthz|/readyz` 返回 `404`）。
+   > 若希望单域名同时承载短链与控制台，可将 `deploy/prod/Caddyfile` 的两个站点块合并到同一域名下（保持 `/r/*` 转 `redirector:8080`、`/api/*` 与 `/` 转 `console:8081`、`/metrics|/healthz|/readyz` 返回 `404`）。若宿主机 `80`/`443`/`9090`/`3000` 已被占用，可在 `.env.prod` 中覆盖 `CADDY_HTTP_PORT`、`CADDY_HTTPS_PORT`、`PROMETHEUS_PORT`、`GRAFANA_PORT`。
 
 2. **启动服务**：
    ```bash
