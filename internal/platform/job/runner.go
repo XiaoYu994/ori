@@ -291,12 +291,33 @@ func (r *Runner) pollLoop(ctx, inFlightCtx context.Context, sem chan struct{}, w
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
+	/*
+		slotFreed 在任意在途任务提交终态并归还信号量后发非阻塞唤醒信号：
+		单租户积压且 MaxPerTenant < Concurrency 时，单次 Claim 受单租户上限截断返回 len(jobs) < slots，
+		若仅依赖 PollInterval 休眠会把单租户吞吐锁死在 MaxPerTenant / PollInterval。
+		仅在无抢占错误等待时监听 slotFreed，确保数据库故障等待不被在途任务收尾打断。
+	*/
+	slotFreed := make(chan struct{}, 1)
+	claimErrWait := false
+
 	for {
+		var wakeCh <-chan struct{}
+		if !claimErrWait {
+			wakeCh = slotFreed
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
+		case <-wakeCh:
+			timer.Stop()
 		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		// 在获取槽位与抢占前清空已到达的释放信号；抢占期间及之后新释放的槽位保留在缓冲中，保证不丢唤醒。
+		drainSignal(slotFreed)
 
 		slots := acquireAvailable(sem, r.opts.Concurrency)
 		if slots == 0 {
@@ -318,27 +339,46 @@ func (r *Runner) pollLoop(ctx, inFlightCtx context.Context, sem chan struct{}, w
 			if ctx.Err() != nil {
 				return
 			}
+			claimErrWait = true
 			r.logger.Error("claim jobs", "err", err)
 			timer.Reset(r.opts.PollInterval)
 			continue
 		}
+		claimErrWait = false
 
 		if len(jobs) < slots {
 			releaseSlots(sem, slots-len(jobs))
 		}
 		for _, j := range jobs {
 			wg.Go(func() {
-				defer func() { <-sem }()
+				defer func() {
+					<-sem
+					notifySlotFreed(slotFreed)
+				}()
 				r.executeJob(inFlightCtx, j)
 			})
 		}
 
-		// 满批说明队列里可能还有积压，立刻继续抢占；否则按 PollInterval 休眠。
+		// 满批说明队列里可能还有积压，立刻复探；未满批按 PollInterval 兜底休眠，期间若有任务释放槽位会经 slotFreed 立刻唤醒。
 		if len(jobs) == slots {
 			timer.Reset(0)
 		} else {
 			timer.Reset(r.opts.PollInterval)
 		}
+	}
+}
+
+func notifySlotFreed(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func drainSignal(ch <-chan struct{}) {
+	select {
+	case <-ch:
+	default:
 	}
 }
 

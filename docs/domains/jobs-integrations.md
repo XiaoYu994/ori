@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-29 -->
+<!-- last-reviewed: 2026-11-30 -->
 
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
@@ -17,7 +17,7 @@
 - **并发抢占、隔离与 Fencing Token**：
   - **两段式短事务**：`FOR UPDATE SKIP LOCKED` 抢占后立即提交释放 DB 连接，外部 I/O 绝不持连接池锁。
   - **按已注册 `kind` 白名单抢占**：`Store.Claim` 沿 3 个 `kind` 前导部分索引只抢占当前 `Runner` 声明的 `Kinds`，彻底防止滚动发布期间旧 `worker` 把新任务误判为未知类型打入 `dead`；已关闭内置特性的存量任务由 `disabledSkipHandler` 注册 `job.Skip` 消化。
-  - **单租户公平软上限**（`worker.max_per_tenant` 默认 `4`）：基于递归松散索引扫描 + `LATERAL`（`ordered_candidates AS MATERIALIZED`）防单租户大批量积压饿死他人。
+  - **单租户公平软上限与槽位释放即时唤醒**（`worker.max_per_tenant` 默认 `4`）：SQL 层基于递归松散索引扫描 + `LATERAL`（`ordered_candidates AS MATERIALIZED`）防单租户大批量积压饿死他人；调度循环 `Runner.pollLoop` 在任意在途任务提交终态并释放槽位时通过非阻塞 `slotFreed` 信号即时复探（数据库抢占错误退避期间不监听），避免 `MaxPerTenant < Concurrency` 截断导致每批强睡 `PollInterval` 锁死单租户消费速率。
   - **Fencing Token（`jobs.lock_version`）**：所有 `Complete` / `Retry` / `Dead` / `Defer` 校验 `lock_version`，防止超租约恢复后同进程旧协程的 ABA 覆盖；`Lease Reaper` 带 `LIMIT` 分批回收超时租约；`done`（默认 `7d`）与 `dead`（默认 `30d`）任务周期分批清理。
 
 ## 2. 分层 URL 风控漏斗（`risk` + `safehttp`）

@@ -91,6 +91,14 @@ func (q *fakeQueue) Claim(_ context.Context, p ClaimParams) ([]Job, error) {
 	}
 
 	now := time.Now()
+	runningByTenant := make(map[int64]int)
+	if p.MaxPerTenant > 0 {
+		for i := range q.jobs {
+			if q.jobs[i].Status == StatusRunning && q.jobs[i].TenantID != nil {
+				runningByTenant[*q.jobs[i].TenantID]++
+			}
+		}
+	}
 	var out []Job
 	for i := range q.jobs {
 		if len(out) >= p.Limit {
@@ -103,7 +111,13 @@ func (q *fakeQueue) Claim(_ context.Context, p ClaimParams) ([]Job, error) {
 		if _, ok := allowed[j.Kind]; !ok {
 			continue
 		}
+		if p.MaxPerTenant > 0 && j.TenantID != nil && runningByTenant[*j.TenantID] >= p.MaxPerTenant {
+			continue
+		}
 		j.Status = StatusRunning
+		if j.TenantID != nil {
+			runningByTenant[*j.TenantID]++
+		}
 		j.Attempts++
 		j.LockVersion++
 		j.LockedBy = p.LockedBy
@@ -1204,4 +1218,129 @@ func jobAttrMap(attrs []attribute.KeyValue) map[string]any {
 		out[string(a.Key)] = a.Value.AsInterface()
 	}
 	return out
+}
+
+func TestRunnerImmediateWakeupOnSingleTenantCapAndNoIdleSpin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newFakeQueue()
+		tenantID := int64(42)
+		const totalJobs = 10
+		for range totalJobs {
+			q.add(Job{Kind: "ok", TenantID: &tenantID})
+		}
+
+		var handled atomic.Int32
+		allDone := make(chan struct{})
+		runner := New(q, map[string]Handler{
+			"ok": func(context.Context, Job) error {
+				if handled.Add(1) == totalJobs {
+					close(allDone)
+				}
+				return nil
+			},
+		}, nil, prometheus.NewRegistry(), Options{
+			Concurrency:     8,
+			MaxPerTenant:    2,
+			PollInterval:    time.Hour,
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- runner.Run(ctx) }()
+
+		// PollInterval 为 1 小时，若受 MaxPerTenant(2) < Concurrency(8) 截断后强睡 PollInterval，
+		// 10 个任务绝不可能在几毫秒虚拟时间内全部消化完。
+		<-allDone
+		synctest.Wait()
+
+		// 排空后再等待 10 分钟（仍远小于 1 小时 PollInterval），确认空闲时不会自旋刷 Claim。
+		claimsAfterDrain := q.claimCalls.Load()
+		time.Sleep(10 * time.Minute)
+		synctest.Wait()
+		if got := q.claimCalls.Load(); got != claimsAfterDrain {
+			t.Errorf("idle claim calls increased from %d to %d before PollInterval", claimsAfterDrain, got)
+		}
+
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+		if got := handled.Load(); got != totalJobs {
+			t.Fatalf("handled = %d, want %d", got, totalJobs)
+		}
+	})
+}
+
+type failingAfterFirstClaimQueue struct {
+	*fakeQueue
+	failAfter atomic.Int32
+	calls     atomic.Int32
+}
+
+func (q *failingAfterFirstClaimQueue) Claim(ctx context.Context, p ClaimParams) ([]Job, error) {
+	n := q.calls.Add(1)
+	if n > q.failAfter.Load() {
+		return nil, errors.New("db temporarily down")
+	}
+	return q.fakeQueue.Claim(ctx, p)
+}
+
+func TestRunnerSlotFreedDoesNotBypassClaimErrorBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := newFakeQueue()
+		tenantID := int64(7)
+		base.add(Job{Kind: "slow", TenantID: &tenantID})
+		q := &failingAfterFirstClaimQueue{fakeQueue: base}
+		q.failAfter.Store(1)
+
+		releaseJob := make(chan struct{})
+		jobStarted := make(chan struct{})
+		runner := New(q, map[string]Handler{
+			"slow": func(context.Context, Job) error {
+				close(jobStarted)
+				<-releaseJob
+				return nil
+			},
+		}, nil, prometheus.NewRegistry(), Options{
+			Concurrency:     4,
+			MaxPerTenant:    1,
+			PollInterval:    200 * time.Millisecond,
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- runner.Run(ctx) }()
+
+		<-jobStarted
+		// 推进一次 PollInterval 触发第 2 次 Claim 失败，进入 claimErrBackoff=200ms 退避窗口。
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if got := q.calls.Load(); got != 2 {
+			t.Fatalf("claim calls after first failure = %d, want 2", got)
+		}
+
+		// 在退避期内让在途任务结束并释放槽位，验证 slotFreed 不会绕过退避立刻重试 Claim。
+		close(releaseJob)
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		if got := q.calls.Load(); got != 2 {
+			t.Fatalf("slotFreed bypassed claim error backoff: calls = %d, want 2", got)
+		}
+
+		// 退避期满后应正常触发第 3 次 Claim。
+		time.Sleep(160 * time.Millisecond)
+		synctest.Wait()
+		if got := q.calls.Load(); got < 3 {
+			t.Fatalf("claim calls after backoff elapsed = %d, want >= 3", got)
+		}
+
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+	})
 }
