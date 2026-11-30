@@ -140,7 +140,11 @@ export function LinksPage() {
     overscan: 6,
     scrollMargin: listScrollMargin,
     initialRect: { width: 1024, height: 800 },
-    getItemKey: (index) => allLinks[index]?.code ?? index,
+    // 键中包含活跃/回收站与卡片/行视图态，避免同一短码在切换视图时复用旧卡片高度缓存导致间距异常。
+    getItemKey: (index) => {
+      const item = allLinks[index];
+      return item ? `${query.trashed ? 't' : 'a'}:${query.view}:${item.code}` : index;
+    },
     measureElement: (el, _entry, instance) => {
       const height = el.getBoundingClientRect().height;
       if (height > 0) return height;
@@ -595,7 +599,7 @@ export function LinksPage() {
               const isSelected = bulk.selectedCodeSet.has(link.code);
               return (
                 <div
-                  key={link.code}
+                  key={`${query.trashed ? 't' : 'a'}:${query.view}:${link.code}`}
                   data-index={virtualRow.index}
                   ref={rowVirtualizer.measureElement}
                   className={query.view === 'cards' ? 'pb-2.5' : undefined}
@@ -721,7 +725,12 @@ export function LinksPage() {
         onConfirm={handleConfirmPermanentDelete}
       />
 
-      <BulkImportDialog orgId={org.id} open={bulkImportOpen} onOpenChange={setBulkImportOpen} />
+      <BulkImportDialog
+        orgId={org.id}
+        open={bulkImportOpen}
+        onOpenChange={setBulkImportOpen}
+        knownTags={tagsQuery.isSuccess ? orgTags : undefined}
+      />
     </div>
   );
 }

@@ -253,7 +253,7 @@ export function LinkStatsPage() {
                 />
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="min-w-0 text-xl tracking-tight">
+                    <h1 className="max-w-full min-w-0 text-lg tracking-tight sm:text-xl">
                       <ShortLinkLabel code={code} publicBaseUrl={publicBaseUrl} />
                     </h1>
                     {link && <LinkStatusBadge status={link.status} banReason={link.ban_reason} />}
@@ -295,7 +295,8 @@ export function LinkStatsPage() {
                             </a>
                           )}
                         </span>
-                        <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+                        {/* 窄屏允许自然换行，避免创建者/访问时间元数据撑破 390px 卡片右边界 */}
+                        <span className="min-w-0 break-words text-muted-foreground sm:shrink-0">
                           <span className="hidden sm:inline">· </span>
                           创建于 {formatDateTime(link.created_at)}
                           {link.created_by

@@ -36,4 +36,19 @@ describe('parseImportCSVPreview', () => {
     ].join('\n');
     expect(() => parseImportCSVPreview(tooMany)).toThrow(`${MAX_IMPORT_CSV_ROWS}`);
   });
+
+  it('flags unknown tags case-insensitively when knownTagNames is provided', () => {
+    const now = new Date('2026-11-29T10:00:00Z');
+    const known = new Set(['prod', 'golang']);
+    const raw =
+      'url,title,tags\n' +
+      'https://go.dev/doc,Valid,PROD;Golang\n' +
+      'https://example.com/miss,Missing,prod;unknown_tag\n';
+
+    const preview = parseImportCSVPreview(raw, now, known);
+    expect(preview.validCount).toBe(1);
+    expect(preview.invalidCount).toBe(1);
+    expect(preview.rows[0]?.error).toBeUndefined();
+    expect(preview.rows[1]?.error).toContain('标签「unknown_tag」尚未创建');
+  });
 });

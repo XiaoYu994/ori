@@ -43,6 +43,7 @@ interface BulkImportDialogProps {
   orgId: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  knownTags?: ReadonlyArray<{ name: string }>;
 }
 
 const JOB_STATUS_BADGE: Record<
@@ -55,7 +56,7 @@ const JOB_STATUS_BADGE: Record<
   failed: { label: '失败', variant: 'destructive' },
 };
 
-export function BulkImportDialog({ orgId, open, onOpenChange }: BulkImportDialogProps) {
+export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkImportDialogProps) {
   const readFileAsText = (file: File): Promise<string> => {
     if (typeof file.text === 'function') {
       return file.text();
@@ -102,7 +103,10 @@ export function BulkImportDialog({ orgId, open, onOpenChange }: BulkImportDialog
         setParseError('CSV 内容超过 2 MiB 上限，请拆分后再试');
         return;
       }
-      const parsed = parseImportCSVPreview(text);
+      const knownTagNames = knownTags
+        ? new Set(knownTags.map((t) => t.name.trim().toLowerCase()))
+        : undefined;
+      const parsed = parseImportCSVPreview(text, new Date(), knownTagNames);
       setFilename(file.name || 'import.csv');
       setCsvText(text);
       setPreview(parsed);
@@ -157,7 +161,7 @@ export function BulkImportDialog({ orgId, open, onOpenChange }: BulkImportDialog
           <DialogTitle>CSV 批量导入短链</DialogTitle>
           <DialogDescription>
             上传 UTF-8 编码 CSV 文件（单次最多 {MAX_IMPORT_CSV_ROWS} 条、不超过 2 MiB），支持
-            url、title、expires_at、tags（分号分隔）列。
+            url、title、expires_at、tags（分号分隔，须填写组织已创建的标签名）列。
           </DialogDescription>
         </DialogHeader>
 

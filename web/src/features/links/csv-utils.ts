@@ -49,9 +49,14 @@ export function downloadImportTemplateCSV(): void {
 
 /**
  * 解析 RFC 4180 CSV 文本：支持 UTF-8 BOM 剥离、双引号转义与单元格内换行/逗号，
- * 校验表头、行数上限并做轻量本地预检以便上传前即时提示坏行。
+ * 校验表头、行数上限并做轻量本地预检以便上传前即时提示坏行；
+ * 传入 knownTagNames（小写集合）时同步预检标签是否已在当前组织创建，避免提交后整批因 TAG_NOT_FOUND 失败。
  */
-export function parseImportCSVPreview(rawText: string, now: Date = new Date()): ParsedCSVPreview {
+export function parseImportCSVPreview(
+  rawText: string,
+  now: Date = new Date(),
+  knownTagNames?: ReadonlySet<string>,
+): ParsedCSVPreview {
   const cleanText = rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText;
   if (!cleanText.trim()) {
     throw new Error('CSV 文件为空，请下载示例模板填写后再上传');
@@ -88,7 +93,7 @@ export function parseImportCSVPreview(rawText: string, now: Date = new Date()): 
       expires_at: colIndex.expires_at >= 0 ? (rec[colIndex.expires_at] ?? '') : '',
       tags: colIndex.tags >= 0 ? (rec[colIndex.tags] ?? '') : '',
     };
-    const issue = validatePreviewRow(row, now);
+    const issue = validatePreviewRow(row, now, knownTagNames);
     if (issue) {
       row.error = issue;
       invalidCount += 1;
@@ -213,7 +218,11 @@ function hasControlChar(s: string): boolean {
   return false;
 }
 
-function validatePreviewRow(row: ParsedCSVRow, now: Date): string | undefined {
+function validatePreviewRow(
+  row: ParsedCSVRow,
+  now: Date,
+  knownTagNames?: ReadonlySet<string>,
+): string | undefined {
   const url = row.url.trim();
   if (!url) return '目标网址不能为空';
   if (utf8ByteLength(url) > 2048) return '目标网址超过 2048 字节上限';
@@ -249,7 +258,11 @@ function validatePreviewRow(row: ParsedCSVRow, now: Date): string | undefined {
       if (utf8ByteLength(t) > 50 || hasControlChar(t)) {
         return '单个标签名须为 1~50 字节且不含控制字符';
       }
-      seen.add(t.toLowerCase());
+      const lower = t.toLowerCase();
+      if (knownTagNames && !knownTagNames.has(lower)) {
+        return `标签「${t}」尚未创建，请先在标签管理中新建`;
+      }
+      seen.add(lower);
       if (seen.size > MAX_TAGS_PER_LINK) {
         return `单条短链最多绑定 ${MAX_TAGS_PER_LINK} 个标签`;
       }

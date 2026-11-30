@@ -24,7 +24,7 @@ export function ShortLinkLabel({
   const full = `${parts.prefix}${parts.code}`;
 
   return (
-    <span className={cn('inline-flex min-w-0 items-baseline font-mono', className)}>
+    <span className={cn('inline-flex max-w-full min-w-0 items-baseline font-mono', className)}>
       <span className="sr-only select-none">{full}</span>
       <span
         aria-hidden="true"

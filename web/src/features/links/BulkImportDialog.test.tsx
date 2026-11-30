@@ -130,4 +130,35 @@ describe('BulkImportDialog', () => {
       expect(clickSpy).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('warns in preview when CSV references a tag not created in the organization', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/link-imports') {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(
+      <BulkImportDialog
+        orgId={5}
+        open
+        onOpenChange={() => undefined}
+        knownTags={[{ name: 'prod' }]}
+      />,
+      { orgId: 5, role: 'member' },
+    );
+
+    const csvFile = new File(
+      ['url,title,tags\nhttps://example.com/ok,Valid,PROD\nhttps://example.com/bad,Bad,missing\n'],
+      'tags.csv',
+      { type: 'text/csv' },
+    );
+    await user.upload(screen.getByLabelText('选择 CSV 文件'), csvFile);
+
+    expect(await screen.findByText(/预计可通过 1 条，预检异常 1 条/)).toBeInTheDocument();
+    expect(screen.getByText(/标签「missing」尚未创建/)).toBeInTheDocument();
+  });
 });
