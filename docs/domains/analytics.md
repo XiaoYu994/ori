@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-28 -->
+<!-- last-reviewed: 2026-11-30 -->
 
 # 点击采集、多维分析与分区治理域
 
@@ -41,12 +41,13 @@
 
 - **单链详情（`GET /api/v1/links/{code}/stats`）**：在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内读取；支持 `granularity=day`（默认 8 个 UTC 日、最大 90 天）与 `granularity=hour`（默认 24 小时、最大 168 小时；小时模式下维度与 UV 按覆盖的 UTC 自然日返回）；前端提供「隐藏机器人流量」实时减法切换。
 - **组织级宏观看板（`GET /api/v1/analytics/overview?days=7|30|90`）**：
-  - 由 `analytics.NewOverviewModule` 挂载（鉴权 `stats:read`，支持会话与 API Key）；
-  - **零预聚合表实时聚合**：在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、`generate_series` 日历补零 + `LAG` 环比 + `MA7` 7 日移动平均、`GROUPING SETS + FILTER` 单次扫描产出维度明细与真实分母、Top 10 热门短链 + 批量回填标签、多对多标签聚合与 `untagged` 汇总，标签点击允许自然重叠不做拆半）。
-  - **已知升级门槛**：经 10 万级合成多租户数据实测 5 条 SQL 串行总耗时 `55.6ms`（7d）/ `144.8ms`（30d）/ `270.0ms`（90d），远低于阈值；仅当单租户 90 天 P95 耗时 `> 500ms` 或单季 `link_clicks_daily` 超 `100 万` 行时，再另立 ADR 与迁移引入增量汇总表 `tenant_clicks_daily`。
+  - 由 `analytics.NewOverviewModule` 挂载（鉴权 `stats:read`，支持会话与 API Key），在 `console serve` 入口经 `analytics.NewCachedOverviewReader` 包装；
+  - **短 TTL Redis 缓存 + 进程内 `singleflight`**：按 `ori:analytics:overview:v1:<tenant_id>:<days>:<utc_day>` 缓存 `30s`（显式编入 UTC 自然日防跨零点脏读），fail-open 降级（Redis 不可达时不回写，指标记入 `ori_overview_cache_lookups_total{result}`），无 Redis 模式下仍保留进程内 `singleflight` 合并并发回源；
+  - **零预聚合表实时聚合**：回源时在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、`generate_series` 日历补零 + `LAG` 环比 + `MA7` 7 日移动平均、`GROUPING SETS + FILTER` 单次扫描产出维度明细与真实分母、Top 10 热门短链 + 批量回填标签、多对多标签聚合与 `untagged` 汇总，标签点击允许自然重叠不做拆半）；
+  - **已知升级门槛**：10 万链 / 184 万点击实测加短 TTL 缓存后 `c=16` 稳态达 `2,142 QPS`（P50 `5.8ms` / 零 `504`），冷 16 并发击穿 `690ms` 合并回源；仅当单租户单次回源 P95 持续超过数秒或单季 `link_clicks_daily` 超 `100 万` 行时，再另立 ADR 与迁移引入增量汇总表 `tenant_clicks_daily`。
 
 ## 5. 关键源码
 
 - 点击分类与采集：[internal/analytics/click/click.go](../../internal/analytics/click/click.go)、[internal/analytics/click/recorder.go](../../internal/analytics/click/recorder.go)、[internal/redirector/geoip.go](../../internal/redirector/geoip.go)
-- 写库与查询：[internal/link/redirect/clicks.go](../../internal/link/redirect/clicks.go)、[internal/analytics/store.go](../../internal/analytics/store.go)、[internal/analytics/store_overview.go](../../internal/analytics/store_overview.go)、[internal/analytics/hook.go](../../internal/analytics/hook.go)
+- 写库、缓存与查询：[internal/link/redirect/clicks.go](../../internal/link/redirect/clicks.go)、[internal/analytics/store.go](../../internal/analytics/store.go)、[internal/analytics/store_overview.go](../../internal/analytics/store_overview.go)、[internal/analytics/overview_cache.go](../../internal/analytics/overview_cache.go)、[internal/analytics/hook.go](../../internal/analytics/hook.go)
 - 接口与前端：[internal/analytics/api.go](../../internal/analytics/api.go)、[internal/analytics/api_overview.go](../../internal/analytics/api_overview.go)、[web/src/features/overview/](../../web/src/features/overview)

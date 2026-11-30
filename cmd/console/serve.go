@@ -150,7 +150,14 @@ func runServe(cliOpts serveCLIOptions) error {
 	if m := analyticsConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
 		modules = append(modules, m)
 	}
-	if m := overviewConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
+	var overviewReader analytics.OverviewReader = analyticsStore
+	if cfg.Features.Analytics {
+		overviewReader = analytics.NewCachedOverviewReader(analyticsStore, rdb, registry, analytics.OverviewCacheOptions{
+			FetchTimeout: cfg.RequestTimeout,
+			Logger:       logger,
+		})
+	}
+	if m := overviewConsoleModule(cfg.Features.Analytics, overviewReader); m != nil {
 		modules = append(modules, m)
 	}
 	if m := linkapi.NewTagsModule(pgStore); m != nil {
