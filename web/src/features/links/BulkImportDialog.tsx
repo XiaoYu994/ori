@@ -154,9 +154,22 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
 
   const jobs = historyQuery.data?.items ?? [];
 
+  function handleOpenChange(next: boolean) {
+    if (!next && createImport.isPending) return;
+    onOpenChange(next);
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88vh] max-w-2xl flex-col overflow-hidden">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="flex max-h-[88vh] max-w-2xl flex-col overflow-hidden"
+        onEscapeKeyDown={(e) => {
+          if (createImport.isPending) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (createImport.isPending) e.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>CSV 批量导入短链</DialogTitle>
           <DialogDescription>
@@ -350,6 +363,12 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
 
             {historyQuery.isLoading ? (
               <p className="text-xs text-muted-foreground">正在加载导入记录…</p>
+            ) : historyQuery.isError ? (
+              <ErrorAlert
+                message={getErrorMessage(historyQuery.error)}
+                error={historyQuery.error}
+                onRetry={() => void historyQuery.refetch()}
+              />
             ) : jobs.length === 0 ? (
               <div className="rounded-xl border border-border-soft bg-paper-warm/40 px-3.5 py-4 text-center text-xs text-muted-foreground">
                 当前组织暂无批量导入记录
@@ -437,7 +456,7 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
                             <p className="text-muted-foreground">暂无失败明细</p>
                           ) : (
                             <div className="max-h-48 space-y-1.5 overflow-y-auto">
-                              {errorsQuery.data!.items.map((item) => (
+                              {(errorsQuery.data?.items ?? []).map((item) => (
                                 <div
                                   key={item.row_number}
                                   className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border-soft/60 pb-1 last:border-b-0 last:pb-0"

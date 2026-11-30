@@ -1,5 +1,6 @@
 const CHANNEL_NAME = 'ori:auth';
-const STORAGE_KEY = 'ori:auth-logout-ts';
+const LOGOUT_STORAGE_KEY = 'ori:auth-logout-ts';
+const SESSION_STORAGE_KEY = 'ori:auth-session-ts';
 
 const TAB_ID =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -7,33 +8,32 @@ const TAB_ID =
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 interface AuthBroadcastMessage {
-  type: 'logout';
+  type: 'logout' | 'session-changed';
   source?: string;
 }
 
-/*
-  跨标签页会话登出广播：
-  同源标签页退出或切换账号时，通知其余工作台标签页清空本地 Query 缓存并回到登录页；
-  携带当前标签页标识避免本页登出流程自触发重复提示。
-*/
-export function broadcastAuthLogout(): void {
+function postAuthBroadcast(type: AuthBroadcastMessage['type'], storageKey: string): void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel(CHANNEL_NAME);
-      ch.postMessage({ type: 'logout', source: TAB_ID } satisfies AuthBroadcastMessage);
+      ch.postMessage({ type, source: TAB_ID } satisfies AuthBroadcastMessage);
       ch.close();
     }
   } catch {
     // 忽略沙盒或受限浏览器环境下的广播异常
   }
   try {
-    window.localStorage.setItem(STORAGE_KEY, String(Date.now()));
+    window.localStorage.setItem(storageKey, String(Date.now()));
   } catch {
     // 忽略隐私模式禁用 localStorage 的场景
   }
 }
 
-export function subscribeAuthLogout(onLogout: () => void): () => void {
+function subscribeAuthEvent(
+  type: AuthBroadcastMessage['type'],
+  storageKey: string,
+  handler: () => void,
+): () => void {
   let channel: BroadcastChannel | null = null;
   let lastHandledAt = 0;
 
@@ -41,7 +41,7 @@ export function subscribeAuthLogout(onLogout: () => void): () => void {
     const now = Date.now();
     if (now - lastHandledAt < 500) return;
     lastHandledAt = now;
-    onLogout();
+    handler();
   };
 
   try {
@@ -52,7 +52,7 @@ export function subscribeAuthLogout(onLogout: () => void): () => void {
           event.data &&
           typeof event.data === 'object' &&
           'type' in event.data &&
-          (event.data as AuthBroadcastMessage).type === 'logout' &&
+          (event.data as AuthBroadcastMessage).type === type &&
           (event.data as AuthBroadcastMessage).source !== TAB_ID
         ) {
           notifyOnce();
@@ -64,7 +64,7 @@ export function subscribeAuthLogout(onLogout: () => void): () => void {
   }
 
   const onStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY && event.newValue) {
+    if (event.key === storageKey && event.newValue) {
       notifyOnce();
     }
   };
@@ -78,4 +78,25 @@ export function subscribeAuthLogout(onLogout: () => void): () => void {
       // 忽略关闭异常
     }
   };
+}
+
+/*
+  跨标签页会话同步广播：
+  - broadcastAuthLogout：通知其余工作台标签页清空本地 Query 缓存并回到登录页；
+  - broadcastAuthSessionChanged：通知其余标签页刷新 auth/me（登录切换账号、建组织或接受邀请后同步）。
+*/
+export function broadcastAuthLogout(): void {
+  postAuthBroadcast('logout', LOGOUT_STORAGE_KEY);
+}
+
+export function subscribeAuthLogout(onLogout: () => void): () => void {
+  return subscribeAuthEvent('logout', LOGOUT_STORAGE_KEY, onLogout);
+}
+
+export function broadcastAuthSessionChanged(): void {
+  postAuthBroadcast('session-changed', SESSION_STORAGE_KEY);
+}
+
+export function subscribeAuthSessionChanged(onChange: () => void): () => void {
+  return subscribeAuthEvent('session-changed', SESSION_STORAGE_KEY, onChange);
 }

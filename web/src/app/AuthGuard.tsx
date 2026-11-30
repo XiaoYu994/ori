@@ -9,9 +9,9 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { RateLimitBanner } from '@/components/RateLimitBanner';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
+import { authKeys, isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
 import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
-import { subscribeAuthLogout } from '@/lib/auth-broadcast';
+import { subscribeAuthLogout, subscribeAuthSessionChanged } from '@/lib/auth-broadcast';
 import { getLastOrgId, setLastOrgId } from '@/lib/last-org';
 import { ConsoleLayout, UserConsoleLayout } from './ConsoleLayout';
 import { OrgContext } from './org-context';
@@ -107,6 +107,12 @@ function useUserSessionEffects(returnTo: string) {
       void navigate(routes.login(returnTo), { replace: true });
     });
   }, [navigate, queryClient, returnTo]);
+
+  useEffect(() => {
+    return subscribeAuthSessionChanged(() => {
+      void queryClient.invalidateQueries({ queryKey: authKeys.me });
+    });
+  }, [queryClient]);
 }
 
 /*

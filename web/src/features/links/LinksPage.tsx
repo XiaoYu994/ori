@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowRight,
@@ -62,6 +62,7 @@ import { TagManagerDialog } from './TagManagerDialog';
 import { MAX_BULK_SELECTED, useLinksBulkSelection } from './useLinksBulkSelection';
 import { useLinksGlobalShortcuts } from './useLinksGlobalShortcuts';
 import { useLinksQueryParams } from './useLinksQueryParams';
+import { useListScrollMargin } from './useListScrollMargin';
 
 export function LinksPage() {
   const { org } = useCurrentOrg();
@@ -131,8 +132,14 @@ export function LinksPage() {
   });
 
   const listContainerRef = useRef<HTMLDivElement>(null);
-  const [listScrollMargin, setListScrollMargin] = useState(0);
-  const listScrollMarginRef = useRef(0);
+  const listScrollMargin = useListScrollMargin(listContainerRef, [
+    allLinks.length,
+    query.view,
+    query.trashed,
+    writable,
+    query.hasActiveFilters,
+    bulk.bulkResult,
+  ]);
 
   const rowVirtualizer = useWindowVirtualizer({
     count: allLinks.length,
@@ -188,43 +195,6 @@ export function LinksPage() {
     onDesktopPasteUrl: handleDesktopPasteUrl,
     onMobilePasteUrl: handleMobilePasteUrl,
   });
-
-  useEffect(() => {
-    const el = listContainerRef.current;
-    if (!el) return;
-    let rafId: number | null = null;
-    const measureMargin = () => {
-      const next = el.offsetTop;
-      if (next !== listScrollMarginRef.current) {
-        listScrollMarginRef.current = next;
-        setListScrollMargin(next);
-      }
-    };
-    const scheduleMeasure = () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        measureMargin();
-      });
-    };
-    scheduleMeasure();
-    window.addEventListener('resize', scheduleMeasure);
-    const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null;
-    observer?.observe(el);
-    return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', scheduleMeasure);
-      observer?.disconnect();
-    };
-  }, [
-    allLinks.length,
-    query.view,
-    query.trashed,
-    writable,
-    query.hasActiveFilters,
-    bulk.bulkResult,
-  ]);
 
   async function handleToggleDisable(link: AdminLink) {
     const nextDisabled = link.status !== 'disabled';

@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { authKeys, type MeResponse, type Role } from '@/features/auth/api';
 import { apiRequest } from '@/lib/api-client';
 import { DEFAULT_ORG_LINK_QUOTA } from '@/lib/constants';
+import { broadcastAuthSessionChanged } from '@/lib/auth-broadcast';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { setLastOrgId } from '@/lib/last-org';
 
@@ -52,6 +53,7 @@ export function useCreateOrg() {
       });
       setLastOrgId(created.id);
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      broadcastAuthSessionChanged();
     },
   });
 }

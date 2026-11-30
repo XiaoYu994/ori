@@ -11,9 +11,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
+import { authKeys, isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
 import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
-import { subscribeAuthLogout } from '@/lib/auth-broadcast';
+import { subscribeAuthLogout, subscribeAuthSessionChanged } from '@/lib/auth-broadcast';
 import { MAX_ORG_NAME_BYTES } from '@/lib/constants';
 import { type FormError, formErrorFrom, hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
 import { useDocumentTitle } from '@/lib/use-document-title';
@@ -54,6 +54,12 @@ export function OnboardingPage() {
       void navigate(routes.login(routes.onboarding()), { replace: true });
     });
   }, [navigate, queryClient]);
+
+  useEffect(() => {
+    return subscribeAuthSessionChanged(() => {
+      void queryClient.invalidateQueries({ queryKey: authKeys.me });
+    });
+  }, [queryClient]);
 
   if (meQuery.isPending) {
     return (

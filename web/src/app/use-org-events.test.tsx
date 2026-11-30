@@ -151,10 +151,12 @@ describe('useOrgEvents', () => {
     await waitFor(() => {
       expect(warnToastSpy).toHaveBeenCalledWith('Webhook #12 连续失败达到 10 次已自动停用');
     });
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(9) });
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: webhookKeys.list(9) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(9) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(9) });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(9) });
   });
 
   it('invalidates import and workspace caches cleanly for bulk import SSE events', async () => {
@@ -209,9 +211,51 @@ describe('useOrgEvents', () => {
       expect(warnToastSpy).toHaveBeenCalledWith(completedEvt.summary);
       expect(errToastSpy).toHaveBeenCalledWith(failedEvt.summary);
     });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkImportKeys.all(6) });
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkImportKeys.all(6) });
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(6) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(6) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(6) });
+  });
+
+  it('deduplicates replayed event IDs and coalesces resync invalidation bursts', async () => {
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const errToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+
+    const failedEvt = {
+      id: 'dup-301',
+      type: 'link.bulk_import.failed',
+      resource_type: 'import_job',
+      resource_id: '77',
+      summary: '批量导入 dup.csv 失败',
+      occurred_at: '2026-11-30T10:00:00Z',
+      data: { import_job_id: 77 },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      streamFromEvents([
+        'event: resync\ndata: {"reason":"reconnect"}\n\n',
+        'event: resync\ndata: {"reason":"lag"}\n\n',
+        `id: dup-301\nevent: link.bulk_import.failed\ndata: ${JSON.stringify(failedEvt)}\n\n`,
+        `id: dup-301\nevent: link.bulk_import.failed\ndata: ${JSON.stringify(failedEvt)}\n\n`,
+      ]),
+    );
+
+    renderHook(() => useOrgEvents(11, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(11) });
+    });
+    expect(errToastSpy).toHaveBeenCalledTimes(1);
+    const linkAllCalls = invalidateSpy.mock.calls.filter(
+      ([arg]) => JSON.stringify(arg?.queryKey) === JSON.stringify(linkKeys.all(11)),
+    );
+    expect(linkAllCalls).toHaveLength(1);
   });
 });

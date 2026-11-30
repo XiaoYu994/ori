@@ -1,18 +1,75 @@
-import { useEffect, useRef } from 'react';
-import { APIError, notifyUnauthorized, parseRetryAfter } from './api-client';
-import { reportRateLimit } from './rate-limit';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { notifyUnauthorized, parseRetryAfter } from './api-client';
 
 /*
   基于 fetch + ReadableStream 的通用同源 SSE 客户端（零业务与 UI 耦合）：
   - 不用浏览器原生 window.EventSource，因为原生 API 无法携带自定义请求头 X-Org-ID；
   - 自动携带 credentials: 'same-origin' 与重连时的 Last-Event-ID；
-  - 统一处理 401（触发全局未授权回跳并停止重连）、403/404（停止重连）、429（联动限流冷却条）、
-    服务端下发 retry: 间隔、指数退避 + 随机抖动重连，以及 document visibilitychange 后台暂停与切回重连。
+  - 统一处理 401（触发全局未授权回跳并停止重连）、403/404（停止重连）、429（按 Retry-After 退避重连，不污染全局 API 限流条）、
+    服务端下发 retry: 间隔、指数退避 + 随机抖动重连、65s 静默看门狗重连，以及 document visibilitychange 后台暂停与切回重连。
 */
 
 const DEFAULT_INITIAL_RETRY_MS = 1_000;
 const DEFAULT_MAX_RETRY_MS = 30_000;
 const MIN_SERVER_RETRY_MS = 1_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 65_000;
+
+interface StreamStatusEntry {
+  token: symbol;
+  status: EventStreamStatus;
+}
+
+const streamStatuses = new Map<number, StreamStatusEntry>();
+const statusListeners = new Set<() => void>();
+
+function emitStatusChange(): void {
+  for (const listener of statusListeners) {
+    listener();
+  }
+}
+
+function setOrgStreamStatus(
+  orgId: number | undefined,
+  token: symbol,
+  status: EventStreamStatus,
+): void {
+  if (!orgId || orgId <= 0) return;
+  const current = streamStatuses.get(orgId);
+  if (current && current.token !== token && status === 'closed') {
+    return;
+  }
+  streamStatuses.set(orgId, { token, status });
+  emitStatusChange();
+}
+
+function clearOrgStreamStatus(orgId: number | undefined, token: symbol): void {
+  if (!orgId || orgId <= 0) return;
+  const current = streamStatuses.get(orgId);
+  if (current?.token === token) {
+    streamStatuses.delete(orgId);
+    emitStatusChange();
+  }
+}
+
+function subscribeStreamStatus(listener: () => void): () => void {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
+}
+
+export function getEventStreamStatus(orgId?: number): EventStreamStatus {
+  if (!orgId || orgId <= 0) return 'idle';
+  return streamStatuses.get(orgId)?.status ?? 'idle';
+}
+
+export function useEventStreamStatus(orgId?: number): EventStreamStatus {
+  return useSyncExternalStore(
+    subscribeStreamStatus,
+    () => getEventStreamStatus(orgId),
+    () => 'idle',
+  );
+}
 
 export interface ServerSentEvent {
   id: string;
@@ -28,6 +85,7 @@ export interface OpenEventStreamOptions {
   orgId?: number;
   initialRetryMs?: number;
   maxRetryMs?: number;
+  idleTimeoutMs?: number;
   onEvent: (event: ServerSentEvent) => void;
   onResync?: () => void;
   onReconnect?: () => void;
@@ -189,6 +247,9 @@ function createSSEParser(
 export function openEventStream(opts: OpenEventStreamOptions): () => void {
   const initialRetryMs = Math.max(200, opts.initialRetryMs ?? DEFAULT_INITIAL_RETRY_MS);
   const maxRetryMs = Math.max(initialRetryMs, opts.maxRetryMs ?? DEFAULT_MAX_RETRY_MS);
+  const idleTimeoutMs =
+    opts.idleTimeoutMs === 0 ? 0 : Math.max(100, opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS);
+  const streamToken = Symbol('event-stream');
 
   let disposed = false;
   let attempt = 0;
@@ -208,6 +269,7 @@ export function openEventStream(opts: OpenEventStreamOptions): () => void {
 
   function setStatus(status: EventStreamStatus): void {
     if (!disposed) {
+      setOrgStreamStatus(opts.orgId, streamToken, status);
       opts.onStatusChange?.(status);
     }
   }
@@ -292,15 +354,6 @@ export function openEventStream(opts: OpenEventStreamOptions): () => void {
             ? meta.details.retry_after
             : undefined;
         const retryAfter = headerRetryAfter ?? detailRetryAfter;
-        const requestId = res.headers.get('X-Request-ID')?.trim() || undefined;
-        reportRateLimit(
-          new APIError(429, meta.message, {
-            code: meta.code,
-            details: meta.details,
-            requestId,
-            retryAfter,
-          }),
-        );
         scheduleReconnect((retryAfter ?? 5) * 1000);
         return;
       }
@@ -340,6 +393,26 @@ export function openEventStream(opts: OpenEventStreamOptions): () => void {
       lastEventId,
     );
 
+    let timedOut = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        globalThis.clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+    const resetIdleTimer = () => {
+      clearIdleTimer();
+      if (idleTimeoutMs <= 0 || disposed || pausedByVisibility) return;
+      idleTimer = globalThis.setTimeout(() => {
+        idleTimer = null;
+        timedOut = true;
+        controller.abort();
+        void reader.cancel().catch(() => undefined);
+      }, idleTimeoutMs);
+    };
+
+    resetIdleTimer();
     try {
       while (!disposed && !controller.signal.aborted && !pausedByVisibility) {
         const { done, value } = await reader.read();
@@ -349,14 +422,16 @@ export function openEventStream(opts: OpenEventStreamOptions): () => void {
           break;
         }
         if (value) {
+          resetIdleTimer();
           parser.feed(decoder.decode(value, { stream: true }));
         }
       }
     } catch {
-      if (disposed || controller.signal.aborted || pausedByVisibility) {
+      if (disposed || pausedByVisibility || (controller.signal.aborted && !timedOut)) {
         return;
       }
     } finally {
+      clearIdleTimer();
       if (activeController === controller) {
         activeController = null;
       }
@@ -367,7 +442,7 @@ export function openEventStream(opts: OpenEventStreamOptions): () => void {
       }
     }
 
-    if (!disposed && !pausedByVisibility) {
+    if (!disposed && !pausedByVisibility && (timedOut || !controller.signal.aborted)) {
       notifyReconnectOnOpen = true;
       scheduleReconnect();
     }
@@ -411,6 +486,8 @@ export function openEventStream(opts: OpenEventStreamOptions): () => void {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
+    setOrgStreamStatus(opts.orgId, streamToken, 'closed');
+    clearOrgStreamStatus(opts.orgId, streamToken);
     opts.onStatusChange?.('closed');
   };
 }
@@ -434,7 +511,7 @@ export function useEventSource(opts: UseEventSourceOptions): void {
   });
 
   const enabled = opts.enabled ?? true;
-  const { url, orgId, initialRetryMs, maxRetryMs } = opts;
+  const { url, orgId, initialRetryMs, maxRetryMs, idleTimeoutMs } = opts;
 
   useEffect(() => {
     if (!enabled || !url) {
@@ -445,10 +522,11 @@ export function useEventSource(opts: UseEventSourceOptions): void {
       orgId,
       initialRetryMs,
       maxRetryMs,
+      idleTimeoutMs,
       onEvent: (ev) => onEventRef.current(ev),
       onResync: () => onResyncRef.current?.(),
       onReconnect: () => onReconnectRef.current?.(),
       onStatusChange: (status) => onStatusChangeRef.current?.(status),
     });
-  }, [enabled, url, orgId, initialRetryMs, maxRetryMs]);
+  }, [enabled, url, orgId, initialRetryMs, maxRetryMs, idleTimeoutMs]);
 }

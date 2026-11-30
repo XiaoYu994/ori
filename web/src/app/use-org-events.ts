@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { auditKeys } from '@/features/audit/api';
@@ -95,13 +96,36 @@ function patchBannedLinkCaches(
   );
 }
 
+const WORKSPACE_INVALIDATE_DEBOUNCE_MS = 150;
+const MAX_SEEN_EVENT_IDS = 200;
+
 /*
   useOrgEvents 在已进入组织工作区且服务端能力开启（features.events=true）时保持组织级 SSE 长连接：
   收到风控或 Webhook 异步终态事件后，精准更新/失效 TanStack Query 缓存并弹出克制的非打断式提示；
-  收到服务端 resync 信号或标签页从后台恢复重连时，刷新当前工作区关键查询缓存（Notify-then-Fetch）。
+  对同 id 重放事件做有界去重，并对重连/resync 与导入进度失效做短窗口合并防抖（Notify-then-Fetch）。
 */
 export function useOrgEvents(orgId: number, enabled: boolean): void {
   const queryClient = useQueryClient();
+  const seenIdsRef = useRef<{ list: string[]; set: Set<string> }>({
+    list: [],
+    set: new Set<string>(),
+  });
+  const workspaceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const progressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    seenIdsRef.current = { list: [], set: new Set<string>() };
+    return () => {
+      if (workspaceTimerRef.current !== null) {
+        globalThis.clearTimeout(workspaceTimerRef.current);
+        workspaceTimerRef.current = null;
+      }
+      if (progressTimerRef.current !== null) {
+        globalThis.clearTimeout(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+    };
+  }, [orgId]);
 
   function invalidateWorkspaceCaches(): void {
     void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
@@ -111,13 +135,44 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
     void queryClient.invalidateQueries({ queryKey: overviewKeys.all(orgId) });
   }
 
+  function scheduleWorkspaceInvalidate(): void {
+    if (workspaceTimerRef.current !== null) {
+      globalThis.clearTimeout(workspaceTimerRef.current);
+    }
+    workspaceTimerRef.current = globalThis.setTimeout(() => {
+      workspaceTimerRef.current = null;
+      invalidateWorkspaceCaches();
+    }, WORKSPACE_INVALIDATE_DEBOUNCE_MS);
+  }
+
+  function scheduleProgressInvalidate(): void {
+    if (progressTimerRef.current !== null) {
+      return;
+    }
+    progressTimerRef.current = globalThis.setTimeout(() => {
+      progressTimerRef.current = null;
+      void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
+    }, WORKSPACE_INVALIDATE_DEBOUNCE_MS);
+  }
+
   function handleEvent(frame: ServerSentEvent): void {
     const ev = parseOrgSSEEvent(frame);
     if (!ev) return;
 
+    if (ev.id !== '') {
+      const seen = seenIdsRef.current;
+      if (seen.set.has(ev.id)) return;
+      seen.set.add(ev.id);
+      seen.list.push(ev.id);
+      if (seen.list.length > MAX_SEEN_EVENT_IDS) {
+        const oldest = seen.list.shift();
+        if (oldest !== undefined) seen.set.delete(oldest);
+      }
+    }
+
     switch (ev.type) {
       case 'link.bulk_import.progress':
-        void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
+        scheduleProgressInvalidate();
         break;
 
       case 'link.bulk_import.completed': {
@@ -178,7 +233,7 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
     orgId,
     enabled: enabled && orgId > 0,
     onEvent: handleEvent,
-    onResync: invalidateWorkspaceCaches,
-    onReconnect: invalidateWorkspaceCaches,
+    onResync: scheduleWorkspaceInvalidate,
+    onReconnect: scheduleWorkspaceInvalidate,
   });
 }

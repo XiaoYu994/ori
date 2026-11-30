@@ -1,7 +1,13 @@
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setUnauthorizedHandler } from './api-client';
-import { type EventStreamStatus, openEventStream, useEventSource } from './event-source';
+import {
+  type EventStreamStatus,
+  getEventStreamStatus,
+  openEventStream,
+  useEventSource,
+  useEventStreamStatus,
+} from './event-source';
 import { getRateLimitSnapshot, resetRateLimit } from './rate-limit';
 
 function sseStreamResponse(
@@ -132,7 +138,7 @@ describe('event-source', () => {
     expect(unauthorized).toHaveBeenCalledTimes(1);
   });
 
-  it('reports global rate limit and honors Retry-After delay on 429', async () => {
+  it('does not trigger global rate limit banner and honors Retry-After delay on 429', async () => {
     vi.useFakeTimers();
     let calls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
@@ -154,12 +160,13 @@ describe('event-source', () => {
 
     const stop = openEventStream({
       url: '/api/v1/events',
+      orgId: 42,
       onEvent: () => {},
     });
 
     await vi.advanceTimersByTimeAsync(50);
     expect(calls).toBe(1);
-    expect(getRateLimitSnapshot()?.retryAfter).toBe(4);
+    expect(getRateLimitSnapshot()).toBeNull();
 
     // 4 秒冷却结束前不应发起重试，超过后应重连。
     await vi.advanceTimersByTimeAsync(3_500);
@@ -247,5 +254,39 @@ describe('event-source', () => {
     expect(new Headers(fetchSpy.mock.calls[1]?.[1]?.headers).get('X-Org-ID')).toBe('2');
 
     unmount();
+  });
+
+  it('reconnects after idle watchdog timeout and updates useEventStreamStatus', async () => {
+    vi.useFakeTimers();
+    const onReconnect = vi.fn();
+    let calls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls++;
+      return sseStreamResponse([': connected\n\n'], { keepOpen: true });
+    });
+
+    const { result, unmount } = renderHook(() => {
+      useEventSource({
+        url: '/api/v1/events',
+        orgId: 88,
+        initialRetryMs: 200,
+        idleTimeoutMs: 150,
+        onEvent: () => {},
+        onReconnect,
+      });
+      return useEventStreamStatus(88);
+    });
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(calls).toBe(1);
+    expect(result.current).toBe('open');
+
+    // Wait past idle timeout (150ms) + jittered reconnect (up to ~240ms).
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(onReconnect).toHaveBeenCalled();
+
+    unmount();
+    expect(getEventStreamStatus(88)).toBe('idle');
   });
 });

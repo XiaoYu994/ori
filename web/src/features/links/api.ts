@@ -12,6 +12,7 @@ import { authKeys } from '@/features/auth/api';
 import { apiDownloadFile, apiRequest } from '@/lib/api-client';
 import { DEFAULT_LINKS_PAGE_SIZE } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
+import { useEventStreamStatus } from '@/lib/event-source';
 import type { components } from '@/lib/openapi.generated';
 
 export type LinkStatus = 'active' | 'disabled' | 'expired' | 'banned';
@@ -583,6 +584,7 @@ export function useBulkLinkAction(orgId: number) {
 }
 
 export function useBulkImportHistory(orgId: number, enabled = true) {
+  const sseStatus = useEventStreamStatus(orgId);
   return useQuery({
     queryKey: linkImportKeys.list(orgId),
     enabled,
@@ -596,7 +598,8 @@ export function useBulkImportHistory(orgId: number, enabled = true) {
       if (!items?.some((j) => j.status === 'pending' || j.status === 'running')) {
         return false;
       }
-      return 2500;
+      // SSE 长连接健康时由服务端推送 progress/completed，轮询退守为 30 秒兜底对账；断线或暂停时保留 2.5 秒轮询。
+      return sseStatus === 'open' ? 30_000 : 2_500;
     },
   });
 }

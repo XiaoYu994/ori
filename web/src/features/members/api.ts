@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { authKeys, type MeResponse, type Role } from '@/features/auth/api';
 import { apiRequest } from '@/lib/api-client';
 import { DEFAULT_ORG_LINK_QUOTA } from '@/lib/constants';
+import { broadcastAuthSessionChanged } from '@/lib/auth-broadcast';
 import { ENDPOINTS } from '@/lib/endpoints';
 
 export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
@@ -81,6 +82,7 @@ export function useUpdateMemberRole(orgId: number) {
       void queryClient.invalidateQueries({ queryKey: memberKeys.members(orgId) });
       // 若修改的是当前用户自己的角色，刷新 /me 让侧边栏与按钮权限同步更新。
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      broadcastAuthSessionChanged();
     },
   });
 }
@@ -96,6 +98,7 @@ export function useRemoveMember(orgId: number) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: memberKeys.members(orgId) });
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      broadcastAuthSessionChanged();
     },
   });
 }
@@ -189,6 +192,7 @@ export function useAcceptInvitation() {
         };
       });
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      broadcastAuthSessionChanged();
     },
   });
 }

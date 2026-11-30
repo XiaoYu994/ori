@@ -161,4 +161,58 @@ describe('BulkImportDialog', () => {
     expect(await screen.findByText(/预计可通过 1 条，预检异常 1 条/)).toBeInTheDocument();
     expect(screen.getByText(/标签「missing」尚未创建/)).toBeInTheDocument();
   });
+
+  it('renders error alert when history fails and blocks closing while upload is pending', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const pending: { resolve: ((res: Response) => void) | null } = { resolve: null };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/link-imports' && init?.method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          pending.resolve = resolve;
+        });
+      }
+      if (parsed.pathname === '/api/v1/link-imports') {
+        return jsonResponse({ code: 'INTERNAL_ERROR', message: 'history unavailable' }, 500);
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(<BulkImportDialog orgId={5} open onOpenChange={onOpenChange} />, {
+      orgId: 5,
+      role: 'member',
+    });
+
+    expect(await screen.findByText(/服务暂时不可用/)).toBeInTheDocument();
+
+    const csvFile = new File(['url\nhttps://example.com/ok\n'], 'lock.csv', { type: 'text/csv' });
+    await user.upload(screen.getByLabelText('选择 CSV 文件'), csvFile);
+    await user.click(screen.getByRole('button', { name: '确认开始导入' }));
+
+    await waitFor(() => {
+      expect(pending.resolve).not.toBeNull();
+    });
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    pending.resolve?.(
+      jsonResponse({
+        id: 22,
+        filename: 'lock.csv',
+        status: 'pending',
+        total_rows: 1,
+        processed_rows: 0,
+        succeeded_rows: 0,
+        failed_rows: 0,
+        created_at: '2026-11-30T10:00:00Z',
+        updated_at: '2026-11-30T10:00:00Z',
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText(/预计可通过/)).not.toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
 });

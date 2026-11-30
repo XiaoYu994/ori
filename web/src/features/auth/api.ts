@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APIError, apiRequest } from '@/lib/api-client';
-import { broadcastAuthLogout } from '@/lib/auth-broadcast';
+import { broadcastAuthLogout, broadcastAuthSessionChanged } from '@/lib/auth-broadcast';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { setLastOrgId } from '@/lib/last-org';
 
@@ -165,6 +165,7 @@ function useVerifyOTPMutation<TVars extends { url: string }>(
     onSuccess: () => {
       // 清掉登录页缓存的 401 状态，让目标页守卫用新 ori_session 拉取最新会话，避免双重跳转竞态。
       queryClient.removeQueries({ queryKey: authKeys.me });
+      broadcastAuthSessionChanged();
     },
   });
 }
