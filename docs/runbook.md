@@ -35,10 +35,11 @@ curl -i localhost:8081/healthz && curl -i localhost:8081/readyz
 make console ARGS="config dump --config config.yaml"   # 校验配置并脱敏输出生效值
 ```
 
-### 容器全栈与反向代理
+### 容器全栈、生产部署与反向代理
 
 - 宿主机运行进程 + Nginx 入口（`http://127.0.0.1:8088`）：`docker compose --profile edge up -d nginx`
 - 完整容器应用栈（`http://127.0.0.1:28088`，内网运维端口隔离）：`make stack`（勿与宿主机 `make run-*` 混用同一个 Redis DB）
+- 生产级单机 Compose（Caddy 自动 TLS、多副本 `redirector`、GC 基线）与轻量 Kubernetes Kustomize 清单：详参 [生产部署与云原生运维指南](../deploy/README.md)（校验清单运行 `make deploy-check`）
 - 停止 Compose 依赖：`make down`（加 `-v` 清空卷）
 
 ---
@@ -80,13 +81,14 @@ console:
 - **Phone / Email OTP 本地免网关联调**：在 `config.yaml` 设 `console.auth.phone_otp.provider: "log"` 或 `console.auth.email_otp.provider: "log"`，验证码会直接脱敏目标后打印在 `console` 终端日志中（仅限本地开发，启动时输出 `WARN`）。
 - **风控 / Webhook 本地测试放行**：`--allow-test-host 127.0.0.1:<port>` 仅在 `//go:build devtest` 下可用，正式构建不存在旁路。
 
-### Prometheus & Jaeger 链路追踪
+### Prometheus、Grafana & Jaeger 链路追踪
 
 - **Prometheus（http://localhost:9090）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（22 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriWorkerStartupDegraded`、`OriPeriodicTaskFailed`、`OriRateLimitFallback` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
   ```bash
   curl -s localhost:8080/metrics | grep -E '^(ori_http_|ori_cache_|ori_clicks_|go_sql_)'
   curl -s localhost:8081/metrics | grep -E '^(ori_http_|ori_rate_|ori_ratelimit_|ori_sse_|ori_store_|go_sql_)'
   ```
+- **Grafana 看板（http://localhost:3000）**：运行 `make grafana` 一键拉起预置 Prometheus 数据源与 **Ori Production Overview** 仪表盘（[deploy/grafana/dashboards/ori-overview.json](../deploy/grafana/dashboards/ori-overview.json)），实时串联跳转 QPS/P99、缓存命中与舱壁 503、PG 连接池、Go `GOMEMLIMIT`/堆分配/GC STW 及后台任务积压。
 - **Nginx SSE 代理**：[deploy/nginx.conf](../deploy/nginx.conf) 与 [deploy/nginx.stack.conf](../deploy/nginx.stack.conf) 已为 `location = /api/v1/events` 关闭 `proxy_buffering`/`proxy_cache` 并将 `proxy_read_timeout` 设为 `1h`；若自建上游反代，必须保留 `proxy_buffering off` 与 `X-Accel-Buffering: no`。
 - **Jaeger（http://localhost:16686）**：执行 `make tracing` 启动本地 OTLP/HTTP 接收器，配置 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` 与 `LOG_FORMAT=json` 后重启三进程，可凭请求响应头 `X-Request-ID`、`trace_id` 与 `audit_logs.request_id` 联动排查。
 

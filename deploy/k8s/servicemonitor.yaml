@@ -1,0 +1,22 @@
+# 可选 Prometheus Operator ServiceMonitor（未并入默认 kustomization.yaml，仅在已安装 kube-prometheus-stack 时单独 apply）。
+# 告警规则请直接复用仓库唯一事实源 deploy/alerts.yml（可用 yq/helm 包装为 PrometheusRule，勿手工复制漂移）。
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ori
+  namespace: ori
+  labels:
+    app.kubernetes.io/part-of: ori
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: ori
+  endpoints:
+    - port: ops
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      relabelings:
+        # 统一 job 标签为 redirector / console / worker，与 deploy/alerts.yml 及 Grafana Dashboard 严格对齐。
+        - sourceLabels: [__meta_kubernetes_service_label_app_kubernetes_io_component]
+          targetLabel: job

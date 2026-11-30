@@ -27,8 +27,8 @@ BUILD_LDFLAGS := -X ori/internal/platform/buildinfo.Version=$(VERSION) -X ori/in
 # 让 make lint 能找到 go install 安装到 GOPATH/bin 的工具。
 export PATH := $(shell go env GOPATH)/bin:$(PATH)
 
-.PHONY: help install-air check-air install-lint install-hooks run-redirector run-console run-worker build clean console migrate test test-unit cover vet lint fmt fmt-check mod-check docker-version-check shellcheck doc-check vulncheck check arch-check verify selfcheck \
-	test-db test-integration smoke deps-up up stack tracing prometheus prometheus-config down psql redis-cli \
+.PHONY: help install-air check-air install-lint install-hooks run-redirector run-console run-worker build clean console migrate test test-unit cover vet lint fmt fmt-check mod-check docker-version-check shellcheck doc-check vulncheck check arch-check verify selfcheck deploy-check \
+	test-db test-integration smoke deps-up up stack tracing prometheus prometheus-config grafana down psql redis-cli \
 	web-install web-gen-api web-dev web-build web-fmt web-fmt-check web-lint web-test web-check
 
 help: ## 列出所有命令
@@ -542,6 +542,16 @@ prometheus-config: ## 按两个监听地址生成 Prometheus 抓取配置
 
 prometheus: prometheus-config ## 启动本地 Prometheus，抓取端口跟随 ADDR / CONSOLE_ADDR
 	docker compose up -d --force-recreate --no-deps prometheus
+
+grafana: prometheus ## 启动本地 Grafana 并自动加载 Ori 总览看板（http://127.0.0.1:3000）
+	docker compose --profile observability up -d grafana
+
+deploy-check: ## 校验生产 Compose、K8s Kustomize、生产配置模板与 Grafana 看板 JSON
+	docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod.example --profile local-db --profile observability config --quiet
+	kubectl kustomize deploy/k8s >/dev/null
+	python3 -m json.tool deploy/grafana/dashboards/ori-overview.json >/dev/null
+	env -i PATH="$$PATH" HOME="$$HOME" GOPATH="$$(go env GOPATH)" GOCACHE="$$(go env GOCACHE)" DATABASE_URL=postgres://ori:ori@127.0.0.1:5432/ori?sslmode=disable go run ./cmd/console config dump --config deploy/prod/config.prod.yaml >/dev/null
+	@echo "deploy-check: ok"
 
 tracing: ## 启动可选本地 Jaeger（UI :16686，OTLP HTTP :4318）
 	docker compose --profile tracing up -d jaeger

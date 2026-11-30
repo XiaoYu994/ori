@@ -1,0 +1,111 @@
+# 标准 ingress-nginx + cert-manager 自动 TLS 入口清单。
+# 运维端口（9090/9091/8082）绝不挂载到 Ingress，只允许集群内 Prometheus 抓取。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ori-public
+  namespace: ori
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/limit-rps: "30"
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "2"
+    # 若集群允许 snippet，建议剥离外部伪造的 W3C 追踪头（traceparent/tracestate）。
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - s.example.com
+      secretName: ori-public-tls
+  rules:
+    - host: s.example.com
+      http:
+        paths:
+          - path: /r/
+            pathType: Prefix
+            backend:
+              service:
+                name: redirector
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ori-console
+  namespace: ori
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "3m"
+    nginx.ingress.kubernetes.io/limit-rps: "10"
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "2"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - console.example.com
+      secretName: ori-console-tls
+  rules:
+    - host: console.example.com
+      http:
+        paths:
+          - path: /api/
+            pathType: Prefix
+            backend:
+              service:
+                name: console
+                port:
+                  name: http
+---
+# SSE 长连接与 CSV 流式导出专用 Ingress：关闭代理响应缓冲并放宽读超时至 1h。
+# 刻意不重复声明 cert-manager.io/cluster-issuer，避免与 ori-console 争抢同一 ori-console-tls Certificate 归属权。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ori-console-stream
+  namespace: ori
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - console.example.com
+      secretName: ori-console-tls
+  rules:
+    - host: console.example.com
+      http:
+        paths:
+          - path: /api/v1/events
+            pathType: Exact
+            backend:
+              service:
+                name: console
+                port:
+                  name: http
+          - path: /api/v1/links/export
+            pathType: Exact
+            backend:
+              service:
+                name: console
+                port:
+                  name: http
+          - path: /api/v1/audit-logs/export
+            pathType: Exact
+            backend:
+              service:
+                name: console
+                port:
+                  name: http
+          - path: /api/v1/link-imports/[^/]+/errors\.csv
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: console
+                port:
+                  name: http

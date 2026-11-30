@@ -1,0 +1,77 @@
+# Ori 生产环境共享 YAML 配置（容器内挂载至 /etc/ori/config.yaml，由 ORI_CONFIG 指定）。
+# 全部敏感连接串与密钥严格通过环境变量 / Secret 注入，禁止写入本文件。
+
+features:
+  analytics: true
+  risk_scan: true
+
+database:
+  max_open_conns: 20
+  max_idle_conns: 10
+  conn_max_lifetime: "1h"
+  conn_max_idle_time: "10m"
+
+http:
+  request_timeout: "5s"
+  shutdown_timeout: "10s"
+  # 收到 SIGTERM 后先切 /readyz 为 503 并等待网关/LB 完成摘流，再关闭监听。
+  drain_delay: "5s"
+
+cache:
+  fetch_timeout: "1s"
+
+# 仅信任私网反代网段（Docker Bridge / K8s Pod CIDR），从右向左剥离 X-Forwarded-For。
+trusted_proxies:
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+
+outbound:
+  allowed_ports: []
+
+log:
+  level: "info"
+  format: "json"
+
+tracing:
+  endpoint: ""
+  sample_rate: 0.1
+
+redirector:
+  addr: ":8080"
+  ops_addr: ":9090"
+  cache_miss_concurrency: 16
+  # 高吞吐公开跳转对正常 302/404 INFO 日志按 1% 采样，5xx/慢请求/已采样 Trace 强制全量保留。
+  access_log_sample_rate: 0.01
+  access_log_slow_threshold: "200ms"
+  geoip:
+    country_header: ""
+    mmdb_path: ""
+
+console:
+  addr: ":8081"
+  ops_addr: ":9091"
+  # 按实际公网域名修改：推导 OIDC/GitHub 回调地址、HTTPS Secure Cookie 与邀请链接。
+  public_url: "https://console.example.com"
+  public_base_url: "https://s.example.com"
+  # 若随 console 容器挂载静态构建产物（web/dist -> /srv/web），改为 "/srv/web"。
+  web_dist_dir: ""
+  ip_rate_limit: 60
+  ip_rate_burst: 120
+  access_log_slow_threshold: "500ms"
+
+worker:
+  addr: ":8082"
+  concurrency: 8
+  max_per_tenant: 4
+  poll_interval: "200ms"
+  lease_duration: "30s"
+  job_timeout: "20s"
+  reap_interval: "15s"
+  cleanup_interval: "1h"
+  retention:
+    short: "168h"
+    long: "720h"
+    stats_days: 90
+    hourly_stats_days: 30
+    audit_days: 180

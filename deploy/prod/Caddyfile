@@ -1,0 +1,103 @@
+# Ori 生产边缘网关（Caddy 2：原生 ACME 自动 TLS + HTTP/3 + 多副本 redirector 负载均衡）。
+# 运维端点（/metrics、/healthz、/readyz）留在各进程独立内网端口（:9090/:9091/:8082），网关绝不暴露。
+{
+	email {$ACME_EMAIL}
+}
+
+# 公开短链跳转域名：仅暴露 /r/*，隔离管理员会话 Cookie 与管理接口。
+{$ORI_PUBLIC_HOST} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	@redirect path /r/*
+	handle @redirect {
+		reverse_proxy redirector:8080 {
+			lb_policy round_robin
+			fail_duration 10s
+			max_fails 3
+			# 剥离公网入站 W3C 追踪头，防止外部伪造 sampled=1 放大追踪开销。
+			header_up -traceparent
+			header_up -tracestate
+			# 覆盖为直连客户端 IP，避免上游伪造 X-Forwarded-For。
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+# 管理控制台与 API 域名：显式拦截运维路径，并为 SSE 与流式 CSV 关闭响应缓冲。
+{$ORI_CONSOLE_HOST} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	@ops path /metrics /healthz /readyz /debug/*
+	handle @ops {
+		respond 404
+	}
+
+	# SSE 实时事件流：关闭响应缓冲并放宽读超时至 1h。
+	@sse path /api/v1/events
+	handle @sse {
+		reverse_proxy console:8081 {
+			flush_interval -1
+			header_up -traceparent
+			header_up -tracestate
+			header_up X-Forwarded-For {remote_host}
+			transport http {
+				read_timeout 1h
+			}
+		}
+	}
+
+	# CSV 流式导出：边产边写，禁止代理落盘缓冲。
+	@csv_export {
+		path /api/v1/links/export /api/v1/audit-logs/export /api/v1/link-imports/*/errors.csv
+	}
+	handle @csv_export {
+		reverse_proxy console:8081 {
+			flush_interval -1
+			header_up -traceparent
+			header_up -tracestate
+			header_up X-Forwarded-For {remote_host}
+			transport http {
+				read_timeout 5m
+			}
+		}
+	}
+
+	# 常规管理 API：放宽上传上限至 3MB 以承载 2MiB CSV 导入载荷。
+	@api path /api/*
+	handle @api {
+		request_body {
+			max_size 3MB
+		}
+		reverse_proxy console:8081 {
+			header_up -traceparent
+			header_up -tracestate
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# 若启用 console.web_dist_dir 托管前端控制台，将其余路径交由 console 返回 SPA；否则自动 404。
+	handle {
+		encode zstd gzip
+		reverse_proxy console:8081 {
+			header_up -traceparent
+			header_up -tracestate
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+}

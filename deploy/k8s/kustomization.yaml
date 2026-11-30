@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: ori
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ori
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - redirector.yaml
+  - console.yaml
+  - worker.yaml
+  - ingress.yaml
+
+# 按需在生产集群单独执行/接入（刻意不并入默认 kustomization，防止误覆盖真实密钥或缺少 Operator CRD 报错）：
+# 1. 密钥管理：参考 secret.example.yaml，通过 External Secrets / Sealed Secrets 创建 ori-secrets；
+# 2. 数据库迁移：发版前执行 kubectl apply -f deploy/k8s/job-migrate.yaml && kubectl -n ori wait --for=condition=complete job/ori-migrate --timeout=120s；
+# 3. 监控抓取（如装有 Prometheus Operator）：kubectl apply -f deploy/k8s/servicemonitor.yaml。
+images:
+  - name: ghcr.io/xiaoyu994/ori
+    newTag: v1.0.0

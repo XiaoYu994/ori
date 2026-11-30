@@ -1,0 +1,314 @@
+# Ori 生产级单机 / 小集群 Docker Compose 编排：
+# - 默认面向外部托管 PostgreSQL / Redis，通过 --env-file deploy/prod/.env.prod 注入凭据；
+# - 单机自带数据库可追加 --profile local-db；同机监控栈（Prometheus + Grafana）追加 --profile observability；
+# - 落地实证 Go 运行时基线（GOGC=150 + GOMEMLIMIT=容器上限 82%）、多副本 redirector、非 root 只读容器与优雅摘流宽限。
+#
+# 示例（托管 DB + 监控）：
+#   docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod --profile observability up -d
+# 示例（单机全栈含内置 DB + 监控）：
+#   docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod --profile local-db --profile observability up -d
+
+x-ori-common: &ori-common
+  image: ${ORI_IMAGE:-ghcr.io/xiaoyu994/ori:v1.0.0}
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=32m,noexec,nosuid
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+  volumes:
+    - ./config.prod.yaml:/etc/ori/config.yaml:ro
+
+services:
+  # 一次性数据库迁移任务：使用具备 DDL 权限的 MIGRATE_DATABASE_URL，完成后退出。
+  # required: false 仅在启用 --profile local-db 时等待内置 postgres 健康；托管外部库场景自动跳过。
+  migrate:
+    <<: *ori-common
+    restart: "no"
+    command: ["migrate", "up"]
+    environment:
+      MIGRATE_DATABASE_URL: ${MIGRATE_DATABASE_URL:?MIGRATE_DATABASE_URL is required}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    networks:
+      - internal
+
+  # 公开跳转数据面：默认 2 副本水平负载；通过 mem_limit=256m + GOGC=150 + GOMEMLIMIT=210MiB 稳态控堆并兼顾 CPU 缓存局部性。
+  redirector:
+    <<: *ori-common
+    command: ["redirector"]
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+        reservations:
+          cpus: "0.25"
+          memory: 96M
+    mem_limit: 256m
+    environment:
+      ORI_ENV: ${ORI_ENV:-production}
+      ORI_CONFIG: /etc/ori/config.yaml
+      GOGC: "150"
+      GOMEMLIMIT: "210MiB"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:-}
+      VISITOR_SALT: ${VISITOR_SALT:?VISITOR_SALT is required}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+      migrate:
+        condition: service_completed_successfully
+    # 覆盖 DRAIN_DELAY(5s) + HTTP Shutdown(10s) + 点击缓冲排空(10s) + 写库/收尾余量，避免提前 SIGKILL。
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    networks:
+      - edge
+      - internal
+
+  # 管理控制面 API（可选挂载 ../../web/dist:/srv/web:ro 并在 config.prod.yaml 设 web_dist_dir: "/srv/web"）。
+  console:
+    <<: *ori-common
+    command: ["console", "serve"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+        reservations:
+          cpus: "0.25"
+          memory: 96M
+    mem_limit: 256m
+    environment:
+      ORI_ENV: ${ORI_ENV:-production}
+      ORI_CONFIG: /etc/ori/config.yaml
+      GOGC: "150"
+      GOMEMLIMIT: "210MiB"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      SMS_WEBHOOK_TOKEN: ${SMS_WEBHOOK_TOKEN:-}
+      WEBHOOK_SECRET_KEY: ${WEBHOOK_SECRET_KEY:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 35s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9091/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    networks:
+      - edge
+      - internal
+
+  # 异步后台任务执行器（风控扫描、Webhook 投递、邀请邮件、CSV 批量导入与分区/过期清理）。
+  worker:
+    <<: *ori-common
+    command: ["console", "worker"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+        reservations:
+          cpus: "0.25"
+          memory: 96M
+    mem_limit: 256m
+    environment:
+      ORI_ENV: ${ORI_ENV:-production}
+      ORI_CONFIG: /etc/ori/config.yaml
+      GOGC: "150"
+      GOMEMLIMIT: "210MiB"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:-}
+      WEBHOOK_SECRET_KEY: ${WEBHOOK_SECRET_KEY:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      RISK_GSB_API_KEY: ${RISK_GSB_API_KEY:-}
+      RISK_LLM_API_KEY: ${RISK_LLM_API_KEY:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+      migrate:
+        condition: service_completed_successfully
+    # 留足单任务 job_timeout(20s) + 优雅收尾余量。
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    networks:
+      - internal
+
+  # 公网自动 TLS 边缘网关（仅接入 edge 网络，不直通数据库、Redis 与任何运维端口）。
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ORI_PUBLIC_HOST: ${ORI_PUBLIC_HOST:?ORI_PUBLIC_HOST is required}
+      ORI_CONSOLE_HOST: ${ORI_CONSOLE_HOST:?ORI_CONSOLE_HOST is required}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      redirector:
+        condition: service_healthy
+      console:
+        condition: service_healthy
+    networks:
+      - edge
+
+  # 可选单机内置数据库（--profile local-db；生产规模推荐外部托管 PG + Redis）。
+  postgres:
+    profiles: ["local-db"]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - max_connections=150
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ori}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required for local-db}
+      POSTGRES_DB: ${POSTGRES_DB:-ori}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ori} -d ${POSTGRES_DB:-ori}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - internal
+
+  redis:
+    profiles: ["local-db"]
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD is required for local-db}
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - internal
+
+  # 可选内网可观测性栈（--profile observability；仅绑定宿主机回环，建议经 SSH 隧道或 VPN 访问）。
+  prometheus:
+    profiles: ["observability"]
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.prod.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus.prod.yml:/etc/prometheus/prometheus.prod.yml:ro
+      - ../alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prom_data:/prometheus
+    networks:
+      - internal
+
+  grafana:
+    profiles: ["observability"]
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required for observability}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ori-overview.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - internal
+
+networks:
+  # edge 仅接入公网反代与业务 HTTP 端口，与数据库、Redis、worker 及所有运维端口隔离。
+  edge:
+  # internal 承载后端服务、DB/Redis 与监控抓取（保留出站路由以支持托管 RDS、OIDC、Webhook 与风控外呼）。
+  internal:
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata:
+  prom_data:
+  grafana_data:

@@ -22,6 +22,8 @@ vendor/
 .env
 config.yaml
 config.local.yaml
+deploy/prod/.env.prod
+deploy/k8s/secret.yaml
 
 # make prometheus / make up 按监听端口生成
 deploy/prometheus.local.yml

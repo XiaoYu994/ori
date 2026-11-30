@@ -1,0 +1,184 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redirector
+  namespace: ori
+  labels:
+    app.kubernetes.io/name: redirector
+    app.kubernetes.io/component: redirector
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redirector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redirector
+        app.kubernetes.io/component: redirector
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      automountServiceAccountToken: false
+      # 应用收到 SIGTERM 后立即切 /readyz=503 并等待 drain_delay(5s) 再关停 HTTP(10s) 与排空点击缓冲(10s+写库)，
+      # 45s 宽限保证零在途请求与点击丢失。
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: redirector
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: redirector
+          image: ghcr.io/xiaoyu994/ori:v1.0.0
+          args: ["redirector"]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: ops
+              containerPort: 9090
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: ORI_ENV
+              value: "production"
+            - name: ORI_CONFIG
+              value: "/etc/ori/config.yaml"
+            # 实证生产基线：GOGC=150 + GOMEMLIMIT≈limits.memory 的 82%，防 OOM 同时兼顾 CPU L2/L3 缓存局部性。
+            - name: GOGC
+              value: "150"
+            - name: GOMEMLIMIT
+              value: "210MiB"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ori-secrets
+                  key: DATABASE_URL
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: ori-secrets
+                  key: REDIS_URL
+                  optional: true
+            - name: VISITOR_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: ori-secrets
+                  key: VISITOR_SALT
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: ori-secrets
+                  key: OTEL_EXPORTER_OTLP_ENDPOINT
+                  optional: true
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "96Mi"
+            limits:
+              cpu: "1000m"
+              memory: "256Mi"
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: ops
+            failureThreshold: 10
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: ops
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: ops
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 2
+          volumeMounts:
+            - name: config
+              mountPath: /etc/ori
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: ori-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redirector
+  namespace: ori
+  labels:
+    app.kubernetes.io/name: redirector
+    app.kubernetes.io/component: redirector
+spec:
+  selector:
+    app.kubernetes.io/name: redirector
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: ops
+      port: 9090
+      targetPort: ops
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redirector
+  namespace: ori
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redirector
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: redirector
+  namespace: ori
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: redirector
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
