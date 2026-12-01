@@ -98,8 +98,30 @@ type gsbResponse struct {
 	} `json:"matches"`
 }
 
-// Check 查询 Safe Browsing 威胁库。请求或响应错误时剥离 URL 查询参数，防止 API Key 泄露到错误链。
+// Check 查询单条 URL 是否命中 Safe Browsing 威胁库。
 func (c *GSBClient) Check(ctx context.Context, rawURL string) (Verdict, error) {
+	return c.CheckBatch(ctx, []string{rawURL})
+}
+
+// CheckBatch 批量查询 Safe Browsing 威胁库（自动去重）。请求或响应错误时剥离 URL 查询参数，防止 API Key 泄露到错误链。
+func (c *GSBClient) CheckBatch(ctx context.Context, rawURLs []string) (Verdict, error) {
+	entries := make([]gsbThreatEntry, 0, len(rawURLs))
+	seen := make(map[string]struct{}, len(rawURLs))
+	for _, raw := range rawURLs {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		entries = append(entries, gsbThreatEntry{URL: u})
+	}
+	if len(entries) == 0 {
+		return Verdict{Unsafe: false, Stage: StageGSB, Outcome: OutcomeSafe}, nil
+	}
+
 	opCtx := ctx
 	var cancel context.CancelFunc
 	if c.timeout > 0 {
@@ -118,7 +140,7 @@ func (c *GSBClient) Check(ctx context.Context, rawURL string) (Verdict, error) {
 			ThreatTypes:      []string{"MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION"},
 			PlatformTypes:    []string{"ANY_PLATFORM"},
 			ThreatEntryTypes: []string{"URL"},
-			ThreatEntries:    []gsbThreatEntry{{URL: rawURL}},
+			ThreatEntries:    entries,
 		},
 	}
 	payload, err := json.Marshal(reqBody)

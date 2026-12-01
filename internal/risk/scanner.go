@@ -168,6 +168,7 @@ func (e blockedRedirectError) Error() string {
 
 type rateLimitError struct {
 	stage      string
+	outcome    string // 空时默认 OutcomeRateLimited；LLM 本地预算延迟为 OutcomeBudgetLimited
 	host       string
 	retryAfter time.Duration
 	deferOnly  bool
@@ -263,7 +264,7 @@ func NewRuleScanner(opts RuleScannerOptions) *RuleScanner {
 		} else if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
-		if v, matched := s.matchURL(req.URL, true); matched {
+		if v, matched := s.matchURLWithKind(req.URL, urlMatchRedirect); matched {
 			return blockedRedirectError{verdict: v}
 		}
 		// 对跳转到不同目标站点的重定向补做按 host 限速，防止多入口域汇聚打爆同一落地域名。
@@ -393,11 +394,13 @@ func (s *RuleScanner) FetchAndInspect(ctx context.Context, u *url.URL, trimmed s
 	defer func() { _ = resp.Body.Close() }()
 
 	finalURL := trimmed
+	finalU := u
 	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL.String()
+		finalU = resp.Request.URL
+		finalURL = finalU.String()
 		// 纵深兜底：若自定义 RoundTripper 未经过 CheckRedirect 即改写了最终请求 URL，仍在状态码判断前复核。
 		if finalURL != trimmed {
-			if v, matched := s.matchURL(resp.Request.URL, true); matched {
+			if v, matched := s.matchURLWithKind(finalU, urlMatchRedirect); matched {
 				return v, PageContent{FinalURL: finalURL}, nil
 			}
 		}
@@ -427,6 +430,17 @@ func (s *RuleScanner) FetchAndInspect(ctx context.Context, u *url.URL, trimmed s
 			Stage:   StageFetch,
 			Outcome: OutcomeBinarySkipped,
 		}, page, nil
+	}
+
+	resolvePageTargets(&page, finalU)
+	for _, target := range page.EmbeddedTargets() {
+		targetU, perr := url.Parse(target)
+		if perr != nil {
+			continue
+		}
+		if v, matched := s.matchURLWithKind(targetU, urlMatchEmbedded); matched {
+			return v, page, nil
+		}
 	}
 
 	if reason, kw, matched := s.matchText(page.CombinedText()); matched {
@@ -461,7 +475,15 @@ func (s *RuleScanner) Scan(ctx context.Context, targetURL string) (Verdict, erro
 	return v, err
 }
 
-func (s *RuleScanner) matchURL(u *url.URL, isRedirect bool) (Verdict, bool) {
+type urlMatchKind uint8
+
+const (
+	urlMatchDirect urlMatchKind = iota
+	urlMatchRedirect
+	urlMatchEmbedded
+)
+
+func (s *RuleScanner) matchURLWithKind(u *url.URL, kind urlMatchKind) (Verdict, bool) {
 	if u == nil {
 		return Verdict{}, false
 	}
@@ -469,8 +491,11 @@ func (s *RuleScanner) matchURL(u *url.URL, isRedirect bool) (Verdict, bool) {
 	if host != "" {
 		if reason, matched := s.matchHost(host); matched {
 			prefix := "blocked host: "
-			if isRedirect {
+			switch kind {
+			case urlMatchRedirect:
 				prefix = "blocked redirect host: "
+			case urlMatchEmbedded:
+				prefix = "blocked embedded target host: "
 			}
 			return Verdict{
 				Unsafe:  true,
@@ -483,8 +508,11 @@ func (s *RuleScanner) matchURL(u *url.URL, isRedirect bool) (Verdict, bool) {
 	}
 	if reason, kw, matched := s.matchText(u.String()); matched {
 		prefix := "matched url keyword: "
-		if isRedirect {
+		switch kind {
+		case urlMatchRedirect:
 			prefix = "matched redirect url keyword: "
+		case urlMatchEmbedded:
+			prefix = "matched embedded target url keyword: "
 		}
 		return Verdict{
 			Unsafe:  true,

@@ -602,7 +602,7 @@ worker:
       mode: shadow
       min_confidence: 0.9
       timeout: 6s
-      max_per_min: 60
+      max_per_min: 120
 `,
 			env: map[string]string{
 				"WORKER_ADDR":      "127.0.0.1:8082",
@@ -631,7 +631,7 @@ worker:
 				RiskBlockedKeywords:           map[string]link.BanReason{"smoke-phish": link.BanReasonPhishing},
 				OutboundAllowedPorts:          []int{80, 443, 8443},
 				RiskGSB:                       RiskGSBConfig{APIKey: "gsb-key", BaseURL: "https://safebrowsing.example.com", Timeout: 4 * time.Second},
-				RiskLLM:                       RiskLLMConfig{BaseURL: "https://llm.example.com/v1", APIKey: "llm-key", Model: "deepseek-chat", Mode: "shadow", MinConfidence: 0.9, Timeout: 6 * time.Second, MaxPerMin: 60},
+				RiskLLM:                       RiskLLMConfig{BaseURL: "https://llm.example.com/v1", APIKey: "llm-key", Model: "deepseek-chat", Mode: "shadow", MinConfidence: 0.9, Timeout: 6 * time.Second, MaxPerMin: 120},
 				WebhookTimeout:                webhook.DefaultTimeout,
 				WebhookHostRateLimit:          webhook.DefaultHostRateLimit,
 				WebhookRetryBaseDelay:         webhook.DefaultRetryBaseDelay,

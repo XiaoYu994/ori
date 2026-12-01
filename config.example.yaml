@@ -139,7 +139,7 @@ worker:
       mode: "ban"         # ban 或 shadow
       min_confidence: 0.85
       timeout: "8s"
-      max_per_min: 30
+      max_per_min: 60
   # Webhook 可靠投递参数（通过 WEBHOOK_SECRET_KEY 注入 64 位 hex 主密钥后启用）。
   webhook:
     timeout: "5s"

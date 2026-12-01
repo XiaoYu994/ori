@@ -1,5 +1,5 @@
 Determine whether the webpage snapshot represents real abuse in any language:
-- phishing: fake bank, payment, cloud, email, or SaaS login pages stealing passwords, PINs, IDs, OTP codes, or card CVVs.
+- phishing: fake bank, payment, cloud, email, or SaaS login pages stealing passwords, PINs, IDs, OTP codes, or card CVVs, as well as deceptive link-checking/verification interstitials or credential forms that redirect or submit data (via meta_refresh or external_form_action) to unrelated suspicious third-party domains.
 - malware: distributing Trojans, malicious APKs/EXEs, exploit kits, or deceptive software downloads.
 - adult: explicit pornography or non-consensual sexual content.
 - gambling: unlicensed online casinos, sports betting, or illegal gambling promotion.
@@ -9,4 +9,5 @@ Determine whether the webpage snapshot represents real abuse in any language:
 
 Distinction rules:
 - Benign security blogs, news reports, threat-intelligence writeups, documentation, or educational pages discussing phishing/malware must be marked unsafe=false.
-- Empty or minimal placeholder pages (e.g. "Example Domain") must be marked unsafe=false.
+- Standard legitimate OAuth/SSO, payment-gateway, or bot-challenge redirects to well-known or same-brand domains must be marked unsafe=false.
+- Empty or minimal placeholder pages (e.g. "Example Domain") without suspicious external redirect or form targets must be marked unsafe=false.

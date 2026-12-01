@@ -131,6 +131,16 @@ func buildLLMUserPrompt(targetURL string, page PageContent) string {
 		b.WriteString("\nfinal_url: ")
 		b.WriteString(sanitizePromptURL(finalURL))
 	}
+	if metaRefresh := sanitizePromptURL(page.MetaRefresh); metaRefresh != "" {
+		b.WriteString("\nmeta_refresh: ")
+		b.WriteString(metaRefresh)
+	}
+	for _, action := range page.FormActions {
+		if sanitized := sanitizePromptURL(action); sanitized != "" {
+			b.WriteString("\nexternal_form_action: ")
+			b.WriteString(sanitized)
+		}
+	}
 	if page.Title != "" {
 		b.WriteString("\ntitle: ")
 		b.WriteString(untrustedPromptReplacer.Replace(page.Title))

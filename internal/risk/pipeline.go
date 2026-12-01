@@ -3,6 +3,7 @@ package risk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 )
@@ -62,6 +63,19 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 		return localVerdict, nil
 	}
 
+	// 若已启用 L3 LLM 且本地预算已耗尽，提前退让队列延迟执行，避免先白跑 L1 GSB 与 L2 外网抓取。
+	if p.llm != nil {
+		if delay := p.llm.BudgetDelay(); delay > 0 {
+			return Verdict{}, rateLimitError{
+				stage:      StageLLM,
+				outcome:    OutcomeBudgetLimited,
+				retryAfter: delay,
+				deferOnly:  true,
+				err:        fmt.Errorf("llm budget limited, retry after %s", delay),
+			}
+		}
+	}
+
 	degraded := false
 
 	// L1: 可选 Google Safe Browsing 查验入口 URL；失败时 fail-open 降级继续走 L2。
@@ -78,7 +92,7 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 		}
 	}
 
-	// L2: 安全抓取（含重定向黑名单、每跳限速与 HTML 净文本提取）与正文关键词匹配。
+	// L2: 安全抓取（含重定向黑名单、每跳限速、HTML 净文本及跳转/跨域表单提取）与规则匹配。
 	fv, page, err := p.rules.FetchAndInspect(ctx, u, trimmed)
 	if err != nil {
 		return Verdict{}, err
@@ -87,17 +101,28 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 		return fv, nil
 	}
 
-	// 若目标站发生了 3xx 重定向，即使落地页返回 4xx 或二进制体，也应先对真实落地 URL 补做一次 GSB 查验。
-	if p.gsb != nil && page.FinalURL != "" && page.FinalURL != trimmed {
-		gv, gerr := p.gsb.Check(ctx, page.FinalURL)
-		if gerr != nil {
-			if ctx.Err() != nil {
-				return Verdict{}, ctx.Err()
+	// 若目标站发生了 3xx 重定向或 HTML 内嵌 meta refresh / 跨域 form action，统一在 L1 批量复核（去重）。
+	if p.gsb != nil {
+		var postTargets []string
+		if page.FinalURL != "" && page.FinalURL != trimmed {
+			postTargets = append(postTargets, page.FinalURL)
+		}
+		for _, target := range page.EmbeddedTargets() {
+			if target != trimmed {
+				postTargets = append(postTargets, target)
 			}
-			p.recordGSBFallback(ctx, gerr)
-			degraded = true
-		} else if gv.Unsafe {
-			return gv, nil
+		}
+		if len(postTargets) > 0 {
+			gv, gerr := p.gsb.CheckBatch(ctx, postTargets)
+			if gerr != nil {
+				if ctx.Err() != nil {
+					return Verdict{}, ctx.Err()
+				}
+				p.recordGSBFallback(ctx, gerr)
+				degraded = true
+			} else if gv.Unsafe {
+				return gv, nil
+			}
 		}
 	}
 
@@ -108,14 +133,14 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 		return fv, nil
 	}
 
-	// L3: 可选 LLM 语义研判。仅对提取出的有效净文本运行。
-	if p.llm != nil && page.CombinedText() != "" {
+	// L3: 可选 LLM 语义研判。对提取出的净文本或页面内嵌跳转/跨域表单信号运行。
+	if p.llm != nil && page.HasSignals() {
 		lv, lerr := p.llm.Judge(ctx, trimmed, page)
 		if lerr != nil {
 			if ctx.Err() != nil {
 				return Verdict{}, ctx.Err()
 			}
-			// 上游 429 交由 handler 走 RetryAfter 退避重排（末次尝试再 fail-open）。
+			// 上游 429（RetryAfter）与本地预算耗尽（Defer）均交由 handler 重排任务。
 			if _, ok := errors.AsType[rateLimitError](lerr); ok {
 				return Verdict{}, lerr
 			}

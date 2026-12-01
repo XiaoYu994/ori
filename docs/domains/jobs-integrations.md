@@ -24,9 +24,9 @@
 
 - **L0 -> L1 -> L2 -> L3 责任链**：
   - **L0 本地规则短路**：统一剥离 FQDN 尾点，依次检查 `blocked_hosts`（黑名单优先，支持 IPv6）→ `allowed_hosts` → 入口 URL `blocked_keywords`。
-  - **L1 可选威胁情报（Google Safe Browsing v4）**：配置 `RISK_GSB_API_KEY` 时检查入口 URL 与 3xx 重定向最终落地 URL；错误与追踪均剥离 `?key=`；429/5xx 时 fail-open 降级继续走 L2 并标结果 `Uncacheable`。
-  - **L2 防 SSRF 安全抓取 + HTML 净文本提取**：复用零业务依赖包 `internal/platform/safehttp`（禁止先查 DNS 再拨号，解析全 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 以外端口后直连已验 IP；跨域名重定向补做 `HostLimiter` 限速）；跳过二进制流，流式剥离 `<script>`/`<style>` 等标签提取 `<title>`、`<meta description>` 与最多 `4 KiB` 净文本。正式编译无关闭 SSRF 开关（测试放行严格隔离在 `//go:build devtest` 的 `--allow-test-host`）。
-  - **L3 可选 LLM 语义研判**：通过 `PolicyProvider`（嵌入 `prompts/risk_policy.txt` + 哈希版本）、防注入 `PromptAssembler`（`<untrusted_page_data>` 转义）与 `ChatModel`（OpenAI 兼容接口）实现；支持 `ban`/`shadow` 模式、每分钟预算限流（默认 `30/min`）、429 按 `Retry-After` 退避及厂商内容审核拦截（`outcome=filtered`，不重试、不误封、不写安全缓存）。
+  - **L1 可选威胁情报（Google Safe Browsing v4）**：配置 `RISK_GSB_API_KEY` 时检查入口 URL，并在 L2 抓取后经 `CheckBatch` 批量补查 3xx 重定向最终落地 URL 以及 HTML 内嵌的 `meta refresh` / 跨域 `form action` 目标；错误与追踪均剥离 `?key=`；429/5xx 时 fail-open 降级继续走后续层级并标结果 `Uncacheable`。
+  - **L2 防 SSRF 安全抓取 + HTML 净文本与结构信号提取**：复用零业务依赖包 `internal/platform/safehttp`（禁止先查 DNS 再拨号，解析全 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 以外端口后直连已验 IP；跨域名重定向补做 `HostLimiter` 限速）；跳过二进制流，流式剥离 `<script>`/`<style>` 等标签提取 `<title>`、`<meta description>`、最多 `4 KiB` 净文本，以及 `<meta http-equiv="refresh">` 与跨域 `<form action>`（去重上限 `5` 条）送回 L0 规则复核。正式编译无关闭 SSRF 开关（测试放行严格隔离在 `//go:build devtest` 的 `--allow-test-host`）。
+  - **L3 可选 LLM 语义研判**：通过 `PolicyProvider`（嵌入 `prompts/risk_policy.txt` + 哈希版本）、防注入 `PromptAssembler`（`<untrusted_page_data>` 转义，附带 `meta_refresh` 与 `external_form_action`）与 `ChatModel`（OpenAI 兼容接口）实现；支持 `ban`/`shadow` 模式、每分钟预算限流（默认 `60/min`，本地预算耗尽前移至 L1/L2 前触发 `job.Defer` 延迟排队等待令牌恢复而不消耗重试次数或直接放行）、429 按 `Retry-After` 退避及厂商内容审核拦截（`outcome=filtered`，不重试、不误封、不写安全缓存）。
 - **防误封与缓存治理**：
   - `VerdictCache`（`ori:risk:url:<sha256>`，fail-open）将启用层规则指纹（含策略哈希、不含密钥）编入缓存键，重启改配置自动失效；4xx/降级/`shadow`/低置信度不写安全缓存。
   - 封禁调用 `BanIfURL` 核对 `links.url` 未改写才生效（遇竞态改 URL 或已删除直接 `job.Skip`）；命中软删行会同步拉出回收站留证；封禁写 Redis 负缓存失败仅记 Warn 不重抓外网。

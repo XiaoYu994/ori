@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -88,6 +89,81 @@ func TestExtractPageContent(t *testing.T) {
 			if cr.reads != 0 {
 				t.Errorf("ExtractPageContent(%q) read %d times from binary body, want 0", ct, cr.reads)
 			}
+		}
+	})
+
+	t.Run("extracts meta refresh and resolves cross-host form actions while ignoring noscript and unsafe schemes", func(t *testing.T) {
+		doc := `<!doctype html>
+<html>
+<head>
+  <title>Checking link...</title>
+  <noscript><meta http-equiv="refresh" content="0; url=https://noscript.example/ignored"></noscript>
+  <meta http-equiv="REFRESH" content="5, url='https://evil.test/login#frag'">
+</head>
+<body>
+  <form action="/search1"></form>
+  <form action="/search2"></form>
+  <form action="/search3"></form>
+  <form action="/search4"></form>
+  <form action="/search5"></form>
+  <form action="/search6"></form>
+  <form action="javascript:alert(1)"></form>
+  <form action="#anchor"></form>
+  <form action=""></form>
+  <form action="https://ra4t0yao.espetinhodomarcos.com.br/m6u68GeW9nZXNo"></form>
+  <form action="https://ra4t0yao.espetinhodomarcos.com.br/m6u68GeW9nZXNo"></form>
+  <form action="//cdn-drop.example/collect"></form>
+  <form action="https://[2001:db8::1]:8443/steal"></form>
+  <form action="https://four.example/b"></form>
+  <form action="https://five.example/c"></form>
+  <form action="https://six.example/overflow"></form>
+</body>
+</html>`
+		page, err := ExtractPageContent("text/html", strings.NewReader(doc), DefaultMaxBodyBytes, DefaultMaxExtractedTextBytes)
+		if err != nil {
+			t.Fatalf("ExtractPageContent error = %v", err)
+		}
+		baseU, _ := url.Parse("https://mongi.com.tw/")
+		page.FinalURL = "https://mongi.com.tw/"
+		resolvePageTargets(&page, baseU)
+
+		if page.MetaRefresh != "https://evil.test/login" {
+			t.Errorf("MetaRefresh = %q, want https://evil.test/login", page.MetaRefresh)
+		}
+		wantActions := []string{
+			"https://ra4t0yao.espetinhodomarcos.com.br/m6u68GeW9nZXNo",
+			"https://cdn-drop.example/collect",
+			"https://[2001:db8::1]:8443/steal",
+			"https://four.example/b",
+			"https://five.example/c",
+		}
+		if !slices.Equal(page.FormActions, wantActions) {
+			t.Errorf("FormActions = %v, want %v", page.FormActions, wantActions)
+		}
+		if !page.HasSignals() {
+			t.Error("expected HasSignals() = true")
+		}
+
+		// 自刷新地址应被剥离，即便 FinalURL 含大写、默认端口或无 base 也应正确识别。
+		selfDoc := `<html><head><meta http-equiv="refresh" content="3; url=/"></head><body></body></html>`
+		selfPage, err := ExtractPageContent("text/html", strings.NewReader(selfDoc), DefaultMaxBodyBytes, DefaultMaxExtractedTextBytes)
+		if err != nil {
+			t.Fatalf("ExtractPageContent self error = %v", err)
+		}
+		selfPage.FinalURL = "https://MONGI.COM.TW:443/"
+		resolvePageTargets(&selfPage, baseU)
+		if selfPage.MetaRefresh != "" {
+			t.Errorf("self MetaRefresh = %q, want empty", selfPage.MetaRefresh)
+		}
+		selfNoBaseDoc := `<html><head><meta http-equiv="refresh" content="3; url=https://mongi.com.tw/"></head><body></body></html>`
+		selfNoBasePage, err := ExtractPageContent("text/html", strings.NewReader(selfNoBaseDoc), DefaultMaxBodyBytes, DefaultMaxExtractedTextBytes)
+		if err != nil {
+			t.Fatalf("ExtractPageContent selfNoBase error = %v", err)
+		}
+		selfNoBasePage.FinalURL = "https://MONGI.COM.TW:443/"
+		resolvePageTargets(&selfNoBasePage, nil)
+		if selfNoBasePage.MetaRefresh != "" {
+			t.Errorf("selfNoBase MetaRefresh = %q, want empty", selfNoBasePage.MetaRefresh)
 		}
 	})
 }
@@ -322,7 +398,7 @@ func TestLLMJudge(t *testing.T) {
 		}
 	})
 
-	t.Run("enforces local budget limit without dialing upstream", func(t *testing.T) {
+	t.Run("enforces local budget limit via defer without dialing upstream", func(t *testing.T) {
 		var llmHits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			llmHits.Add(1)
@@ -343,13 +419,72 @@ func TestLLMJudge(t *testing.T) {
 		if err != nil || v1.Outcome != OutcomeSafe {
 			t.Fatalf("first Judge = (%+v, %v)", v1, err)
 		}
-		v2, err := judge.Judge(ctx, "https://example.com/2", PageContent{Text: "second"})
-		if err != nil || v2.Unsafe || !v2.Uncacheable || v2.Outcome != OutcomeBudgetLimited {
-			t.Fatalf("budget limited Judge = (%+v, %v)", v2, err)
+		_, err = judge.Judge(ctx, "https://example.com/2", PageContent{Text: "second"})
+		rle, ok := errors.AsType[rateLimitError](err)
+		if !ok || !rle.deferOnly || rle.stage != StageLLM || rle.outcome != OutcomeBudgetLimited || rle.retryAfter < minLLMBudgetDeferDelay {
+			t.Fatalf("budget limited Judge err = %v, want deferOnly rateLimitError(llm/budget_limited)", err)
 		}
 		if llmHits.Load() != 1 {
 			t.Fatalf("llmHits = %d, want 1 (second call short-circuited locally)", llmHits.Load())
 		}
+	})
+
+	t.Run("local budget cancels rejected reservations, recovers after interval, and ignores canceled ctx", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stub := &stubChatModel{
+				desc: ModelDescriptor{Provider: "stub", Model: "test-model"},
+				fn: func(context.Context, ChatRequest) (ChatResponse, error) {
+					return ChatResponse{Content: `{"unsafe":false,"reason":"other","confidence":0.95,"summary":"ok"}`}, nil
+				},
+			}
+			judge, err := NewLLMJudge(LLMOptions{
+				ModelClient: stub,
+				MaxPerMin:   1, // 1/min => 1 token per 60s, burst=1
+			})
+			if err != nil {
+				t.Fatalf("NewLLMJudge: %v", err)
+			}
+
+			// 已取消 ctx 不得消耗唯一令牌。
+			canceledCtx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if _, err := judge.Judge(canceledCtx, "https://example.com/canceled", PageContent{Text: "x"}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled Judge err = %v, want context.Canceled", err)
+			}
+			if stub.calls.Load() != 0 {
+				t.Fatalf("stub calls after canceled ctx = %d, want 0", stub.calls.Load())
+			}
+
+			// 第一次正常调用消耗唯一令牌。
+			if v, err := judge.Judge(context.Background(), "https://example.com/1", PageContent{Text: "first"}); err != nil || v.Outcome != OutcomeSafe {
+				t.Fatalf("first Judge = (%+v, %v)", v, err)
+			}
+			// 连续多次被拒不得透支未来配额。
+			for i := range 10 {
+				if delay := judge.BudgetDelay(); delay < minLLMBudgetDeferDelay {
+					t.Fatalf("attempt %d BudgetDelay = %v, want >= %v", i, delay, minLLMBudgetDeferDelay)
+				}
+				_, err := judge.Judge(context.Background(), "https://example.com/2", PageContent{Text: "second"})
+				if rle, ok := errors.AsType[rateLimitError](err); !ok || !rle.deferOnly || rle.outcome != OutcomeBudgetLimited {
+					t.Fatalf("attempt %d err = %v, want defer rateLimitError", i, err)
+				}
+			}
+			if stub.calls.Load() != 1 {
+				t.Fatalf("stub calls during limit = %d, want 1", stub.calls.Load())
+			}
+
+			// 虚拟时钟推进 60s 后令牌恢复，窥探与执行均可立即放行。
+			time.Sleep(time.Minute)
+			if delay := judge.BudgetDelay(); delay != 0 {
+				t.Fatalf("BudgetDelay after 60s = %v, want 0", delay)
+			}
+			if v, err := judge.Judge(context.Background(), "https://example.com/3", PageContent{Text: "third"}); err != nil || v.Outcome != OutcomeSafe {
+				t.Fatalf("recovered Judge = (%+v, %v)", v, err)
+			}
+			if stub.calls.Load() != 2 {
+				t.Fatalf("stub calls after recovery = %d, want 2", stub.calls.Load())
+			}
+		})
 	})
 }
 
@@ -783,6 +918,218 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 			entrySrv.URL + "/to-403", landingSrv.URL + "/forbidden",
 		}; !slices.Equal(gsbChecked, want) {
 			t.Fatalf("gsbChecked = %v, want %v", gsbChecked, want)
+		}
+	})
+
+	t.Run("L3 LLM budget defer short-circuits before GSB/HTTP while L0 still passes", func(t *testing.T) {
+		var gsbHits, httpHits, llmHits atomic.Int32
+		gsbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gsbHits.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer gsbSrv.Close()
+
+		targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			httpHits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html><body>hello world</body></html>"))
+		}))
+		defer targetSrv.Close()
+
+		llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			llmHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"unsafe\":false,\"reason\":\"other\",\"confidence\":0.95,\"summary\":\"safe\"}"}}]}`))
+		}))
+		defer llmSrv.Close()
+
+		targetU, _ := url.Parse(targetSrv.URL)
+		reg := prometheus.NewRegistry()
+		metrics := NewMetrics(reg)
+		pub := &recordingEventPublisher{}
+		banner := &fakeBanner{fn: func(_ context.Context, code, _ string, _ link.BanReason, _ link.BanSource) (*link.Link, error) {
+			return &link.Link{Code: code, TenantID: 7}, nil
+		}}
+		rules := NewRuleScanner(RuleScannerOptions{
+			HTTPClient:   NewSafeHTTPClient(safehttp.ClientOptions{Timeout: time.Second, AllowedHostPorts: []string{targetU.Host}}),
+			AllowedHosts: []string{"trusted.example"},
+			BlockedHosts: map[string]link.BanReason{"blocked.example": link.BanReasonPhishing},
+		})
+		gsbClient, _ := NewGSBClient(GSBOptions{APIKey: "k", BaseURL: gsbSrv.URL})
+		llmJudge, _ := NewLLMJudge(LLMOptions{BaseURL: llmSrv.URL, Model: "m", MaxPerMin: 1})
+		pipeline, _ := NewPipeline(PipelineOptions{Rules: rules, GSB: gsbClient, LLM: llmJudge, Metrics: metrics})
+		h := NewHandler(HandlerOptions{Scanner: pipeline, Banner: banner, Events: pub, Metrics: metrics})
+
+		tenantID := int64(7)
+		makeTenantJob := func(p ScanPayload) job.Job {
+			b, _ := json.Marshal(p)
+			return job.Job{ID: 88, TenantID: &tenantID, Kind: job.KindLinkRiskScan, Payload: b, Attempts: 1, MaxAttempts: 5}
+		}
+
+		// 1) 首条扫描耗尽唯一 LLM 令牌。
+		if err := h(ctx, makeTenantJob(ScanPayload{Code: "first1", URL: targetSrv.URL + "/1"})); err != nil {
+			t.Fatalf("first scan err = %v", err)
+		}
+		if gsbHits.Load() != 1 || httpHits.Load() != 1 || llmHits.Load() != 1 {
+			t.Fatalf("first hits gsb=%d http=%d llm=%d, want 1/1/1", gsbHits.Load(), httpHits.Load(), llmHits.Load())
+		}
+
+		// 2) 第二条未命中 L0 的链接应在进 GSB/HTTP 前被 Defer，且不发布 passed 事件。
+		pub.events = nil
+		err := h(ctx, makeTenantJob(ScanPayload{Code: "defer1", URL: targetSrv.URL + "/2"}))
+		if delay, ok := job.DeferDelay(err); !ok || delay < minLLMBudgetDeferDelay {
+			t.Fatalf("budget limited err = %v, want job.Defer(>=%v)", err, minLLMBudgetDeferDelay)
+		}
+		if gsbHits.Load() != 1 || httpHits.Load() != 1 || llmHits.Load() != 1 {
+			t.Fatalf("deferred call hit external services: gsb=%d http=%d llm=%d", gsbHits.Load(), httpHits.Load(), llmHits.Load())
+		}
+		if got := testutil.ToFloat64(metrics.scans.WithLabelValues(StageLLM, OutcomeBudgetLimited)); got != 1 {
+			t.Errorf("scans{llm,budget_limited} = %v, want 1", got)
+		}
+		if len(pub.events) != 0 {
+			t.Errorf("published %d events on deferred scan, want 0", len(pub.events))
+		}
+
+		// 3) 预算耗尽期间 L0 黑白名单仍应立即短路。
+		if err := h(ctx, makeTenantJob(ScanPayload{Code: "allow1", URL: "https://trusted.example/docs"})); err != nil {
+			t.Fatalf("L0 allow while budget exhausted err = %v", err)
+		}
+		if err := h(ctx, makeTenantJob(ScanPayload{Code: "block1", URL: "https://blocked.example/phish"})); err != nil {
+			t.Fatalf("L0 block while budget exhausted err = %v", err)
+		}
+		if banner.calls.Load() != 1 {
+			t.Errorf("banner calls = %d, want 1", banner.calls.Load())
+		}
+		if gsbHits.Load() != 1 || httpHits.Load() != 1 || llmHits.Load() != 1 {
+			t.Fatalf("L0 calls leaked downstream: gsb=%d http=%d llm=%d", gsbHits.Load(), httpHits.Load(), llmHits.Load())
+		}
+	})
+
+	t.Run("L2 embedded targets trigger L0 rules, L1 batch GSB, and L3 LLM signals", func(t *testing.T) {
+		var gsbBatches [][]string
+		var llmPrompts []string
+
+		pageSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			switch r.URL.Path {
+			case "/l0-embed":
+				_, _ = w.Write([]byte(`<html><body><form action="https://drop.evil.test/steal"></form></body></html>`))
+			case "/l0-embed-ipv6":
+				_, _ = w.Write([]byte(`<html><body><form action="https://[2001:db8::1]/drop"></form></body></html>`))
+			case "/gsb-embed":
+				_, _ = w.Write([]byte(`<html><head><meta http-equiv="refresh" content="0;url=https://gsb-bad.example/hook"></head><body>Redirecting...<form action="https://extra-form.example/post"></form></body></html>`))
+			case "/meta-only":
+				_, _ = w.Write([]byte(`<html><head><meta http-equiv="refresh" content="0;url=https://drop.example/p"></head><body></body></html>`))
+			case "/interstitial":
+				_, _ = w.Write([]byte(`<html><head><title>Checking link...</title></head><body><h4>Please wait while the link is checked...</h4><form action="https://ra4t0yao.espetinhodomarcos.com.br/m6u68" method="GET"><button type="submit">Select this button if you are not automatically redirected.</button></form></body></html>`))
+			}
+		}))
+		defer pageSrv.Close()
+
+		gsbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body gsbRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode gsb req: %v", err)
+			}
+			urls := make([]string, 0, len(body.ThreatInfo.ThreatEntries))
+			hitPhish := false
+			for _, e := range body.ThreatInfo.ThreatEntries {
+				urls = append(urls, e.URL)
+				if e.URL == "https://gsb-bad.example/hook" {
+					hitPhish = true
+				}
+			}
+			gsbBatches = append(gsbBatches, urls)
+			w.Header().Set("Content-Type", "application/json")
+			if hitPhish {
+				_, _ = w.Write([]byte(`{"matches":[{"threatType":"SOCIAL_ENGINEERING"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer gsbSrv.Close()
+
+		llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req openAIChatRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Fatalf("decode llm req: %v", err)
+			}
+			userPrompt := req.Messages[1].Content
+			llmPrompts = append(llmPrompts, userPrompt)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(userPrompt, "external_form_action: https://ra4t0yao.espetinhodomarcos.com.br/m6u68") {
+				_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"unsafe\":true,\"reason\":\"phishing\",\"confidence\":0.94,\"summary\":\"deceptive redirect interstitial\"}"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"unsafe\":false,\"reason\":\"other\",\"confidence\":0.9,\"summary\":\"ok\"}"}}]}`))
+		}))
+		defer llmSrv.Close()
+
+		pageU, _ := url.Parse(pageSrv.URL)
+		rules := NewRuleScanner(RuleScannerOptions{
+			HTTPClient: NewSafeHTTPClient(safehttp.ClientOptions{Timeout: time.Second, AllowedHostPorts: []string{pageU.Host}}),
+			BlockedHosts: map[string]link.BanReason{
+				"evil.test":   link.BanReasonPhishing,
+				"2001:db8::1": link.BanReasonMalware,
+			},
+		})
+		gsbClient, _ := NewGSBClient(GSBOptions{APIKey: "k", BaseURL: gsbSrv.URL})
+		llmJudge, _ := NewLLMJudge(LLMOptions{BaseURL: llmSrv.URL, Model: "m", MaxPerMin: 100})
+		pipeline, _ := NewPipeline(PipelineOptions{Rules: rules, GSB: gsbClient, LLM: llmJudge})
+
+		// 1) 内嵌表单命中 L0 黑名单 -> L2 立即拦截，不走抓取后 GSB 也不调 LLM。
+		gsbBatches = nil
+		llmPrompts = nil
+		vL0, err := pipeline.Scan(ctx, pageSrv.URL+"/l0-embed")
+		if err != nil || !vL0.Unsafe || vL0.Stage != StageLocalHost || vL0.Detail != "blocked embedded target host: drop.evil.test" {
+			t.Fatalf("l0-embed verdict = (%+v, %v)", vL0, err)
+		}
+		if len(gsbBatches) != 1 || len(llmPrompts) != 0 {
+			t.Fatalf("l0-embed downstream calls: gsb=%v llm=%d, want 1 entry gsb & 0 llm", gsbBatches, len(llmPrompts))
+		}
+
+		gsbBatches = nil
+		llmPrompts = nil
+		vL0IPv6, err := pipeline.Scan(ctx, pageSrv.URL+"/l0-embed-ipv6")
+		if err != nil || !vL0IPv6.Unsafe || vL0IPv6.Stage != StageLocalHost || vL0IPv6.Reason != link.BanReasonMalware || vL0IPv6.Detail != "blocked embedded target host: 2001:db8::1" {
+			t.Fatalf("l0-embed-ipv6 verdict = (%+v, %v)", vL0IPv6, err)
+		}
+		if len(gsbBatches) != 1 || len(llmPrompts) != 0 {
+			t.Fatalf("l0-embed-ipv6 downstream calls: gsb=%v llm=%d, want 1 entry gsb & 0 llm", gsbBatches, len(llmPrompts))
+		}
+
+		// 2) 内嵌 meta refresh / form action 经一次批量 GSB 检查拦截，不调 LLM。
+		gsbBatches = nil
+		llmPrompts = nil
+		vGSB, err := pipeline.Scan(ctx, pageSrv.URL+"/gsb-embed")
+		if err != nil || !vGSB.Unsafe || vGSB.Stage != StageGSB || vGSB.Reason != link.BanReasonPhishing {
+			t.Fatalf("gsb-embed verdict = (%+v, %v)", vGSB, err)
+		}
+		if len(gsbBatches) != 2 || len(llmPrompts) != 0 {
+			t.Fatalf("gsb-embed calls: gsb=%v llm=%d, want 2 gsb batches & 0 llm", gsbBatches, len(llmPrompts))
+		}
+		if wantBatch := []string{"https://gsb-bad.example/hook", "https://extra-form.example/post"}; !slices.Equal(gsbBatches[1], wantBatch) {
+			t.Fatalf("post-fetch GSB batch = %v, want %v", gsbBatches[1], wantBatch)
+		}
+
+		// 3) 无可见正文的纯 meta refresh 页面仍能进入 L3 LLM 且提示词包含 meta_refresh。
+		llmPrompts = nil
+		vMeta, err := pipeline.Scan(ctx, pageSrv.URL+"/meta-only")
+		if err != nil || vMeta.Unsafe || vMeta.Stage != StageLLM {
+			t.Fatalf("meta-only verdict = (%+v, %v)", vMeta, err)
+		}
+		if len(llmPrompts) != 1 || !strings.Contains(llmPrompts[0], "meta_refresh: https://drop.example/p") {
+			t.Fatalf("meta-only LLM prompts = %v", llmPrompts)
+		}
+
+		// 4) 中转壳页面（Checking link... + 跨域 form action）向 LLM 暴露 external_form_action 并可触发封禁。
+		llmPrompts = nil
+		vShell, err := pipeline.Scan(ctx, pageSrv.URL+"/interstitial")
+		if err != nil || !vShell.Unsafe || vShell.Stage != StageLLM || vShell.Reason != link.BanReasonPhishing {
+			t.Fatalf("interstitial verdict = (%+v, %v)", vShell, err)
+		}
+		if len(llmPrompts) != 1 || !strings.Contains(llmPrompts[0], "external_form_action: https://ra4t0yao.espetinhodomarcos.com.br/m6u68") {
+			t.Fatalf("interstitial LLM prompts = %v", llmPrompts)
 		}
 	})
 }

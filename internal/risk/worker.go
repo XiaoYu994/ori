@@ -92,7 +92,7 @@ NewHandler 返回处理 link.risk_scan 任务的 job.Handler：
 1. 解析载荷，损坏时标为 Permanent 直接进入 dead；
 2. 查 Redis 结果缓存（fail-open），命中时免出站抓取；
 3. 调用 Scanner 扫描（按 host 限速已沉降到抓取前，L0 本地规则免受限速拖累）：
-  - HostLimiter 限流 -> job.Defer（不扣尝试次数）；
+  - HostLimiter 限流或 LLM 本地预算耗尽 -> job.Defer（不扣尝试次数）；
   - LLM 429 限流 -> 末次尝试前按 RetryAfter 重排，末次尝试 fail-open；
   - SSRF / 非法端口 / 非法协议 / 超最大跳转 -> 记专项指标后返回 job.Skip，不污染 dead 告警；
   - 外部站点超时/5xx -> 重试耗尽前交由队列指数退避，耗尽后记 unreachable 并 job.Skip；
@@ -141,24 +141,28 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			var err error
 			verdict, err = opts.Scanner.Scan(scanCtx, p.URL)
 			if rle, ok := errors.AsType[rateLimitError](err); ok {
+				outcome := rle.outcome
+				if outcome == "" {
+					outcome = OutcomeRateLimited
+				}
 				span.RecordError(rle)
 				span.SetStatus(codes.Error, rle.Error())
 				span.SetAttributes(
 					attribute.String("risk.stage", rle.stage),
-					attribute.String("risk.outcome", OutcomeRateLimited),
+					attribute.String("risk.outcome", outcome),
 				)
 				span.End()
 				logx.AddJobAttrs(ctx,
 					slog.Bool("cache_hit", false),
 					slog.String("verdict_stage", rle.stage),
-					slog.String("verdict_outcome", OutcomeRateLimited),
+					slog.String("verdict_outcome", outcome),
 				)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				opts.Metrics.Record(rle.stage, OutcomeRateLimited)
+				opts.Metrics.Record(rle.stage, outcome)
 				if rle.deferOnly {
-					return job.Defer(rle.retryAfter, "host rate limited: "+rle.host)
+					return job.Defer(rle.retryAfter, rle.Error())
 				}
 				if ctx.Err() == nil && j.MaxAttempts > 0 && j.Attempts >= j.MaxAttempts {
 					logger.WarnContext(ctx, "risk scan upstream rate limited after max attempts; failing open",
@@ -258,7 +262,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 					TenantID:     *j.TenantID,
 					ResourceType: events.ResourceLink,
 					ResourceID:   p.Code,
-					Summary:      fmt.Sprintf("短链 %s 风控扫描通过", p.Code),
+					Summary:      riskPassedSummary(p.Code, outcome),
 					Data: map[string]any{
 						"code":    p.Code,
 						"outcome": outcome,
@@ -346,4 +350,13 @@ func defaultVerdictLabels(v Verdict) (stage, outcome string) {
 		}
 	}
 	return stage, outcome
+}
+
+func riskPassedSummary(code, outcome string) string {
+	switch outcome {
+	case OutcomeSafe, OutcomeBinarySkipped:
+		return fmt.Sprintf("短链 %s 风控扫描通过", code)
+	default:
+		return fmt.Sprintf("短链 %s 风控扫描完成（未封禁）", code)
+	}
 }

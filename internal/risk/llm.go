@@ -31,9 +31,11 @@ const (
 	// DefaultLLMMinConfidence 是触发自动封禁的最低置信度门槛。
 	DefaultLLMMinConfidence = 0.85
 	// DefaultLLMMaxPerMin 是进程内 LLM 调用预算的默认每分钟请求上限。
-	DefaultLLMMaxPerMin = 30
+	DefaultLLMMaxPerMin = 60
 
-	maxLLMSummaryRunes = 120
+	maxLLMBudgetBurst      = 20
+	minLLMBudgetDeferDelay = 200 * time.Millisecond
+	maxLLMSummaryRunes     = 120
 )
 
 // ValidLLMMode 报告 mode 是否为受支持的 AI 研判模式（ban 或 shadow）。
@@ -97,7 +99,7 @@ func NewLLMJudge(opts LLMOptions) (*LLMJudge, error) {
 	var budget *rate.Limiter
 	if opts.MaxPerMin > 0 {
 		perSec := float64(opts.MaxPerMin) / 60.0
-		burst := max(1, min(opts.MaxPerMin, 5))
+		burst := max(1, min(opts.MaxPerMin, maxLLMBudgetBurst))
 		budget = rate.NewLimiter(rate.Limit(perSec), burst)
 	}
 	logger := opts.Logger
@@ -129,6 +131,40 @@ func (j *LLMJudge) ModelDescriptor() ModelDescriptor {
 	return j.model.Descriptor()
 }
 
+// BudgetDelay 只读窥探本地 LLM 预算是否耗尽；不消耗令牌，仅在当前不足 1 枚令牌时返回建议延迟时长。
+func (j *LLMJudge) BudgetDelay() time.Duration {
+	if j == nil || j.budget == nil {
+		return 0
+	}
+	tokens := j.budget.Tokens()
+	if tokens >= 1 {
+		return 0
+	}
+	lim := float64(j.budget.Limit())
+	if lim <= 0 {
+		return time.Second
+	}
+	need := 1 - tokens
+	delay := time.Duration(math.Ceil((need / lim) * float64(time.Second)))
+	return max(delay, minLLMBudgetDeferDelay)
+}
+
+func (j *LLMJudge) allowBudget() (time.Duration, bool) {
+	if j.budget == nil {
+		return 0, true
+	}
+	now := time.Now()
+	res := j.budget.ReserveN(now, 1)
+	if !res.OK() {
+		return time.Second, false
+	}
+	if delay := res.DelayFrom(now); delay > 0 {
+		res.CancelAt(now)
+		return max(delay, minLLMBudgetDeferDelay), false
+	}
+	return 0, true
+}
+
 type llmVerdictOutput struct {
 	Unsafe     bool    `json:"unsafe"`
 	Reason     string  `json:"reason"`
@@ -138,24 +174,29 @@ type llmVerdictOutput struct {
 
 /*
 Judge 对抓取并净化的页面上下文执行语义研判：
-- 本地预算耗尽 -> fail-open（OutcomeBudgetLimited，Uncacheable）；
+- 本地预算耗尽 -> 返回可延迟的 rateLimitError（OutcomeBudgetLimited），交由任务队列走 job.Defer 排队等待而不消耗重试次数；
 - 上游 429 -> 透传 rateLimitError 交由任务队列按 RetryAfter 退避重试；
 - 上游内容审核拦截 / 拒答 -> OutcomeFiltered，不重试、不误封、不写安全缓存；
 - shadow 模式命中或低于置信度门槛 -> 保留 Reason/Detail 供 Handler 记录日志（含 code），保持 Unsafe: false, Uncacheable: true。
 */
 func (j *LLMJudge) Judge(ctx context.Context, targetURL string, page PageContent) (Verdict, error) {
+	if err := ctx.Err(); err != nil {
+		return Verdict{}, err
+	}
+
 	desc := j.model.Descriptor()
 	pol := j.policy.Current(ctx)
 
-	if j.budget != nil && !j.budget.Allow() {
-		j.logger.WarnContext(ctx, "risk llm skipped due to budget limit",
-			"provider", desc.Provider, "model", desc.Model)
-		return Verdict{
-			Unsafe:      false,
-			Uncacheable: true,
-			Stage:       StageLLM,
-			Outcome:     OutcomeBudgetLimited,
-		}, nil
+	if delay, allowed := j.allowBudget(); !allowed {
+		j.logger.DebugContext(ctx, "risk llm deferred due to budget limit",
+			"provider", desc.Provider, "model", desc.Model, "retry_after", delay)
+		return Verdict{}, rateLimitError{
+			stage:      StageLLM,
+			outcome:    OutcomeBudgetLimited,
+			retryAfter: delay,
+			deferOnly:  true,
+			err:        fmt.Errorf("llm budget limited, retry after %s", delay),
+		}
 	}
 
 	opCtx, span := otel.Tracer(riskTracerName).Start(ctx, "risk.llm",

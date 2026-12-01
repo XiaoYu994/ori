@@ -677,8 +677,23 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 			t.Fatalf("published = %d, want 1", len(pub.events))
 		}
 		ev := pub.events[0]
-		if ev.Type != events.EventLinkRiskPassed || ev.TenantID != 42 || ev.ResourceID != "safe01" || ev.Data["outcome"] != OutcomeSafe {
+		if ev.Type != events.EventLinkRiskPassed || ev.TenantID != 42 || ev.ResourceID != "safe01" || ev.Data["outcome"] != OutcomeSafe || ev.Summary != "短链 safe01 风控扫描通过" {
 			t.Fatalf("unexpected passed event: %+v", ev)
+		}
+
+		pub.events = nil
+		h4xx := NewHandler(HandlerOptions{
+			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
+				return Verdict{Unsafe: false, Uncacheable: true, Stage: StageFetch, Outcome: OutcomeHTTP4xx}, nil
+			}},
+			Banner: &fakeBanner{},
+			Events: pub,
+		})
+		if err := h4xx(context.Background(), makeJob(ScanPayload{Code: "degraded01", URL: "https://example.com/403"})); err != nil {
+			t.Fatalf("h4xx err = %v", err)
+		}
+		if len(pub.events) != 1 || pub.events[0].Summary != "短链 degraded01 风控扫描完成（未封禁）" {
+			t.Fatalf("unexpected degraded passed event: %+v", pub.events)
 		}
 	})
 
