@@ -80,6 +80,10 @@ jobs:
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # 国内个人版镜像仓库（TCR/ACR）普遍拒收 Buildx 默认附带的 unknown/unknown 证明清单；
+          # GHCR 侧仍由下方独立的 actions/attest-build-provenance 步骤签发构建来源证明。
+          provenance: false
+          sbom: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
