@@ -549,13 +549,14 @@ prometheus-config: ## 按两个监听地址生成 Prometheus 抓取配置
 prometheus: prometheus-config ## 启动本地 Prometheus，抓取端口跟随 ADDR / CONSOLE_ADDR
 	docker compose up -d --force-recreate --no-deps prometheus
 
-grafana: prometheus ## 启动本地 Grafana 并自动加载 Ori 总览看板（http://127.0.0.1:3000）
-	docker compose --profile observability up -d grafana
+grafana: prometheus ## 启动本地 Loki、Alloy 与 Grafana 并自动加载总览与日志看板（http://127.0.0.1:3000）
+	docker compose --profile observability up -d loki alloy grafana
 
-deploy-check: ## 校验生产 Compose、K8s Kustomize、生产配置模板与 Grafana 看板 JSON
+deploy-check: ## 校验生产/本地 Compose、K8s Kustomize、生产配置模板与全部 Grafana 看板 JSON
+	docker compose --profile app --profile observability config --quiet
 	docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod.example --profile local-db --profile observability config --quiet
 	kubectl kustomize deploy/k8s >/dev/null
-	python3 -m json.tool deploy/grafana/dashboards/ori-overview.json >/dev/null
+	for f in deploy/grafana/dashboards/*.json; do python3 -m json.tool "$$f" >/dev/null; done
 	env -i PATH="$$PATH" HOME="$$HOME" GOPATH="$$(go env GOPATH)" GOCACHE="$$(go env GOCACHE)" DATABASE_URL=postgres://ori:ori@127.0.0.1:5432/ori?sslmode=disable go run ./cmd/console config dump --config deploy/prod/config.prod.yaml >/dev/null
 	@echo "deploy-check: ok"
 

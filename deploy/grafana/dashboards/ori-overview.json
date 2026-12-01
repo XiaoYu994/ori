@@ -7,7 +7,20 @@
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
   "id": null,
-  "links": [],
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "external link",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [
+        "ori"
+      ],
+      "targetBlank": false,
+      "title": "Ori 看板",
+      "type": "dashboards"
+    }
+  ],
   "liveNow": false,
   "panels": [
     {

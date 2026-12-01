@@ -1,0 +1,102 @@
+// 1. 仅发现带 ori.logs=true 标签的容器，避免采集宿主机其他项目容器及 Loki/Alloy 自身。
+discovery.docker "ori_containers" {
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = "5s"
+
+	filter {
+		name   = "label"
+		values = ["ori.logs=true"]
+	}
+}
+
+// 2. 清洗 Docker 元数据标签；targets = [] 仅导出 .rules 给 loki.source.docker，保留 __meta_docker_container_id 等内部标签。
+discovery.relabel "ori_logs" {
+	targets = []
+
+	rule {
+		source_labels = ["__meta_docker_container_label_ori_logs"]
+		regex         = "true"
+		action        = "keep"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_log_stream"]
+		target_label  = "stream"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+		target_label  = "compose_project"
+	}
+}
+
+// 3. 采集 Ori 容器 stdout/stderr 日志流并送入结构化解析流水线。
+loki.source.docker "ori" {
+	host          = "unix:///var/run/docker.sock"
+	targets       = discovery.docker.ori_containers.targets
+	relabel_rules = discovery.relabel.ori_logs.rules
+	forward_to    = [loki.process.ori_json.receiver]
+}
+
+// 4. 解析 JSON 日志字段：低基数 level/env 升为索引标签，高基数排查维度挂入 structured metadata。
+// 默认 drop_malformed = false，非 JSON 行（如 Nginx 或启动纯文本）原样透传不丢弃。
+loki.process "ori_json" {
+	stage.json {
+		expressions = {
+			level      = "level",
+			env        = "env",
+			request_id = "request_id",
+			trace_id   = "trace_id",
+			tenant_id  = "tenant_id",
+			actor      = "actor",
+			job_id     = "job_id",
+			job_kind   = "job_kind",
+			err_code   = "err_code",
+		}
+	}
+
+	// 统一 Go slog 大写（INFO/WARN/ERROR）与 Caddy 小写（info/warn/error）。
+	stage.template {
+		source   = "level"
+		template = "{{ if .Value }}{{ ToLower .Value }}{{ end }}"
+	}
+
+	stage.labels {
+		values = {
+			level = "",
+			env   = "",
+		}
+	}
+
+	stage.structured_metadata {
+		values = {
+			request_id = "",
+			trace_id   = "",
+			tenant_id  = "",
+			actor      = "",
+			job_id     = "",
+			job_kind   = "",
+			err_code   = "",
+		}
+	}
+
+	forward_to = [loki.write.local.receiver]
+}
+
+// 5. 推送至同内网 Loki 实例。
+loki.write "local" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

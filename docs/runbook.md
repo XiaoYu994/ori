@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-30 -->
+<!-- last-reviewed: 2026-12-01 -->
 
 # 运行与排障手册（Runbook）
 
@@ -88,7 +88,7 @@ console:
   curl -s localhost:8080/metrics | grep -E '^(ori_http_|ori_cache_|ori_clicks_|go_sql_)'
   curl -s localhost:8081/metrics | grep -E '^(ori_http_|ori_rate_|ori_ratelimit_|ori_sse_|ori_store_|go_sql_)'
   ```
-- **Grafana 看板（http://localhost:3000）**：运行 `make grafana` 一键拉起预置 Prometheus 数据源与 **Ori Production Overview** 仪表盘（[deploy/grafana/dashboards/ori-overview.json](../deploy/grafana/dashboards/ori-overview.json)），实时串联跳转 QPS/P99、缓存命中与舱壁 503、PG 连接池、Go `GOMEMLIMIT`/堆分配/GC STW 及后台任务积压。
+- **Grafana 看板与集中日志（http://localhost:3000）**：运行 `make grafana` 一键拉起预置 Prometheus + Loki 数据源、**Alloy** 容器日志采集器（采集带 `ori.logs=true` 标签的容器 `stdout` 日志，配合 `make stack` 或生产 Compose 使用）、**Ori Production Overview**（[deploy/grafana/dashboards/ori-overview.json](../deploy/grafana/dashboards/ori-overview.json)）与 **Ori Logs Explorer**（[deploy/grafana/dashboards/ori-logs.json](../deploy/grafana/dashboards/ori-logs.json)），在浏览器即可联动指标曲线与 `request_id`/`trace_id`/`tenant_id` 结构化日志排障。
 - **Nginx SSE 代理**：[deploy/nginx.conf](../deploy/nginx.conf) 与 [deploy/nginx.stack.conf](../deploy/nginx.stack.conf) 已为 `location = /api/v1/events` 关闭 `proxy_buffering`/`proxy_cache` 并将 `proxy_read_timeout` 设为 `1h`；若自建上游反代，必须保留 `proxy_buffering off` 与 `X-Accel-Buffering: no`。
 - **Jaeger（http://localhost:16686）**：执行 `make tracing` 启动本地 OTLP/HTTP 接收器，配置 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` 与 `LOG_FORMAT=json` 后重启三进程，可凭请求响应头 `X-Request-ID`、`trace_id` 与 `audit_logs.request_id` 联动排查。
 

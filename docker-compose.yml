@@ -68,6 +68,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    labels:
+      ori.logs: "true"
     command: ["migrate", "up"]
     environment:
       DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
@@ -82,6 +84,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    labels:
+      ori.logs: "true"
     command: ["redirector"]
     environment:
       ADDR: ":8080"
@@ -117,6 +121,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    labels:
+      ori.logs: "true"
     command: ["console", "serve"]
     environment:
       CONSOLE_ADDR: ":8081"
@@ -149,6 +155,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    labels:
+      ori.logs: "true"
     command: ["console", "worker"]
     environment:
       WORKER_ADDR: ":8082"
@@ -176,6 +184,8 @@ services:
   gateway:
     profiles: ["app"]
     image: nginx:1.27-alpine
+    labels:
+      ori.logs: "true"
     ports:
       - "127.0.0.1:${STACK_GATEWAY_PORT:-28088}:80"
     volumes:
@@ -213,8 +223,34 @@ services:
       - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
       - "127.0.0.1:${JAEGER_OTLP_PORT:-4318}:4318"
 
-  # 可选本地 Grafana 看板（仅绑定回环 :3000，自动加载 Prometheus 数据源与 Ori 总览仪表盘）。
+  # 可选本地日志汇聚与 Grafana 看板（仅绑定回环 :3000，自动加载 Prometheus + Loki 数据源与总览/日志看板）。
   # 需要时执行 make grafana，直接打开 http://127.0.0.1:3000 即可查看。
+  loki:
+    image: grafana/loki:3.4.2
+    profiles: ["observability"]
+    command:
+      - -config.file=/etc/loki/loki.yml
+    volumes:
+      - ./deploy:/etc/loki:ro
+      - loki_data:/loki
+
+  alloy:
+    image: grafana/alloy:v1.8.3
+    profiles: ["observability"]
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - run
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./deploy:/etc/alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on:
+      - loki
+
   grafana:
     image: grafana/grafana:11.4.0
     profiles: ["observability"]
@@ -230,6 +266,9 @@ services:
       - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+      - loki
 
 volumes:
   pgdata:
+  loki_data:
+  alloy_data:
