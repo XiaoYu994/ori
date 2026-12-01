@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/xiaoyu994/ori:v1.0.0
+          image: ghcr.io/xiaoyu994/ori:v1.0.1
           args: ["migrate", "up"]
           securityContext:
             allowPrivilegeEscalation: false

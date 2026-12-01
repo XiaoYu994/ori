@@ -48,7 +48,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: redirector
-          image: ghcr.io/xiaoyu994/ori:v1.0.0
+          image: ghcr.io/xiaoyu994/ori:v1.0.1
           args: ["redirector"]
           ports:
             - name: http

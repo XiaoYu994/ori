@@ -9,7 +9,7 @@
 #   docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod --profile local-db --profile observability up -d
 
 x-ori-common: &ori-common
-  image: ${ORI_IMAGE:-ghcr.io/xiaoyu994/ori:v1.0.0}
+  image: ${ORI_IMAGE:-ghcr.io/xiaoyu994/ori:v1.0.1}
   init: true
   read_only: true
   tmpfs:
