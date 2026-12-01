@@ -145,7 +145,7 @@ docker-version-check: ## 校验 Dockerfile 与 go.mod / web/.nvmrc 的工具链�
 	fi
 
 shellcheck: ## 使用 shellcheck 检查 scripts/*.sh
-	shellcheck -S warning scripts/prepare-test-db.sh scripts/smoke.sh scripts/doc-check.sh
+	shellcheck -S warning scripts/prepare-test-db.sh scripts/smoke.sh scripts/doc-check.sh scripts/deploy-prod.sh
 
 doc-check: ## 检查 Markdown 链接、目录索引与 ADR 引用约束
 	./scripts/doc-check.sh

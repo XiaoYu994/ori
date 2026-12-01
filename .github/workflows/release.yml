@@ -17,13 +17,35 @@ jobs:
     name: docker-release
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      tag: ${{ steps.info.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Prepare build metadata
         id: info
+        env:
+          MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
+          MIRROR_REGISTRY: ${{ secrets.MIRROR_REGISTRY }}
+          MIRROR_USERNAME: ${{ secrets.MIRROR_USERNAME }}
+          MIRROR_PASSWORD: ${{ secrets.MIRROR_PASSWORD }}
         run: |
-          echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          repo_lower="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "tag=${GITHUB_REF_NAME}"
+            echo "primary_image=ghcr.io/${repo_lower}"
+            echo "images<<EOF"
+            echo "ghcr.io/${repo_lower}"
+            if [ -n "${MIRROR_IMAGE}" ]; then
+              echo "${MIRROR_IMAGE}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          if [ -n "${MIRROR_REGISTRY}" ] && [ -n "${MIRROR_USERNAME}" ] && [ -n "${MIRROR_PASSWORD}" ]; then
+            echo "has_mirror_auth=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_mirror_auth=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Log in to GHCR
         if: github.event_name == 'push'
@@ -32,13 +54,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to China Mirror Registry (optional)
+        if: github.event_name == 'push' && steps.info.outputs.has_mirror_auth == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ secrets.MIRROR_REGISTRY }}
+          username: ${{ secrets.MIRROR_USERNAME }}
+          password: ${{ secrets.MIRROR_PASSWORD }}
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ${{ steps.info.outputs.image }}
+          images: ${{ steps.info.outputs.images }}
           tags: |
             type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
       - name: Build and push multi-arch image
@@ -60,6 +90,15 @@ jobs:
         if: github.event_name == 'push'
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
-          subject-name: ${{ steps.info.outputs.image }}
+          subject-name: ${{ steps.info.outputs.primary_image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+
+  deploy-prod:
+    name: deploy-prod
+    needs: docker-release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/deploy.yml
+    with:
+      image_tag: ${{ needs.docker-release.outputs.tag }}
+    secrets: inherit

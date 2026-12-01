@@ -119,3 +119,16 @@
   make deploy-check
   ```
   自动校验生产 Compose 配置、Kustomize 渲染、Grafana Dashboard JSON 结构以及 `deploy/prod/config.prod.yaml` 字段合法性。
+
+---
+
+## 自动发布 CD（GitHub Actions）与一键回滚
+
+项目已通过 [.github/workflows/release.yml](../.github/workflows/release.yml)、[.github/workflows/deploy.yml](../.github/workflows/deploy.yml) 与 [scripts/deploy-prod.sh](../scripts/deploy-prod.sh) 接入标准化不可变镜像自动发布（服务器无需安装 Jenkins 或 Go/Node 环境）：
+
+1. **自动发版流程**：推送语义化标签（如 `git push origin main v1.0.2`）→ 构建多架构不可变镜像并推送 GHCR（可选双推国内镜像源）→ 在目标机先独立执行 `migrate up`（失败即止，不动在跑业务容器）→ 原子更新 `.env.prod` 中 `ORI_IMAGE` → `--no-deps` 仅重建 `redirector`/`console`/`worker` 并等待 `/readyz` 就绪 → 自动冒烟验证 HTTPS `/api/v1/capabilities`、`/` 与 `/metrics` `404` 隔离；**任意一步失败自动回滚到上一版本镜像**。
+2. **手动发布或回滚**：在 GitHub Actions 运行 **Deploy Production**（`workflow_dispatch`），填入目标版本号（例如回滚到 `v1.0.1` 或 `1.0.1`）即可触发同一套迁移/切流/冒烟流水线。
+3. **GitHub 密钥配置**：
+   - **`production` Environment secrets**（部署密钥）：`DEPLOY_HOST`（服务器 IP）、`DEPLOY_USER`（如 `ubuntu`）、`DEPLOY_SSH_KEY`（专用部署私钥）；可选 `DEPLOY_PORT`（默认 `22`）、`DEPLOY_DIR`（默认 `/opt/ori/deploy/prod`）、`DEPLOY_SSH_KNOWN_HOSTS`（推荐填 `ssh-keyscan` 公钥以严格校验主机指纹）。
+   - **Repository secrets**（可选国内加速仓库；因 `docker-release` 推送与 `deploy-prod` 拉取共用，须配在仓库级 Secrets）：`MIRROR_REGISTRY`、`MIRROR_IMAGE`、`MIRROR_USERNAME`、`MIRROR_PASSWORD`；未配置时 Runner 会自动在海外拉取 `linux/amd64` 镜像并经 `gzip` + SSH 管道直传服务器（绕过国内直接拉 `ghcr.io` 的慢速 CDN 瓶颈）；若配置腾讯云 TCR 个人版等国内仓库，可同时获得构建双推与服务器秒级 `docker pull`。
+4. **回滚数据库兼容提醒**：数据库迁移请严格遵循 **Expand & Contract（先扩后缩）**——新增字段先允许为空或设默认值、先发新版本再清理旧列/旧枚举，确保回滚到前一版本镜像时旧代码仍可兼容当前库表结构。

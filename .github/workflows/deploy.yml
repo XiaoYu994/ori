@@ -1,0 +1,190 @@
+name: Deploy Production
+
+on:
+  workflow_call:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy (e.g. v1.0.2)"
+        required: true
+        type: string
+      skip_smoke:
+        description: "Skip post-deploy HTTPS smoke checks"
+        required: false
+        default: false
+        type: boolean
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy or roll back to (e.g. v1.0.1 or 1.0.1)"
+        required: true
+        type: string
+      skip_smoke:
+        description: "Skip post-deploy HTTPS smoke checks"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check deploy configuration
+        id: check
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
+          MIRROR_REGISTRY: ${{ secrets.MIRROR_REGISTRY }}
+          MIRROR_USERNAME: ${{ secrets.MIRROR_USERNAME }}
+          MIRROR_PASSWORD: ${{ secrets.MIRROR_PASSWORD }}
+        run: |
+          if [ -z "${DEPLOY_HOST}" ] || [ -z "${DEPLOY_SSH_KEY}" ]; then
+            echo "::notice::Production deploy skipped: configure DEPLOY_HOST and DEPLOY_SSH_KEY secrets in the 'production' GitHub Environment to enable automated CD."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if [ -n "${MIRROR_IMAGE}" ]; then
+            echo "has_mirror=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_mirror=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${MIRROR_REGISTRY}" ] && [ -n "${MIRROR_USERNAME}" ] && [ -n "${MIRROR_PASSWORD}" ]; then
+            echo "has_mirror_auth=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_mirror_auth=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure SSH
+        id: ssh
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          port="${DEPLOY_PORT:-22}"
+          case "$port" in
+            ''|*[!0-9]*)
+              echo "Invalid DEPLOY_PORT: $port" >&2
+              exit 1
+              ;;
+          esac
+          user="${DEPLOY_USER:-ubuntu}"
+
+          {
+            echo "Host ori-target"
+            echo "  HostName ${DEPLOY_HOST}"
+            echo "  User ${user}"
+            echo "  Port ${port}"
+            echo "  IdentityFile ~/.ssh/deploy_key"
+            echo "  IdentitiesOnly yes"
+            echo "  ServerAliveInterval 15"
+            echo "  ServerAliveCountMax 4"
+            if [ -n "${DEPLOY_SSH_KNOWN_HOSTS}" ]; then
+              printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > ~/.ssh/deploy_known_hosts
+              chmod 600 ~/.ssh/deploy_known_hosts
+              echo "  StrictHostKeyChecking yes"
+              echo "  UserKnownHostsFile ~/.ssh/deploy_known_hosts"
+            else
+              echo "  StrictHostKeyChecking accept-new"
+            fi
+          } > ~/.ssh/deploy_config
+          chmod 600 ~/.ssh/deploy_config
+
+      - name: Log in to GHCR (fallback delivery)
+        if: steps.check.outputs.enabled == 'true' && steps.check.outputs.has_mirror != 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Deliver image to server
+        id: deliver
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          HAS_MIRROR: ${{ steps.check.outputs.has_mirror }}
+          HAS_MIRROR_AUTH: ${{ steps.check.outputs.has_mirror_auth }}
+          MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
+          MIRROR_REGISTRY: ${{ secrets.MIRROR_REGISTRY }}
+          MIRROR_USERNAME: ${{ secrets.MIRROR_USERNAME }}
+          MIRROR_PASSWORD: ${{ secrets.MIRROR_PASSWORD }}
+        run: |
+          TAG="${IMAGE_TAG#refs/tags/}"
+          if ! printf '%s' "$TAG" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "Invalid image_tag: ${IMAGE_TAG}" >&2
+            exit 1
+          fi
+
+          if [ "${HAS_MIRROR}" = "true" ]; then
+            if [ "${HAS_MIRROR_AUTH}" = "true" ]; then
+              printf '%s' "${MIRROR_PASSWORD}" | ssh -F ~/.ssh/deploy_config ori-target \
+                "docker login --username $(printf '%q' "${MIRROR_USERNAME}") --password-stdin $(printf '%q' "${MIRROR_REGISTRY}")"
+            fi
+            echo "target_image=${MIRROR_IMAGE}:${TAG}" >> "$GITHUB_OUTPUT"
+            echo "pull_flag=--pull" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Zero-mirror fallback: pull linux/amd64 on runner (fast US/EU bandwidth) and stream gzipped tarball over SSH.
+          REPO_LOWER="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+          SRC_IMAGE="ghcr.io/${REPO_LOWER}:${TAG}"
+          if ! docker pull --platform linux/amd64 "${SRC_IMAGE}"; then
+            if [ "${TAG#v}" != "${TAG}" ]; then
+              ALT_IMAGE="ghcr.io/${REPO_LOWER}:${TAG#v}"
+              echo "Retrying without leading v: ${ALT_IMAGE}"
+              docker pull --platform linux/amd64 "${ALT_IMAGE}"
+              SRC_IMAGE="${ALT_IMAGE}"
+            else
+              exit 1
+            fi
+          fi
+
+          LOCAL_IMAGE="ori:${TAG}"
+          docker tag "${SRC_IMAGE}" "${LOCAL_IMAGE}"
+          docker save "${LOCAL_IMAGE}" | gzip -1 | ssh -F ~/.ssh/deploy_config ori-target 'gunzip | docker load'
+
+          echo "target_image=${LOCAL_IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "pull_flag=" >> "$GITHUB_OUTPUT"
+
+      - name: Run migrate, rolling update, and smoke test
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          TARGET_IMAGE: ${{ steps.deliver.outputs.target_image }}
+          PULL_FLAG: ${{ steps.deliver.outputs.pull_flag }}
+          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR }}
+          SKIP_SMOKE: ${{ inputs.skip_smoke }}
+        run: |
+          DIR="${DEPLOY_DIR:-/opt/ori/deploy/prod}"
+          SMOKE_FLAG=""
+          if [ "${SKIP_SMOKE}" = "true" ]; then
+            SMOKE_FLAG="--skip-smoke"
+          fi
+          ssh -F ~/.ssh/deploy_config ori-target \
+            "bash -s -- --image $(printf '%q' "${TARGET_IMAGE}") --deploy-dir $(printf '%q' "${DIR}") ${PULL_FLAG} ${SMOKE_FLAG}" < scripts/deploy-prod.sh
+
+      - name: Cleanup SSH credentials
+        if: always()
+        run: rm -f ~/.ssh/deploy_key ~/.ssh/deploy_known_hosts ~/.ssh/deploy_config
