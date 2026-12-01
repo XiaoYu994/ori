@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"ori/internal/analytics/click"
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/config"
 	"ori/internal/platform/logx"
@@ -49,6 +50,24 @@ type RedirectorConfig struct {
 	AccessLogSlowThreshold time.Duration
 	// GeoIP 控制可选国家码头部提取与离线 MMDB 解析。
 	GeoIP GeoIPConfig
+	// Clicks 控制异步点击采集器的有界缓冲容量与聚合刷库策略。
+	Clicks ClicksConfig
+}
+
+// ClicksConfig 配置异步点击采集与批量聚合刷库参数。
+type ClicksConfig struct {
+	Buffer        int
+	BatchSize     int
+	FlushInterval time.Duration
+}
+
+// LogValue 输出点击采集配置摘要。
+func (c ClicksConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Int("buffer", c.Buffer),
+		slog.Int("batch_size", c.BatchSize),
+		slog.Duration("flush_interval", c.FlushInterval),
+	)
 }
 
 // GeoIPConfig 配置跳转端零网络 I/O 国家/地区解析策略。
@@ -66,18 +85,25 @@ func (g GeoIPConfig) LogValue() slog.Value {
 }
 
 type redirectorSection struct {
-	Addr                   string              `yaml:"addr"`
-	OpsAddr                string              `yaml:"ops_addr"`
-	PprofAddr              string              `yaml:"pprof_addr"`
-	CacheMissConcurrency   *int                `yaml:"cache_miss_concurrency"`
-	AccessLogSampleRate    *float64            `yaml:"access_log_sample_rate"`
-	AccessLogSlowThreshold *config.Duration    `yaml:"access_log_slow_threshold"`
-	GeoIP                  redirectorGeoIPYAML `yaml:"geoip"`
+	Addr                   string               `yaml:"addr"`
+	OpsAddr                string               `yaml:"ops_addr"`
+	PprofAddr              string               `yaml:"pprof_addr"`
+	CacheMissConcurrency   *int                 `yaml:"cache_miss_concurrency"`
+	AccessLogSampleRate    *float64             `yaml:"access_log_sample_rate"`
+	AccessLogSlowThreshold *config.Duration     `yaml:"access_log_slow_threshold"`
+	GeoIP                  redirectorGeoIPYAML  `yaml:"geoip"`
+	Clicks                 redirectorClicksYAML `yaml:"clicks"`
 }
 
 type redirectorGeoIPYAML struct {
 	CountryHeader string `yaml:"country_header"`
 	MMDBPath      string `yaml:"mmdb_path"`
+}
+
+type redirectorClicksYAML struct {
+	Buffer        *int             `yaml:"buffer"`
+	BatchSize     *int             `yaml:"batch_size"`
+	FlushInterval *config.Duration `yaml:"flush_interval"`
 }
 
 // LogValue 掩码 VisitorSalt 与基础连接串。
@@ -92,6 +118,7 @@ func (cfg RedirectorConfig) LogValue() slog.Value {
 		slog.Float64("access_log_sample_rate", cfg.AccessLogSampleRate),
 		slog.Duration("access_log_slow_threshold", cfg.AccessLogSlowThreshold),
 		slog.Any("geoip", cfg.GeoIP.LogValue()),
+		slog.Any("clicks", cfg.Clicks.LogValue()),
 	)
 }
 
@@ -155,6 +182,11 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 			CountryHeader: strings.TrimSpace(sec.GeoIP.CountryHeader),
 			MMDBPath:      strings.TrimSpace(sec.GeoIP.MMDBPath),
 		},
+		Clicks: ClicksConfig{
+			Buffer:        click.DefaultBuffer,
+			BatchSize:     click.DefaultBatchSize,
+			FlushInterval: click.DefaultFlushInterval,
+		},
 	}
 	if cfg.GeoIP.CountryHeader != "" {
 		cfg.GeoIP.CountryHeader = http.CanonicalHeaderKey(cfg.GeoIP.CountryHeader)
@@ -167,6 +199,15 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	}
 	if sec.AccessLogSlowThreshold != nil {
 		cfg.AccessLogSlowThreshold = sec.AccessLogSlowThreshold.Std()
+	}
+	if sec.Clicks.Buffer != nil {
+		cfg.Clicks.Buffer = *sec.Clicks.Buffer
+	}
+	if sec.Clicks.BatchSize != nil {
+		cfg.Clicks.BatchSize = *sec.Clicks.BatchSize
+	}
+	if sec.Clicks.FlushInterval != nil {
+		cfg.Clicks.FlushInterval = sec.Clicks.FlushInterval.Std()
 	}
 
 	if cfg.OpsAddr != "" && cfg.OpsAddr == cfg.Addr {
@@ -197,6 +238,15 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		if !cfg.Proxy.TrustHeaders {
 			return RedirectorConfig{}, errors.New("redirector.geoip.country_header requires trusted_proxies to be configured")
 		}
+	}
+	if cfg.Clicks.Buffer <= 0 {
+		return RedirectorConfig{}, errors.New("redirector.clicks.buffer must be positive")
+	}
+	if cfg.Clicks.BatchSize <= 0 {
+		return RedirectorConfig{}, errors.New("redirector.clicks.batch_size must be positive")
+	}
+	if cfg.Clicks.FlushInterval <= 0 {
+		return RedirectorConfig{}, errors.New("redirector.clicks.flush_interval must be positive")
 	}
 	return cfg, nil
 }

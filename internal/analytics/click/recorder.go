@@ -19,10 +19,14 @@ import (
 const (
 	clickTracerName = "ori/click"
 
-	defaultBuffer       = 1024
-	defaultBatchSize    = 100
-	defaultInterval     = time.Second
-	defaultWriteTimeout = 2 * time.Second
+	// DefaultBuffer 是点击有界通道默认容量（约 1.3 MiB 环形缓冲，可经 redirector.clicks.buffer 调大抗脉冲）。
+	DefaultBuffer = 8192
+	// DefaultBatchSize 是单次聚合刷库默认条数（复用 RecordClicks 内存去重与单次 UNNEST，摊薄事务与 fsync 开销）。
+	DefaultBatchSize = 1000
+	// DefaultFlushInterval 是低流量下保证统计实时可见的定时刷库间隔。
+	DefaultFlushInterval = time.Second
+	// DefaultWriteTimeout 是运行期单批落库超时（覆盖大批量写入在 PG Checkpoint 期的偶发抖动，且小于默认 10s 关停超时）。
+	DefaultWriteTimeout = 5 * time.Second
 	flushErrLogInterval = 10 * time.Second
 
 	droppedMetricName = "ori_clicks_dropped_total"
@@ -54,16 +58,16 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.Buffer <= 0 {
-		o.Buffer = defaultBuffer
+		o.Buffer = DefaultBuffer
 	}
 	if o.BatchSize <= 0 {
-		o.BatchSize = defaultBatchSize
+		o.BatchSize = DefaultBatchSize
 	}
 	if o.Interval <= 0 {
-		o.Interval = defaultInterval
+		o.Interval = DefaultFlushInterval
 	}
 	if o.WriteTimeout <= 0 {
-		o.WriteTimeout = defaultWriteTimeout
+		o.WriteTimeout = DefaultWriteTimeout
 	}
 	return o
 }

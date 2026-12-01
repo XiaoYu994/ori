@@ -201,7 +201,11 @@ func run(configPath string) error {
 			geoLookup = resolver
 			logger.Info("geoip mmdb loaded", "path", cfg.GeoIP.MMDBPath)
 		}
-		rec := click.New(pgStore, logger, registry, click.Options{})
+		rec := click.New(pgStore, logger, registry, click.Options{
+			Buffer:    cfg.Clicks.Buffer,
+			BatchSize: cfg.Clicks.BatchSize,
+			Interval:  cfg.Clicks.FlushInterval,
+		})
 		clicks = rec
 		visitorSalt = []byte(cfg.VisitorSalt)
 		defer func() {

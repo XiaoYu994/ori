@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"ori/internal/analytics/click"
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/config"
 	"ori/internal/platform/logx"
@@ -57,6 +58,11 @@ func defaultRedirectorConfig() RedirectorConfig {
 		CacheMissConcurrency:   linkcache.DefaultMissConcurrency,
 		AccessLogSampleRate:    defaultAccessLogSampleRate,
 		AccessLogSlowThreshold: defaultAccessLogSlowThreshold,
+		Clicks: ClicksConfig{
+			Buffer:        click.DefaultBuffer,
+			BatchSize:     click.DefaultBatchSize,
+			FlushInterval: click.DefaultFlushInterval,
+		},
 	}
 }
 
@@ -121,6 +127,10 @@ redirector:
   geoip:
     country_header: "cf-ipcountry"
     mmdb_path: "/var/lib/ori/GeoLite2-Country.mmdb"
+  clicks:
+    buffer: 16384
+    batch_size: 2000
+    flush_interval: 2s
 console:
   auth:
     oidc:
@@ -167,6 +177,11 @@ console:
 				GeoIP: GeoIPConfig{
 					CountryHeader: "Cf-Ipcountry",
 					MMDBPath:      "/var/lib/ori/GeoLite2-Country.mmdb",
+				},
+				Clicks: ClicksConfig{
+					Buffer:        16384,
+					BatchSize:     2000,
+					FlushInterval: 2 * time.Second,
 				},
 			},
 		},
@@ -218,6 +233,9 @@ console:
 		{name: "non-positive access log slow threshold", yaml: "redirector:\n  access_log_slow_threshold: 0s\n", wantErr: "redirector.access_log_slow_threshold must be positive"},
 		{name: "geoip country header requires trusted proxies", yaml: "redirector:\n  geoip:\n    country_header: CF-IPCountry\n", wantErr: "redirector.geoip.country_header requires trusted_proxies"},
 		{name: "geoip country header invalid name", yaml: "trusted_proxies: [\"*\"]\nredirector:\n  geoip:\n    country_header: \"bad header\"\n", wantErr: "redirector.geoip.country_header must be a valid HTTP header name"},
+		{name: "clicks buffer not positive", yaml: "redirector:\n  clicks:\n    buffer: 0\n", wantErr: "redirector.clicks.buffer must be positive"},
+		{name: "clicks batch_size not positive", yaml: "redirector:\n  clicks:\n    batch_size: 0\n", wantErr: "redirector.clicks.batch_size must be positive"},
+		{name: "clicks flush_interval not positive", yaml: "redirector:\n  clicks:\n    flush_interval: 0s\n", wantErr: "redirector.clicks.flush_interval must be positive"},
 	}
 
 	for _, tt := range tests {
@@ -272,6 +290,22 @@ func TestLoadRedirectorConfigExampleYAMLMatchesDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadRedirectorConfigProdYAMLValid(t *testing.T) {
+	for k, v := range baseRedirectorTestEnv() {
+		t.Setenv(k, v)
+	}
+	got, err := loadRedirectorConfig(filepath.Join("..", "..", "deploy", "prod", "config.prod.yaml"))
+	if err != nil {
+		t.Fatalf("loadRedirectorConfig(config.prod.yaml) = %v", err)
+	}
+	if got.CacheMissConcurrency != 8 {
+		t.Errorf("CacheMissConcurrency = %d, want 8", got.CacheMissConcurrency)
+	}
+	if got.Clicks.Buffer != 16384 || got.Clicks.BatchSize != 1000 || got.Clicks.FlushInterval != time.Second {
+		t.Errorf("Clicks = %+v, want {16384, 1000, 1s}", got.Clicks)
+	}
+}
+
 func redirectorConfigEqual(a, b RedirectorConfig) bool {
 	return a.BaseConfig == b.BaseConfig &&
 		a.Features == b.Features &&
@@ -282,7 +316,8 @@ func redirectorConfigEqual(a, b RedirectorConfig) bool {
 		a.CacheMissConcurrency == b.CacheMissConcurrency &&
 		a.AccessLogSampleRate == b.AccessLogSampleRate &&
 		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold &&
-		a.GeoIP == b.GeoIP
+		a.GeoIP == b.GeoIP &&
+		a.Clicks == b.Clicks
 }
 
 func TestRedirectorConfigRedaction(t *testing.T) {

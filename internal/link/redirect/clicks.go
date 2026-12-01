@@ -51,7 +51,7 @@ SET clicks = link_dimension_daily.clicks + EXCLUDED.clicks`
 
 	/*
 		访客哈希用十六进制字符串传入，在 SQL 里 decode 成 bytea。
-		这样不依赖驱动对 bytea[] 的数组编码；一批最多 100 个哈希，开销可以忽略。
+		这样不依赖驱动对 bytea[] 的数组编码；按批内去重后的独立访客哈希一次性 unnest 传入，开销可以忽略。
 	*/
 	recordClicksVisitorsSQL = `INSERT INTO link_visitors_daily (link_id, day, visitor_hash)
 SELECT v.link_id, v.day::date, decode(v.hash, 'hex')

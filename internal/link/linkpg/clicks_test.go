@@ -476,3 +476,54 @@ func BenchmarkRecordClicksLongTail(b *testing.B) {
 		}
 	}
 }
+
+func benchMixedClicks(hotIDs, tailIDs []int64, batch int) []click.Click {
+	hotCount := batch * 4 / 5
+	clicks := benchClicks(hotIDs, hotCount)
+	tail := benchClicks(tailIDs, batch-hotCount)
+	return append(clicks, tail...)
+}
+
+/*
+BenchmarkRecordClicksBatchSizes 对比不同批大小（100/500/1000/2000）在热链、80/20 混流与纯长尾下的单次落库耗时与吞吐上限。
+*/
+func BenchmarkRecordClicksBatchSizes(b *testing.B) {
+	store, tenantID := newTestStore(b)
+	if _, err := store.db.Exec(`UPDATE tenants SET link_quota = 1000 WHERE id = $1`, tenantID); err != nil {
+		b.Fatalf("update quota: %v", err)
+	}
+	allIDs := make([]int64, 500)
+	for i := range allIDs {
+		allIDs[i] = createLink(b, store, tenantID, fmt.Sprintf("https://example.com/bench-bs-%d", i)).ID
+	}
+	hotIDs := allIDs[:50]
+	tailIDs := allIDs[50:]
+	ctx := testAuditCtx(context.Background())
+
+	distributions := []struct {
+		name  string
+		build func(size int) []click.Click
+	}{
+		{name: "hot50", build: func(size int) []click.Click { return benchClicks(hotIDs, size) }},
+		{name: "mixed_80_20", build: func(size int) []click.Click { return benchMixedClicks(hotIDs, tailIDs, size) }},
+		{name: "longtail", build: func(size int) []click.Click { return benchClicks(allIDs, size) }},
+	}
+	sizes := []int{100, 500, 1000, 2000}
+
+	for _, dist := range distributions {
+		for _, size := range sizes {
+			clicks := dist.build(size)
+			b.Run(fmt.Sprintf("%s/batch_%d", dist.name, size), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := store.RecordClicks(ctx, clicks); err != nil {
+						b.Fatalf("RecordClicks: %v", err)
+					}
+				}
+				if elapsed := b.Elapsed(); elapsed > 0 {
+					b.ReportMetric(float64(size)*float64(b.N)/elapsed.Seconds(), "clicks/s")
+				}
+			})
+		}
+	}
+}

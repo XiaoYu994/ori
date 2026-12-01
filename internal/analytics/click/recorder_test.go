@@ -740,3 +740,57 @@ func TestFlushErrorLogIsThrottledWithSuppressedCount(t *testing.T) {
 		}
 	})
 }
+
+func TestOptionsWithDefaults(t *testing.T) {
+	got := (Options{}).withDefaults()
+	if got.Buffer != DefaultBuffer || got.BatchSize != DefaultBatchSize ||
+		got.Interval != DefaultFlushInterval || got.WriteTimeout != DefaultWriteTimeout {
+		t.Fatalf("withDefaults() = %+v, want (%d, %d, %s, %s)",
+			got, DefaultBuffer, DefaultBatchSize, DefaultFlushInterval, DefaultWriteTimeout)
+	}
+}
+
+func TestBurstFlushAndDrainZeroDrop(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		batches []int
+		total   int
+	)
+	store := &fnStore{fn: func(_ context.Context, clicks []Click) error {
+		mu.Lock()
+		defer mu.Unlock()
+		batches = append(batches, len(clicks))
+		total += len(clicks)
+		return nil
+	}}
+	reg := prometheus.NewRegistry()
+	r := New(store, discardLogger(), reg, Options{
+		Buffer:    4096,
+		BatchSize: 1000,
+		Interval:  time.Hour,
+	})
+
+	for i := range 2500 {
+		record(r, int64(i%50+1))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := r.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := gatheredCounter(t, reg, droppedMetricName, nil); got != 0 {
+		t.Errorf("dropped = %v, want 0", got)
+	}
+	if got := gatheredCounter(t, reg, writtenMetricName, map[string]string{"result": resultSuccess}); got != 2500 {
+		t.Errorf("written success = %v, want 2500", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if total != 2500 {
+		t.Errorf("store total = %d, want 2500", total)
+	}
+	if len(batches) != 3 || batches[0] != 1000 || batches[1] != 1000 || batches[2] != 500 {
+		t.Errorf("batches = %v, want [1000 1000 500]", batches)
+	}
+}

@@ -62,6 +62,10 @@ redirector:
   geoip:
     country_header: ""
     mmdb_path: ""
+  clicks:
+    buffer: 8192
+    batch_size: 1000
+    flush_interval: "1s"
 
 # 管理进程 HTTP 模式（cmd/console serve）专属配置。
 console:

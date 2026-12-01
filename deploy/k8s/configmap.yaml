@@ -54,6 +54,11 @@ data:
       geoip:
         country_header: ""
         mmdb_path: ""
+      clicks:
+        # 16384 约占 2.6 MiB 缓冲，可兜住万级突发脉冲约 1.6s；单批 1000 条配合内存去重与 UNNEST 显著摊薄 PG 事务开销。
+        buffer: 16384
+        batch_size: 1000
+        flush_interval: "1s"
 
     console:
       addr: ":8081"
