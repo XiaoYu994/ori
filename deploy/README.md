@@ -9,14 +9,14 @@
 | 路径 | 用途 |
 | --- | --- |
 | [deploy/prod/docker-compose.prod.yml](prod/docker-compose.prod.yml) | 单机/小集群生产 Compose（Caddy 2 自动 TLS、2 副本 `redirector`、非 root 只读容器、优雅摘流、可选 `local-db` / `observability` Profile） |
-| [deploy/prod/Caddyfile](prod/Caddyfile) | 自动 HTTPS + HTTP/3 边缘网关（分离公开短链域名与控制台域名，关闭 SSE/CSV 代理缓冲，剥离入站追踪头，屏蔽运维端点） |
-| [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
+| [deploy/prod/Caddyfile](prod/Caddyfile) | 自动 HTTPS + HTTP/3 边缘网关（分离公开短链域名与控制台域名，使用 `dynamic a` 动态发现多副本 `redirector`，关闭 SSE/CSV 代理缓冲，剥离入站追踪头，屏蔽运维端点） |
+| [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（小连接池 `10/10`、`cache_miss_concurrency: 8`、JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
 | [deploy/prod/.env.prod.example](prod/.env.prod.example) | 生产密钥与连接串环境变量模板（切勿提交填写真实密钥的 `.env.prod`） |
-| [deploy/prod/prometheus.prod.yml](prod/prometheus.prod.yml) | 生产内网 Prometheus 配置（`dns_sd_configs` 自动发现水平扩容的全部副本，复用 `deploy/alerts.yml`） |
+| [deploy/prod/prometheus.prod.yml](prod/prometheus.prod.yml) | 生产内网 Prometheus 配置（`dns_sd_configs` 自动发现水平扩容的全部副本，复用 `deploy/alerts.yml`，附 Alertmanager 接入示例） |
 | [deploy/loki.yml](loki.yml) | 单体 Loki 3.x 配置（TSDB v13、structured metadata 与 `360h` 15 天自动清理） |
 | [deploy/config.alloy](config.alloy) | Grafana Alloy 容器日志采集配置（按 `ori.logs=true` 过滤容器，解析 JSON `level`/`env` 与 `request_id`/`trace_id`/`tenant_id`） |
 | [deploy/k8s/](k8s/kustomization.yaml) | 轻量原生 Kustomize 清单（`Namespace` 受限 Pod 安全策略、`ConfigMap`、`Deployment`/`Service`/`PDB`/`HPA`、`Ingress` + `cert-manager` 自动 TLS、独立迁移 `Job` 与可选 `ServiceMonitor`） |
-| [deploy/alerts.yml](alerts.yml) | 24 条 Prometheus 告警规则（含 2 条宿主机磁盘/内存水位告警，唯一事实来源，本地/Compose/K8s 共用） |
+| [deploy/alerts.yml](alerts.yml) | 25 条 Prometheus 告警规则（含 `OriDBPoolSaturated` 连接池饱和/排队与 2 条宿主机磁盘/内存水位告警，唯一事实来源，本地/Compose/K8s 共用） |
 | [deploy/grafana/](grafana/dashboards/ori-overview.json) | 开箱即用 Grafana Provisioning（Prometheus + Loki 数据源）、**Ori Production Overview** 与 [Ori Logs Explorer](grafana/dashboards/ori-logs.json) 日志看板 |
 
 ---
@@ -33,6 +33,20 @@
 
 - **为什么设 `GOGC=150` + `GOMEMLIMIT=210MiB`**：兼顾防 OOM、低 GC 停顿与 CPU L2/L3 缓存局部性（不盲目设 `GOGC=off`）；调整容器内存上限时按 `limits.memory × 80%~85%` 同步调整 `GOMEMLIMIT`。
 - **零丢包停机时序**：收到 `SIGTERM` → 立刻将 `/readyz` 置为 `503` 并保持 `drain_delay: 5s`（等待 Caddy / K8s EndpointSlice 摘流）→ 进入 `shutdown_timeout: 10s` 排空在途请求 → `redirector` 排空内存点击缓冲并落库（或 `worker` 等在途任务收尾）→ `45s` 容器宽限确保绝不提前 `SIGKILL`。
+
+### 连接池小池子原则与容量折算
+
+- **小连接池预算（`max_open_conns=10` / `max_idle_conns=10` / `cache_miss_concurrency=8`）**：PostgreSQL 采用多进程模型（活跃连接甜点区远小于直觉，类似 Java HikariCP 默认 `10`），需同时防多副本乘法效应打爆库端 `max_connections`。按 K8s 满载含滚动发布峰值计算：`redirector`（HPA 最高 `8` + `maxSurge 1`）+ `console`（`2 + 1`）+ `worker`（`1 + 1`）= **14 Pod × 10 = 140**，安全落在内置/中小规格 PG `max_connections=150` 内；`max_idle_conns` 与 `max_open_conns` 对齐配 `conn_max_idle_time: "10m"` 减少高峰反复建连；`cache_miss_concurrency=8` 保留 `20%` 连接余量给点击批写与探活。副本再多时，中间前置 **PgBouncer（Transaction Pooling 模式）** 即可（本仓 RLS 事务级 `SET LOCAL` 原生兼容）。
+- **单容器容量折算**：v1.0 标杆压测在 8 vCPU 单实例测得稳态 `18.4k~19.6k req/s` / 混流 `11.7k req/s`；生产模板默认给单 `redirector` 容器分配 **`1.0 CPU / 256MiB`**，单副本安全水位按 **`3,000 ~ 5,000 req/s`** 预估（默认 2 副本稳态 `6k~10k req/s`），超量交由 HPA 自动扩至 8 副本。
+- **点击统计演进边界**：现行阶段 1（轻量单库批写）混流写库上限 `1,668 clicks/s`（约日均 1.3 亿次点击，`1024` 缓冲在万级突发下仅兜 `~0.1s`）。保持零外部 MQ/OLAP 依赖，若未来非压测常态持续 `ori_clicks_dropped_total > 0`、遇脉冲丢数或进入高并发/计费场景，按瓶颈驱动分阶段演进：**阶段 1（轻量单库）→ 阶段 2（零新中间件：大缓冲 + 2–5s 内存时间窗预聚合后 `UNNEST` 刷库）→ 阶段 3（OLTP/OLAP 彻底分离：本地顺序日志/Kafka + 流式聚合 + ClickHouse/Doris）**。
+
+### 上线前必核对清单
+
+1. **接通告警推送渠道**：`deploy/alerts.yml` 已覆盖 25 条核心规则（含 `OriDBPoolSaturated`），但需在 `deploy/prod/prometheus.prod.yml` 对接 Alertmanager 或在 Grafana 配置 Contact Point（飞书/钉钉/邮件/Slack），避免告警“只评估不触达”。
+2. **数据库自动备份与恢复演练**：生产优先使用托管 PostgreSQL 自动快照；若使用 `--profile local-db` 单机卷 `pgdata`，上线前必须配置定时 `pg_dump` / WAL 归档至异地对象存储并实测恢复。
+3. **域名、认证方式与 GeoIP**：替换 `deploy/prod/config.prod.yaml` / `deploy/k8s/configmap.yaml` / `deploy/k8s/ingress.yaml` 中的 `example.com` 域名，至少配置一种 `console.auth` 登录方式（OIDC / GitHub / Email OTP / Phone OTP），并按需挂载 MaxMind MMDB 或可信代理国家头。
+4. **最小权限账号与 TLS 匹配**：托管库按 `docs/runbook.md` 创建非属主且带 `BYPASSRLS` + `GRANT ori_tenant` 的 `ori_app` 账号与 `ori_migrate` 账号，保证 `sslmode=require`；若测试 `--profile local-db` 内置 PG（默认无 TLS），注意连接串对应调整。
+5. **前置 CDN/SLB 与 Compose 摘流边界**：若 `Caddy` 前方还套有 Cloudflare / 云 SLB，勿直接覆盖 `X-Forwarded-For {remote_host}`（会丢失真实客户端 IP），应改写 `Caddyfile` 透传可信代理头并在 `trusted_proxies` 填入 CDN/SLB 网段；另注意 Compose 模式下 `caddy` 仅接入 `edge` 网络、无法主动探测 `:9090/readyz`，Compose 滚动升级存在短暂摘流窗口（K8s 走 Pod Terminating + EndpointSlice 零丢包）。
 
 ---
 
@@ -75,10 +89,12 @@
 1. **准备密钥与域名**：
    - 将 `deploy/k8s/configmap.yaml` 与 `deploy/k8s/ingress.yaml` 中的 `s.example.com` / `console.example.com` 替换为真实域名（建议用 Kustomize overlay 覆盖）；
    - 参考 `deploy/k8s/secret.example.yaml`，在 `ori` 命名空间通过 External Secrets / Sealed Secrets 创建 `Secret/ori-secrets`。
-2. **先迁移再发版**：
+2. **版本解耦发布（不要手工改 Base YAML 版本号）**：
+   - `redirector` / `console` / `worker` 的 K8s 基线清单仅声明无 tag 规范镜像名 `ghcr.io/xiaoyu994/ori`（与 Compose 强制注入 `${ORI_IMAGE:?ORI_IMAGE is required}` 一致），发版时通过环境 Overlay 或 CI/CD 动态注入不可变 Tag / Digest（`kustomize edit set image`），并先用同一镜像渲染迁移任务；
    ```bash
    kubectl apply -f deploy/k8s/namespace.yaml
-   # 先确保 ori-secrets 已就绪，再运行一次性迁移 Job
+   # 先确保 ori-secrets 已就绪，再在发布目录/Overlay 动态锁定不可变镜像并先运行一次性迁移 Job
+   (cd deploy/k8s && kustomize edit set image ghcr.io/xiaoyu994/ori=ghcr.io/xiaoyu994/ori:v1.0.1)
    kubectl apply -f deploy/k8s/job-migrate.yaml
    kubectl -n ori wait --for=condition=complete job/ori-migrate --timeout=120s
 

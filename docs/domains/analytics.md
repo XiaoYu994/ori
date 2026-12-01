@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-30 -->
+<!-- last-reviewed: 2026-12-01 -->
 
 # 点击采集、多维分析与分区治理域
 
@@ -9,12 +9,13 @@
 ## 1. 异步采集与单写入者写入链（`analytics/click` + `link/redirect`）
 
 - **非阻塞热路径**：仅 `GET /r/{code}` 在返回 `302` 前且客户端未断开时调用 `click.NewClick` 并将事件投入有界缓冲（`1024`）；`HEAD`、404/失效链接不计点击；缓冲满立即返回并递增 `ori_clicks_dropped_total`（不重试、不阻塞跳转）。
-- **单写入者批量落库**：后台单协程按 `100` 条或 `1s` 聚合成批，在单个 PostgreSQL 事务内按 **`link_id ASC` 先锁 `links FOR UPDATE`**（与删链清理保持同一锁序防死锁），依次写入：
+- **单写入者批量落库与容量边界**：后台单协程按 `100` 条或 `1s` 聚合成批，在单个 PostgreSQL 事务内按 **`link_id ASC` 先锁 `links FOR UPDATE`**（与删链清理保持同一锁序防死锁），依次写入：
   1. `link_clicks_daily`（`clicks`、`bot_clicks`）；
   2. `link_clicks_hourly`（`clicks`、`bot_clicks`，UTC 整点）；
   3. `link_dimension_daily`（`referrer`/`country`/`os`/`browser`/`device`/`trigger`）；
   4. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`）；
   5. `links.clicks` 累加与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）。
+  - **实测边界与演进路线**：v1.0 压测实证单热链合并写入达 `6,022–6,378` clicks/s、多长尾真实混流（11,700 req/s）下写库稳定 **`1,668` clicks/s**（约日均 1.3 亿次点击）；`1024` 缓冲为轻量自托管默认配置（常态 `≤ 1,500` clicks/s 下 `dropped=0`）。后续按瓶颈驱动分三阶段演进（见 [ADR 0007](../adr/0007-async-click-recording.md)）：**阶段 1 轻量单库批写 → 阶段 2 零新中间件内存时间窗预聚合（`2–5s` 聚合后大批量 `UNNEST`，降事务与行锁竞争）→ 阶段 3 OLTP/OLAP 彻底分离（本地顺序日志/Kafka + 流式聚合 + ClickHouse/Doris，计费级零丢失）**。
 - **可裁剪边界**：配置 `FEATURE_ANALYTICS=false` 时，`redirector` 不要求 `VISITOR_SALT` 且传 `nil` `ClickRecorder`，`console` 不挂载单链统计与组织概览路由、列表忽略点击统计表、`sort=clicks*` 返回 `400 ANALYTICS_DISABLED`。
 
 ## 2. Bot 去噪、6 维解析、地域与 UV 隐私口径
