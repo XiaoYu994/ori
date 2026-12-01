@@ -48,7 +48,8 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: redirector
-          image: ghcr.io/xiaoyu994/ori:v1.0.1
+          # 基线清单不写死补丁版本，统一由 kustomization.yaml 或发布期 Overlay / CD 注入不可变 Tag 或 Digest。
+          image: ghcr.io/xiaoyu994/ori
           args: ["redirector"]
           ports:
             - name: http

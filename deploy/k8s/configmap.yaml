@@ -9,8 +9,10 @@ data:
       analytics: true
       risk_scan: true
 
+    # 按总副本峰值核算 PG max_connections（HPA 满载 8+1 + console 2+1 + worker 1+1 = 14 Pod × 10 = 140，大规模前置 PgBouncer 事务池）。
+    # max_idle_conns 与 max_open_conns 对齐并配合 conn_max_idle_time，避免高峰期反复建连抖动。
     database:
-      max_open_conns: 20
+      max_open_conns: 10
       max_idle_conns: 10
       conn_max_lifetime: "1h"
       conn_max_idle_time: "10m"
@@ -44,13 +46,19 @@ data:
     redirector:
       addr: ":8080"
       ops_addr: ":9090"
-      cache_miss_concurrency: 16
+      # 保持为 max_open_conns 的 80%，预留 2 个连接给异步点击写入与探活。
+      cache_miss_concurrency: 8
       access_log_sample_rate: 0.01
       access_log_slow_threshold: "200ms"
+      # 上线按需挂载 MaxMind 离线 MMDB 或填写可信代理注入的国家码请求头，留空则国家统计归为 unknown。
+      geoip:
+        country_header: ""
+        mmdb_path: ""
 
     console:
       addr: ":8081"
       ops_addr: ":9091"
+      # 上线前务必替换为真实域名：推导 OIDC/GitHub 回调地址、HTTPS Secure Cookie 与邀请链接，并按需启用 console.auth 登录方式。
       public_url: "https://console.example.com"
       public_base_url: "https://s.example.com"
       # 镜像默认内嵌前端控制台构建产物至 /srv/web；若改用独立 CDN 托管前端，置空 "" 关闭同进程托管。

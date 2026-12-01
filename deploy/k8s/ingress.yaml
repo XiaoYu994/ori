@@ -8,8 +8,9 @@ metadata:
   annotations:
     cert-manager.io/cluster-issuer: "letsencrypt-prod"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/limit-rps: "30"
-    nginx.ingress.kubernetes.io/limit-burst-multiplier: "2"
+    # 公开跳转放宽单 IP 限流至 100 RPS（300 突发），避免写字楼 NAT / 校园网 / CGNAT 下群发活动短链被误伤 503。
+    nginx.ingress.kubernetes.io/limit-rps: "100"
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: "3"
     # 若集群允许 snippet，建议剥离外部伪造的 W3C 追踪头（traceparent/tracestate）。
 spec:
   ingressClassName: nginx

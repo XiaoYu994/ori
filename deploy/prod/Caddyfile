@@ -17,14 +17,19 @@
 
 	@redirect path /r/*
 	handle @redirect {
-		reverse_proxy redirector:8080 {
+		reverse_proxy {
+			# 通过 Docker DNS A 记录动态发现全部 redirector 副本 IP，使轮询与被动熔断按单副本独立生效。
+			dynamic a redirector 8080 {
+				refresh 5s
+			}
 			lb_policy round_robin
+			lb_try_duration 2s
 			fail_duration 10s
 			max_fails 3
 			# 剥离公网入站 W3C 追踪头，防止外部伪造 sampled=1 放大追踪开销。
 			header_up -traceparent
 			header_up -tracestate
-			# 覆盖为直连客户端 IP，避免上游伪造 X-Forwarded-For。
+			# 默认假设公网直连 Caddy，覆盖为直连客户端 IP 防伪造；若前方套有 CDN/云 SLB，请改为透传可信代理头并在 config.prod.yaml trusted_proxies 填入 CDN/SLB 网段。
 			header_up X-Forwarded-For {remote_host}
 		}
 	}

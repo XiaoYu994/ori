@@ -234,3 +234,19 @@ groups:
         annotations:
           summary: 宿主机可用内存不足（使用率超过 90%）
           description: 宿主机整体内存水位过高，可能触发内核 OOM Killer 或 Swap 抖动，请检查各容器水位。
+
+      - alert: OriDBPoolSaturated
+        expr: |
+          sum by (job) (rate(go_sql_wait_count_total[5m])) > 1
+          or
+          (
+            sum by (job) (go_sql_in_use_connections)
+            /
+            clamp_min(sum by (job) (go_sql_max_open_connections), 1)
+          ) > 0.85
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: PostgreSQL 连接池持续饱和或出现等待排队
+          description: "{{ $labels.job }} 最近 2 分钟连接池利用率超过 85% 或等待速率大于 1/s，排查慢查询、长事务或按副本数核算连接池预算。"
