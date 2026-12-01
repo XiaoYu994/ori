@@ -38,7 +38,7 @@ metadata:
     cert-manager.io/cluster-issuer: "letsencrypt-prod"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     nginx.ingress.kubernetes.io/proxy-body-size: "3m"
-    nginx.ingress.kubernetes.io/limit-rps: "10"
+    nginx.ingress.kubernetes.io/limit-rps: "30"
     nginx.ingress.kubernetes.io/limit-burst-multiplier: "2"
 spec:
   ingressClassName: nginx
@@ -50,7 +50,8 @@ spec:
     - host: console.example.com
       http:
         paths:
-          - path: /api/
+          # console 业务端口（:8081）仅挂载 /api/v1/* 与内嵌前端 SPA（/srv/web），运维端点隔离在 :9091 且 webhandler 显式拦截。
+          - path: /
             pathType: Prefix
             backend:
               service:

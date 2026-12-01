@@ -151,7 +151,7 @@ curl -s -X POST http://127.0.0.1:28088/api/v1/links \
 curl -i http://127.0.0.1:28088/r/<code>
 ```
 
-> 生产环境部署 Web 控制台时，执行 `make web-build` 并在配置文件（参考 [`config.example.yaml`](config.example.yaml)）中设置 `console.web_dist_dir: "web/dist"`，即可由 `console` 单进程同时托管前后端。
+> 生产镜像已内置预构建的前端控制台（`/srv/web`），生产部署清单默认由 `console` 同进程托管前后端；本地二进制部署时可执行 `make web-build` 并在配置文件（参考 [`config.example.yaml`](config.example.yaml)）中设置 `console.web_dist_dir: "web/dist"`。
 
 ---
 

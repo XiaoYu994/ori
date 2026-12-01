@@ -12,7 +12,8 @@ docs
 *.out
 coverage.html
 lefthook-local.yml
-deploy/prometheus.local.yml
-# 当前镜像只打包 Go 三进程与 migrations/，排除整个 web/ 防止 225MB web/node_modules 进入构建上下文并击穿缓存；
-# 若未来改为在镜像内构建前端，应改为仅排除 web/node_modules 与 web/dist。
-web
+deploy
+# 仅排除前端依赖缓存、构建产物与测试报告，保留源码供 Dockerfile 多阶段构建 web/dist。
+web/node_modules
+web/dist
+web/coverage

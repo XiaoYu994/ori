@@ -53,7 +53,8 @@ data:
       ops_addr: ":9091"
       public_url: "https://console.example.com"
       public_base_url: "https://s.example.com"
-      web_dist_dir: ""
+      # 镜像默认内嵌前端控制台构建产物至 /srv/web；若改用独立 CDN 托管前端，置空 "" 关闭同进程托管。
+      web_dist_dir: "/srv/web"
       ip_rate_limit: 60
       ip_rate_burst: 120
       access_log_slow_threshold: "500ms"

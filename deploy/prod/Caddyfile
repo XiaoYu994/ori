@@ -91,7 +91,7 @@
 		}
 	}
 
-	# 若启用 console.web_dist_dir 托管前端控制台，将其余路径交由 console 返回 SPA；否则自动 404。
+	# 由 console 同进程托管镜像内嵌的前端控制台（/srv/web）；若将 console.web_dist_dir 置空则自动返回 404。
 	handle {
 		encode zstd gzip
 		reverse_proxy console:8081 {

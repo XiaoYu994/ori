@@ -52,7 +52,7 @@ make console ARGS="config dump --config config.yaml"   # 校验配置并脱敏�
 make web-install && make web-check   # 格式化校验 + tsc + eslint + vitest + vite build
 ```
 
-- **单端口同源托管**：`make web-build` 后在 `config.yaml` 设 `console.web_dist_dir: "web/dist"`、`console.public_base_url: "http://127.0.0.1:8080"`，启动 `console` 访问 `http://127.0.0.1:8081`。
+- **单端口同源托管**：本地运行先执行 `make web-build`，在 `config.yaml` 设 `console.web_dist_dir: "web/dist"`、`console.public_base_url: "http://127.0.0.1:8080"`，启动 `console` 访问 `http://127.0.0.1:8081`；容器镜像已内置构建产物至 `/srv/web`（生产清单默认开启）。
 - **前端热更新开发**：设 `console.public_url: "http://127.0.0.1:5173"`（`deploy/dex.yaml` 已允许该回调），启动 `redirector`、`console` 后运行 `make web-dev` 访问 `http://127.0.0.1:5173`（Vite 同源代理 `/api` 与 `/r`，无需 CORS）。
 
 ---

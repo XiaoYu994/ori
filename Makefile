@@ -130,11 +130,17 @@ fmt-check: ## 检查格式，不修改文件（CI 和 agent 用）
 mod-check: ## 校验 go.mod 与 go.sum 已 tidy
 	go mod tidy -diff
 
-docker-version-check: ## 校验 Dockerfile 与 go.mod 的 Go 主版本一致
+docker-version-check: ## 校验 Dockerfile 与 go.mod / web/.nvmrc 的工具链版本一致
 	@go_ver=$$(awk '/^go / {print $$2; exit}' go.mod); \
 	docker_ver=$$(awk -F= '/^ARG GO_VERSION=/ {print $$2; exit}' Dockerfile); \
 	if [ "$$go_ver" != "$$docker_ver" ]; then \
 		echo "Dockerfile GO_VERSION=$$docker_ver 与 go.mod go=$$go_ver 不一致" >&2; \
+		exit 1; \
+	fi; \
+	node_ver=$$(tr -d '[:space:]' < web/.nvmrc); \
+	docker_node_ver=$$(awk -F= '/^ARG NODE_VERSION=/ {print $$2; exit}' Dockerfile); \
+	if [ "$$node_ver" != "$$docker_node_ver" ]; then \
+		echo "Dockerfile NODE_VERSION=$$docker_node_ver 与 web/.nvmrc=$$node_ver 不一致" >&2; \
 		exit 1; \
 	fi
 

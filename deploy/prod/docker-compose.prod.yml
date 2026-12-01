@@ -88,7 +88,7 @@ services:
       - edge
       - internal
 
-  # 管理控制面 API（可选挂载 ../../web/dist:/srv/web:ro 并在 config.prod.yaml 设 web_dist_dir: "/srv/web"）。
+  # 管理控制面 API 与内嵌前端控制台（镜像自带 /srv/web，由 config.prod.yaml 的 console.web_dist_dir 启用）。
   console:
     <<: *ori-common
     command: ["console", "serve"]
