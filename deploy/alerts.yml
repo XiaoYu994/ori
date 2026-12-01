@@ -25,11 +25,11 @@ groups:
 
       - alert: OriHigh5xxRate
         expr: |
-          sum by (job) (rate(ori_http_requests_total{status=~"5.."}[5m]))
+          sum by (job) (rate(ori_http_requests_total{status=~"5..",route!~"GET /(healthz|readyz)"}[5m]))
           /
-          clamp_min(sum by (job) (rate(ori_http_requests_total[5m])), 1e-9) > 0.01
+          clamp_min(sum by (job) (rate(ori_http_requests_total{route!~"GET /(healthz|readyz)"}[5m])), 1e-9) > 0.01
           and
-          sum by (job) (rate(ori_http_requests_total[5m])) > 0.1
+          sum by (job) (rate(ori_http_requests_total{route!~"GET /(healthz|readyz)"}[5m])) > 0.1
         for: 2m
         labels:
           severity: critical
@@ -213,3 +213,24 @@ groups:
         annotations:
           summary: 实时事件总线存在消息丢弃
           description: 最近 5 分钟 Redis Pub/Sub / SSE 事件因 {{ $labels.reason }} 被丢弃，前端实时同步可能出现滞后或重连 resync。
+
+      - alert: OriHostDiskHigh
+        expr: |
+          (1 - (node_filesystem_avail_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay"}
+          / node_filesystem_size_bytes{job="node",mountpoint="/",fstype!~"tmpfs|overlay"})) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 宿主机根分区磁盘使用率超过 85%
+          description: 宿主机根分区磁盘空间不足，请及时检查容器日志、PostgreSQL WAL/分区清理与 Prometheus 留存周期。
+
+      - alert: OriHostMemoryHigh
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"})) > 0.90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 宿主机可用内存不足（使用率超过 90%）
+          description: 宿主机整体内存水位过高，可能触发内核 OOM Killer 或 Swap 抖动，请检查各容器水位。

@@ -16,7 +16,7 @@
 | [deploy/loki.yml](loki.yml) | 单体 Loki 3.x 配置（TSDB v13、structured metadata 与 `360h` 15 天自动清理） |
 | [deploy/config.alloy](config.alloy) | Grafana Alloy 容器日志采集配置（按 `ori.logs=true` 过滤容器，解析 JSON `level`/`env` 与 `request_id`/`trace_id`/`tenant_id`） |
 | [deploy/k8s/](k8s/kustomization.yaml) | 轻量原生 Kustomize 清单（`Namespace` 受限 Pod 安全策略、`ConfigMap`、`Deployment`/`Service`/`PDB`/`HPA`、`Ingress` + `cert-manager` 自动 TLS、独立迁移 `Job` 与可选 `ServiceMonitor`） |
-| [deploy/alerts.yml](alerts.yml) | 22 条 Prometheus 告警规则（唯一事实来源，本地/Compose/K8s 共用） |
+| [deploy/alerts.yml](alerts.yml) | 24 条 Prometheus 告警规则（含 2 条宿主机磁盘/内存水位告警，唯一事实来源，本地/Compose/K8s 共用） |
 | [deploy/grafana/](grafana/dashboards/ori-overview.json) | 开箱即用 Grafana Provisioning（Prometheus + Loki 数据源）、**Ori Production Overview** 与 [Ori Logs Explorer](grafana/dashboards/ori-logs.json) 日志看板 |
 
 ---
@@ -93,7 +93,7 @@
 
 ## Grafana 看板、集中日志查看与清单自检
 
-- **本地一键体验看板与日志**：运行 `make grafana`（配合 `make stack` 启动容器应用栈）后打开 `http://127.0.0.1:3000`，首页展示 **Ori Shortlink — Production Overview**（5 个分区、28 个面板，覆盖跳转 QPS/P99、缓存命中率与回源舱壁 503、点击写入/丢弃、PG 连接池、Go 内存 vs `GOMEMLIMIT`、实时 `B/req`、GC 频率/STW 与后台任务积压），右上角可直接切到 **Ori Shortlink — Logs Explorer** 看板。
+- **本地一键体验看板与日志**：运行 `make grafana`（配合 `make stack` 启动容器应用栈）后打开 `http://127.0.0.1:3000`，首页展示 **Ori Shortlink — Production Overview**（6 个分区、35 个面板，含依赖延迟拆解与 `node-exporter` 宿主机 CPU/内存/磁盘监控），右上角可直接切到 **Ori Shortlink — Logs Explorer** 看板。
 - **生产集中日志采集（Loki + Alloy）**：启用 `--profile observability` 时，`alloy` 自动发现带 `ori.logs=true` 标签的 Ori 容器（`redirector` / `console` / `worker` / `migrate` / `caddy`），解析 `stdout` JSON 日志并提取 `service`/`level`/`env` 低基数标签与 `request_id`/`trace_id`/`tenant_id`/`actor`/`job_id`/`err_code` 结构化元数据，推送到内网 `loki`（保留 `15` 天，按 `24h` 分块自动清理）。在 Grafana 的 **Logs Explorer** 或 **Explore → Loki** 可直接筛选，常用 LogQL 示例：
   - 查某服务的错误日志：`{service="console", level="error"}`
   - 按响应头 `X-Request-Id` 或 `trace_id` 精确串联单次请求：`{service=~"redirector|console|worker"} | request_id="你的RequestID"`

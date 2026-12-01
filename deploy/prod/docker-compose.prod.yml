@@ -289,6 +289,29 @@ services:
     networks:
       - internal
 
+  # 宿主机基础设施指标采集（约 15 MiB 内存；仅接入 internal 网络，不暴露公网 9100 端口，兼容 UFW 防火墙）。
+  node-exporter:
+    profiles: ["observability"]
+    image: prom/node-exporter:v1.9.1
+    restart: unless-stopped
+    pid: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker|rootfs/(var/lib/docker|run|sys|proc|dev))($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    networks:
+      - internal
+
   loki:
     profiles: ["observability"]
     image: grafana/loki:3.4.2

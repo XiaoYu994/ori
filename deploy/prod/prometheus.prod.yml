@@ -29,3 +29,8 @@ scrape_configs:
           - worker
         type: A
         port: 8082
+
+  - job_name: node
+    static_configs:
+      - targets:
+          - node-exporter:9100
