@@ -10,7 +10,7 @@
 | --- | --- |
 | [deploy/prod/docker-compose.prod.yml](prod/docker-compose.prod.yml) | 单机/小集群生产 Compose（Caddy 2 自动 TLS、2 副本 `redirector`、非 root 只读容器、优雅摘流、可选 `local-db` / `observability` Profile） |
 | [deploy/prod/Caddyfile](prod/Caddyfile) | 自动 HTTPS + HTTP/3 边缘网关（分离公开短链域名与控制台域名，使用 `dynamic a` 动态发现多副本 `redirector`，关闭 SSE/CSV 代理缓冲，剥离入站追踪头，屏蔽运维端点） |
-| [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（小连接池 `10/10`、`cache_miss_concurrency: 8`、JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
+| [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（小连接池 `10/10`、`cache_miss_concurrency: 8`、`clicks: 16384/1000/1s`、JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
 | [deploy/prod/.env.prod.example](prod/.env.prod.example) | 生产密钥与连接串环境变量模板（切勿提交填写真实密钥的 `.env.prod`） |
 | [deploy/prod/prometheus.prod.yml](prod/prometheus.prod.yml) | 生产内网 Prometheus 配置（`dns_sd_configs` 自动发现水平扩容的全部副本，复用 `deploy/alerts.yml`，附 Alertmanager 接入示例） |
 | [deploy/loki.yml](loki.yml) | 单体 Loki 3.x 配置（TSDB v13、structured metadata 与 `360h` 15 天自动清理） |
@@ -38,7 +38,7 @@
 
 - **小连接池预算（`max_open_conns=10` / `max_idle_conns=10` / `cache_miss_concurrency=8`）**：PostgreSQL 采用多进程模型（活跃连接甜点区远小于直觉，类似 Java HikariCP 默认 `10`），需同时防多副本乘法效应打爆库端 `max_connections`。按 K8s 满载含滚动发布峰值计算：`redirector`（HPA 最高 `8` + `maxSurge 1`）+ `console`（`2 + 1`）+ `worker`（`1 + 1`）= **14 Pod × 10 = 140**，安全落在内置/中小规格 PG `max_connections=150` 内；`max_idle_conns` 与 `max_open_conns` 对齐配 `conn_max_idle_time: "10m"` 减少高峰反复建连；`cache_miss_concurrency=8` 保留 `20%` 连接余量给点击批写与探活。副本再多时，中间前置 **PgBouncer（Transaction Pooling 模式）** 即可（本仓 RLS 事务级 `SET LOCAL` 原生兼容）。
 - **单容器容量折算**：v1.0 标杆压测在 8 vCPU 单实例测得稳态 `18.4k~19.6k req/s` / 混流 `11.7k req/s`；生产模板默认给单 `redirector` 容器分配 **`1.0 CPU / 256MiB`**，单副本安全水位按 **`3,000 ~ 5,000 req/s`** 预估（默认 2 副本稳态 `6k~10k req/s`），超量交由 HPA 自动扩至 8 副本。
-- **点击统计演进边界**：现行阶段 1（轻量单库批写）混流写库上限 `1,668 clicks/s`（约日均 1.3 亿次点击，`1024` 缓冲在万级突发下仅兜 `~0.1s`）。保持零外部 MQ/OLAP 依赖，若未来非压测常态持续 `ori_clicks_dropped_total > 0`、遇脉冲丢数或进入高并发/计费场景，按瓶颈驱动分阶段演进：**阶段 1（轻量单库）→ 阶段 2（零新中间件：大缓冲 + 2–5s 内存时间窗预聚合后 `UNNEST` 刷库）→ 阶段 3（OLTP/OLAP 彻底分离：本地顺序日志/Kafka + 流式聚合 + ClickHouse/Doris）**。
+- **点击统计演进边界**：已落地可配置大缓冲（代码默认 `8192` / 生产 `16384`）+ `1000` 条批聚合写入（真实 PG 实测 `batch=100 → 1000` 后，50 热链写库达 `27,292 clicks/s`（**5.1x**）、80/20 混流达 `12,290 clicks/s`（**2.86x**）、500 条长尾达 `6,701 clicks/s`（**1.87x**），`16384` 缓冲约 `2.6 MiB` 可兜住万级短时脉冲约 `1.6s`）。保持零外部 MQ/OLAP 依赖且刻意不做常驻 `2–5s` 时间窗双缓冲（避免长尾 `FOR UPDATE` 持锁放大阻塞控制面与扩大崩溃丢数窗）；若未来非压测常态持续 `ori_clicks_dropped_total > 0` 或进入商业高并发/计费零丢失场景，直接跨越演进至 OLTP/OLAP 彻底分离（本地顺序日志/Kafka + 流式聚合 + ClickHouse/Doris）。
 
 ### 上线前必核对清单
 
