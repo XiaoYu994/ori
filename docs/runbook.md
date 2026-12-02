@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-01 -->
+<!-- last-reviewed: 2026-12-02 -->
 
 # 运行与排障手册（Runbook）
 
@@ -131,7 +131,7 @@ make console ARGS="link unban --code abc12345"
 make psql   # Compose 数据库（本机库直接用 psql "$DATABASE_URL"）
 ```
 
-在事务内模拟控制面 15 张受保护表（`tenants`/`links`/`link_clicks_daily`/`tags`/`link_tags`/`api_keys`/`memberships`/`invitations`/`audit_logs`/`webhooks`/`webhook_deliveries`/`idempotency_keys`/`import_jobs`/`import_job_errors`/`jobs`）的 RLS 视角（事务结束自动还原，绝不污染连接池）：
+在事务内模拟控制面 16 张受保护表（`tenants`/`links`/`link_clicks_daily`/`tenant_dimension_daily`/`tags`/`link_tags`/`api_keys`/`memberships`/`invitations`/`audit_logs`/`webhooks`/`webhook_deliveries`/`idempotency_keys`/`import_jobs`/`import_job_errors`/`jobs`）的 RLS 视角（事务结束自动还原，绝不污染连接池）：
 
 ```sql
 BEGIN;
@@ -143,17 +143,18 @@ ROLLBACK;
 
 > 生产账号收敛建议：业务 `DATABASE_URL` 可使用非超管、非表属主且具备 `BYPASSRLS` + `GRANT ori_tenant` 的最小 DML 账号（仅 `MIGRATE_DATABASE_URL` 持有 DDL 属主权限），这样白名单跨租户路径正常工作，同时 `withTenantTx` 事务通过 `SET LOCAL ROLE ori_tenant` 自动剥夺 `BYPASSRLS` 强制执行 RLS。
 
-### 生产大表迁移 `027` 在线建索引手册
+### 生产大表迁移在线建索引说明（`027` / `033`）
 
-`cmd/migrate` 在单事务内运行 `.up.sql`，而 PostgreSQL 禁止在事务块内或分区父表直接运行 `CREATE INDEX CONCURRENTLY`。百万级存量表升级迁移 `027` 前，先在事务外以 DBA 角色预建索引再运行 `make migrate`：
+`cmd/migrate` 在单事务内运行 `.up.sql`，而 PostgreSQL 禁止在事务块内或分区父表直接运行 `CREATE INDEX CONCURRENTLY`：
 
-```sql
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_links_search_trgm
-    ON links USING gin ((code || ' ' || url || ' ' || title) gin_trgm_ops);
-```
-
-分区表 `audit_logs` 应逐个现有月分区在事务外 `CREATE INDEX CONCURRENTLY` 创建对齐 `(tenant_id, ..., created_at DESC, id DESC)` 与 `USING gin (metadata jsonb_path_ops)` 的子索引后，在父表 `CREATE INDEX ... ON ONLY audit_logs ...` 并 `ALTER INDEX ... ATTACH PARTITION`。
+- **新增索引零停机预建（如迁移 `027`）**：百万级存量表升级前，先在事务外以 DBA 角色预建同名索引，随后运行 `make migrate` 时 `IF NOT EXISTS` 将秒级跳过：
+  ```sql
+  CREATE EXTENSION IF NOT EXISTS pg_trgm;
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_links_search_trgm
+      ON links USING gin ((code || ' ' || url || ' ' || title) gin_trgm_ops);
+  ```
+  分区表（如 `audit_logs`）逐个现有月分区在事务外 `CREATE INDEX CONCURRENTLY` 创建子索引后，在父表执行 `CREATE INDEX ... ON ONLY audit_logs ...` 并逐月 `ALTER INDEX ... ATTACH PARTITION`。
+- **同名索引原地重建窗口（如迁移 `033`）**：`idx_links_tenant_expiring`（仅覆盖设过期时间的活跃子集）与 `idx_link_clicks_daily_tenant_day_clicks` 因沿用原名采用 `DROP INDEX` + `CREATE INDEX`（受 `SET lock_timeout = '3s'` 保护，避免长时间堵死读写），千万级大库应在低峰窗口执行；后续若需对千万级非分区全表做零锁替换索引，迁移应改用新索引名（`*_v2` + `IF NOT EXISTS`）配合事务外 `CONCURRENTLY` 预建。
 
 ### 线上 PostgreSQL 与慢依赖诊断（B3 沉淀）
 

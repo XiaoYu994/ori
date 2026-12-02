@@ -20,7 +20,7 @@
 3. **改共享语义时回溯整条调用链，禁注释合理化异常分支**：改动共享辅助逻辑或取消/超时/限流语义时，从请求入口重新走查边界（尤其调用方 `ctx` 已取消/超时）。遇到“按理不该走到这里”的状态分支，追根在入口拦截，禁止补一句注释把反常路径说圆。
 4. **局部改动对齐邻近实现**：修改或新增函数前先通读当前文件的注释习惯、错误包装前缀、日志埋点（`logx` / `RequestEvent`）与既有 helper 用法，不在同一文件混用等价风格。
 5. **测试替身与断言必须校验“不该发生的副作用”**：`fake`/stub 测取消、超时、限流、降级等边界时，不仅断言返回值或指标，还要断言不该发生的副作用确实未发生（如取消后下游 `calls == 0`、未占并发槽位、未写缓存）。
-6. **不向核心写事务或核心 Server 硬塞外围特性**：新增外围能力或登录方式复用既有模块化扩展点（`postgres.TxHook`、`console.AuthMethod`、`console.Module`、`WorkerModule` + `/api/v1/capabilities`）；控制面多步写在事务闭包内编排单职责 `xxxTx` 小函数，禁止多业务域巨型写 CTE 与“跳号插参”。
+6. **不向核心写事务或核心 Server 硬塞外围特性**：新增外围能力或登录方式复用既有模块化扩展点（`pgtx.TxHook`、`console.AuthMethod`、`console.Module`、`WorkerModule` + `/api/v1/capabilities`）；控制面多步写在事务闭包内编排单职责 `xxxTx` 小函数，禁止多业务域巨型写 CTE 与“跳号插参”。
 7. **用事实说话，禁止为纸面“假设 P1”过度防御**：安全/越权、永久脏数据、死锁与必现崩溃等确定性 P0 直接修；涉及性能瓶颈、并发退化、极低概率时序竞态或大规模积压等风险，**改动代码或新增防御机制前必须先用实测举证**（压测、benchmark、`pprof`/`trace`、`EXPLAIN (ANALYZE, BUFFERS)` 或稳定复现用例），确认真实存在风险再动手。优先用调参数、放宽契约或单测守门等“减法解”；若补丁复杂度高于风险本身，直接记入 ADR「不做什么」或注释接受该边界，不为理论边界叠状态机、自研校验框架或冗余兜底链路。
 8. **横切关注点在边界收口，禁止过度抽象**：鉴权、CSRF 与 `Cache-Control: no-store` 收口于路由与中间件（`RouteRegistrar.UserConsole`、`NoStoreCSRF`、`requireSession`、`noStore`）；后台任务解码与系统审计默认值收口于 `job.Chain` / `job.JSONHandler` 与 `workerRegistry.Handle`（`audit.EnsureMeta`）；事务与简单列表扫描复用 `pgdb.WithTx`（或 `Store.withTx`）与 `pgdb.QueryAll`。只在“3 处以上稳定正交重复”处抽薄函数或小泛型 helper，**禁止引入反射绑定、容器式魔法装配或通用 CRUD 基类**，业务权限检查（如 `CanManageMembers`）与领域语义仍显式留在 handler / store。
 
