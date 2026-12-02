@@ -335,6 +335,11 @@ func formatAccountIdentity(item identity.UserIdentity) accountIdentityResponse {
 		if label == "" {
 			label = "#" + item.Subject
 		}
+	case identity.DemoIssuer:
+		label = item.Email
+		if label == "" {
+			label = item.Subject
+		}
 	default:
 		label = item.Email
 		if label == "" {
@@ -360,6 +365,8 @@ func providerFromIssuer(issuer string) string {
 		return "phone"
 	case identity.GitHubIssuer:
 		return "github"
+	case identity.DemoIssuer:
+		return "demo"
 	default:
 		return "oidc"
 	}

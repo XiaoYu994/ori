@@ -33,6 +33,7 @@ const usageText = `用法:
   console member invite --tenant ID [--email EMAIL] --role ROLE [--expires RFC3339]
   console link ban --code CODE --reason REASON
   console link unban --code CODE
+  console demo seed [--reset]
 
 --config FILE 指定共享 YAML 配置文件路径（优先级高于 ORI_CONFIG）。
 serve 启动管理 HTTP（短链增删改查和统计），需要 DATABASE_URL，REDIS_URL 可选（留空时直连数据库）。
@@ -51,6 +52,7 @@ link ban/unban 封禁和解封短链，需要 DATABASE_URL，REDIS_URL 可选（
 tenant show 看本月用量、配额和限流；set 至少给一个选项。--link-quota 是每个 UTC
 自然月最多能创建的链接数，0 表示不能创建；--rate-limit 是管理 API 每秒请求数，
 0 表示不限制。
+demo seed 初始化可重复体验的演示组织、短链、60 天统计、审计、API Key 与 Webhook（传 --reset 仅重置演示数据）。
 `
 
 func writeUsage(w io.Writer) {

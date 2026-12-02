@@ -108,6 +108,9 @@ console:
       cooldown: "60s"
       max_per_hour: 5
       max_attempts: 5
+    # 演示模式一键登录（仅限本地/演示环境，严格默认关闭；可用 DEMO_MODE=true 开启）。
+    demo:
+      enabled: false
 
 # 后台任务进程（cmd/console worker）专属配置。
 worker:

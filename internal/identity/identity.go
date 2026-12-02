@@ -62,6 +62,9 @@ type ActorKind string
 const (
 	ActorUser   ActorKind = "user"
 	ActorAPIKey ActorKind = "api_key"
+
+	// DemoIssuer 是演示模式一键登录写入 user_identities.issuer 的固定标识。
+	DemoIssuer = "urn:ori:demo"
 )
 
 // Role 表示用户在组织内的固定角色。

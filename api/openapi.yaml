@@ -238,7 +238,7 @@ components:
         - disabled_reason
     AuthFlowKind:
       type: string
-      enum: [redirect, phone_otp, email_otp]
+      enum: [redirect, phone_otp, email_otp, demo]
     AuthMethodDescriptor:
       type: object
       required: [id, kind]
@@ -273,6 +273,31 @@ components:
           type: boolean
         events:
           type: boolean
+    DemoPersonaDescriptor:
+      type: object
+      required: [role, email, name]
+      additionalProperties: false
+      properties:
+        role:
+          type: string
+          enum: [owner, admin, member]
+        email:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+    AuthCapabilities:
+      type: object
+      required: [demo]
+      additionalProperties: false
+      properties:
+        demo:
+          type: boolean
+        demo_personas:
+          type: array
+          items:
+            $ref: "#/components/schemas/DemoPersonaDescriptor"
     CapabilitiesResponse:
       type: object
       required: [auth_methods, features]
@@ -284,8 +309,18 @@ components:
             $ref: "#/components/schemas/AuthMethodDescriptor"
         features:
           $ref: "#/components/schemas/FeatureCapabilities"
+        auth:
+          $ref: "#/components/schemas/AuthCapabilities"
         public_base_url:
           type: string
+    DemoLoginRequest:
+      type: object
+      required: [role]
+      additionalProperties: false
+      properties:
+        role:
+          type: string
+          enum: [owner, admin, member]
     LoginUserResponse:
       type: object
       required: [id, email, name]
@@ -2304,6 +2339,30 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/auth/demo/login:
+    post:
+      summary: Sign in as a demo persona when DEMO_MODE is explicitly enabled
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DemoLoginRequest"
+      responses:
+        "200":
+          description: Session cookie issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
   /api/v1/auth/logout:
     post:
       summary: Revoke current server session and clear cookie

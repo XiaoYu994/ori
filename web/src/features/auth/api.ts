@@ -6,7 +6,21 @@ import { setLastOrgId } from '@/lib/last-org';
 
 export type Role = 'owner' | 'admin' | 'member' | 'viewer';
 
-export type AuthFlowKind = 'redirect' | 'phone_otp' | 'email_otp' | (string & {});
+export type DemoRole = 'owner' | 'admin' | 'member';
+
+export type AuthFlowKind = 'redirect' | 'phone_otp' | 'email_otp' | 'demo' | (string & {});
+
+export interface DemoPersonaDescriptor {
+  role: DemoRole;
+  email: string;
+  name: string;
+  description?: string;
+}
+
+export interface AuthCapabilities {
+  demo: boolean;
+  demo_personas?: DemoPersonaDescriptor[];
+}
 
 export interface AuthMethodDescriptor {
   id: string;
@@ -39,6 +53,7 @@ export interface FeatureCapabilities {
 export interface Capabilities {
   auth_methods: AuthMethodDescriptor[];
   features: FeatureCapabilities;
+  auth?: AuthCapabilities;
   public_base_url?: string;
 }
 
@@ -204,4 +219,20 @@ export function useVerifyEmailOTP() {
     email,
     code,
   }));
+}
+
+export function useDemoLogin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ url = ENDPOINTS.auth.demoLogin, role }: { url?: string; role: DemoRole }) =>
+      apiRequest<OTPLoginResponse>(url, {
+        method: 'POST',
+        body: { role },
+        skipAuthRedirect: true,
+      }),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: authKeys.me });
+      broadcastAuthSessionChanged();
+    },
+  });
 }

@@ -52,6 +52,9 @@ func baseConsoleTestEnv() map[string]string {
 		"FEATURE_ANALYTICS":           "",
 		"FEATURE_RISK_SCAN":           "",
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "",
+		"DEMO_MODE":                   "",
+		"ALLOW_DEMO_IN_PRODUCTION":    "",
+		"ORI_ENV":                     "",
 	}
 }
 
@@ -1014,6 +1017,7 @@ func consoleConfigEqual(a, b ConsoleConfig) bool {
 		a.GitHub == b.GitHub &&
 		phoneOTPConfigEqual(a.PhoneOTP, b.PhoneOTP) &&
 		a.EmailOTP == b.EmailOTP &&
+		a.Demo == b.Demo &&
 		a.SMTP == b.SMTP &&
 		a.PublicURL == b.PublicURL &&
 		a.WebDistDir == b.WebDistDir &&
@@ -1129,6 +1133,50 @@ func TestLoadConsoleAccessLogSlowThreshold(t *testing.T) {
 	invalidPath := writeTempYAML(t, "console:\n  access_log_slow_threshold: \"0s\"\n")
 	if _, err := loadConsoleConfig(invalidPath); err == nil {
 		t.Fatal("expected error for non-positive console.access_log_slow_threshold")
+	}
+}
+
+func TestLoadConsoleDemoModeAndProductionGuard(t *testing.T) {
+	applyEnv(t, baseConsoleTestEnv(), nil)
+	gotDefault, err := loadConsoleConfig("")
+	if err != nil {
+		t.Fatalf("default loadConsoleConfig: %v", err)
+	}
+	if gotDefault.Demo.Enabled {
+		t.Fatal("demo mode must be disabled by default")
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_MODE": "true",
+		"ORI_ENV":   "production",
+	})
+	if _, err := loadConsoleConfig(""); err == nil || !strings.Contains(err.Error(), "ORI_ENV=production") {
+		t.Fatalf("expected production guard error, got %v", err)
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_MODE":                "true",
+		"ORI_ENV":                  "production",
+		"ALLOW_DEMO_IN_PRODUCTION": "true",
+	})
+	gotAck, err := loadConsoleConfig("")
+	if err != nil {
+		t.Fatalf("acknowledged production demo config failed: %v", err)
+	}
+	if !gotAck.Demo.Enabled {
+		t.Fatal("expected Demo.Enabled=true when explicitly acknowledged")
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_MODE": "false",
+	})
+	yamlEnabledPath := writeTempYAML(t, "console:\n  auth:\n    demo:\n      enabled: true\n")
+	gotOverride, err := loadConsoleConfig(yamlEnabledPath)
+	if err != nil {
+		t.Fatalf("DEMO_MODE=false override failed: %v", err)
+	}
+	if gotOverride.Demo.Enabled {
+		t.Fatal("expected DEMO_MODE=false to override YAML enabled: true")
 	}
 }
 

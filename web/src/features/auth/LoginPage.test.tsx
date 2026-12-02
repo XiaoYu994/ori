@@ -529,4 +529,101 @@ describe('LoginPage', () => {
     await user.click(screen.getByRole('button', { name: '获取验证码' }));
     expect(await screen.findByText('请输入格式正确的邮箱地址')).toBeInTheDocument();
   });
+
+  it('does not render demo login card when auth.demo is false', async () => {
+    renderLoginPage([{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }]);
+
+    await screen.findByRole('link', { name: /使用单点登录（SSO）/ });
+    expect(screen.queryByRole('region', { name: '体验演示账号' })).not.toBeInTheDocument();
+  });
+
+  it('renders demo persona buttons when auth.demo is true and signs in via POST /api/v1/auth/demo/login', async () => {
+    const user = userEvent.setup();
+    let authed = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        if (authed) {
+          return jsonResponse({
+            user: { id: 1, email: 'demo-admin@ori.local', name: '陈墨 (Admin)' },
+            expires_at: '2026-12-03T00:00:00Z',
+            organizations: [],
+          });
+        }
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'demo', kind: 'demo', login_url: '/api/v1/auth/demo/login' }],
+          features: {
+            analytics: true,
+            webhooks: true,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
+          auth: {
+            demo: true,
+            demo_personas: [
+              {
+                role: 'owner',
+                email: 'demo-owner@ori.local',
+                name: '林折羽 (Owner)',
+                description: '全部组织管理权限',
+              },
+              {
+                role: 'admin',
+                email: 'demo-admin@ori.local',
+                name: '陈墨 (Admin)',
+                description: '成员与密钥管理',
+              },
+              {
+                role: 'member',
+                email: 'demo-member@ori.local',
+                name: '苏青 (Member)',
+                description: '日常短链与标签管理',
+              },
+            ],
+          },
+        });
+      }
+      if (url === '/api/v1/auth/demo/login' && init?.method === 'POST') {
+        authed = true;
+        return jsonResponse({
+          user: { id: 2, email: 'demo-admin@ori.local', name: '陈墨 (Admin)' },
+          expires_at: '2026-12-03T00:00:00Z',
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/login?return_to=/orgs/1/links']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/orgs/1/links" element={<div>links destination</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const demoRegion = await screen.findByRole('region', { name: '体验演示账号' });
+    expect(demoRegion).toBeInTheDocument();
+    expect(screen.queryByText(/暂不支持/)).not.toBeInTheDocument();
+
+    const adminButton = screen.getByRole('button', { name: /陈墨 \(Admin\)/ });
+    await user.click(adminButton);
+
+    await waitFor(() => {
+      expect(screen.getByText('links destination')).toBeInTheDocument();
+    });
+
+    const demoCalls = fetchSpy.mock.calls.filter(([u]) => String(u) === '/api/v1/auth/demo/login');
+    expect(demoCalls).toHaveLength(1);
+    expect(JSON.parse(String(demoCalls[0]?.[1]?.body))).toEqual({ role: 'admin' });
+  });
 });

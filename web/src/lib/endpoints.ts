@@ -13,6 +13,7 @@ export const ENDPOINTS = {
   auth: {
     me: v1('/me'),
     logout: v1('/auth/logout'),
+    demoLogin: v1('/auth/demo/login'),
     redirectLogin: (loginUrl: string, returnTo: string) =>
       `${loginUrl}?return_to=${encodeURIComponent(returnTo)}`,
   },

@@ -752,6 +752,50 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/auth/demo/login': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Sign in as a demo persona when DEMO_MODE is explicitly enabled */
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['DemoLoginRequest'];
+        };
+      };
+      responses: {
+        /** @description Session cookie issued */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['LoginResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
+        429: components['responses']['TooManyRequests'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/auth/logout': {
     parameters: {
       query?: never;
@@ -3206,7 +3250,7 @@ export interface components {
       | 'delivery_id'
       | 'disabled_reason';
     /** @enum {string} */
-    AuthFlowKind: 'redirect' | 'phone_otp' | 'email_otp';
+    AuthFlowKind: 'redirect' | 'phone_otp' | 'email_otp' | 'demo';
     AuthMethodDescriptor: {
       id: string;
       kind: components['schemas']['AuthFlowKind'];
@@ -3223,10 +3267,26 @@ export interface components {
       email: boolean;
       events: boolean;
     };
+    DemoPersonaDescriptor: {
+      /** @enum {string} */
+      role: 'owner' | 'admin' | 'member';
+      email: string;
+      name: string;
+      description?: string;
+    };
+    AuthCapabilities: {
+      demo: boolean;
+      demo_personas?: components['schemas']['DemoPersonaDescriptor'][];
+    };
     CapabilitiesResponse: {
       auth_methods: components['schemas']['AuthMethodDescriptor'][];
       features: components['schemas']['FeatureCapabilities'];
+      auth?: components['schemas']['AuthCapabilities'];
       public_base_url?: string;
+    };
+    DemoLoginRequest: {
+      /** @enum {string} */
+      role: 'owner' | 'admin' | 'member';
     };
     LoginUserResponse: {
       /** Format: int64 */

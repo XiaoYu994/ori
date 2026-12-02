@@ -35,6 +35,7 @@ type ConsoleConfig struct {
 	GitHub               GitHubConfig
 	PhoneOTP             PhoneOTPConfig
 	EmailOTP             EmailOTPConfig
+	Demo                 DemoAuthConfig
 	SMTP                 mailer.SMTPConfig
 	PublicURL            string
 	PublicBaseURL        string
@@ -185,6 +186,21 @@ func (c EmailOTPConfig) String() string {
 	return c.LogValue().String()
 }
 
+// DemoAuthConfig 控制演示模式一键登录（默认关闭，仅限本地或明确授权的演示环境）。
+type DemoAuthConfig struct {
+	Enabled bool
+}
+
+// LogValue 格式化演示模式登录开关状态。
+func (c DemoAuthConfig) LogValue() slog.Value {
+	return slog.GroupValue(slog.Bool("enabled", c.Enabled))
+}
+
+// String 实现 fmt.Stringer。
+func (c DemoAuthConfig) String() string {
+	return c.LogValue().String()
+}
+
 // LogValue 掩码基础连接串及 OIDC/GitHub/SMS/SMTP/Webhook 客户端密钥。
 func (cfg ConsoleConfig) LogValue() slog.Value {
 	return slog.GroupValue(
@@ -197,6 +213,7 @@ func (cfg ConsoleConfig) LogValue() slog.Value {
 		slog.Any("github", cfg.GitHub.LogValue()),
 		slog.Any("phone_otp", cfg.PhoneOTP.LogValue()),
 		slog.Any("email_otp", cfg.EmailOTP.LogValue()),
+		slog.Any("demo", cfg.Demo.LogValue()),
 		slog.Any("smtp", cfg.SMTP.LogValue()),
 		slog.String("web_dist_dir", cfg.WebDistDir),
 		slog.String("public_base_url", cfg.PublicBaseURL),
@@ -232,6 +249,11 @@ type consoleAuthYAML struct {
 	GitHub   consoleGitHubYAML   `yaml:"github"`
 	PhoneOTP consolePhoneOTPYAML `yaml:"phone_otp"`
 	EmailOTP consoleEmailOTPYAML `yaml:"email_otp"`
+	Demo     consoleDemoYAML     `yaml:"demo"`
+}
+
+type consoleDemoYAML struct {
+	Enabled *bool `yaml:"enabled"`
 }
 
 type consoleOIDCYAML struct {
@@ -413,6 +435,23 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	}
 	if sec.Auth.EmailOTP.MaxAttempts != nil {
 		cfg.EmailOTP.MaxAttempts = *sec.Auth.EmailOTP.MaxAttempts
+	}
+
+	if sec.Auth.Demo.Enabled != nil {
+		cfg.Demo.Enabled = *sec.Auth.Demo.Enabled
+	}
+	demoEnabled, err := config.EnvBool("DEMO_MODE", cfg.Demo.Enabled)
+	if err != nil {
+		return ConsoleConfig{}, err
+	}
+	cfg.Demo.Enabled = demoEnabled
+
+	allowDemoInProd, err := config.EnvBool("ALLOW_DEMO_IN_PRODUCTION", false)
+	if err != nil {
+		return ConsoleConfig{}, err
+	}
+	if cfg.Demo.Enabled && strings.EqualFold(strings.TrimSpace(os.Getenv("ORI_ENV")), "production") && !allowDemoInProd {
+		return ConsoleConfig{}, errors.New("demo auth cannot be enabled when ORI_ENV=production without ALLOW_DEMO_IN_PRODUCTION=true")
 	}
 
 	if sec.IPRateLimit != nil {

@@ -24,7 +24,22 @@ const (
 	AuthFlowPhoneOTP AuthFlowKind = "phone_otp"
 	// AuthFlowEmailOTP 表示邮箱一次性验证码登录插件。
 	AuthFlowEmailOTP AuthFlowKind = "email_otp"
+	// AuthFlowDemo 表示显式开启的演示模式一键登录插件。
+	AuthFlowDemo AuthFlowKind = "demo"
 )
+
+// DemoPersonaDescriptor 描述演示模式一键登录可选的角色账号摘要。
+type DemoPersonaDescriptor struct {
+	Role        string `json:"role"`
+	Email       string `json:"email"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// DemoPersonaProvider 是可选接口，供演示登录插件向 /api/v1/capabilities 提供角色摘要列表。
+type DemoPersonaProvider interface {
+	DemoPersonas() []DemoPersonaDescriptor
+}
 
 // AuthMethodDescriptor 随 GET /api/v1/capabilities 下发，供前端动态渲染登录入口与已登录绑定入口。
 type AuthMethodDescriptor struct {

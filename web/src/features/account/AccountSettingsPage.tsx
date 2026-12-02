@@ -52,6 +52,7 @@ const PROVIDER_META: Record<string, { label: string; icon: typeof ShieldCheck }>
   github: { label: 'GitHub', icon: Github },
   email: { label: '邮箱验证码', icon: Mail },
   phone: { label: '手机短信', icon: Smartphone },
+  demo: { label: '演示体验账号', icon: ShieldCheck },
 };
 
 const DEVICE_LABELS: Record<string, string> = {

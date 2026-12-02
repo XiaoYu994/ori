@@ -104,6 +104,23 @@ func main() {
 		}
 		return
 	}
+	if len(args) > 0 && args[0] == "demo" {
+		opts, ok, err := parseDemoCommand(args[1:], os.Stderr)
+		if !ok {
+			if err != nil {
+				if !errors.Is(err, errUsage) {
+					_, _ = fmt.Fprintf(os.Stderr, "console: %v\n", err)
+				}
+				os.Exit(2)
+			}
+			return
+		}
+		if err := runDemoSeed(opts, os.Stdout); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "console: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	open := func(ctx context.Context) (adminStore, io.Closer, error) {
 		return openStore(ctx, globalConfigPath)

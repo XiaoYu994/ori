@@ -138,6 +138,21 @@ func (h *authHandler) descriptors() []AuthMethodDescriptor {
 	return out
 }
 
+func (h *authHandler) authCapabilities() authCapabilities {
+	var caps authCapabilities
+	for _, m := range h.methods {
+		if m.Descriptor().Kind != AuthFlowDemo {
+			continue
+		}
+		caps.Demo = true
+		if provider, ok := m.(DemoPersonaProvider); ok {
+			caps.DemoPersonas = provider.DemoPersonas()
+		}
+		break
+	}
+	return caps
+}
+
 func (h *authHandler) logoutSecureCookies() bool {
 	for _, m := range h.methods {
 		if m.SecureCookies() {

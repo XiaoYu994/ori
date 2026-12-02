@@ -319,6 +319,26 @@ func (m contractRedirectAuthMethod) Descriptor() console.AuthMethodDescriptor {
 func (contractRedirectAuthMethod) SecureCookies() bool                { return false }
 func (contractRedirectAuthMethod) RegisterRoutes(console.AuthToolkit) {}
 
+type contractDemoAuthMethod struct{}
+
+func (contractDemoAuthMethod) Descriptor() console.AuthMethodDescriptor {
+	return console.AuthMethodDescriptor{
+		ID:       "demo",
+		Kind:     console.AuthFlowDemo,
+		LoginURL: console.APIV1Prefix + "/auth/demo/login",
+	}
+}
+func (contractDemoAuthMethod) DemoPersonas() []console.DemoPersonaDescriptor {
+	return []console.DemoPersonaDescriptor{{
+		Role:        "owner",
+		Email:       "demo-owner@ori.local",
+		Name:        "Owner",
+		Description: "Full access",
+	}}
+}
+func (contractDemoAuthMethod) SecureCookies() bool                { return false }
+func (contractDemoAuthMethod) RegisterRoutes(console.AuthToolkit) {}
+
 func newContractWebhookCipher(t *testing.T) *webhook.SecretCipher {
 	t.Helper()
 	key, err := webhook.ParseMasterKeyHex(strings.Repeat("12", 32))
@@ -459,11 +479,19 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
 	}
+	demoMethod, err := identityapi.NewDemoAuthMethod("demo", identityapi.DemoOptions{
+		Personas: []identityapi.DemoPersona{
+			{Role: identity.RoleOwner, Email: "demo-owner@ori.local", Name: "Owner"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDemoAuthMethod: %v", err)
+	}
 
 	mux := console.NewFullContractMuxForTest(t,
 		sessions,
 		idStore,
-		[]console.AuthMethod{oidcMethod, githubMethod, emailMethod, phoneMethod},
+		[]console.AuthMethod{oidcMethod, githubMethod, emailMethod, phoneMethod, demoMethod},
 		linkapi.NewLinksModule(&contractLinkStore{mem: linkmem.New()}),
 		linkapi.NewTagsModule(&contractTagStore{}),
 		identityapi.NewOrgsModule(sessions, idStore),
@@ -796,7 +824,7 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 		Keys:            contractAPIKeyAuth{token: tok},
 		Authorizer:      identity.NewMapAuthorizer(),
 		Sessions:        contractAuditSessionStore{},
-		AuthMethods:     []console.AuthMethod{contractRedirectAuthMethod{id: "oidc"}},
+		AuthMethods:     []console.AuthMethod{contractRedirectAuthMethod{id: "oidc"}, contractDemoAuthMethod{}},
 		Idempotency:     idemStore,
 		RiskScanEnabled: true,
 		PublicBaseURL:   "https://s.example.com",

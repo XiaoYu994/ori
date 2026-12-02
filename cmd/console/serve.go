@@ -23,6 +23,7 @@ import (
 	"ori/internal/bulkimport"
 	"ori/internal/console"
 	"ori/internal/console/consolepg"
+	"ori/internal/demo"
 	"ori/internal/identity"
 	"ori/internal/identity/identityapi"
 	"ori/internal/identity/oauth"
@@ -351,6 +352,28 @@ func initAuthMethods(cfg ConsoleConfig, otpStore identityapi.OTPStore, allowTest
 	}
 	if phoneMethod != nil {
 		methods = append(methods, phoneMethod)
+	}
+	if cfg.Demo.Enabled {
+		logger.Warn("DEMO_MODE IS ENABLED: passwordless demo login endpoint (/api/v1/auth/demo/login) is active; do not use in untrusted environments")
+		rawPersonas := demo.LoginPersonas()
+		personas := make([]identityapi.DemoPersona, 0, len(rawPersonas))
+		for _, p := range rawPersonas {
+			personas = append(personas, identityapi.DemoPersona{
+				Role:        p.Role,
+				Subject:     p.Subject,
+				Email:       p.Email,
+				Name:        p.Name,
+				Description: p.Description,
+			})
+		}
+		demoMethod, err := identityapi.NewDemoAuthMethod("demo", identityapi.DemoOptions{
+			Personas:      personas,
+			SecureCookies: strings.HasPrefix(strings.ToLower(cfg.PublicURL), "https://"),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("init demo auth method: %w", err)
+		}
+		methods = append(methods, demoMethod)
 	}
 	return methods, nil
 }

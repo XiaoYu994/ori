@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Github, KeyRound, MailCheck, ShieldAlert, ShieldCheck, X } from 'lucide-react';
-import { Navigate, useSearchParams } from 'react-router';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { ROUTE_PATTERNS } from '@/app/routes';
 import { BrandLogo } from '@/components/BrandLogo';
 import { ErrorAlert } from '@/components/ErrorAlert';
@@ -11,6 +11,7 @@ import { cn } from '@/lib/cn';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import { type AuthMethodDescriptor, useCapabilities, useMe } from './api';
+import { DemoLoginSection } from './DemoLoginSection';
 import { EmailOTPLoginForm } from './EmailOTPLoginForm';
 import { PhoneOTPLoginForm } from './PhoneOTPLoginForm';
 import { sanitizeReturnTo } from './return-to';
@@ -31,6 +32,10 @@ function isEmailOTPMethod(
   m: AuthMethodDescriptor,
 ): m is AuthMethodDescriptor & { send_code_url: string; verify_code_url: string } {
   return m.kind === 'email_otp' && Boolean(m.send_code_url) && Boolean(m.verify_code_url);
+}
+
+function isDemoMethod(m: AuthMethodDescriptor): m is AuthMethodDescriptor & { login_url: string } {
+  return m.kind === 'demo' && Boolean(m.login_url);
 }
 
 type OTPChannelTab = 'email_otp' | 'phone_otp';
@@ -123,6 +128,7 @@ function parseAuthErrorBanner(searchParams: URLSearchParams): string | null {
 
 export function LoginPage() {
   useDocumentTitle('登录');
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const returnTo = sanitizeReturnTo(searchParams.get('return_to'));
   const [authErrorBanner, setAuthErrorBanner] = useState<string | null>(() =>
@@ -152,6 +158,9 @@ export function LoginPage() {
   const redirectMethods = authMethods.filter(isRedirectMethod);
   const emailOTPMethods = authMethods.filter(isEmailOTPMethod);
   const phoneOTPMethods = authMethods.filter(isPhoneOTPMethod);
+  const demoMethods = authMethods.filter(isDemoMethod);
+  const demoEnabled = Boolean(capabilities?.auth?.demo) || demoMethods.length > 0;
+  const demoLoginUrl = demoMethods[0]?.login_url;
   const hasEmailOTP = emailOTPMethods.length > 0;
   const hasPhoneOTP = phoneOTPMethods.length > 0;
   const hasBothOTP = hasEmailOTP && hasPhoneOTP;
@@ -161,11 +170,12 @@ export function LoginPage() {
       ? 'email_otp'
       : 'phone_otp';
   const unsupportedMethods = authMethods.filter(
-    (m) => !isRedirectMethod(m) && !isEmailOTPMethod(m) && !isPhoneOTPMethod(m),
+    (m) => !isRedirectMethod(m) && !isEmailOTPMethod(m) && !isPhoneOTPMethod(m) && !isDemoMethod(m),
   );
-  const hasAnyMethod = authMethods.length > 0;
+  const hasAnyMethod = authMethods.length > 0 || demoEnabled;
   const hasOTPMethod = hasEmailOTP || hasPhoneOTP;
-  const hasInteractiveMethod = redirectMethods.length > 0 || hasOTPMethod;
+  const hasStandardInteractiveMethod = redirectMethods.length > 0 || hasOTPMethod;
+  const hasInteractiveMethod = hasStandardInteractiveMethod || demoEnabled;
   const checkingSession = meQuery.isPending;
   const useCompactRedirectGrid = hasOTPMethod && redirectMethods.length >= 2;
 
@@ -398,6 +408,25 @@ export function LoginPage() {
                         );
                       })}
                     </div>
+                  )}
+
+                  {demoEnabled && hasStandardInteractiveMethod && (
+                    <div className="relative py-0.5">
+                      <div className="absolute inset-0 flex items-center" aria-hidden="true">
+                        <span className="w-full border-t border-dashed border-ink/30" />
+                      </div>
+                      <div className="relative flex justify-center text-xs">
+                        <span className="bg-card px-2.5 text-muted-foreground">或一键体验</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {demoEnabled && (
+                    <DemoLoginSection
+                      loginUrl={demoLoginUrl}
+                      personas={capabilities?.auth?.demo_personas}
+                      onLoggedIn={() => void navigate(returnTo, { replace: true })}
+                    />
                   )}
                 </div>
               )}
