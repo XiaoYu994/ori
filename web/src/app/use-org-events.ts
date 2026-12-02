@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { auditKeys } from '@/features/audit/api';
+import { authKeys } from '@/features/auth/api';
 import {
   type AdminLink,
   type ListLinksResponse,
@@ -181,6 +182,7 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
         void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
         void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
         void queryClient.invalidateQueries({ queryKey: overviewKeys.all(orgId) });
+        void queryClient.invalidateQueries({ queryKey: authKeys.me });
         const failedRows = typeof ev.data?.failed_rows === 'number' ? ev.data.failed_rows : 0;
         if (failedRows > 0) {
           toast.warning(ev.summary);

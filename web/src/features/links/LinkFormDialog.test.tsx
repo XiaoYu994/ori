@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ENDPOINTS } from '@/lib/endpoints';
@@ -190,5 +190,82 @@ describe('LinkFormDialog (Zod + RHF + server field + dirty confirm + Idempotency
       expect(patchBodies).toHaveLength(1);
     });
     expect(patchBodies[0]).toEqual({ title: '更新标题', expected_version: 3 });
+  });
+
+  it('auto-fetches title after debounce, aborts stale requests, respects manual edits, and supports manual re-fetch', async () => {
+    const user = userEvent.setup();
+    const signals: AbortSignal[] = [];
+    let resolveFirst!: (res: Response) => void;
+    let fetchCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return Promise.resolve(
+          jsonResponse({
+            auth_methods: [],
+            features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+          }),
+        );
+      }
+      if (url === ENDPOINTS.tags.listCreate) {
+        return Promise.resolve(jsonResponse({ items: [] }));
+      }
+      if (url === ENDPOINTS.links.fetchTitle && init?.method === 'POST') {
+        fetchCount += 1;
+        if (init.signal) signals.push(init.signal);
+        if (fetchCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({ title: '第二页标题' }));
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderLinkDialog();
+    const urlInput = await screen.findByLabelText('目标网址');
+    const titleInput = screen.getByLabelText('标题 / 备注（可选）');
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(urlInput, { target: { value: 'https://example.com/first' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(520);
+      });
+      expect(fetchCount).toBe(1);
+      expect(signals[0]?.aborted).toBe(false);
+
+      // URL 变更时应立即 abort 上一次仍在途中的请求。
+      fireEvent.change(urlInput, { target: { value: 'https://example.com/second' } });
+      expect(signals[0]?.aborted).toBe(true);
+      resolveFirst(jsonResponse({ title: '过期第一页标题' }));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(520);
+      });
+      await waitFor(() => {
+        expect(titleInput).toHaveValue('第二页标题');
+      });
+
+      // 用户手动编辑标题后，再次修改 URL 不得覆盖手动内容。
+      fireEvent.change(titleInput, { target: { value: '手工标题' } });
+      fireEvent.change(urlInput, { target: { value: 'https://example.com/third' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(520);
+      });
+      expect(fetchCount).toBe(2);
+      expect(titleInput).toHaveValue('手工标题');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 显式点击「获取标题」按钮允许重新抓取并填充。
+    await user.click(screen.getByRole('button', { name: '自动获取网页标题' }));
+    await waitFor(() => {
+      expect(fetchCount).toBe(3);
+      expect(titleInput).toHaveValue('第二页标题');
+    });
   });
 });

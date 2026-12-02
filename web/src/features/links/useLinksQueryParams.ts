@@ -34,7 +34,7 @@ function parseStatusParam(raw: string | null): LinkStatusFilter {
 }
 
 function parseSortParam(raw: string | null): LinkSort {
-  if (raw === 'clicks' || raw === 'clicks_today') return raw;
+  if (raw === 'clicks' || raw === 'clicks_today' || raw === 'unique_visitors') return raw;
   return 'id';
 }
 

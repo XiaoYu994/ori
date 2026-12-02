@@ -64,7 +64,7 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 	exportNow := time.Now().UTC()
 	header := []string{"code", "url", "title", "status", "expires_at", "disabled_at", "created_at", "deleted_at", "tags"}
 	if h.analyticsEnabled {
-		header = append(header, "clicks", "clicks_today")
+		header = append(header, "clicks", "clicks_today", "unique_visitors")
 	}
 
 	streamOpts := csvx.StreamOptions{
@@ -144,7 +144,11 @@ func formatLinkCSVRow(item link.AdminLink, includeAnalytics bool, now time.Time)
 		tagNames,
 	}
 	if includeAnalytics {
-		row = append(row, strconv.FormatInt(item.Clicks, 10), strconv.FormatInt(item.ClicksToday, 10))
+		row = append(row,
+			strconv.FormatInt(item.Clicks, 10),
+			strconv.FormatInt(item.ClicksToday, 10),
+			strconv.FormatInt(item.UniqueVisitors, 10),
+		)
 	}
 	return row
 }

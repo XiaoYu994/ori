@@ -28,6 +28,7 @@ export const ENDPOINTS = {
   },
   links: {
     listCreate: v1('/links'),
+    fetchTitle: v1('/links/fetch-title'),
     bulk: v1('/links/bulk'),
     export: v1('/links/export'),
     detail: (code: string) => v1(`/links/${encodeURIComponent(code)}`),

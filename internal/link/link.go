@@ -209,31 +209,34 @@ AdminLink 是管理接口看到的链接：Link 加上创建者摘要、标签�
 */
 type AdminLink struct {
 	Link
-	Creator       *Creator
-	Clicks        int64
-	ClicksToday   int64
-	LastClickedAt *time.Time
+	Creator        *Creator
+	Clicks         int64
+	ClicksToday    int64
+	UniqueVisitors int64
+	LastClickedAt  *time.Time
 }
 
 // Sort 是管理列表的排序字段；列表固定降序。
 type Sort string
 
 const (
-	SortID          Sort = "id"           // 默认，按 ID 稳定排序
-	SortClicks      Sort = "clicks"       // 按历史累计点击
-	SortClicksToday Sort = "clicks_today" // 按今日点击
+	SortID             Sort = "id"              // 默认，按 ID 稳定排序
+	SortClicks         Sort = "clicks"          // 按历史累计点击
+	SortClicksToday    Sort = "clicks_today"    // 按今日点击
+	SortUniqueVisitors Sort = "unique_visitors" // 按累计独立访客
 )
 
 /*
 ListCursor 是上一页最后一条记录的排序键，字段按 Sort 选用：
 SortID 只用 ID；SortClicks 用 Clicks 加 ID；SortClicksToday 用 ClicksToday 加 ID；
-Trashed 回收站列表固定使用 DeletedAt 加 ID。
+SortUniqueVisitors 用 UniqueVisitors 加 ID；Trashed 回收站列表固定使用 DeletedAt 加 ID。
 */
 type ListCursor struct {
-	ID          int64
-	Clicks      int64
-	ClicksToday int64
-	DeletedAt   *time.Time
+	ID             int64
+	Clicks         int64
+	ClicksToday    int64
+	UniqueVisitors int64
+	DeletedAt      *time.Time
 }
 
 /*

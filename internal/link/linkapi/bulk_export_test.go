@@ -142,8 +142,9 @@ func TestHandleExport(t *testing.T) {
 									{ID: 2, Name: "vip", Color: "slate"},
 								},
 							},
-							Clicks:      42,
-							ClicksToday: 7,
+							Clicks:         42,
+							ClicksToday:    7,
+							UniqueVisitors: 19,
 						})
 					}
 					return batch, nil
@@ -157,8 +158,9 @@ func TestHandleExport(t *testing.T) {
 							Title:     "@SUM(1+1)",
 							CreatedAt: now,
 						},
-						Clicks:      1,
-						ClicksToday: 0,
+						Clicks:         1,
+						ClicksToday:    0,
+						UniqueVisitors: 1,
 					},
 				}, nil
 			},
@@ -186,7 +188,7 @@ func TestHandleExport(t *testing.T) {
 		if len(records) != linkExportBatchSize+2 {
 			t.Fatalf("record count = %d, want %d", len(records), linkExportBatchSize+2)
 		}
-		wantHeader := []string{"code", "url", "title", "status", "expires_at", "disabled_at", "created_at", "deleted_at", "tags", "clicks", "clicks_today"}
+		wantHeader := []string{"code", "url", "title", "status", "expires_at", "disabled_at", "created_at", "deleted_at", "tags", "clicks", "clicks_today", "unique_visitors"}
 		if strings.Join(records[0], ",") != strings.Join(wantHeader, ",") {
 			t.Fatalf("header = %v, want %v", records[0], wantHeader)
 		}
@@ -197,8 +199,8 @@ func TestHandleExport(t *testing.T) {
 		if firstRow[8] != "'+promo;vip" {
 			t.Fatalf("tags not sanitized/joined: %q", firstRow[8])
 		}
-		if firstRow[9] != "42" || firstRow[10] != "7" {
-			t.Fatalf("analytics columns = %q, %q", firstRow[9], firstRow[10])
+		if firstRow[9] != "42" || firstRow[10] != "7" || firstRow[11] != "19" {
+			t.Fatalf("analytics columns = %q, %q, %q", firstRow[9], firstRow[10], firstRow[11])
 		}
 		lastRow := records[len(records)-1]
 		if lastRow[0] != "c1499" || lastRow[2] != "'@SUM(1+1)" {

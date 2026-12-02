@@ -83,6 +83,7 @@ function renderSortOptions(analyticsEnabled: boolean) {
       <SelectItem value="id">按最新创建</SelectItem>
       {analyticsEnabled && <SelectItem value="clicks">按累计点击</SelectItem>}
       {analyticsEnabled && <SelectItem value="clicks_today">按今日点击</SelectItem>}
+      {analyticsEnabled && <SelectItem value="unique_visitors">按访客数</SelectItem>}
     </>
   );
 }

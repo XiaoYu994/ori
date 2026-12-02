@@ -325,7 +325,7 @@ func TestStoreWithAnalyticsDisabled(t *testing.T) {
 		t.Errorf("List(SortID) = %+v, want 1 item with ClicksToday=0", items)
 	}
 
-	for _, s := range []link.Sort{link.SortClicks, link.SortClicksToday} {
+	for _, s := range []link.Sort{link.SortClicks, link.SortClicksToday, link.SortUniqueVisitors} {
 		if _, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: s}); !errors.Is(err, link.ErrAnalyticsDisabled) {
 			t.Errorf("List(%s) err = %v, want link.ErrAnalyticsDisabled", s, err)
 		}

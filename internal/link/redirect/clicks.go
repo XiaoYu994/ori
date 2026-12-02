@@ -51,19 +51,40 @@ SET clicks = link_dimension_daily.clicks + EXCLUDED.clicks`
 
 	/*
 		访客哈希用十六进制字符串传入，在 SQL 里 decode 成 bytea。
-		这样不依赖驱动对 bytea[] 的数组编码；按批内去重后的独立访客哈希一次性 unnest 传入，开销可以忽略。
+		ON CONFLICT DO NOTHING RETURNING 仅返回本次真正新写入的 (link_id, day)，
+		同语句累加到 link_clicks_daily.unique_visitors 并把每个 link_id 的增量回传给 addLinkClicks 原子写入 links.unique_visitors。
 	*/
-	recordClicksVisitorsSQL = `INSERT INTO link_visitors_daily (link_id, day, visitor_hash)
-SELECT v.link_id, v.day::date, decode(v.hash, 'hex')
-FROM unnest($1::bigint[], $2::text[], $3::text[]) AS v(link_id, day, hash)
-JOIN links l ON l.id = v.link_id AND l.deleted_at IS NULL
-ON CONFLICT DO NOTHING`
+	recordClicksVisitorsSQL = `WITH ins AS (
+    INSERT INTO link_visitors_daily (link_id, day, visitor_hash)
+    SELECT v.link_id, v.day::date, decode(v.hash, 'hex')
+    FROM unnest($1::bigint[], $2::text[], $3::text[]) AS v(link_id, day, hash)
+    JOIN links l ON l.id = v.link_id AND l.deleted_at IS NULL
+    ON CONFLICT DO NOTHING
+    RETURNING link_id, day
+),
+daily_uv AS (
+    SELECT link_id, day, count(*)::bigint AS uv
+    FROM ins
+    GROUP BY link_id, day
+),
+upd_daily AS (
+    UPDATE link_clicks_daily d
+    SET unique_visitors = d.unique_visitors + u.uv
+    FROM daily_uv u
+    WHERE d.link_id = u.link_id
+      AND d.day = u.day
+    RETURNING u.link_id, u.uv
+)
+SELECT link_id, sum(uv)::bigint
+FROM upd_daily
+GROUP BY link_id`
 
 	// 同一行在 data 里只出现一次，调用方已经按 id 加总。
 	addClicksSQL = `UPDATE links AS l
 SET clicks = l.clicks + data.n,
+    unique_visitors = l.unique_visitors + data.uv,
     last_clicked_at = GREATEST(l.last_clicked_at, data.last_at)
-FROM unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) AS data(id, n, last_at)
+FROM unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::timestamptz[]) AS data(id, n, uv, last_at)
 WHERE l.id = data.id AND l.deleted_at IS NULL`
 )
 
@@ -141,10 +162,11 @@ func (s *Store) RecordClicks(ctx context.Context, clicks []click.Click) error {
 	if err := insertDimensionClicks(ctx, tx, dimensions); err != nil {
 		return err
 	}
-	if err := insertVisitorClicks(ctx, tx, visitors); err != nil {
+	newUV, err := insertVisitorClicks(ctx, tx, visitors)
+	if err != nil {
 		return err
 	}
-	if err := addLinkClicks(ctx, tx, totals); err != nil {
+	if err := addLinkClicks(ctx, tx, totals, newUV); err != nil {
 		return err
 	}
 
@@ -328,9 +350,9 @@ func insertDimensionClicks(ctx context.Context, tx *sql.Tx, dimensions map[click
 	return nil
 }
 
-func insertVisitorClicks(ctx context.Context, tx *sql.Tx, visitors map[clickVisitorKey]struct{}) error {
+func insertVisitorClicks(ctx context.Context, tx *sql.Tx, visitors map[clickVisitorKey]struct{}) (map[int64]int64, error) {
 	if len(visitors) == 0 {
-		return nil
+		return nil, nil
 	}
 	ids := make([]int64, 0, len(visitors))
 	days := make([]string, 0, len(visitors))
@@ -340,22 +362,40 @@ func insertVisitorClicks(ctx context.Context, tx *sql.Tx, visitors map[clickVisi
 		days = append(days, key.day)
 		hashes = append(hashes, key.hash)
 	}
-	if _, err := tx.ExecContext(ctx, recordClicksVisitorsSQL, ids, days, hashes); err != nil {
-		return fmt.Errorf("record visitor clicks: %w", err)
+	rows, err := tx.QueryContext(ctx, recordClicksVisitorsSQL, ids, days, hashes)
+	if err != nil {
+		return nil, fmt.Errorf("record visitor clicks: %w", err)
 	}
-	return nil
+	defer func() { _ = rows.Close() }()
+
+	newUV := make(map[int64]int64)
+	for rows.Next() {
+		var linkID, uv int64
+		if err := rows.Scan(&linkID, &uv); err != nil {
+			return nil, fmt.Errorf("record visitor clicks: %w", err)
+		}
+		if uv > 0 {
+			newUV[linkID] = uv
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("record visitor clicks: %w", err)
+	}
+	return newUV, nil
 }
 
-func addLinkClicks(ctx context.Context, tx *sql.Tx, totals map[int64]linkTotalUpdate) error {
+func addLinkClicks(ctx context.Context, tx *sql.Tx, totals map[int64]linkTotalUpdate, newUV map[int64]int64) error {
 	ids := make([]int64, 0, len(totals))
 	counts := make([]int64, 0, len(totals))
+	uvCounts := make([]int64, 0, len(totals))
 	lastAts := make([]time.Time, 0, len(totals))
 	for id, tot := range totals {
 		ids = append(ids, id)
 		counts = append(counts, tot.clicks)
+		uvCounts = append(uvCounts, newUV[id])
 		lastAts = append(lastAts, tot.lastAt)
 	}
-	if _, err := tx.ExecContext(ctx, addClicksSQL, ids, counts, lastAts); err != nil {
+	if _, err := tx.ExecContext(ctx, addClicksSQL, ids, counts, uvCounts, lastAts); err != nil {
 		return fmt.Errorf("add clicks: %w", err)
 	}
 	return nil

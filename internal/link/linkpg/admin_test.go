@@ -41,6 +41,13 @@ func setClicks(t *testing.T, store *Store, id, clicks int64) {
 	}
 }
 
+func setUniqueVisitors(t *testing.T, store *Store, id, uv int64) {
+	t.Helper()
+	if _, err := store.db.Exec(`UPDATE `+linksTable+` SET unique_visitors = $2 WHERE id = $1`, id, uv); err != nil {
+		t.Fatalf("set unique_visitors: %v", err)
+	}
+}
+
 func setTodayClicks(t *testing.T, store *Store, tenantID, linkID, clicks int64) {
 	t.Helper()
 	if _, err := store.db.Exec(`
@@ -65,14 +72,15 @@ func TestAdminGetForTenant(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	setClicks(t, store, l.ID, 9)
+	setUniqueVisitors(t, store, l.ID, 5)
 	setTodayClicks(t, store, tenantID, l.ID, 2)
 
 	got, err := store.GetForTenant(ctx, tenantID, l.Code)
 	if err != nil {
 		t.Fatalf("GetForTenant: %v", err)
 	}
-	if got.ID != l.ID || got.Clicks != 9 || got.ClicksToday != 2 || got.ExpiresAt == nil {
-		t.Errorf("GetForTenant = %+v, want link 9 clicks, 2 today, expiry", got)
+	if got.ID != l.ID || got.Clicks != 9 || got.UniqueVisitors != 5 || got.ClicksToday != 2 || got.ExpiresAt == nil {
+		t.Errorf("GetForTenant = %+v, want link 9 clicks, 5 uv, 2 today, expiry", got)
 	}
 
 	if _, err := store.GetForTenant(ctx, otherTenant, l.Code); !errors.Is(err, link.ErrNotFound) {
@@ -104,6 +112,9 @@ func TestAdminListSortAndCursor(t *testing.T) {
 	setClicks(t, store, first.ID, 5)
 	setClicks(t, store, second.ID, 30)
 	setClicks(t, store, third.ID, 10)
+	setUniqueVisitors(t, store, first.ID, 20)
+	setUniqueVisitors(t, store, second.ID, 4)
+	setUniqueVisitors(t, store, third.ID, 12)
 	setTodayClicks(t, store, tenantID, first.ID, 1)
 	setTodayClicks(t, store, tenantID, second.ID, 7)
 	setTodayClicks(t, store, tenantID, third.ID, 3)
@@ -171,6 +182,25 @@ func TestAdminListSortAndCursor(t *testing.T) {
 	}
 	if len(todayPage2) != 1 || todayPage2[0].ID != first.ID {
 		t.Fatalf("clicks_today page 2 = %+v, want ID %d", todayPage2, first.ID)
+	}
+
+	// 按累计访客数排序与游标翻页。
+	byUV, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortUniqueVisitors})
+	if err != nil {
+		t.Fatalf("List unique_visitors: %v", err)
+	}
+	if len(byUV) != 3 || byUV[0].ID != first.ID || byUV[1].ID != third.ID || byUV[2].ID != second.ID {
+		t.Fatalf("uv order = %+v, want IDs %d,%d,%d", byUV, first.ID, third.ID, second.ID)
+	}
+	uvPage2, err := store.List(ctx, link.ListOptions{
+		TenantID: tenantID, Limit: 2, Sort: link.SortUniqueVisitors,
+		Cursor: &link.ListCursor{ID: byUV[0].ID, UniqueVisitors: byUV[0].UniqueVisitors},
+	})
+	if err != nil {
+		t.Fatalf("List unique_visitors page 2: %v", err)
+	}
+	if len(uvPage2) != 2 || uvPage2[0].ID != third.ID || uvPage2[1].ID != second.ID {
+		t.Fatalf("uv page 2 = %+v, want IDs %d,%d", uvPage2, third.ID, second.ID)
 	}
 }
 

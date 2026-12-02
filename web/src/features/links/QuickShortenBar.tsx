@@ -9,6 +9,7 @@ import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { copyToClipboard } from '@/lib/format';
 import { buildShortUrl } from '@/lib/short-url';
+import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import { type AdminLink, useCreateLink } from './api';
 
 type QuickPreset = 'never' | '24h' | '7d';
@@ -45,6 +46,7 @@ export function QuickShortenBar({
   const [quickCreated, setQuickCreated] = useState<AdminLink | null>(null);
 
   const createLink = useCreateLink(orgId);
+  const quickIdem = useDraftIdempotencyKey();
 
   useImperativeHandle(
     ref,
@@ -76,7 +78,9 @@ export function QuickShortenBar({
       const created = await createLink.mutateAsync({
         url: raw,
         ...(expiresAt ? { expires_at: expiresAt } : {}),
+        idempotencyKey: quickIdem.getKey(`${raw}|${quickPreset}`),
       });
+      quickIdem.reset();
       setQuickUrl('');
       setQuickCreated(created);
       const shortUrl = buildShortUrl(created.code, publicBaseUrl);

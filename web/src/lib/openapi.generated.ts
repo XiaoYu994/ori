@@ -2114,7 +2114,7 @@ export interface paths {
         query?: {
           limit?: number;
           trashed?: boolean;
-          sort?: 'id' | 'clicks' | 'clicks_today';
+          sort?: 'id' | 'clicks' | 'clicks_today' | 'unique_visitors';
           status?: components['schemas']['LinkStatus'];
           /** @description Search across code, URL, and title (page 1 exact 8-char Base62 code probe hits unique index first, then falls back to pg_trgm GIN) */
           q?: string;
@@ -2182,6 +2182,56 @@ export interface paths {
         403: components['responses']['Forbidden'];
         409: components['responses']['Conflict'];
         422: components['responses']['UnprocessableEntity'];
+        429: components['responses']['TooManyRequests'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/links/fetch-title': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Best-effort fetch of target webpage title for link creation form */
+    post: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['FetchLinkTitleRequest'];
+        };
+      };
+      responses: {
+        /** @description Fetched title (empty string if target unreachable or non-HTML) */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['FetchLinkTitleResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
         429: components['responses']['TooManyRequests'];
       };
     };
@@ -3171,6 +3221,8 @@ export interface components {
       clicks?: number;
       /** Format: int64 */
       clicks_today?: number;
+      /** Format: int64 */
+      unique_visitors?: number;
       /** Format: date-time */
       last_clicked_at?: string;
     };
@@ -3191,6 +3243,12 @@ export interface components {
       disabled?: boolean;
       tag_ids?: number[];
       expected_version?: number;
+    };
+    FetchLinkTitleRequest: {
+      url: string;
+    };
+    FetchLinkTitleResponse: {
+      title: string;
     };
     TagResponse: {
       /** Format: int64 */
