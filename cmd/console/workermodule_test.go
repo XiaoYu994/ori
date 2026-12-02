@@ -18,6 +18,7 @@ import (
 	"ori/internal/bulkimport"
 	"ori/internal/console"
 	"ori/internal/identity"
+	"ori/internal/identity/identitypg"
 	"ori/internal/link"
 	"ori/internal/platform/job"
 	"ori/internal/platform/mailer"
@@ -28,18 +29,19 @@ import (
 const testWebhookSecretHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 type stubWorkerStore struct {
-	purgeCalls      int
-	statsCalls      int
-	hourlyDropCalls int
-	auditCalls      int
-	whClean         int
-	otpClean        int
-	idemClean       int
-	banCalls        int
-	whReads         int
-	emailReads      int
-	bulkImportReads int
-	bulkImportClean int
+	purgeCalls       int
+	tenantPurgeCalls int
+	statsCalls       int
+	hourlyDropCalls  int
+	auditCalls       int
+	whClean          int
+	otpClean         int
+	idemClean        int
+	banCalls         int
+	whReads          int
+	emailReads       int
+	bulkImportReads  int
+	bulkImportClean  int
 }
 
 func (s *stubWorkerStore) CleanupExpiredSessionsByExpiry(context.Context, time.Duration, int) (int64, error) {
@@ -64,6 +66,10 @@ func (s *stubWorkerStore) CleanupRevokedInvitations(context.Context, time.Durati
 	return 0, nil
 }
 func (s *stubWorkerStore) CleanupSupersededInvitations(context.Context, time.Duration, int) (int64, error) {
+	return 0, nil
+}
+func (s *stubWorkerStore) PurgeSoftDeletedTenantBatch(context.Context, int64, int) (int64, error) {
+	s.tenantPurgeCalls++
 	return 0, nil
 }
 func (s *stubWorkerStore) CleanupExpiredIdempotencyKeys(context.Context, int) (int64, error) {
@@ -239,9 +245,12 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	if err := handlers[job.KindLinkBulkImport](context.Background(), job.Job{Payload: []byte(`{"import_job_id":9,"tenant_id":1}`)}); !job.IsSkipped(err) {
 		t.Fatalf("bulk import handler on missing job = %v, want job.Skip", err)
 	}
-	if store.banCalls != 1 || store.whReads != 1 || store.emailReads != 1 || store.purgeCalls != 1 || store.bulkImportReads != 1 {
-		t.Fatalf("handler calls = ban:%d wh:%d email:%d purge:%d bulkImport:%d, want all 1",
-			store.banCalls, store.whReads, store.emailReads, store.purgeCalls, store.bulkImportReads)
+	if err := handlers[job.KindTenantPurge](context.Background(), job.Job{Payload: []byte(`{"tenant_id":11}`)}); err != nil {
+		t.Fatalf("tenant purge handler: %v", err)
+	}
+	if store.banCalls != 1 || store.whReads != 1 || store.emailReads != 1 || store.purgeCalls != 1 || store.bulkImportReads != 1 || store.tenantPurgeCalls != 1 {
+		t.Fatalf("handler calls = ban:%d wh:%d email:%d purge:%d bulkImport:%d tenantPurge:%d, want all 1",
+			store.banCalls, store.whReads, store.emailReads, store.purgeCalls, store.bulkImportReads, store.tenantPurgeCalls)
 	}
 
 	names := make([]string, 0, len(periodic))
@@ -371,6 +380,78 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 	if !slices.Contains(names, "audit_partitions.maintain") || !slices.Contains(names, "otp.cleanup") {
 		t.Errorf("core maintenance tasks missing: %v", names)
 	}
+}
+
+type tenantPurgeFuncStore struct {
+	stubWorkerStore
+	purgeFn func(ctx context.Context, tenantID int64, limit int) (int64, error)
+}
+
+func (s *tenantPurgeFuncStore) PurgeSoftDeletedTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
+	s.tenantPurgeCalls++
+	return s.purgeFn(ctx, tenantID, limit)
+}
+
+func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
+	t.Run("missing tenant_id returns permanent without touching store", func(t *testing.T) {
+		store := &stubWorkerStore{}
+		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
+			store: store, identity: store, jobs: store, idempotency: store, audit: store,
+			cleanupInterval: time.Hour, auditRetentionDays: 180,
+		})
+		if err != nil {
+			t.Fatalf("assembleWorkerModules: %v", err)
+		}
+		err = assembled.handlers[job.KindTenantPurge](context.Background(), job.Job{Payload: []byte(`{"tenant_id":0}`)})
+		if !job.IsPermanent(err) {
+			t.Fatalf("err = %v, want job.Permanent", err)
+		}
+		if store.tenantPurgeCalls != 0 {
+			t.Fatalf("tenantPurgeCalls = %d, want 0", store.tenantPurgeCalls)
+		}
+	})
+
+	t.Run("active or missing tenant returns job.Skip", func(t *testing.T) {
+		store := &tenantPurgeFuncStore{
+			purgeFn: func(context.Context, int64, int) (int64, error) {
+				return 0, identitypg.ErrTenantNotSoftDeleted
+			},
+		}
+		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
+			store: store, identity: store, jobs: store, idempotency: store, audit: store,
+			cleanupInterval: time.Hour, auditRetentionDays: 180,
+		})
+		if err != nil {
+			t.Fatalf("assembleWorkerModules: %v", err)
+		}
+		err = assembled.handlers[job.KindTenantPurge](context.Background(), job.Job{Payload: []byte(`{"tenant_id":5}`)})
+		if !job.IsSkipped(err) {
+			t.Fatalf("err = %v, want job.Skip", err)
+		}
+	})
+
+	t.Run("defers when full batch limit reached across max batches", func(t *testing.T) {
+		store := &tenantPurgeFuncStore{
+			purgeFn: func(_ context.Context, _ int64, limit int) (int64, error) {
+				return int64(limit), nil
+			},
+		}
+		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
+			store: store, identity: store, jobs: store, idempotency: store, audit: store,
+			cleanupInterval: time.Hour, auditRetentionDays: 180,
+		})
+		if err != nil {
+			t.Fatalf("assembleWorkerModules: %v", err)
+		}
+		err = assembled.handlers[job.KindTenantPurge](context.Background(), job.Job{Payload: []byte(`{"tenant_id":5}`)})
+		delay, ok := job.DeferDelay(err)
+		if !ok || delay != purgeStatsDeferDelay {
+			t.Fatalf("err = %v, want job.Defer(%v)", err, purgeStatsDeferDelay)
+		}
+		if store.tenantPurgeCalls != maxPurgeStatsBatchesPerRun {
+			t.Fatalf("tenantPurgeCalls = %d, want %d", store.tenantPurgeCalls, maxPurgeStatsBatchesPerRun)
+		}
+	})
 }
 
 func TestAssembleWorkerModulesValidation(t *testing.T) {

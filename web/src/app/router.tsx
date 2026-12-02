@@ -71,6 +71,10 @@ const WebhooksPage = lazyPage(
   () => import('@/features/webhooks/WebhooksPage'),
   (m) => m.WebhooksPage,
 );
+const OrgSettingsPage = lazyPage(
+  () => import('@/features/orgs/OrgSettingsPage'),
+  (m) => m.OrgSettingsPage,
+);
 
 function RouteLoadingFallback() {
   return (
@@ -104,6 +108,7 @@ export function AppRouter() {
           <Route path="api-keys" element={<APIKeysPage />} />
           <Route path="webhooks" element={<WebhooksPage />} />
           <Route path="audit-logs" element={<AuditLogsPage />} />
+          <Route path="settings" element={<OrgSettingsPage />} />
           <Route path="*" element={<NotFoundPage embedded />} />
         </Route>
 

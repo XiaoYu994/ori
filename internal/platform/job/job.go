@@ -30,6 +30,8 @@ const (
 	KindWebhookDeliver = "webhook.deliver"
 	// KindInvitationEmail 是创建组织成员邀请后异步发送通知邮件的任务。
 	KindInvitationEmail = "invitation.email"
+	// KindTenantPurge 是组织解散（软删除）后异步分批清理租户残留数据的任务。
+	KindTenantPurge = "tenant.purge"
 
 	DefaultMaxAttempts   = 5
 	DefaultReapBatchSize = 500

@@ -86,7 +86,7 @@ WHERE i.email IS NOT NULL
   AND i.revoked_at IS NULL
   AND i.superseded_at IS NULL
   AND (i.expires_at IS NULL OR i.expires_at > now())
-  AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = i.tenant_id)
+  AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = i.tenant_id AND t.deleted_at IS NULL)
 ORDER BY i.id
 FOR UPDATE OF i`
 
@@ -107,7 +107,7 @@ ON CONFLICT (user_id, tenant_id) DO NOTHING`
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 LEFT JOIN memberships m ON m.user_id = u.id AND m.tenant_id = $2
-LEFT JOIN tenants t ON t.id = m.tenant_id
+LEFT JOIN tenants t ON t.id = m.tenant_id AND t.deleted_at IS NULL
 WHERE s.token_hash = $1
   AND s.revoked_at IS NULL
   AND s.expires_at > now()`
@@ -128,6 +128,7 @@ WHERE s.token_hash = $1
            FROM memberships m
            JOIN tenants t ON t.id = m.tenant_id
            WHERE m.user_id = u.id
+             AND t.deleted_at IS NULL
        ), '[]'::json)
 FROM sessions s
 JOIN users u ON u.id = s.user_id

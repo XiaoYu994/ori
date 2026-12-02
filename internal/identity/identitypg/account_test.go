@@ -414,3 +414,125 @@ func TestAccountQueriesExplainAnalyzeUseIndexes(t *testing.T) {
 		t.Errorf("listUserSessions did not use idx_sessions_user_id:\n%s", sessPlan)
 	}
 }
+
+func TestSyncUserEmailAfterUnlink(t *testing.T) {
+	tests := []struct {
+		name      string
+		current   string
+		removed   identity.UserIdentity
+		remaining []identity.UserIdentity
+		wantEmail string
+		wantSync  bool
+	}{
+		{
+			name:    "switches to next verified email when primary removed",
+			current: "primary@example.com",
+			removed: identity.UserIdentity{ID: 1, Email: "primary@example.com", EmailVerified: true},
+			remaining: []identity.UserIdentity{
+				{ID: 2, Email: "backup@example.com", EmailVerified: true},
+			},
+			wantEmail: "backup@example.com",
+			wantSync:  true,
+		},
+		{
+			name:    "keeps current email when another remaining identity verifies it",
+			current: "shared@example.com",
+			removed: identity.UserIdentity{ID: 1, Email: "shared@example.com", EmailVerified: true},
+			remaining: []identity.UserIdentity{
+				{ID: 2, Email: "shared@example.com", EmailVerified: true},
+				{ID: 3, Email: "other@example.com", EmailVerified: true},
+			},
+			wantEmail: "",
+			wantSync:  false,
+		},
+		{
+			name:    "clears email when no remaining verified email exists",
+			current: "only@example.com",
+			removed: identity.UserIdentity{ID: 1, Email: "only@example.com", EmailVerified: true},
+			remaining: []identity.UserIdentity{
+				{ID: 2, Issuer: identity.PhoneIssuer, Subject: "+8613800138000", Email: ""},
+			},
+			wantEmail: "",
+			wantSync:  true,
+		},
+		{
+			name:    "preserves unverified remaining email when unlinking unrelated phone",
+			current: "gh@example.com",
+			removed: identity.UserIdentity{ID: 2, Issuer: identity.PhoneIssuer, Subject: "+8613800138000", Email: ""},
+			remaining: []identity.UserIdentity{
+				{ID: 1, Issuer: identity.GitHubIssuer, Subject: "gh-1", Email: "gh@example.com", EmailVerified: false},
+			},
+			wantEmail: "",
+			wantSync:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotEmail, gotSync := syncUserEmailAfterUnlink(tc.current, tc.removed, tc.remaining)
+			if gotSync != tc.wantSync || gotEmail != tc.wantEmail {
+				t.Fatalf("syncUserEmailAfterUnlink() = (%q, %v), want (%q, %v)", gotEmail, gotSync, tc.wantEmail, tc.wantSync)
+			}
+		})
+	}
+}
+
+func TestUnlinkUserIdentitySyncsUserEmail(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	s, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
+		Issuer:        "https://dex.example",
+		Subject:       "sub-email-sync",
+		Email:         "primary@example.com",
+		EmailVerified: true,
+		Name:          "Email Sync",
+	}, time.Hour)
+	if err != nil {
+		t.Fatalf("CreateSessionForIdentity: %v", err)
+	}
+	if _, err := store.BindIdentityToUser(ctx, s.User.ID, identity.ExternalIdentity{
+		Issuer:        identity.EmailIssuer,
+		Subject:       "secondary@example.com",
+		Email:         "secondary@example.com",
+		EmailVerified: true,
+	}); err != nil {
+		t.Fatalf("BindIdentityToUser secondary: %v", err)
+	}
+	if _, err := store.BindIdentityToUser(ctx, s.User.ID, identity.ExternalIdentity{
+		Issuer:        identity.PhoneIssuer,
+		Subject:       "+8613800138111",
+		EmailVerified: false,
+	}); err != nil {
+		t.Fatalf("BindIdentityToUser phone: %v", err)
+	}
+
+	identities, err := store.ListUserIdentities(ctx, s.User.ID)
+	if err != nil || len(identities) != 3 {
+		t.Fatalf("ListUserIdentities = (%d, %v), want 3", len(identities), err)
+	}
+
+	// 解绑 OIDC（primary@example.com）后，users.email 应同步为 secondary@example.com。
+	if _, err := store.UnlinkUserIdentity(ctx, s.User.ID, identities[0].ID); err != nil {
+		t.Fatalf("Unlink primary: %v", err)
+	}
+	info, err := store.GetSessionInfo(ctx, s.Token)
+	if err != nil {
+		t.Fatalf("GetSessionInfo after primary unlink: %v", err)
+	}
+	if info.User.Email != "secondary@example.com" {
+		t.Fatalf("User.Email after primary unlink = %q, want secondary@example.com", info.User.Email)
+	}
+
+	// 再解绑 secondary@example.com（仅剩手机号），users.email 应清空为 ""。
+	if _, err := store.UnlinkUserIdentity(ctx, s.User.ID, identities[1].ID); err != nil {
+		t.Fatalf("Unlink secondary: %v", err)
+	}
+	info, err = store.GetSessionInfo(ctx, s.Token)
+	if err != nil {
+		t.Fatalf("GetSessionInfo after secondary unlink: %v", err)
+	}
+	if info.User.Email != "" {
+		t.Fatalf("User.Email after secondary unlink = %q, want empty", info.User.Email)
+	}
+}

@@ -21,9 +21,11 @@ export const ROUTE_PATTERNS = {
   orgAPIKeys: '/orgs/:orgId/api-keys',
   orgWebhooks: '/orgs/:orgId/webhooks',
   orgAuditLogs: '/orgs/:orgId/audit-logs',
+  orgSettings: '/orgs/:orgId/settings',
 } as const;
 
-export type OrgSection = 'overview' | 'links' | 'members' | 'api-keys' | 'webhooks' | 'audit-logs';
+export type OrgSection =
+  'overview' | 'links' | 'members' | 'api-keys' | 'webhooks' | 'audit-logs' | 'settings';
 
 export const routes = {
   root: () => ROUTE_PATTERNS.root,
@@ -55,4 +57,5 @@ export const routes = {
   orgAPIKeys: (orgId: number) => `/orgs/${orgId}/api-keys`,
   orgWebhooks: (orgId: number) => `/orgs/${orgId}/webhooks`,
   orgAuditLogs: (orgId: number) => `/orgs/${orgId}/audit-logs`,
+  orgSettings: (orgId: number) => `/orgs/${orgId}/settings`,
 } as const;

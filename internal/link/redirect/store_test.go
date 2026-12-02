@@ -99,6 +99,14 @@ func TestGetByCodeAndStates(t *testing.T) {
 			t.Errorf("GetByCode(%q) err = %v, want ErrNotFound", hidden, err)
 		}
 	}
+
+	// 软删除所属租户后，即使链接行本身尚未标记 deleted_at 也必须立即停止跳转。
+	if _, err := db.ExecContext(ctx, `UPDATE tenants SET deleted_at = now() WHERE id = $1`, tenantID); err != nil {
+		t.Fatalf("soft delete tenant: %v", err)
+	}
+	if _, err := store.GetByCode(ctx, "active01"); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("GetByCode(active01) after tenant soft delete = %v, want ErrNotFound", err)
+	}
 }
 
 func TestRecordClicksAggregates(t *testing.T) {

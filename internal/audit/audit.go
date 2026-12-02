@@ -57,6 +57,8 @@ type Action string
 
 const (
 	ActionOrgCreate           Action = "org.create"
+	ActionOrgUpdate           Action = "org.update"
+	ActionOrgDelete           Action = "org.delete"
 	ActionTenantLimitsUpdate  Action = "tenant.limits_update"
 	ActionLinkCreate          Action = "link.create"
 	ActionLinkUpdate          Action = "link.update"
@@ -71,6 +73,7 @@ const (
 	ActionTagDelete           Action = "tag.delete"
 	ActionMemberRoleUpdate    Action = "member.role_update"
 	ActionMemberRemove        Action = "member.remove"
+	ActionMemberLeave         Action = "member.leave"
 	ActionInvitationCreate    Action = "invitation.create"
 	ActionInvitationRevoke    Action = "invitation.revoke"
 	ActionInvitationRedeem    Action = "invitation.redeem"
@@ -88,6 +91,8 @@ const (
 func AllActions() []Action {
 	return []Action{
 		ActionOrgCreate,
+		ActionOrgUpdate,
+		ActionOrgDelete,
 		ActionTenantLimitsUpdate,
 		ActionLinkCreate,
 		ActionLinkUpdate,
@@ -102,6 +107,7 @@ func AllActions() []Action {
 		ActionTagDelete,
 		ActionMemberRoleUpdate,
 		ActionMemberRemove,
+		ActionMemberLeave,
 		ActionInvitationCreate,
 		ActionInvitationRevoke,
 		ActionInvitationRedeem,
@@ -120,6 +126,8 @@ func AllActions() []Action {
 func (a Action) Valid() bool {
 	switch a {
 	case ActionOrgCreate,
+		ActionOrgUpdate,
+		ActionOrgDelete,
 		ActionTenantLimitsUpdate,
 		ActionLinkCreate,
 		ActionLinkUpdate,
@@ -134,6 +142,7 @@ func (a Action) Valid() bool {
 		ActionTagDelete,
 		ActionMemberRoleUpdate,
 		ActionMemberRemove,
+		ActionMemberLeave,
 		ActionInvitationCreate,
 		ActionInvitationRevoke,
 		ActionInvitationRedeem,

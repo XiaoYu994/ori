@@ -94,12 +94,36 @@ type RevokeInvitationParams struct {
 	ActorUserID  int64
 }
 
-// CreatedOrg 是自助创建组织成功后的结果。
+// CreatedOrg 是自助创建或更新组织后的结果。
 type CreatedOrg struct {
 	ID        int64
 	Name      string
 	Role      Role
 	CreatedAt time.Time
+}
+
+// UpdateOrgParams 是重命名组织的参数。
+type UpdateOrgParams struct {
+	TenantID    int64
+	ActorUserID int64
+	Name        string
+}
+
+// DeleteOrgParams 是解散（软删除）组织的参数，要求传入精确匹配的组织名称作二次确认。
+type DeleteOrgParams struct {
+	TenantID    int64
+	ActorUserID int64
+	ConfirmName string
+}
+
+// DeleteOrgResult 返回组织解散事务内被软删除的活跃短链短码列表，用于同步清理跳转缓存。
+type DeleteOrgResult struct {
+	AffectedLinkCodes []string
+}
+
+// TenantPurgePayload 是 tenant.purge 后台任务的 JSON 载荷。
+type TenantPurgePayload struct {
+	TenantID int64 `json:"tenant_id"`
 }
 
 // APIKeyInfo 是组织内 API Key 的只读元数据（不含明文与哈希）。

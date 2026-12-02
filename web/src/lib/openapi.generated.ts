@@ -1094,6 +1094,126 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/org': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Dissolve (soft-delete) active organization (owner only) */
+    delete: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['DeleteOrgRequest'];
+        };
+      };
+      responses: {
+        /** @description Organization dissolved */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
+      };
+    };
+    options?: never;
+    head?: never;
+    /** Rename active organization (owner only) */
+    patch: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['UpdateOrgRequest'];
+        };
+      };
+      responses: {
+        /** @description Organization renamed */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['CreateOrgResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
+      };
+    };
+    trace?: never;
+  };
+  '/api/v1/org/leave': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Leave active organization */
+    post: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Left organization */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
+        409: components['responses']['Conflict'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/members': {
     parameters: {
       query?: never;
@@ -3031,6 +3151,8 @@ export interface components {
     /** @enum {string} */
     AuditAction:
       | 'org.create'
+      | 'org.update'
+      | 'org.delete'
       | 'tenant.limits_update'
       | 'link.create'
       | 'link.update'
@@ -3045,6 +3167,7 @@ export interface components {
       | 'tag.delete'
       | 'member.role_update'
       | 'member.remove'
+      | 'member.leave'
       | 'invitation.create'
       | 'invitation.revoke'
       | 'invitation.redeem'
@@ -3505,6 +3628,12 @@ export interface components {
     };
     CreateOrgRequest: {
       name: string;
+    };
+    UpdateOrgRequest: {
+      name: string;
+    };
+    DeleteOrgRequest: {
+      confirm_name: string;
     };
     CreateOrgResponse: {
       /** Format: int64 */

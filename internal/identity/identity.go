@@ -30,6 +30,8 @@ var (
 	ErrInvalidOrgName = errors.New("invalid organization name")
 	// ErrOrgLimitExceeded 表示用户作为 owner 创建的组织数已达上限。
 	ErrOrgLimitExceeded = errors.New("organization limit exceeded")
+	// ErrOrgDeleteConfirmMismatch 表示解散组织时输入的确认组织名称与当前组织名称不一致。
+	ErrOrgDeleteConfirmMismatch = errors.New("organization confirmation name does not match")
 	// ErrInvitationPending 表示同一租户对该邮箱已存在待兑现邀请。
 	ErrInvitationPending = errors.New("pending invitation already exists")
 	// ErrInvitationExpiresNotFuture 表示创建邀请时给出的过期时间不在将来。

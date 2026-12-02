@@ -22,12 +22,15 @@ const (
 		到期时刻本身算过期，界限是 expires_at > now()；
 		disabled_at 和 banned_at 的过滤和 link.Servable 是同一组条件。
 	*/
-	getLinkSQL = `SELECT id, code, url, expires_at, created_at, tenant_id FROM links
-WHERE code = $1
-  AND (expires_at IS NULL OR expires_at > now())
-  AND disabled_at IS NULL
-  AND banned_at IS NULL
-  AND deleted_at IS NULL`
+	getLinkSQL = `SELECT l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id
+FROM links l
+JOIN tenants t ON t.id = l.tenant_id
+WHERE l.code = $1
+  AND (l.expires_at IS NULL OR l.expires_at > now())
+  AND l.disabled_at IS NULL
+  AND l.banned_at IS NULL
+  AND l.deleted_at IS NULL
+  AND t.deleted_at IS NULL`
 )
 
 // Store 实现公开短链跳转的 GetByCode 与点击批次写出 RecordClicks。

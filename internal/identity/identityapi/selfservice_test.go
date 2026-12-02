@@ -26,11 +26,41 @@ func selfServiceLogger() *slog.Logger {
 }
 
 type fakeOrgStore struct {
-	createFn func(ctx context.Context, userID int64, name string, maxOwned int) (identity.CreatedOrg, error)
+	createFn    func(ctx context.Context, userID int64, name string, maxOwned int) (identity.CreatedOrg, error)
+	updateFn    func(ctx context.Context, p identity.UpdateOrgParams) (identity.CreatedOrg, error)
+	leaveFn     func(ctx context.Context, tenantID, actorUserID int64) error
+	deleteFn    func(ctx context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error)
+	updateCalls int
+	leaveCalls  int
+	deleteCalls int
 }
 
 func (f *fakeOrgStore) CreateOrgForUser(ctx context.Context, userID int64, name string, maxOwned int) (identity.CreatedOrg, error) {
 	return f.createFn(ctx, userID, name, maxOwned)
+}
+
+func (f *fakeOrgStore) UpdateOrgName(ctx context.Context, p identity.UpdateOrgParams) (identity.CreatedOrg, error) {
+	f.updateCalls++
+	if f.updateFn != nil {
+		return f.updateFn(ctx, p)
+	}
+	return identity.CreatedOrg{}, nil
+}
+
+func (f *fakeOrgStore) LeaveOrg(ctx context.Context, tenantID, actorUserID int64) error {
+	f.leaveCalls++
+	if f.leaveFn != nil {
+		return f.leaveFn(ctx, tenantID, actorUserID)
+	}
+	return nil
+}
+
+func (f *fakeOrgStore) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
+	f.deleteCalls++
+	if f.deleteFn != nil {
+		return f.deleteFn(ctx, p)
+	}
+	return identity.DeleteOrgResult{}, nil
 }
 
 type fakeInvitationStore struct {
@@ -661,5 +691,147 @@ func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
 	if okRec.Code != http.StatusOK || okRec.Header().Get("Cache-Control") != "no-store" || lastAcceptUserID != 7 ||
 		!strings.Contains(okRec.Body.String(), `"organization_id":42`) || !strings.Contains(okRec.Body.String(), `"already_member":false`) {
 		t.Fatalf("accept ok = %d body=%s userID=%d", okRec.Code, okRec.Body.String(), lastAcceptUserID)
+	}
+}
+
+type fakeLinkCacheInvalidator struct {
+	calls int
+	codes []string
+}
+
+func (f *fakeLinkCacheInvalidator) InvalidateCodes(_ context.Context, codes []string) {
+	f.calls++
+	f.codes = append(f.codes, codes...)
+}
+
+func TestOrgLifecycleHandlers(t *testing.T) {
+	sessionTok, _, _ := identity.SessionToken.Generate()
+	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
+	sess := &selfServiceSessionStore{
+		role:   identity.RoleOwner,
+		userID: 7,
+		orgID:  42,
+	}
+	orgStore := &fakeOrgStore{
+		updateFn: func(_ context.Context, p identity.UpdateOrgParams) (identity.CreatedOrg, error) {
+			return identity.CreatedOrg{
+				ID:        p.TenantID,
+				Name:      strings.TrimSpace(p.Name),
+				Role:      identity.RoleOwner,
+				CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+			}, nil
+		},
+		deleteFn: func(_ context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
+			if p.ConfirmName != "Acme" {
+				return identity.DeleteOrgResult{}, identity.ErrOrgDeleteConfirmMismatch
+			}
+			return identity.DeleteOrgResult{AffectedLinkCodes: []string{"AbC123xy", "XyZ987uv"}}, nil
+		},
+	}
+	invalidator := &fakeLinkCacheInvalidator{}
+
+	h := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   sess,
+		Modules:    []console.Module{NewOrgsModule(sess, orgStore, WithLinkCacheInvalidator(invalidator))},
+	}).Routes()
+
+	doReq := func(method, path, body string, headers map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	sessionCookie := &http.Cookie{Name: console.SessionCookieName, Value: sessionTok}
+	orgHeader := map[string]string{"X-Org-ID": "42"}
+
+	// 1. API Key 被 UserConsole 拒绝，且零落库/零缓存副作用。
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPatch, "/api/v1/org", `{"name":"New Name"}`},
+		{http.MethodPost, "/api/v1/org/leave", ""},
+		{http.MethodDelete, "/api/v1/org", `{"confirm_name":"Acme"}`},
+	} {
+		rec := doReq(tc.method, tc.path, tc.body, map[string]string{"Authorization": "Bearer " + apiKeyTok})
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("API Key %s %s = %d, want 403 (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	if orgStore.updateCalls != 0 || orgStore.leaveCalls != 0 || orgStore.deleteCalls != 0 || invalidator.calls != 0 {
+		t.Fatalf("API Key produced unexpected calls: update=%d leave=%d delete=%d inv=%d",
+			orgStore.updateCalls, orgStore.leaveCalls, orgStore.deleteCalls, invalidator.calls)
+	}
+
+	// 2. admin 无权 PATCH / DELETE /api/v1/org，但允许 POST /api/v1/org/leave。
+	sess.role = identity.RoleAdmin
+	if rec := doReq(http.MethodPatch, "/api/v1/org", `{"name":"Renamed"}`, orgHeader, sessionCookie); rec.Code != http.StatusForbidden {
+		t.Fatalf("admin PATCH /api/v1/org = %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/org", `{"confirm_name":"Acme"}`, orgHeader, sessionCookie); rec.Code != http.StatusForbidden {
+		t.Fatalf("admin DELETE /api/v1/org = %d, want 403", rec.Code)
+	}
+	if orgStore.updateCalls != 0 || orgStore.deleteCalls != 0 {
+		t.Fatalf("admin forbidden calls mutated store: update=%d delete=%d", orgStore.updateCalls, orgStore.deleteCalls)
+	}
+
+	sess.role = identity.RoleViewer
+	if rec := doReq(http.MethodPost, "/api/v1/org/leave", "", orgHeader, sessionCookie); rec.Code != http.StatusNoContent {
+		t.Fatalf("viewer POST /api/v1/org/leave = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+	if orgStore.leaveCalls != 1 {
+		t.Fatalf("leaveCalls = %d, want 1", orgStore.leaveCalls)
+	}
+
+	// 3. owner 重命名成功；非法 JSON / 未知字段被拦截。
+	sess.role = identity.RoleOwner
+	if rec := doReq(http.MethodPatch, "/api/v1/org", `{"name":"Acme","extra":1}`, orgHeader, sessionCookie); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field PATCH /api/v1/org = %d, want 400", rec.Code)
+	}
+	if orgStore.updateCalls != 0 {
+		t.Fatalf("invalid PATCH mutated store: updateCalls=%d", orgStore.updateCalls)
+	}
+	renameRec := doReq(http.MethodPatch, "/api/v1/org", `{"name":"  Acme Renamed  "}`, orgHeader, sessionCookie)
+	if renameRec.Code != http.StatusOK || renameRec.Header().Get("Cache-Control") != "no-store" ||
+		!strings.Contains(renameRec.Body.String(), `"name":"Acme Renamed"`) {
+		t.Fatalf("owner PATCH /api/v1/org = %d body=%s", renameRec.Code, renameRec.Body.String())
+	}
+
+	// 4. leave 返回 ErrLastOwner -> 409 LAST_OWNER_REQUIRED。
+	orgStore.leaveFn = func(context.Context, int64, int64) error { return identity.ErrLastOwner }
+	leaveErrRec := doReq(http.MethodPost, "/api/v1/org/leave", "", orgHeader, sessionCookie)
+	if leaveErrRec.Code != http.StatusConflict || !strings.Contains(leaveErrRec.Body.String(), console.CodeLastOwnerRequired) {
+		t.Fatalf("last owner leave = %d body=%s", leaveErrRec.Code, leaveErrRec.Body.String())
+	}
+
+	// 5. DELETE /api/v1/org 确认名校验与成功后缓存失效。
+	if rec := doReq(http.MethodDelete, "/api/v1/org", `{"confirm_name":""}`, orgHeader, sessionCookie); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"confirm_name"`) {
+		t.Fatalf("empty confirm_name = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if orgStore.deleteCalls != 0 || invalidator.calls != 0 {
+		t.Fatalf("empty confirm_name called store/invalidator: delete=%d inv=%d", orgStore.deleteCalls, invalidator.calls)
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/org", `{"confirm_name":"Wrong"}`, orgHeader, sessionCookie); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"confirm_name"`) {
+		t.Fatalf("mismatched confirm_name = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if invalidator.calls != 0 {
+		t.Fatalf("mismatched confirm_name called invalidator: %d", invalidator.calls)
+	}
+	delOK := doReq(http.MethodDelete, "/api/v1/org", `{"confirm_name":"Acme"}`, orgHeader, sessionCookie)
+	if delOK.Code != http.StatusNoContent {
+		t.Fatalf("owner DELETE /api/v1/org = %d body=%s", delOK.Code, delOK.Body.String())
+	}
+	if invalidator.calls != 1 || len(invalidator.codes) != 2 || invalidator.codes[0] != "AbC123xy" || invalidator.codes[1] != "XyZ987uv" {
+		t.Fatalf("invalidator = (%d, %v), want 1 call with [AbC123xy XyZ987uv]", invalidator.calls, invalidator.codes)
 	}
 }

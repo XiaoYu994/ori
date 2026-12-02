@@ -1150,3 +1150,46 @@ func TestStoreBulkActionPipelineAndRedisErrorMetrics(t *testing.T) {
 		}
 	})
 }
+
+func TestStoreInvalidateCodes(t *testing.T) {
+	rdb := newTestRedis(t)
+	c1 := newTestCode(t)
+	c2 := newTestCode(t)
+	cleanupTestKey(t, rdb, c1)
+	cleanupTestKey(t, rdb, c2)
+
+	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+		t.Error("invalidated cache entry fell through to the store")
+		return nil, link.ErrNotFound
+	}}
+	s := New(next, rdb, prometheus.NewRegistry(), Options{})
+	ctx := context.Background()
+
+	// 先写入正缓存。
+	for i, c := range []string{c1, c2} {
+		data, err := json.Marshal(&link.Link{
+			ID:        int64(i + 1),
+			Code:      c,
+			URL:       "https://example.com/" + c,
+			CreatedAt: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatalf("marshal %s: %v", c, err)
+		}
+		if err := rdb.Set(ctx, keyPrefix+c, data, time.Minute).Err(); err != nil {
+			t.Fatalf("seed cache %s: %v", c, err)
+		}
+	}
+
+	s.InvalidateCodes(ctx, []string{c1, "", c2})
+
+	for _, c := range []string{c1, c2} {
+		raw, err := rdb.Get(ctx, keyPrefix+c).Result()
+		if err != nil || raw != "null" {
+			t.Fatalf("code %s cache = (%q, %v), want (null, nil)", c, raw, err)
+		}
+		if _, err := s.GetByCode(ctx, c); !errors.Is(err, link.ErrNotFound) {
+			t.Fatalf("GetByCode(%s) after invalidate = %v, want ErrNotFound", c, err)
+		}
+	}
+}

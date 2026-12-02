@@ -47,9 +47,9 @@ const (
 	*/
 	tenantLimitColumns = `id, name, (` + effectiveUsageSQL + `) AS link_usage, link_quota, rate_limit_per_second`
 
-	getTenantLimitsSQL = `SELECT ` + tenantLimitColumns + ` FROM tenants WHERE id = $1`
+	getTenantLimitsSQL = `SELECT ` + tenantLimitColumns + ` FROM tenants WHERE id = $1 AND deleted_at IS NULL`
 
-	lockTenantLimitsSQL = `SELECT link_quota, rate_limit_per_second FROM tenants WHERE id = $1 FOR UPDATE`
+	lockTenantLimitsSQL = `SELECT link_quota, rate_limit_per_second FROM tenants WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 
 	/*
 		和 Update 链接一样用 CASE：没传的字段保持原值，UPDATE 本身是原子的。
@@ -58,7 +58,7 @@ const (
 	updateTenantLimitsSQL = `UPDATE tenants
 SET link_quota = CASE WHEN $2 THEN $3::bigint ELSE link_quota END,
     rate_limit_per_second = CASE WHEN $4 THEN $5::integer ELSE rate_limit_per_second END
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 RETURNING ` + tenantLimitColumns
 )
 
