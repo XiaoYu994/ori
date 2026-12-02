@@ -241,6 +241,23 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 		t.Fatalf("mismatch DeleteOrg err = %v, want ErrOrgDeleteConfirmMismatch", err)
 	}
 
+	// 受保护内置组织（external_id 命中 ProtectedExternalIDs）必须拒绝解散，且保留完整状态。
+	if _, err := store.db.ExecContext(ctx, `UPDATE tenants SET external_id = 'demo:team' WHERE id = $1`, org2.ID); err != nil {
+		t.Fatalf("mark org2 protected: %v", err)
+	}
+	if _, err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
+		TenantID:             org2.ID,
+		ActorUserID:          owner.User.ID,
+		ConfirmName:          org2.Name,
+		ProtectedExternalIDs: []string{"demo:team"},
+	}); !errors.Is(err, identity.ErrOrgProtected) {
+		t.Fatalf("protected DeleteOrg err = %v, want ErrOrgProtected", err)
+	}
+	var org2DeletedAt any
+	if err := store.db.QueryRowContext(ctx, `SELECT deleted_at FROM tenants WHERE id = $1`, org2.ID).Scan(&org2DeletedAt); err != nil || org2DeletedAt != nil {
+		t.Fatalf("protected org2 deleted_at = %v, err=%v; want nil", org2DeletedAt, err)
+	}
+
 	// 正确确认名解散 org1。
 	res, err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
 		TenantID: org1.ID, ActorUserID: owner.User.ID, ConfirmName: "Doomed Org",

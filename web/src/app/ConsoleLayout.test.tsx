@@ -224,4 +224,35 @@ describe('ConsoleLayout', () => {
       expect(requestedUrls).toContain('/api/v1/events');
     });
   });
+
+  it('displays dismissible demo mode banner only when auth.demo is true', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'demo', kind: 'demo', login_url: '/api/v1/auth/demo/login' }],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
+          auth: {
+            demo: true,
+          },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const user = userEvent.setup();
+    renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+
+    const banner = await screen.findByRole('status');
+    expect(banner).toHaveTextContent('公开演示环境：支持创建短链与完整体验，演示数据会定期重置');
+
+    await user.click(screen.getByRole('button', { name: '收起演示提示' }));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
 });

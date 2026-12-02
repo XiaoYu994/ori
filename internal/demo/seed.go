@@ -22,7 +22,10 @@ import (
 	"ori/internal/webhook"
 )
 
-const demoFallbackMasterKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const (
+	demoFallbackMasterKeyHex       = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	demoSeedAdvisoryLockKey  int64 = 79124031
+)
 
 // SeedOptions 控制演示数据初始化的重置与加密选项。
 type SeedOptions struct {
@@ -89,6 +92,10 @@ func Seed(ctx context.Context, db *sql.DB, opts SeedOptions) (SeedResult, error)
 
 	var result SeedResult
 	err = pgdb.WithTx(ctx, db, nil, func(tx *sql.Tx) error {
+		// 多副本并行启动时串行化初始化/重置，避免并发检查后重复创建演示组织或死锁。
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, demoSeedAdvisoryLockKey); err != nil {
+			return fmt.Errorf("demo seed: acquire lock: %w", err)
+		}
 		existingOrgs, err := loadDemoOrgsTx(ctx, tx)
 		if err != nil {
 			return err
@@ -240,13 +247,6 @@ func findDemoLinksTx(ctx context.Context, tx *sql.Tx, tenantIDs []int64) ([]int6
 }
 
 func deleteDemoDataTx(ctx context.Context, tx *sql.Tx) ([]string, error) {
-	tenantIDs, err := queryInt64SliceTx(ctx, tx,
-		`SELECT id FROM tenants WHERE external_id = ANY($1)`,
-		[]string{TeamOrgExternalID, PersonalOrgExternalID},
-	)
-	if err != nil {
-		return nil, fmt.Errorf("find demo tenants: %w", err)
-	}
 	userIDs, err := queryInt64SliceTx(ctx, tx,
 		`SELECT id FROM users WHERE email = ANY($1)
 UNION
@@ -255,6 +255,31 @@ SELECT user_id FROM user_identities WHERE issuer = $2`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("find demo users: %w", err)
+	}
+
+	var tenantIDs []int64
+	if len(userIDs) > 0 {
+		tenantIDs, err = queryInt64SliceTx(ctx, tx,
+			`SELECT id FROM tenants WHERE external_id = ANY($1)
+UNION
+SELECT DISTINCT m.tenant_id
+FROM memberships m
+WHERE m.user_id = ANY($2)
+  AND NOT EXISTS (
+      SELECT 1 FROM memberships other
+      WHERE other.tenant_id = m.tenant_id
+        AND NOT (other.user_id = ANY($2))
+  )`,
+			[]string{TeamOrgExternalID, PersonalOrgExternalID}, userIDs,
+		)
+	} else {
+		tenantIDs, err = queryInt64SliceTx(ctx, tx,
+			`SELECT id FROM tenants WHERE external_id = ANY($1)`,
+			[]string{TeamOrgExternalID, PersonalOrgExternalID},
+		)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find demo tenants: %w", err)
 	}
 
 	linkIDs, linkCodes, err := findDemoLinksTx(ctx, tx, tenantIDs)
@@ -388,7 +413,7 @@ func insertDemoOrgsTx(ctx context.Context, tx *sql.Tx, userIDs map[string]int64,
 		{
 			extID:     TeamOrgExternalID,
 			name:      TeamOrgName,
-			quota:     1000,
+			quota:     200,
 			rateLimit: 50,
 			createdAt: now.Add(-65 * day),
 			members: []struct {
@@ -404,7 +429,7 @@ func insertDemoOrgsTx(ctx context.Context, tx *sql.Tx, userIDs map[string]int64,
 		{
 			extID:     PersonalOrgExternalID,
 			name:      PersonalOrgName,
-			quota:     200,
+			quota:     100,
 			rateLimit: 20,
 			createdAt: now.Add(-35 * day),
 			members: []struct {

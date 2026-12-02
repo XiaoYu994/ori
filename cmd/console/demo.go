@@ -82,13 +82,7 @@ func invalidateDemoRedisBestEffort(ctx context.Context, codes []string) {
 	}
 	defer func() { _ = rdb.Close() }()
 
-	keys := make([]string, len(codes))
-	for i, code := range codes {
-		keys[i] = "ori:link:" + code
-	}
-	delCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_ = rdb.Del(delCtx, keys...).Err()
+	invalidateDemoCodesInRedis(ctx, rdb, codes)
 }
 
 func printDemoSeedResult(w io.Writer, res demo.SeedResult) error {

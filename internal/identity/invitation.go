@@ -111,9 +111,10 @@ type UpdateOrgParams struct {
 
 // DeleteOrgParams 是解散（软删除）组织的参数，要求传入精确匹配的组织名称作二次确认。
 type DeleteOrgParams struct {
-	TenantID    int64
-	ActorUserID int64
-	ConfirmName string
+	TenantID             int64
+	ActorUserID          int64
+	ConfirmName          string
+	ProtectedExternalIDs []string
 }
 
 // DeleteOrgResult 返回组织解散事务内被软删除的活跃短链短码列表，用于同步清理跳转缓存。

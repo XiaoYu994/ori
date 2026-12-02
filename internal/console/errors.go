@@ -294,6 +294,8 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 		return httpx.NewAPIError(http.StatusConflict, CodeOrgLimitExceeded, identity.ErrOrgLimitExceeded.Error()), true
 	case errors.Is(err, identity.ErrOrgDeleteConfirmMismatch):
 		return InvalidFieldError(CodeInvalidRequest, identity.ErrOrgDeleteConfirmMismatch.Error(), "confirm_name"), true
+	case errors.Is(err, identity.ErrOrgProtected):
+		return httpx.NewAPIError(http.StatusForbidden, CodeForbidden, "内置演示组织不可解散，如需体验解散功能请先新建一个测试组织"), true
 	case errors.Is(err, identity.ErrMemberNotFound):
 		return httpx.NewAPIError(http.StatusNotFound, CodeMemberNotFound, identity.ErrMemberNotFound.Error()), true
 	case errors.Is(err, identity.ErrForbidden):

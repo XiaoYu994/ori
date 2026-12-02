@@ -54,6 +54,7 @@ func baseConsoleTestEnv() map[string]string {
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "",
 		"DEMO_MODE":                   "",
 		"ALLOW_DEMO_IN_PRODUCTION":    "",
+		"DEMO_RESET_INTERVAL":         "",
 		"ORI_ENV":                     "",
 	}
 }
@@ -1058,7 +1059,8 @@ func workerConfigEqual(a, b WorkerConfig) bool {
 		a.WebhookRetryMaxDelay == b.WebhookRetryMaxDelay &&
 		a.WebhookMaxConsecutiveFailures == b.WebhookMaxConsecutiveFailures &&
 		a.ConsolePublicURL == b.ConsolePublicURL &&
-		a.SMTP == b.SMTP
+		a.SMTP == b.SMTP &&
+		a.DemoResetInterval == b.DemoResetInterval
 }
 
 func TestConsoleConfigRedaction(t *testing.T) {
@@ -1177,6 +1179,45 @@ func TestLoadConsoleDemoModeAndProductionGuard(t *testing.T) {
 	}
 	if gotOverride.Demo.Enabled {
 		t.Fatal("expected DEMO_MODE=false to override YAML enabled: true")
+	}
+}
+
+func TestLoadWorkerDemoResetIntervalAndProductionGuard(t *testing.T) {
+	applyEnv(t, baseConsoleTestEnv(), nil)
+	gotDefault, err := loadWorkerConfig("")
+	if err != nil {
+		t.Fatalf("default loadWorkerConfig: %v", err)
+	}
+	if gotDefault.DemoResetInterval != 0 {
+		t.Fatalf("default DemoResetInterval = %s, want 0", gotDefault.DemoResetInterval)
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_RESET_INTERVAL": "30s",
+	})
+	if _, err := loadWorkerConfig(""); err == nil || !strings.Contains(err.Error(), "at least 1m") {
+		t.Fatalf("expected <1m rejection, got %v", err)
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_RESET_INTERVAL": "6h",
+		"ORI_ENV":             "production",
+	})
+	if _, err := loadWorkerConfig(""); err == nil || !strings.Contains(err.Error(), "ORI_ENV=production") {
+		t.Fatalf("expected production guard error, got %v", err)
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_RESET_INTERVAL":      "6h",
+		"ORI_ENV":                  "production",
+		"ALLOW_DEMO_IN_PRODUCTION": "true",
+	})
+	gotAck, err := loadWorkerConfig("")
+	if err != nil {
+		t.Fatalf("acknowledged worker demo config failed: %v", err)
+	}
+	if gotAck.DemoResetInterval != 6*time.Hour {
+		t.Fatalf("DemoResetInterval = %s, want 6h", gotAck.DemoResetInterval)
 	}
 }
 

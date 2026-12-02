@@ -6,10 +6,12 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"ori/internal/analytics"
+	"ori/internal/identity"
 	"ori/internal/link"
 	"ori/internal/platform/pgdb"
 )
@@ -220,7 +222,29 @@ WHERE t.external_id = ANY($1)
 		t.Fatalf("expected AlreadySeeded=true on second seed, got %+v", res2)
 	}
 
-	// 4. --reset 只清理并重建演示数据，绝不影响非演示行。
+	// 4. 构造访客演示期间新建的纯演示临时组织，以及含非演示成员的共享组织，验证 --reset 仅清理前者。
+	var demoOwnerID, scratchOrgID, sharedOrgID int64
+	if err := db.QueryRowContext(ctx, `SELECT id FROM users WHERE email = 'demo-owner@ori.local'`).Scan(&demoOwnerID); err != nil {
+		t.Fatalf("find demo owner: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `INSERT INTO tenants (name) VALUES ('visitor-scratch-org') RETURNING id`).Scan(&scratchOrgID); err != nil {
+		t.Fatalf("insert scratch org: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $2, 'owner')`, demoOwnerID, scratchOrgID); err != nil {
+		t.Fatalf("insert scratch membership: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO links (tenant_id, code, url) VALUES ($1, 'Scrt1234', 'https://example.com/scratch')`, scratchOrgID); err != nil {
+		t.Fatalf("insert scratch link: %v", err)
+	}
+
+	if err := db.QueryRowContext(ctx, `INSERT INTO tenants (name) VALUES ('shared-with-real-user') RETURNING id`).Scan(&sharedOrgID); err != nil {
+		t.Fatalf("insert shared org: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $2, 'member'), ($3, $2, 'owner')`, demoOwnerID, sharedOrgID, nonDemoUserID); err != nil {
+		t.Fatalf("insert shared memberships: %v", err)
+	}
+
+	// 5. --reset 只清理并重建演示数据（含纯演示临时组织），绝不影响非演示行或共享组织。
 	res3, err := Seed(ctx, db, SeedOptions{
 		Reset:            true,
 		WebhookSecretKey: strings.Repeat("ab", 32),
@@ -232,6 +256,18 @@ WHERE t.external_id = ANY($1)
 	if !res3.ResetPerformed || res3.AlreadySeeded || res3.LinksSeeded != len(demoLinkSpecs) {
 		t.Fatalf("unexpected Seed(--reset) result: %+v", res3)
 	}
+	if len(res3.Orgs) != 2 || res3.Orgs[0].LinkQuota != 200 || res3.Orgs[1].LinkQuota != 100 {
+		t.Fatalf("unexpected demo quotas after reset: %+v", res3.Orgs)
+	}
+
+	var scratchRemaining int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM tenants WHERE id = $1`, scratchOrgID).Scan(&scratchRemaining); err != nil || scratchRemaining != 0 {
+		t.Fatalf("scratch org still exists: count=%d, err=%v", scratchRemaining, err)
+	}
+	var sharedRemaining int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM tenants WHERE id = $1`, sharedOrgID).Scan(&sharedRemaining); err != nil || sharedRemaining != 1 {
+		t.Fatalf("shared org unexpectedly removed: count=%d, err=%v", sharedRemaining, err)
+	}
 
 	var keptCode string
 	if err := db.QueryRowContext(ctx, `SELECT code FROM links WHERE tenant_id = $1`, nonDemoTenantID).Scan(&keptCode); err != nil || keptCode != "Keep1234" {
@@ -240,5 +276,55 @@ WHERE t.external_id = ANY($1)
 	var keptEmail string
 	if err := db.QueryRowContext(ctx, `SELECT email FROM users WHERE id = $1`, nonDemoUserID).Scan(&keptEmail); err != nil || keptEmail != "keep@example.com" {
 		t.Fatalf("non-demo user affected after reset: email=%q, err=%v", keptEmail, err)
+	}
+}
+
+func TestSeedConcurrentIdempotency(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	fixedNow := func() time.Time {
+		return time.Date(2026, 12, 2, 10, 30, 0, 0, time.UTC)
+	}
+
+	const workers = 4
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		fresh   int
+		already int
+	)
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Go(func() {
+			res, err := Seed(ctx, db, SeedOptions{Now: fixedNow})
+			if err != nil {
+				errs <- err
+				return
+			}
+			mu.Lock()
+			if res.AlreadySeeded {
+				already++
+			} else {
+				fresh++
+			}
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Seed failed: %v", err)
+	}
+	if fresh != 1 || already != workers-1 {
+		t.Fatalf("concurrent Seed fresh=%d already=%d, want 1 and %d", fresh, already, workers-1)
+	}
+
+	// 验证 DemoIssuer 用户凭据确实写入。
+	var idCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM user_identities WHERE issuer = $1`, identity.DemoIssuer).Scan(&idCount); err != nil {
+		t.Fatalf("count demo identities: %v", err)
+	}
+	if idCount != len(demoPersonas) {
+		t.Fatalf("demo identities = %d, want %d", idCount, len(demoPersonas))
 	}
 }

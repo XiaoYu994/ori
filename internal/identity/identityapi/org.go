@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -32,18 +33,20 @@ orgHandler 承接 POST /api/v1/orgs 与当前组织生命周期接口（PATCH /a
 写请求均经过 CrossOriginProtection，拒绝 API Key 调用。
 */
 type orgHandler struct {
-	logger   *slog.Logger
-	orgs     OrgStore
-	cache    LinkCacheInvalidator
-	maxOwned int
+	logger               *slog.Logger
+	orgs                 OrgStore
+	cache                LinkCacheInvalidator
+	protectedExternalIDs []string
+	maxOwned             int
 }
 
-func newOrgHandler(logger *slog.Logger, orgs OrgStore, cache LinkCacheInvalidator) *orgHandler {
+func newOrgHandler(logger *slog.Logger, orgs OrgStore, cache LinkCacheInvalidator, protectedExternalIDs ...string) *orgHandler {
 	return &orgHandler{
-		logger:   logger,
-		orgs:     orgs,
-		cache:    cache,
-		maxOwned: identity.DefaultMaxOwnedOrgs,
+		logger:               logger,
+		orgs:                 orgs,
+		cache:                cache,
+		protectedExternalIDs: slices.Clone(protectedExternalIDs),
+		maxOwned:             identity.DefaultMaxOwnedOrgs,
 	}
 }
 
@@ -188,9 +191,10 @@ func (h *orgHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.orgs.DeleteOrg(r.Context(), identity.DeleteOrgParams{
-		TenantID:    p.Tenant.ID,
-		ActorUserID: p.ActorID,
-		ConfirmName: req.ConfirmName,
+		TenantID:             p.Tenant.ID,
+		ActorUserID:          p.ActorID,
+		ConfirmName:          req.ConfirmName,
+		ProtectedExternalIDs: h.protectedExternalIDs,
 	})
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "delete org", err)

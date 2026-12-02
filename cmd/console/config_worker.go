@@ -126,6 +126,7 @@ type WorkerConfig struct {
 	WebhookMaxConsecutiveFailures int
 	ConsolePublicURL              string
 	SMTP                          mailer.SMTPConfig
+	DemoResetInterval             time.Duration
 }
 
 // StoreFeatures 推导后台任务进程写路径（如风控 BanIfURL）需要挂载的事务钩子特性集。
@@ -172,6 +173,7 @@ func (cfg WorkerConfig) LogValue() slog.Value {
 		slog.Int("webhook_max_consecutive_failures", cfg.WebhookMaxConsecutiveFailures),
 		slog.String("console_public_url", cfg.ConsolePublicURL),
 		slog.Any("smtp", cfg.SMTP.LogValue()),
+		slog.Duration("demo_reset_interval", cfg.DemoResetInterval),
 	)
 }
 
@@ -193,6 +195,11 @@ type workerSection struct {
 	Retention       workerRetentionYAML `yaml:"retention"`
 	Risk            workerRiskYAML      `yaml:"risk"`
 	Webhook         workerWebhookYAML   `yaml:"webhook"`
+	Demo            workerDemoYAML      `yaml:"demo"`
+}
+
+type workerDemoYAML struct {
+	ResetInterval *config.Duration `yaml:"reset_interval"`
 }
 
 type workerRetentionYAML struct {
@@ -339,6 +346,12 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 
 	applyWorkerYAML(&cfg, sec)
 
+	demoResetInterval, err := config.EnvDuration("DEMO_RESET_INTERVAL", cfg.DemoResetInterval)
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+	cfg.DemoResetInterval = demoResetInterval
+
 	if err := validateWorker(cfg); err != nil {
 		return WorkerConfig{}, err
 	}
@@ -420,6 +433,9 @@ func applyWorkerYAML(cfg *WorkerConfig, sec workerSection) {
 	}
 	if sec.Webhook.MaxConsecutiveFailures != nil {
 		cfg.WebhookMaxConsecutiveFailures = *sec.Webhook.MaxConsecutiveFailures
+	}
+	if sec.Demo.ResetInterval != nil {
+		cfg.DemoResetInterval = sec.Demo.ResetInterval.Std()
 	}
 }
 
@@ -517,6 +533,15 @@ func validateWorker(cfg WorkerConfig) error {
 	}
 	if cfg.SMTP.Timeout >= cfg.JobTimeout {
 		return errors.New("smtp.timeout must be less than worker.job_timeout")
+	}
+	if cfg.DemoResetInterval < 0 {
+		return errors.New("worker.demo.reset_interval must not be negative")
+	}
+	if cfg.DemoResetInterval > 0 && cfg.DemoResetInterval < time.Minute {
+		return errors.New("worker.demo.reset_interval must be at least 1m")
+	}
+	if err := validateDemoProductionGuard(cfg.DemoResetInterval > 0, "demo periodic reset"); err != nil {
+		return err
 	}
 	return nil
 }

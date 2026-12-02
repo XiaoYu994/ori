@@ -446,12 +446,8 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	}
 	cfg.Demo.Enabled = demoEnabled
 
-	allowDemoInProd, err := config.EnvBool("ALLOW_DEMO_IN_PRODUCTION", false)
-	if err != nil {
+	if err := validateDemoProductionGuard(cfg.Demo.Enabled, "demo auth"); err != nil {
 		return ConsoleConfig{}, err
-	}
-	if cfg.Demo.Enabled && strings.EqualFold(strings.TrimSpace(os.Getenv("ORI_ENV")), "production") && !allowDemoInProd {
-		return ConsoleConfig{}, errors.New("demo auth cannot be enabled when ORI_ENV=production without ALLOW_DEMO_IN_PRODUCTION=true")
 	}
 
 	if sec.IPRateLimit != nil {
@@ -537,6 +533,20 @@ func loadSMTPFromFile(file *config.File) (mailer.SMTPConfig, error) {
 		cfg.Timeout = sec.Timeout.Std()
 	}
 	return cfg, nil
+}
+
+func validateDemoProductionGuard(enabled bool, feature string) error {
+	if !enabled {
+		return nil
+	}
+	allowDemoInProd, err := config.EnvBool("ALLOW_DEMO_IN_PRODUCTION", false)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("ORI_ENV")), "production") && !allowDemoInProd {
+		return fmt.Errorf("%s cannot be enabled when ORI_ENV=production without ALLOW_DEMO_IN_PRODUCTION=true", feature)
+	}
+	return nil
 }
 
 func validateOIDC(c OIDCConfig, publicURL string) error {

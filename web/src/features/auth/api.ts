@@ -142,6 +142,12 @@ export function useEventsEnabled(enabled = true): boolean {
   return Boolean(data?.features.events);
 }
 
+// 报告后端是否开启了公开演示模式（DEMO_MODE=true）。
+export function useDemoModeEnabled(enabled = true): boolean {
+  const { data } = useCapabilities(enabled);
+  return Boolean(data?.auth?.demo);
+}
+
 export function isMeUnauthenticatedError(error: unknown): boolean {
   return error instanceof APIError && (error.status === 401 || error.status === 404);
 }

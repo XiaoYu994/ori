@@ -7,6 +7,8 @@
 #   docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod --profile observability up -d
 # 示例（单机全栈含内置 DB + 监控）：
 #   docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod --profile local-db --profile observability up -d
+# 示例（独立公网体验站，务必使用独立库与独立域名，切勿与真实业务租户混用）：
+#   在 .env.prod 中设置 DEMO_MODE=true、ALLOW_DEMO_IN_PRODUCTION=true、DEMO_RESET_INTERVAL=6h（console 启动自动幂等种入，worker 定期重置）
 
 x-ori-common: &ori-common
   # 强制由 .env.prod 或发布流水线注入不可变镜像版本，不在编排模板硬编码版本兜底。
@@ -116,6 +118,8 @@ services:
       SMS_WEBHOOK_TOKEN: ${SMS_WEBHOOK_TOKEN:-}
       WEBHOOK_SECRET_KEY: ${WEBHOOK_SECRET_KEY:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      DEMO_MODE: ${DEMO_MODE:-}
+      ALLOW_DEMO_IN_PRODUCTION: ${ALLOW_DEMO_IN_PRODUCTION:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
       postgres:
@@ -161,6 +165,9 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       RISK_GSB_API_KEY: ${RISK_GSB_API_KEY:-}
       RISK_LLM_API_KEY: ${RISK_LLM_API_KEY:-}
+      DEMO_MODE: ${DEMO_MODE:-}
+      ALLOW_DEMO_IN_PRODUCTION: ${ALLOW_DEMO_IN_PRODUCTION:-}
+      DEMO_RESET_INTERVAL: ${DEMO_RESET_INTERVAL:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
       postgres:

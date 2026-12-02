@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -33,6 +34,11 @@ WHERE m.user_id = $1
 	insertOrgOwnerMembershipSQL = `INSERT INTO memberships (user_id, tenant_id, role) VALUES ($1, $2, 'owner')`
 
 	lockActiveTenantForUpdateSQL = `SELECT name, created_at
+FROM tenants
+WHERE id = $1 AND deleted_at IS NULL
+FOR UPDATE`
+
+	lockActiveTenantForDeleteSQL = `SELECT name, created_at, COALESCE(external_id, '')
 FROM tenants
 WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE`
@@ -359,10 +365,11 @@ func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (iden
 	var result identity.DeleteOrgResult
 	err := s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
 		var (
-			orgName   string
-			createdAt time.Time
+			orgName    string
+			createdAt  time.Time
+			externalID string
 		)
-		if err := tx.QueryRowContext(ctx, lockActiveTenantForUpdateSQL, p.TenantID).Scan(&orgName, &createdAt); err != nil {
+		if err := tx.QueryRowContext(ctx, lockActiveTenantForDeleteSQL, p.TenantID).Scan(&orgName, &createdAt, &externalID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return identity.ErrOrgNotFound
 			}
@@ -375,6 +382,9 @@ func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (iden
 		}
 		if role != identity.RoleOwner {
 			return identity.ErrForbidden
+		}
+		if externalID != "" && slices.Contains(p.ProtectedExternalIDs, externalID) {
+			return identity.ErrOrgProtected
 		}
 		if p.ConfirmName != orgName {
 			return identity.ErrOrgDeleteConfirmMismatch

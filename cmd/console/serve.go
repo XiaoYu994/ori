@@ -102,6 +102,19 @@ func runServe(cliOpts serveCLIOptions) error {
 	defer func() { _ = db.Close() }()
 	logger.Info("connected to postgres")
 
+	if cfg.Demo.Enabled {
+		seedCtx, cancelSeed := context.WithTimeout(context.Background(), 15*time.Second)
+		seedRes, seedErr := demo.Seed(seedCtx, db, demo.SeedOptions{
+			Reset:            false,
+			WebhookSecretKey: cfg.WebhookSecretKey,
+		})
+		cancelSeed()
+		if seedErr != nil {
+			return fmt.Errorf("auto-seed demo data: %w", seedErr)
+		}
+		logger.Info("demo data ready", "already_seeded", seedRes.AlreadySeeded, "links", seedRes.LinksSeeded)
+	}
+
 	// 每个进程各自建 Registry，/metrics 只反映这个进程的指标。
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(
@@ -199,6 +212,9 @@ func runServe(cliOpts serveCLIOptions) error {
 		var orgOpts []identityapi.OrgsOption
 		if cachedStore != nil {
 			orgOpts = append(orgOpts, identityapi.WithLinkCacheInvalidator(cachedStore))
+		}
+		if cfg.Demo.Enabled {
+			orgOpts = append(orgOpts, identityapi.WithProtectedOrgExternalIDs(demo.TeamOrgExternalID, demo.PersonalOrgExternalID))
 		}
 		modules = append(modules,
 			identityapi.NewAccountModule(identityStore, identityStore),

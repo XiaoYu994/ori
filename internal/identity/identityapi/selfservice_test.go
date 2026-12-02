@@ -834,4 +834,29 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 	if invalidator.calls != 1 || len(invalidator.codes) != 2 || invalidator.codes[0] != "AbC123xy" || invalidator.codes[1] != "XyZ987uv" {
 		t.Fatalf("invalidator = (%d, %v), want 1 call with [AbC123xy XyZ987uv]", invalidator.calls, invalidator.codes)
 	}
+
+	// 6. 受保护演示组织返回 403 FORBIDDEN，且不触发缓存失效。
+	protectedInvalidator := &fakeLinkCacheInvalidator{}
+	var seenProtected []string
+	protectedH := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   sess,
+		Modules: []console.Module{NewOrgsModule(sess, &fakeOrgStore{
+			deleteFn: func(_ context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
+				seenProtected = append(seenProtected, p.ProtectedExternalIDs...)
+				return identity.DeleteOrgResult{}, identity.ErrOrgProtected
+			},
+		}, WithLinkCacheInvalidator(protectedInvalidator), WithProtectedOrgExternalIDs("demo:team", "demo:personal"))},
+	}).Routes()
+	protReq := httptest.NewRequest(http.MethodDelete, "/api/v1/org", strings.NewReader(`{"confirm_name":"Acme"}`))
+	protReq.Header.Set("X-Org-ID", "42")
+	protReq.AddCookie(sessionCookie)
+	protRec := httptest.NewRecorder()
+	protectedH.ServeHTTP(protRec, protReq)
+	if protRec.Code != http.StatusForbidden || !strings.Contains(protRec.Body.String(), console.CodeForbidden) {
+		t.Fatalf("protected DELETE /api/v1/org = %d body=%s", protRec.Code, protRec.Body.String())
+	}
+	if protectedInvalidator.calls != 0 || len(seenProtected) != 2 || seenProtected[0] != "demo:team" || seenProtected[1] != "demo:personal" {
+		t.Fatalf("protected handler inv=%d seenProtected=%v", protectedInvalidator.calls, seenProtected)
+	}
 }

@@ -24,7 +24,7 @@
   - 用户与组织（`tenants`）通过 `memberships(user_id, tenant_id, role)` 建立多对多关系；用户自助通过 `POST /api/v1/orgs` 建组织时在事务内对 `users` 加 `FOR UPDATE` 行锁，限制单用户最多作为 `owner` 创建 `10` 个活跃组织（`identity.DefaultMaxOwnedOrgs`，由 `identityapi` 与 `identitypg` 共用，统计时自动忽略已软删组织 `tenants.deleted_at IS NOT NULL`）。
   - **组织重命名（`PATCH /api/v1/org`）**：仅 `owner` 可重命名活跃组织并写入 `org.update` 审计；名称未变时幂等返回。
   - **成员主动退出（`POST /api/v1/org/leave`）**：按 `tenants FOR SHARE → memberships ORDER BY user_id FOR UPDATE` 加锁校验；若调用者是组织唯一 `owner` 则拒绝并返回 `409 LAST_OWNER_REQUIRED`，否则移出成员并记录 `member.leave` 审计。
-  - **组织解散软删（`DELETE /api/v1/org`）**：仅 `owner` 可触发且需在请求体精确输入 `confirm_name` 匹配当前组织名（不匹配返回 `400`）；在单事务内设置 `tenants.deleted_at = now()`（[031_org_lifecycle_soft_delete.up.sql](../../migrations/031_org_lifecycle_soft_delete.up.sql)）、软删未封禁的活跃短链（保持 `banned_at IS NULL` 互斥约束）并尽力将受影响短码写入跳转负缓存、吊销有效 API Key、停用已启用 Webhook、撤销待兑现邀请、记录 `org.delete` 审计，并入队 `tenant.purge` 异步任务由 `worker` 分批清理外围控制面关联行（`PurgeSoftDeletedTenantBatch`，保留审计日志与软删短链待保留期清理）；已软删组织禁止鉴权、邀请与一切新写入。
+  - **组织解散软删（`DELETE /api/v1/org`）**：仅 `owner` 可触发且需在请求体精确输入 `confirm_name` 匹配当前组织名（不匹配返回 `400`）；当服务挂载 `WithProtectedOrgExternalIDs`（如 `DEMO_MODE=true` 保护内置 `demo:team`/`demo:personal`）时，尝试解散受保护演示组织会返回 `403`（不影响新建测试组织的解散体验）；在单事务内设置 `tenants.deleted_at = now()`（[031_org_lifecycle_soft_delete.up.sql](../../migrations/031_org_lifecycle_soft_delete.up.sql)）、软删未封禁的活跃短链（保持 `banned_at IS NULL` 互斥约束）并尽力将受影响短码写入跳转负缓存、吊销有效 API Key、停用已启用 Webhook、撤销待兑现邀请、记录 `org.delete` 审计，并入队 `tenant.purge` 异步任务由 `worker` 分批清理外围控制面关联行（`PurgeSoftDeletedTenantBatch`，保留审计日志与软删短链待保留期清理）；已软删组织禁止鉴权、邀请与一切新写入。
 - **固定角色权限矩阵（`identity.MapAuthorizer`）**：
   - `viewer`：`links:read`、`stats:read`、`members:read`
   - `member`：`viewer` 全部 + `links:write`

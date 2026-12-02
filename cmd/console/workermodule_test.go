@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/bulkimport"
 	"ori/internal/console"
+	"ori/internal/demo"
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
 	"ori/internal/link"
@@ -872,5 +874,54 @@ func TestWorkerStartupContinuesOnNonCancelErrorAndSetsDegradedGauge(t *testing.T
 	}
 	if got != 1 {
 		t.Fatalf("ori_worker_startup_degraded = %v, want 1", got)
+	}
+}
+
+func TestDemoWorkerModule(t *testing.T) {
+	disabled, err := assembleWorkerModules(nil, demoWorkerModule{resetInterval: 0})
+	if err != nil {
+		t.Fatalf("disabled demoWorkerModule: %v", err)
+	}
+	if len(disabled.periodic) != 0 {
+		t.Fatalf("disabled demoWorkerModule registered %d periodic tasks, want 0", len(disabled.periodic))
+	}
+
+	var (
+		seedCalls      int
+		gotReset       bool
+		gotSecretKey   string
+		invalidatedOut []string
+	)
+	enabled, err := assembleWorkerModules(nil, demoWorkerModule{
+		resetInterval:    6 * time.Hour,
+		webhookSecretKey: testWebhookSecretHex,
+		seed: func(_ context.Context, _ *sql.DB, opts demo.SeedOptions) (demo.SeedResult, error) {
+			seedCalls++
+			gotReset = opts.Reset
+			gotSecretKey = opts.WebhookSecretKey
+			return demo.SeedResult{
+				ResetPerformed: true,
+				LinksSeeded:    25,
+				DeletedCodes:   []string{"OriDocs1", "AbC123xy"},
+			}, nil
+		},
+		invalidateCodes: func(_ context.Context, codes []string) {
+			invalidatedOut = append(invalidatedOut, codes...)
+		},
+	})
+	if err != nil {
+		t.Fatalf("enabled demoWorkerModule: %v", err)
+	}
+	if len(enabled.periodic) != 1 || enabled.periodic[0].Name != "demo.reset" || enabled.periodic[0].Interval != 6*time.Hour {
+		t.Fatalf("enabled periodic = %+v, want single demo.reset (6h)", enabled.periodic)
+	}
+	n, err := enabled.periodic[0].Run(context.Background())
+	if err != nil {
+		t.Fatalf("demo.reset Run: %v", err)
+	}
+	if n != 25 || seedCalls != 1 || !gotReset || gotSecretKey != testWebhookSecretHex ||
+		!slices.Equal(invalidatedOut, []string{"OriDocs1", "AbC123xy"}) {
+		t.Fatalf("demo.reset state: n=%d seedCalls=%d reset=%v key=%q invalidated=%v",
+			n, seedCalls, gotReset, gotSecretKey, invalidatedOut)
 	}
 }

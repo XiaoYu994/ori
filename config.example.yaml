@@ -154,6 +154,9 @@ worker:
     retry_base_delay: "10s"
     retry_max_delay: "10m"
     max_consecutive_failures: 10
+  # 公开演示站定期自动重置间隔（"0s" 表示关闭，开启时至少 "1m"，如 "6h"；可用 DEMO_RESET_INTERVAL 覆盖）。
+  demo:
+    reset_interval: "0s"
 
 # 邮件发信配置（密码通过 SMTP_PASSWORD 注入；供成员邀请异步发信与 email_otp.provider=smtp 共用）。
 smtp:

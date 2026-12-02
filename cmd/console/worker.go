@@ -241,6 +241,13 @@ func runWorker(cliOpts workerCLIOptions) error {
 			registry:        registry,
 			logger:          logger,
 		},
+		demoWorkerModule{
+			db:               db,
+			rdb:              rdb,
+			resetInterval:    cfg.DemoResetInterval,
+			webhookSecretKey: cfg.WebhookSecretKey,
+			logger:           logger,
+		},
 	)
 	if err != nil {
 		return fmt.Errorf("assemble worker modules: %w", err)
