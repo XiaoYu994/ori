@@ -168,14 +168,23 @@ func run(configPath string) error {
 		logger.Info("connected to redis")
 
 		/*
-			组合顺序：HTTP -> linkcache.Reader -> linkmetrics.Reader -> redirect.Store。
+			组合顺序：HTTP -> linkcache.Reader（L1 本地近端 + L2 Redis）-> linkmetrics.Reader -> redirect.Store。
 			指标装饰器贴着数据库，缓存命中不会计入存储耗时。
+			cacheReader.Close 注册在 rdb.Close 之后，LIFO 顺序确保先退出 Pub/Sub 订阅协程再关闭 Redis 连接池。
 		*/
-		store = linkcache.NewReader(store, rdb, registry, linkcache.Options{
+		cacheReader := linkcache.NewReader(store, rdb, registry, linkcache.Options{
 			MissConcurrency: cfg.CacheMissConcurrency,
 			FetchTimeout:    cfg.CacheFetchTimeout,
 			Logger:          logger,
+			LocalCache: linkcache.LocalCacheOptions{
+				Enabled:     cfg.LocalCache.Enabled,
+				MaxEntries:  cfg.LocalCache.MaxEntries,
+				PositiveTTL: cfg.LocalCache.PositiveTTL,
+				NegativeTTL: cfg.LocalCache.NegativeTTL,
+			},
 		})
+		defer cacheReader.Close()
+		store = cacheReader
 	} else {
 		logger.Info("redis cache disabled: REDIS_URL is not set")
 	}
@@ -223,8 +232,13 @@ func run(configPath string) error {
 	var enabledFeatures, disabledFeatures []string
 	if cfg.RedisURL != "" {
 		enabledFeatures = append(enabledFeatures, "cache")
+		if cfg.LocalCache.Enabled {
+			enabledFeatures = append(enabledFeatures, "local_cache")
+		} else {
+			disabledFeatures = append(disabledFeatures, "local_cache")
+		}
 	} else {
-		disabledFeatures = append(disabledFeatures, "cache")
+		disabledFeatures = append(disabledFeatures, "cache", "local_cache")
 	}
 	if cfg.Features.Analytics {
 		enabledFeatures = append(enabledFeatures, "analytics")

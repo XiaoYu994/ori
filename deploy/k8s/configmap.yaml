@@ -54,6 +54,12 @@ data:
       geoip:
         country_header: ""
         mmdb_path: ""
+      local_cache:
+        # 32768 条有界 L1 缓存（约 8~12 MiB，远低于 210 MiB GOMEMLIMIT），配合 Redis Pub/Sub 毫秒级跨副本失效与断连自动旁路。
+        enabled: true
+        max_entries: 32768
+        positive_ttl: "30s"
+        negative_ttl: "10s"
       clicks:
         # 16384 总缓冲按 4 路 LinkID 分片均分，配合每批 1000 条内存去重、UNNEST 与事务级异步提交实现零行锁冲突并行写库。
         buffer: 16384

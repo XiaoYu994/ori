@@ -1,0 +1,487 @@
+package linkcache
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace/noop"
+
+	"ori/internal/link"
+	"ori/internal/platform/redisdb"
+)
+
+type countingGetHook struct {
+	gets      atomic.Int64
+	blockCode string
+	entered   chan struct{}
+	release   chan struct{}
+}
+
+func (h *countingGetHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+
+func (h *countingGetHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "get" {
+			h.gets.Add(1)
+			err := next(ctx, cmd)
+			if h.blockCode != "" && len(cmd.Args()) >= 2 {
+				if key, ok := cmd.Args()[1].(string); ok && key == keyPrefix+h.blockCode {
+					select {
+					case <-h.entered:
+					default:
+						close(h.entered)
+					}
+					<-h.release
+				}
+			}
+			return err
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func (h *countingGetHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func newTestRedisWithHook(t *testing.T, hook redis.Hook) *redis.Client {
+	t.Helper()
+	redisURL := os.Getenv("TEST_REDIS_URL")
+	if redisURL == "" {
+		t.Skip("TEST_REDIS_URL is not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	rdb, err := redisdb.Open(ctx, redisURL)
+	if err != nil {
+		t.Fatalf("open test redis: %v", err)
+	}
+	if hook != nil {
+		rdb.AddHook(hook)
+	}
+	t.Cleanup(func() { _ = rdb.Close() })
+	return rdb
+}
+
+func waitCondition(t *testing.T, timeout time.Duration, fn func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s after %s", desc, timeout)
+}
+
+func TestLocalCacheInvSeqPreventsStaleFillDuringConcurrentBan(t *testing.T) {
+	code := "InvSeq01"
+	oldLink := &link.Link{ID: 101, Code: code, URL: "https://old.example.com", TenantID: 1}
+	rawOld, err := json.Marshal(oldLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	memHook := &memoryRedisHook{
+		data: map[string]string{keyPrefix + code: string(rawOld)},
+	}
+	gateHook := &countingGetHook{
+		blockCode: code,
+		entered:   entered,
+		release:   release,
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	rdb.AddHook(gateHook)
+	rdb.AddHook(memHook)
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	reg := prometheus.NewRegistry()
+	r := NewReader(&fakeStore{}, rdb, reg, Options{
+		LocalCache: LocalCacheOptions{
+			Enabled:     true,
+			MaxEntries:  256,
+			PositiveTTL: 30 * time.Second,
+			NegativeTTL: 10 * time.Second,
+		},
+	})
+	t.Cleanup(r.Close)
+	// 离线单测无真实 Redis Pub/Sub，手工激活 L1 以精确构造在途 L2 读取与失效交错。
+	r.l1.active.Store(true)
+	r.l1.activeGauge.Set(1)
+
+	gotCh := make(chan *link.Link, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		l, getErr := r.GetByCode(context.Background(), code)
+		gotCh <- l
+		errCh <- getErr
+	}()
+
+	<-entered
+	// 模拟并发 Ban：L2 被覆写为负缓存且 Pub/Sub 推送失效通知递增 invSeq。
+	memHook.mu.Lock()
+	memHook.data[keyPrefix+code] = "null"
+	memHook.mu.Unlock()
+	r.l1.handleInvalidationPayload(code)
+	close(release)
+
+	if getErr := <-errCh; getErr != nil {
+		t.Fatalf("in-flight GetByCode err = %v", getErr)
+	}
+	if l := <-gotCh; l == nil || l.URL != oldLink.URL {
+		t.Fatalf("in-flight GetByCode = %+v, want old link", l)
+	}
+
+	// 关键副作用断言：在途旧快照绝不能写进 L1。
+	if cached, ok := r.l1.get(code); ok {
+		t.Fatalf("stale snapshot polluted L1 after concurrent invalidation: %+v", cached)
+	}
+	// 下一次请求应直查 L2 负缓存并立刻返回 ErrNotFound。
+	if _, err := r.GetByCode(context.Background(), code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("subsequent GetByCode err = %v, want link.ErrNotFound", err)
+	}
+}
+
+func TestLocalCacheCanceledCtxAndExpiredEntrySideEffects(t *testing.T) {
+	rdb := newMemoryRedisClient(&memoryRedisHook{})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	reg := prometheus.NewRegistry()
+	r := NewReader(&fakeStore{}, rdb, reg, Options{
+		LocalCache: LocalCacheOptions{
+			Enabled:     true,
+			MaxEntries:  256,
+			PositiveTTL: 30 * time.Second,
+			NegativeTTL: 10 * time.Second,
+		},
+	})
+	t.Cleanup(r.Close)
+	r.l1.active.Store(true)
+
+	// 1. 已取消 ctx 绝不触碰 L1 也不递增指标。
+	r.l1.putIfCurrent("Act00001", &link.Link{ID: 1, Code: "Act00001", URL: "https://ok.example.com", TenantID: 1}, r.l1.snapshotSeq("Act00001"))
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.GetByCode(canceledCtx, "Act00001"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled GetByCode err = %v, want context.Canceled", err)
+	}
+	if got := testutil.ToFloat64(r.gets.WithLabelValues(resultL1Hit)); got != 0 {
+		t.Fatalf("l1_hit metric on canceled ctx = %v, want 0", got)
+	}
+
+	// 2. 放入一条极短有效期链接，过期后命中 L1 必须拦截并自清理，绝不放行过期跳转。
+	exp := time.Now().Add(40 * time.Millisecond)
+	r.l1.cache.Set("Exp00001", l1Entry{
+		link: &link.Link{ID: 2, Code: "Exp00001", URL: "https://exp.example.com", ExpiresAt: &exp, TenantID: 1},
+		ttl:  10 * time.Second,
+	})
+	time.Sleep(60 * time.Millisecond)
+	if _, err := r.GetByCode(context.Background(), "Exp00001"); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("expired L1 entry err = %v, want link.ErrNotFound", err)
+	}
+	if _, ok := r.l1.get("Exp00001"); ok {
+		t.Fatal("expired L1 entry was not evicted on read")
+	}
+	if got := testutil.ToFloat64(r.l1.invalidations.WithLabelValues(invReasonExpiredHit)); got != 1 {
+		t.Fatalf("expired_hit invalidations = %v, want 1", got)
+	}
+}
+
+func TestLocalCacheBoundedSizeUnderRandomPenetration(t *testing.T) {
+	rdb := newMemoryRedisClient(&memoryRedisHook{})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	r := NewReader(&fakeStore{}, rdb, prometheus.NewRegistry(), Options{
+		LocalCache: LocalCacheOptions{
+			Enabled:     true,
+			MaxEntries:  256,
+			PositiveTTL: 30 * time.Second,
+			NegativeTTL: 10 * time.Second,
+		},
+	})
+	t.Cleanup(r.Close)
+	r.l1.active.Store(true)
+
+	for i := range 4000 {
+		code := fmt.Sprintf("R%07d", i)
+		r.l1.putIfCurrent(code, nil, r.l1.snapshotSeq(code))
+	}
+	r.l1.cache.CleanUp()
+	if size := r.l1.cache.EstimatedSize(); size > 300 {
+		t.Fatalf("L1 EstimatedSize = %d, want bounded near MaxEntries=256", size)
+	}
+}
+
+func TestLocalCacheLiveRedisMultiReplicaInvalidationAndBypass(t *testing.T) {
+	hook1 := &countingGetHook{}
+	hook2 := &countingGetHook{}
+	rdb1 := newTestRedisWithHook(t, hook1)
+	rdb2 := newTestRedisWithHook(t, hook2)
+	rdbWriter := newTestRedisWithHook(t, nil)
+
+	ctx := context.Background()
+	code := fmt.Sprintf("test-l1-%d", time.Now().UnixNano())
+	codeBulk := code + "-b"
+	codeDel := code + "-d"
+	t.Cleanup(func() {
+		_ = rdbWriter.Del(context.Background(), keyPrefix+code, keyPrefix+codeBulk, keyPrefix+codeDel).Err()
+	})
+
+	origin := &fakeStore{
+		get: func(_ context.Context, c string) (*link.Link, error) {
+			return &link.Link{ID: 10, Code: c, URL: "https://v1.example.com", TenantID: 1}, nil
+		},
+		update: func(_ context.Context, _ int64, c string, u link.Update) (*link.AdminLink, error) {
+			return &link.AdminLink{Link: link.Link{ID: 10, Code: c, URL: *u.URL, TenantID: 1}}, nil
+		},
+		ban: func(_ context.Context, c string, _ link.BanReason, _ link.BanSource) (*link.Link, error) {
+			now := time.Now()
+			return &link.Link{ID: 10, Code: c, URL: "https://v2.example.com", TenantID: 1, Ban: &link.Ban{At: now, Reason: link.BanReasonPhishing}}, nil
+		},
+		unban: func(_ context.Context, c string) (*link.Link, error) {
+			return &link.Link{ID: 10, Code: c, URL: "https://v2.example.com", TenantID: 1}, nil
+		},
+		bulkFn: func(_ context.Context, _ int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+			return &link.BulkActionResult{
+				Succeeded: []link.Link{{ID: 11, Code: codeBulk, URL: "https://bulk.example.com", TenantID: 1}},
+			}, nil
+		},
+	}
+
+	reg1 := prometheus.NewRegistry()
+	reg2 := prometheus.NewRegistry()
+	replica1 := NewReader(origin, rdb1, reg1, Options{
+		LocalCache: LocalCacheOptions{Enabled: true, MaxEntries: 1024, PositiveTTL: 30 * time.Second, NegativeTTL: 10 * time.Second},
+	})
+	t.Cleanup(replica1.Close)
+	replica2 := NewReader(origin, rdb2, reg2, Options{
+		LocalCache: LocalCacheOptions{Enabled: true, MaxEntries: 1024, PositiveTTL: 30 * time.Second, NegativeTTL: 10 * time.Second},
+	})
+	t.Cleanup(replica2.Close)
+	writer := New(origin, rdbWriter, prometheus.NewRegistry(), Options{})
+
+	if testutil.ToFloat64(replica1.l1.activeGauge) != 1 || testutil.ToFloat64(replica2.l1.activeGauge) != 1 {
+		t.Fatalf("expected both replicas L1 active=1 on startup")
+	}
+
+	// 1. Create 写穿 L2，两副本首次读走 L2 填充 L1，后续热读完全绕过 Redis（redisGetCalls == 0）。
+	if err := writer.Create(ctx, &link.Link{ID: 10, Code: code, URL: "https://v1.example.com", TenantID: 1}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, rep := range []*Reader{replica1, replica2} {
+		l, err := rep.GetByCode(ctx, code)
+		if err != nil || l.URL != "https://v1.example.com" {
+			t.Fatalf("warm GetByCode = (%+v, %v)", l, err)
+		}
+	}
+	getsBefore1, getsBefore2 := hook1.gets.Load(), hook2.gets.Load()
+	for range 20 {
+		l1, err1 := replica1.GetByCode(ctx, code)
+		l2, err2 := replica2.GetByCode(ctx, code)
+		if err1 != nil || err2 != nil || l1.URL != "https://v1.example.com" || l2.URL != "https://v1.example.com" {
+			t.Fatalf("L1 hit failed: (%+v,%v) (%+v,%v)", l1, err1, l2, err2)
+		}
+	}
+	if hook1.gets.Load() != getsBefore1 || hook2.gets.Load() != getsBefore2 {
+		t.Fatalf("L1 hits should NOT query Redis: replica1 +%d, replica2 +%d",
+			hook1.gets.Load()-getsBefore1, hook2.gets.Load()-getsBefore2)
+	}
+	if got := testutil.ToFloat64(replica1.gets.WithLabelValues(resultL1Hit)); got != 20 {
+		t.Fatalf("replica1 l1_hit = %v, want 20", got)
+	}
+
+	// 2. Update 广播失效：两副本毫秒级切换至新 URL。
+	newURL := "https://v2.example.com"
+	if _, err := writer.Update(ctx, 1, code, link.Update{URL: &newURL}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	waitCondition(t, 2*time.Second, func() bool {
+		l1, e1 := replica1.GetByCode(ctx, code)
+		l2, e2 := replica2.GetByCode(ctx, code)
+		return e1 == nil && e2 == nil && l1.URL == newURL && l2.URL == newURL
+	}, "both replicas see updated URL")
+
+	// 3. Ban 广播失效：两副本毫秒级返回 404。
+	if _, err := writer.Ban(ctx, code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
+		t.Fatalf("Ban: %v", err)
+	}
+	waitCondition(t, 2*time.Second, func() bool {
+		_, e1 := replica1.GetByCode(ctx, code)
+		_, e2 := replica2.GetByCode(ctx, code)
+		return errors.Is(e1, link.ErrNotFound) && errors.Is(e2, link.ErrNotFound)
+	}, "both replicas see banned 404")
+
+	// 4. Unban 广播失效：覆盖负缓存，两副本立即恢复跳转。
+	if _, err := writer.Unban(ctx, code); err != nil {
+		t.Fatalf("Unban: %v", err)
+	}
+	waitCondition(t, 2*time.Second, func() bool {
+		l1, e1 := replica1.GetByCode(ctx, code)
+		l2, e2 := replica2.GetByCode(ctx, code)
+		return e1 == nil && e2 == nil && l1.URL == newURL && l2.URL == newURL
+	}, "both replicas recover after unban")
+
+	// 5. BulkAction 与 DeleteCodes 批量失效。
+	if err := writer.Create(ctx, &link.Link{ID: 11, Code: codeBulk, URL: "https://bulk.example.com", TenantID: 1}); err != nil {
+		t.Fatalf("Create bulk: %v", err)
+	}
+	if err := writer.Create(ctx, &link.Link{ID: 12, Code: codeDel, URL: "https://del.example.com", TenantID: 1}); err != nil {
+		t.Fatalf("Create del: %v", err)
+	}
+	_, _ = replica1.GetByCode(ctx, codeBulk)
+	_, _ = replica1.GetByCode(ctx, codeDel)
+	if _, err := writer.BulkAction(ctx, 1, link.BulkActionRequest{Action: link.BulkActionDisable, Codes: []string{codeBulk}}); err != nil {
+		t.Fatalf("BulkAction: %v", err)
+	}
+	if err := DeleteCodes(ctx, rdbWriter, []string{codeDel}); err != nil {
+		t.Fatalf("DeleteCodes: %v", err)
+	}
+	waitCondition(t, 2*time.Second, func() bool {
+		_, okBulk := replica1.l1.get(codeBulk)
+		_, okDel := replica1.l1.get(codeDel)
+		return !okBulk && !okDel
+	}, "bulk and DeleteCodes evicted from L1")
+
+	// 6. 模拟 Pub/Sub 断连：主动关闭底层 PubSub，验证自动清空 L1、降级 L2 并自动重连恢复。
+	replica1.l1.subMu.Lock()
+	activePS := replica1.l1.ps
+	replica1.l1.subMu.Unlock()
+	if activePS == nil {
+		t.Fatal("expected active PubSub connection on replica1")
+	}
+	_ = activePS.Close()
+
+	waitCondition(t, 2*time.Second, func() bool {
+		return testutil.ToFloat64(replica1.l1.invalidations.WithLabelValues(invReasonReconnectClear)) >= 1
+	}, "disconnect triggers reconnect_clear")
+	waitCondition(t, 3*time.Second, func() bool {
+		return testutil.ToFloat64(replica1.l1.activeGauge) == 1
+	}, "PubSub reconnect restores L1 active=1")
+
+	// 验证重连后缓存正常继续服务。
+	l, err := replica1.GetByCode(ctx, code)
+	if err != nil || l.URL != newURL {
+		t.Fatalf("post-reconnect GetByCode = (%+v, %v), want %s", l, err, newURL)
+	}
+}
+
+func readRedisTotalCommands(b *testing.B, rdb *redis.Client) int64 {
+	b.Helper()
+	info, err := rdb.Info(context.Background(), "stats").Result()
+	if err != nil {
+		b.Fatalf("redis INFO stats: %v", err)
+	}
+	for line := range strings.SplitSeq(info, "\n") {
+		if strings.HasPrefix(line, "total_commands_processed:") {
+			raw := strings.TrimSpace(strings.TrimPrefix(line, "total_commands_processed:"))
+			n, convErr := strconv.ParseInt(raw, 10, 64)
+			if convErr != nil {
+				b.Fatalf("parse total_commands_processed %q: %v", raw, convErr)
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+func BenchmarkReadCacheLiveRedis_L2vsL1(b *testing.B) {
+	redisURL := os.Getenv("TEST_REDIS_URL")
+	if redisURL == "" {
+		b.Skip("TEST_REDIS_URL is not set")
+	}
+	otel.SetTracerProvider(noop.NewTracerProvider())
+
+	ctx := context.Background()
+	rdb, err := redisdb.Open(ctx, redisURL)
+	if err != nil {
+		b.Fatalf("open test redis: %v", err)
+	}
+	b.Cleanup(func() { _ = rdb.Close() })
+
+	code := fmt.Sprintf("bench-l1-%d", time.Now().UnixNano())
+	future := time.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
+	rawPos, err := json.Marshal(&link.Link{
+		ID:        42,
+		Code:      code,
+		URL:       "https://example.com/landing/spring-campaign?utm_source=ori",
+		Title:     "Spring Campaign",
+		ExpiresAt: &future,
+		CreatedAt: time.Now().Add(-time.Hour).UTC().Truncate(time.Second),
+		TenantID:  7,
+		Version:   3,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := rdb.Set(ctx, keyPrefix+code, rawPos, 5*time.Minute).Err(); err != nil {
+		b.Fatalf("seed redis: %v", err)
+	}
+	b.Cleanup(func() { _ = rdb.Del(context.Background(), keyPrefix+code).Err() })
+
+	runCase := func(b *testing.B, enableL1, parallel bool) {
+		r := NewReader(&fakeStore{}, rdb, prometheus.NewRegistry(), Options{
+			LocalCache: LocalCacheOptions{
+				Enabled:     enableL1,
+				MaxEntries:  DefaultLocalCacheMaxEntries,
+				PositiveTTL: DefaultLocalCachePositiveTTL,
+				NegativeTTL: DefaultLocalCacheNegativeTTL,
+			},
+		})
+		b.Cleanup(r.Close)
+
+		// 预热一次使 L1 命中。
+		if l, err := r.GetByCode(ctx, code); err != nil || l == nil {
+			b.Fatalf("warmup GetByCode = (%v, %v)", l, err)
+		}
+
+		b.ReportAllocs()
+		cmdsBefore := readRedisTotalCommands(b, rdb)
+		b.ResetTimer()
+		if !parallel {
+			for b.Loop() {
+				l, err := r.GetByCode(ctx, code)
+				if err != nil || l == nil {
+					b.Fatalf("GetByCode = (%v, %v)", l, err)
+				}
+			}
+		} else {
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					l, err := r.GetByCode(ctx, code)
+					if err != nil || l == nil {
+						b.Fatalf("GetByCode = (%v, %v)", l, err)
+					}
+				}
+			})
+		}
+		b.StopTimer()
+		cmdsDelta := readRedisTotalCommands(b, rdb) - cmdsBefore - 1 // 扣除本次 INFO 自身
+		if cmdsDelta < 0 {
+			cmdsDelta = 0
+		}
+		b.ReportMetric(float64(cmdsDelta)/float64(max(1, b.N)), "redis_cmds/op")
+		if secs := b.Elapsed().Seconds(); secs > 0 {
+			b.ReportMetric(float64(b.N)/secs, "ops/s")
+		}
+	}
+
+	b.Run("L2_RedisOnly_Serial", func(b *testing.B) { runCase(b, false, false) })
+	b.Run("L1_LocalCache_Serial", func(b *testing.B) { runCase(b, true, false) })
+	b.Run("L2_RedisOnly_Parallel", func(b *testing.B) { runCase(b, false, true) })
+	b.Run("L1_LocalCache_Parallel", func(b *testing.B) { runCase(b, true, true) })
+}

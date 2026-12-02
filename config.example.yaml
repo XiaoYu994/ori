@@ -62,6 +62,11 @@ redirector:
   geoip:
     country_header: ""
     mmdb_path: ""
+  local_cache:
+    enabled: true
+    max_entries: 32768
+    positive_ttl: "30s"
+    negative_ttl: "10s"
   clicks:
     buffer: 8192
     batch_size: 1000

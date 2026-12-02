@@ -58,6 +58,12 @@ func defaultRedirectorConfig() RedirectorConfig {
 		CacheMissConcurrency:   linkcache.DefaultMissConcurrency,
 		AccessLogSampleRate:    defaultAccessLogSampleRate,
 		AccessLogSlowThreshold: defaultAccessLogSlowThreshold,
+		LocalCache: LocalCacheConfig{
+			Enabled:     true,
+			MaxEntries:  linkcache.DefaultLocalCacheMaxEntries,
+			PositiveTTL: linkcache.DefaultLocalCachePositiveTTL,
+			NegativeTTL: linkcache.DefaultLocalCacheNegativeTTL,
+		},
 		Clicks: ClicksConfig{
 			Buffer:        click.DefaultBuffer,
 			BatchSize:     click.DefaultBatchSize,
@@ -129,6 +135,11 @@ redirector:
   geoip:
     country_header: "cf-ipcountry"
     mmdb_path: "/var/lib/ori/GeoLite2-Country.mmdb"
+  local_cache:
+    enabled: false
+    max_entries: 65536
+    positive_ttl: 45s
+    negative_ttl: 5s
   clicks:
     buffer: 16384
     batch_size: 2000
@@ -181,6 +192,12 @@ console:
 				GeoIP: GeoIPConfig{
 					CountryHeader: "Cf-Ipcountry",
 					MMDBPath:      "/var/lib/ori/GeoLite2-Country.mmdb",
+				},
+				LocalCache: LocalCacheConfig{
+					Enabled:     false,
+					MaxEntries:  65536,
+					PositiveTTL: 45 * time.Second,
+					NegativeTTL: 5 * time.Second,
 				},
 				Clicks: ClicksConfig{
 					Buffer:        16384,
@@ -239,6 +256,9 @@ console:
 		{name: "non-positive access log slow threshold", yaml: "redirector:\n  access_log_slow_threshold: 0s\n", wantErr: "redirector.access_log_slow_threshold must be positive"},
 		{name: "geoip country header requires trusted proxies", yaml: "redirector:\n  geoip:\n    country_header: CF-IPCountry\n", wantErr: "redirector.geoip.country_header requires trusted_proxies"},
 		{name: "geoip country header invalid name", yaml: "trusted_proxies: [\"*\"]\nredirector:\n  geoip:\n    country_header: \"bad header\"\n", wantErr: "redirector.geoip.country_header must be a valid HTTP header name"},
+		{name: "local_cache max_entries not positive", yaml: "redirector:\n  local_cache:\n    max_entries: 0\n", wantErr: "redirector.local_cache.max_entries must be positive"},
+		{name: "local_cache positive_ttl not positive", yaml: "redirector:\n  local_cache:\n    positive_ttl: 0s\n", wantErr: "redirector.local_cache.positive_ttl must be positive"},
+		{name: "local_cache negative_ttl not positive", yaml: "redirector:\n  local_cache:\n    negative_ttl: 0s\n", wantErr: "redirector.local_cache.negative_ttl must be positive"},
 		{name: "clicks buffer not positive", yaml: "redirector:\n  clicks:\n    buffer: 0\n", wantErr: "redirector.clicks.buffer must be positive"},
 		{name: "clicks batch_size not positive", yaml: "redirector:\n  clicks:\n    batch_size: 0\n", wantErr: "redirector.clicks.batch_size must be positive"},
 		{name: "clicks shards not positive", yaml: "redirector:\n  clicks:\n    shards: 0\n", wantErr: "redirector.clicks.shards must be between 1 and 64"},
@@ -312,6 +332,9 @@ func TestLoadRedirectorConfigProdYAMLValid(t *testing.T) {
 	if got.Clicks.Buffer != 16384 || got.Clicks.BatchSize != 1000 || got.Clicks.Shards != 4 || got.Clicks.FlushInterval != time.Second || !got.Clicks.AsyncCommit {
 		t.Errorf("Clicks = %+v, want {16384, 1000, 4, 1s, true}", got.Clicks)
 	}
+	if !got.LocalCache.Enabled || got.LocalCache.MaxEntries != 32768 || got.LocalCache.PositiveTTL != 30*time.Second || got.LocalCache.NegativeTTL != 10*time.Second {
+		t.Errorf("LocalCache = %+v, want {true, 32768, 30s, 10s}", got.LocalCache)
+	}
 }
 
 func redirectorConfigEqual(a, b RedirectorConfig) bool {
@@ -325,6 +348,7 @@ func redirectorConfigEqual(a, b RedirectorConfig) bool {
 		a.AccessLogSampleRate == b.AccessLogSampleRate &&
 		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold &&
 		a.GeoIP == b.GeoIP &&
+		a.LocalCache == b.LocalCache &&
 		a.Clicks == b.Clicks
 }
 

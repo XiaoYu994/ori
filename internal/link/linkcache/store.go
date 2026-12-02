@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -176,6 +177,7 @@ type Options struct {
 	MissConcurrency int
 	FetchTimeout    time.Duration
 	Logger          *slog.Logger
+	LocalCache      LocalCacheOptions
 }
 
 func (o Options) withDefaults() Options {
@@ -207,6 +209,11 @@ type Reader struct {
 	hitMetricsOnce sync.Once
 	getsHit        prometheus.Counter
 	durGetHit      prometheus.Observer
+
+	l1MetricsOnce sync.Once
+	getsL1Hit     prometheus.Counter
+	durGetL1Hit   prometheus.Observer
+	l1            *localCache
 
 	/*
 		missSlots 是普通未命中的回源许可。和 fallbackSlots 分开：
@@ -256,7 +263,18 @@ func NewReader(next LinkReader, rdb *redis.Client, registry *prometheus.Registry
 		fetchTimeout:  opts.FetchTimeout,
 	}
 	registry.MustRegister(r.gets, r.writes, r.duration, r.shed)
+	if opts.LocalCache.Enabled && rdb != nil {
+		r.l1 = newLocalCache(rdb, logger, registry, opts.LocalCache)
+	}
 	return r
+}
+
+// Close 优雅停止可选 L1 本地缓存及其 Redis Pub/Sub 失效订阅协程，幂等安全。
+func (r *Reader) Close() {
+	if r == nil || r.l1 == nil {
+		return
+	}
+	r.l1.Close()
 }
 
 /*
@@ -317,7 +335,6 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := keyPrefix + code
 
 	var span trace.Span
 	traceOn := tracingActive()
@@ -325,6 +342,36 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 		ctx, span = otel.Tracer(cacheTracerName).Start(ctx, "cache.get")
 		defer span.End()
 	}
+
+	if r.l1 != nil {
+		start := time.Now()
+		if cached, ok := r.l1.get(code); ok {
+			if cached == nil || !cached.Servable(start) {
+				if cached != nil {
+					r.l1.invalidateCode(code, invReasonExpiredHit)
+					_ = r.rdb.Del(ctx, keyPrefix+code).Err()
+				}
+				r.finishL1Hit(start)
+				logx.SetCacheResult(ctx, "l1_neg_hit")
+				if span != nil && span.IsRecording() {
+					span.SetAttributes(attribute.String("cache.result", "l1_neg_hit"))
+				}
+				return nil, link.ErrNotFound
+			}
+			r.finishL1Hit(start)
+			logx.SetCacheResult(ctx, resultL1Hit)
+			if span != nil && span.IsRecording() {
+				span.SetAttributes(attribute.String("cache.result", resultL1Hit))
+			}
+			return cached, nil
+		}
+	}
+
+	var l1Seq uint64
+	if r.l1 != nil {
+		l1Seq = r.l1.snapshotSeq(code)
+	}
+	key := keyPrefix + code
 
 	cached, result := r.readCache(ctx, key, code, traceOn)
 	if result == resultHit {
@@ -340,8 +387,13 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 			}
 			if cached != nil {
 				_ = r.rdb.Del(ctx, key).Err()
+			} else if r.l1 != nil {
+				r.l1.putIfCurrent(code, nil, l1Seq)
 			}
 			return nil, link.ErrNotFound
+		}
+		if r.l1 != nil {
+			r.l1.putIfCurrent(code, cached, l1Seq)
 		}
 		logx.SetCacheResult(ctx, resultHit)
 		if span != nil && span.IsRecording() {
@@ -434,7 +486,23 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 	}
+	if r.l1 != nil && result != resultFallback {
+		if err == nil && res.link != nil && res.link.Servable(time.Now()) {
+			r.l1.putIfCurrent(code, res.link, l1Seq)
+		} else if errors.Is(err, link.ErrNotFound) {
+			r.l1.putIfCurrent(code, nil, l1Seq)
+		}
+	}
 	return res.link, err
+}
+
+func (r *Reader) finishL1Hit(start time.Time) {
+	r.l1MetricsOnce.Do(func() {
+		r.getsL1Hit = r.gets.WithLabelValues(resultL1Hit)
+		r.durGetL1Hit = r.duration.WithLabelValues(operationGet, resultL1Hit)
+	})
+	r.getsL1Hit.Inc()
+	r.durGetL1Hit.Observe(time.Since(start).Seconds())
 }
 
 /*
@@ -573,6 +641,7 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 	}
 	pipe := r.rdb.Pipeline()
 	queued := make([]queuedWrite, 0, len(items))
+	codes := make([]string, 0, len(items))
 	for _, item := range items {
 		data, ttl, _, ok, prepErr := prepareWritePayload(item.val, writeOverwrite)
 		if prepErr != nil {
@@ -587,9 +656,16 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 			key: item.key,
 			cmd: pipe.Set(writeCtx, item.key, data, jitteredTTL(ttl)),
 		})
+		if code := strings.TrimPrefix(item.key, keyPrefix); code != "" {
+			codes = append(codes, code)
+		}
 	}
 	if len(queued) == 0 {
 		return
+	}
+	var pubCmd *redis.IntCmd
+	if len(codes) > 0 {
+		pubCmd = pipe.Publish(writeCtx, invalidationChannel, strings.Join(codes, " "))
 	}
 
 	start := time.Now()
@@ -612,6 +688,14 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 			continue
 		}
 		r.writes.WithLabelValues(writeSuccess).Inc()
+	}
+	if r.l1 != nil {
+		for _, code := range codes {
+			r.l1.invalidateCode(code, invReasonLocalWrite)
+		}
+	}
+	if pubCmd != nil && pubCmd.Err() != nil && failedCount == 0 {
+		r.warnWriteCache(writeCtx, opLabel+" publish l1 invalidation", queued[0].key, pubCmd.Err())
 	}
 
 	if failedCount > 0 {
@@ -912,8 +996,25 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 	if mode == writeNX {
 		written, setErr = r.rdb.SetNX(writeCtx, key, data, jitteredTTL(ttl)).Result()
 	} else {
-		setErr = r.rdb.Set(writeCtx, key, data, jitteredTTL(ttl)).Err()
+		code := strings.TrimPrefix(key, keyPrefix)
+		// 将管理写 SET 与跨副本 L1 失效 PUBLISH 打包在同一 Pipeline 单次往返内，零额外网络 RTT。
+		pipe := r.rdb.Pipeline()
+		setCmd := pipe.Set(writeCtx, key, data, jitteredTTL(ttl))
+		var pubCmd *redis.IntCmd
+		if code != "" {
+			pubCmd = pipe.Publish(writeCtx, invalidationChannel, code)
+		}
+		_, _ = pipe.Exec(writeCtx)
+		setErr = setCmd.Err()
 		written = setErr == nil
+		if setErr == nil {
+			if pubCmd != nil && pubCmd.Err() != nil {
+				r.warnWriteCache(writeCtx, "publish l1 invalidation", key, pubCmd.Err())
+			}
+			if r.l1 != nil && code != "" {
+				r.l1.invalidateCode(code, invReasonLocalWrite)
+			}
+		}
 	}
 	/*
 		回源填充被调用方取消时不记。拨号超时不会让 ctx.Err() 非空，仍记成 error。
@@ -996,16 +1097,22 @@ func DeleteCodes(ctx context.Context, rdb *redis.Client, codes []string) error {
 		return nil
 	}
 	keys := make([]string, 0, len(codes))
+	validCodes := make([]string, 0, len(codes))
 	for _, code := range codes {
 		if code == "" {
 			continue
 		}
 		keys = append(keys, keyPrefix+code)
+		validCodes = append(validCodes, code)
 	}
 	if len(keys) == 0 {
 		return nil
 	}
-	return rdb.Del(ctx, keys...).Err()
+	pipe := rdb.Pipeline()
+	delCmd := pipe.Del(ctx, keys...)
+	pipe.Publish(ctx, invalidationChannel, strings.Join(validCodes, " "))
+	_, _ = pipe.Exec(ctx)
+	return delCmd.Err()
 }
 
 /*

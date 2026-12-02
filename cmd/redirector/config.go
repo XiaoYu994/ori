@@ -50,8 +50,28 @@ type RedirectorConfig struct {
 	AccessLogSlowThreshold time.Duration
 	// GeoIP 控制可选国家码头部提取与离线 MMDB 解析。
 	GeoIP GeoIPConfig
+	// LocalCache 控制进程内 L1 近端缓存与跨副本 Pub/Sub 失效同步（仅 REDIS_URL 非空时生效）。
+	LocalCache LocalCacheConfig
 	// Clicks 控制异步点击采集器的有界缓冲容量与聚合刷库策略。
 	Clicks ClicksConfig
+}
+
+// LocalCacheConfig 配置公开跳转进程内有界 L1 缓存与安全 TTL 上限。
+type LocalCacheConfig struct {
+	Enabled     bool
+	MaxEntries  int
+	PositiveTTL time.Duration
+	NegativeTTL time.Duration
+}
+
+// LogValue 输出 L1 缓存配置摘要。
+func (c LocalCacheConfig) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.Bool("enabled", c.Enabled),
+		slog.Int("max_entries", c.MaxEntries),
+		slog.Duration("positive_ttl", c.PositiveTTL),
+		slog.Duration("negative_ttl", c.NegativeTTL),
+	)
 }
 
 // ClicksConfig 配置异步点击采集与批量聚合刷库参数。
@@ -89,19 +109,27 @@ func (g GeoIPConfig) LogValue() slog.Value {
 }
 
 type redirectorSection struct {
-	Addr                   string               `yaml:"addr"`
-	OpsAddr                string               `yaml:"ops_addr"`
-	PprofAddr              string               `yaml:"pprof_addr"`
-	CacheMissConcurrency   *int                 `yaml:"cache_miss_concurrency"`
-	AccessLogSampleRate    *float64             `yaml:"access_log_sample_rate"`
-	AccessLogSlowThreshold *config.Duration     `yaml:"access_log_slow_threshold"`
-	GeoIP                  redirectorGeoIPYAML  `yaml:"geoip"`
-	Clicks                 redirectorClicksYAML `yaml:"clicks"`
+	Addr                   string                   `yaml:"addr"`
+	OpsAddr                string                   `yaml:"ops_addr"`
+	PprofAddr              string                   `yaml:"pprof_addr"`
+	CacheMissConcurrency   *int                     `yaml:"cache_miss_concurrency"`
+	AccessLogSampleRate    *float64                 `yaml:"access_log_sample_rate"`
+	AccessLogSlowThreshold *config.Duration         `yaml:"access_log_slow_threshold"`
+	GeoIP                  redirectorGeoIPYAML      `yaml:"geoip"`
+	LocalCache             redirectorLocalCacheYAML `yaml:"local_cache"`
+	Clicks                 redirectorClicksYAML     `yaml:"clicks"`
 }
 
 type redirectorGeoIPYAML struct {
 	CountryHeader string `yaml:"country_header"`
 	MMDBPath      string `yaml:"mmdb_path"`
+}
+
+type redirectorLocalCacheYAML struct {
+	Enabled     *bool            `yaml:"enabled"`
+	MaxEntries  *int             `yaml:"max_entries"`
+	PositiveTTL *config.Duration `yaml:"positive_ttl"`
+	NegativeTTL *config.Duration `yaml:"negative_ttl"`
 }
 
 type redirectorClicksYAML struct {
@@ -124,6 +152,7 @@ func (cfg RedirectorConfig) LogValue() slog.Value {
 		slog.Float64("access_log_sample_rate", cfg.AccessLogSampleRate),
 		slog.Duration("access_log_slow_threshold", cfg.AccessLogSlowThreshold),
 		slog.Any("geoip", cfg.GeoIP.LogValue()),
+		slog.Any("local_cache", cfg.LocalCache.LogValue()),
 		slog.Any("clicks", cfg.Clicks.LogValue()),
 	)
 }
@@ -188,6 +217,12 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 			CountryHeader: strings.TrimSpace(sec.GeoIP.CountryHeader),
 			MMDBPath:      strings.TrimSpace(sec.GeoIP.MMDBPath),
 		},
+		LocalCache: LocalCacheConfig{
+			Enabled:     true,
+			MaxEntries:  linkcache.DefaultLocalCacheMaxEntries,
+			PositiveTTL: linkcache.DefaultLocalCachePositiveTTL,
+			NegativeTTL: linkcache.DefaultLocalCacheNegativeTTL,
+		},
 		Clicks: ClicksConfig{
 			Buffer:        click.DefaultBuffer,
 			BatchSize:     click.DefaultBatchSize,
@@ -207,6 +242,18 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	}
 	if sec.AccessLogSlowThreshold != nil {
 		cfg.AccessLogSlowThreshold = sec.AccessLogSlowThreshold.Std()
+	}
+	if sec.LocalCache.Enabled != nil {
+		cfg.LocalCache.Enabled = *sec.LocalCache.Enabled
+	}
+	if sec.LocalCache.MaxEntries != nil {
+		cfg.LocalCache.MaxEntries = *sec.LocalCache.MaxEntries
+	}
+	if sec.LocalCache.PositiveTTL != nil {
+		cfg.LocalCache.PositiveTTL = sec.LocalCache.PositiveTTL.Std()
+	}
+	if sec.LocalCache.NegativeTTL != nil {
+		cfg.LocalCache.NegativeTTL = sec.LocalCache.NegativeTTL.Std()
 	}
 	if sec.Clicks.Buffer != nil {
 		cfg.Clicks.Buffer = *sec.Clicks.Buffer
@@ -252,6 +299,15 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		if !cfg.Proxy.TrustHeaders {
 			return RedirectorConfig{}, errors.New("redirector.geoip.country_header requires trusted_proxies to be configured")
 		}
+	}
+	if cfg.LocalCache.MaxEntries <= 0 {
+		return RedirectorConfig{}, errors.New("redirector.local_cache.max_entries must be positive")
+	}
+	if cfg.LocalCache.PositiveTTL <= 0 {
+		return RedirectorConfig{}, errors.New("redirector.local_cache.positive_ttl must be positive")
+	}
+	if cfg.LocalCache.NegativeTTL <= 0 {
+		return RedirectorConfig{}, errors.New("redirector.local_cache.negative_ttl must be positive")
 	}
 	if cfg.Clicks.Buffer <= 0 {
 		return RedirectorConfig{}, errors.New("redirector.clicks.buffer must be positive")

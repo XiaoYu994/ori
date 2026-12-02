@@ -231,7 +231,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "(sum(rate(ori_cache_gets_total{result=\"hit\",instance=~\"$instance\"}[$__rate_interval])) or vector(0)) / (sum(rate(ori_cache_gets_total{instance=~\"$instance\"}[$__rate_interval])) > 0)",
+          "expr": "(sum(rate(ori_cache_gets_total{result=~\"hit|l1_hit\",instance=~\"$instance\"}[$__rate_interval])) or vector(0)) / (sum(rate(ori_cache_gets_total{instance=~\"$instance\"}[$__rate_interval])) > 0)",
           "legendFormat": "读缓存命中率",
           "range": true,
           "refId": "A"

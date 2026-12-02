@@ -90,6 +90,10 @@ func (h *memoryRedisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook 
 			}
 			ic.SetVal(n)
 			return nil
+		case "publish":
+			ic := cmd.(*redis.IntCmd)
+			ic.SetVal(0)
+			return nil
 		default:
 			return next(ctx, cmd)
 		}
@@ -97,7 +101,18 @@ func (h *memoryRedisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook 
 }
 
 func (h *memoryRedisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
-	return next
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		proc := h.ProcessHook(func(ctx context.Context, cmd redis.Cmder) error {
+			return next(ctx, []redis.Cmder{cmd})
+		})
+		var firstErr error
+		for _, cmd := range cmds {
+			if err := proc(ctx, cmd); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
+	}
 }
 
 func stringArg(v any) string {
