@@ -988,6 +988,27 @@ func (r *Reader) readStore(ctx context.Context, code, path string) (*link.Link, 
 }
 
 /*
+DeleteCodes 批量物理删除指定短码对应的跳转读缓存键（不写入负缓存），
+供演示环境重置等已同步重建底层库行的场景直接驱逐旧缓存，维持缓存键前缀单一事实来源。
+*/
+func DeleteCodes(ctx context.Context, rdb *redis.Client, codes []string) error {
+	if rdb == nil || len(codes) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(codes))
+	for _, code := range codes {
+		if code == "" {
+			continue
+		}
+		keys = append(keys, keyPrefix+code)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return rdb.Del(ctx, keys...).Err()
+}
+
+/*
 cacheTTL 是这条正缓存能放多久。
 没有到期时间时用 positiveTTL（5 分钟）；有的话不能比链接本身活得更久。
 */

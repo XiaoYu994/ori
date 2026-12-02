@@ -1193,3 +1193,33 @@ func TestStoreInvalidateCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteCodesRemovesCacheWithoutNegativeEntry(t *testing.T) {
+	rdb := newTestRedis(t)
+	c1 := newTestCode(t)
+	c2 := newTestCode(t)
+	cleanupTestKey(t, rdb, c1)
+	cleanupTestKey(t, rdb, c2)
+
+	ctx := context.Background()
+	if err := DeleteCodes(ctx, nil, []string{c1}); err != nil {
+		t.Fatalf("DeleteCodes(nil rdb) = %v, want nil", err)
+	}
+	if err := DeleteCodes(ctx, rdb, []string{"", ""}); err != nil {
+		t.Fatalf("DeleteCodes(empty codes) = %v, want nil", err)
+	}
+
+	for _, c := range []string{c1, c2} {
+		if err := rdb.Set(ctx, keyPrefix+c, `{"id":1}`, time.Minute).Err(); err != nil {
+			t.Fatalf("seed %s: %v", c, err)
+		}
+	}
+	if err := DeleteCodes(ctx, rdb, []string{c1, "", c2}); err != nil {
+		t.Fatalf("DeleteCodes = %v", err)
+	}
+	for _, c := range []string{c1, c2} {
+		if _, err := rdb.Get(ctx, keyPrefix+c).Result(); !errors.Is(err, redis.Nil) {
+			t.Fatalf("Get(%s) after DeleteCodes = %v, want redis.Nil", c, err)
+		}
+	}
+}

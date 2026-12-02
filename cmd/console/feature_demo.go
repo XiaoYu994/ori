@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ori/internal/demo"
+	"ori/internal/link/linkcache"
 	"ori/internal/platform/job"
 )
 
@@ -20,13 +21,9 @@ func invalidateDemoCodesInRedis(ctx context.Context, rdb *redis.Client, codes []
 	if rdb == nil || len(codes) == 0 {
 		return
 	}
-	keys := make([]string, len(codes))
-	for i, code := range codes {
-		keys[i] = "ori:link:" + code
-	}
 	delCtx, cancel := context.WithTimeout(ctx, demoRedisDeleteTimeout)
 	defer cancel()
-	_ = rdb.Del(delCtx, keys...).Err()
+	_ = linkcache.DeleteCodes(delCtx, rdb, codes)
 }
 
 /*
