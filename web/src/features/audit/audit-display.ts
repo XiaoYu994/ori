@@ -4,6 +4,7 @@ import { ROLE_LABELS } from '@/features/auth/permissions';
 import { formatRelativeTime } from '@/lib/format';
 import type {
   AuditAction,
+  AuditActorKind,
   AuditEvent,
   AuditMetaFilterKey,
   AuditTargetType,
@@ -50,13 +51,12 @@ export const LINK_ACTIONS: readonly AuditAction[] = [
   'link.purge',
   'link.ban',
   'link.unban',
-  'link.bulk_import',
 ];
 
 export const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[] }> = [
   {
     label: '短链管理',
-    actions: [...LINK_ACTIONS, 'tag.create', 'tag.update', 'tag.delete'],
+    actions: [...LINK_ACTIONS, 'link.bulk_import', 'tag.create', 'tag.update', 'tag.delete'],
   },
   {
     label: '成员与邀请',
@@ -190,16 +190,28 @@ const CONSUMED_DIFF_KEYS = new Set([
   'rate_limit_per_second',
 ]);
 
+export const ACTOR_KIND_LABELS: Record<AuditActorKind, string> = {
+  user: '成员用户',
+  api_key: 'API Key',
+  operator: '平台管理员',
+  system: '后台系统',
+};
+
+export const ACTOR_KINDS: readonly AuditActorKind[] = ['user', 'api_key', 'operator', 'system'];
+
 export function actorLabel(ev: AuditEvent): string {
   switch (ev.actor_kind) {
     case 'user':
       return ev.actor_name || ev.actor_email || (ev.actor_id ? `用户 #${ev.actor_id}` : '用户');
     case 'api_key':
+      if (ev.actor_name) {
+        return ev.actor_id ? `${ev.actor_name} (#${ev.actor_id})` : ev.actor_name;
+      }
       return ev.actor_id ? `API Key #${ev.actor_id}` : 'API Key';
     case 'operator':
       return '平台管理员';
     case 'system':
-      return '安全系统';
+      return ev.action === 'link.ban' ? '安全风控系统' : '后台系统';
     default:
       return ev.actor_kind;
   }
@@ -244,10 +256,21 @@ const BAN_SOURCE_VALUE_LABELS: Record<string, string> = {
 };
 
 const METADATA_ENUM_LABELS: Record<string, Record<string, string>> = {
-  reason: BAN_REASON_VALUE_LABELS,
+  reason: {
+    ...BAN_REASON_VALUE_LABELS,
+    stale_timeout: '任务超时中止',
+  },
   previous_reason: BAN_REASON_VALUE_LABELS,
   source: BAN_SOURCE_VALUE_LABELS,
   previous_source: BAN_SOURCE_VALUE_LABELS,
+  trigger: {
+    manual: '手动彻底删除',
+    retention: '回收站过期清理',
+  },
+  status: {
+    completed: '已完成',
+    failed: '失败',
+  },
   mode: {
     email: '指定邮箱',
     link: '直兑链接',
@@ -379,6 +402,10 @@ export function dateGroupLabel(iso: string): string {
 
 export function isAuditAction(raw: string | null): raw is AuditAction {
   return Boolean(raw && Object.hasOwn(ACTION_META, raw));
+}
+
+export function isAuditActorKind(raw: string | null): raw is AuditActorKind {
+  return Boolean(raw && Object.hasOwn(ACTOR_KIND_LABELS, raw));
 }
 
 export function isAuditTargetType(raw: string | null): raw is AuditTargetType {

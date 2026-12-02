@@ -96,12 +96,41 @@ func TestSignAndVerifySignature(t *testing.T) {
 }
 
 func TestNormalizeEventsAndDescription(t *testing.T) {
-	norm, err := NormalizeSubscribableEvents([]EventType{EventLinkBanned, EventLinkCreated, EventLinkBanned})
+	norm, err := NormalizeSubscribableEvents([]EventType{EventLinkBanned, EventLinkRestored, EventLinkCreated, EventLinkBanned})
 	if err != nil {
 		t.Fatalf("NormalizeSubscribableEvents: %v", err)
 	}
-	if len(norm) != 2 || norm[0] != EventLinkCreated || norm[1] != EventLinkBanned {
-		t.Fatalf("normalized = %v, want [link.created link.banned]", norm)
+	if len(norm) != 3 || norm[0] != EventLinkCreated || norm[1] != EventLinkRestored || norm[2] != EventLinkBanned {
+		t.Fatalf("normalized = %v, want [link.created link.restored link.banned]", norm)
+	}
+	if !EventLinkRestored.Valid() || !EventLinkRestored.Subscribable() {
+		t.Fatal("EventLinkRestored should be valid and subscribable")
+	}
+
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	createdJSON, _ := json.Marshal(linkCreatedWebhookData{
+		LinkID:    1,
+		Code:      "AbCd1234",
+		URL:       "https://example.com",
+		Title:     "Example",
+		TagIDs:    []int64{2, 5},
+		CreatedAt: now,
+	})
+	if !strings.Contains(string(createdJSON), `"tag_ids":[2,5]`) {
+		t.Fatalf("linkCreatedWebhookData = %s, want tag_ids", string(createdJSON))
+	}
+	restoredJSON, _ := json.Marshal(linkRestoredWebhookData{
+		LinkID:     1,
+		Code:       "AbCd1234",
+		URL:        "https://example.com",
+		Title:      "Example",
+		TagIDs:     []int64{2, 5},
+		RestoredAt: now,
+	})
+	for _, want := range []string{`"link_id":1`, `"code":"AbCd1234"`, `"tag_ids":[2,5]`, `"restored_at":`} {
+		if !strings.Contains(string(restoredJSON), want) {
+			t.Fatalf("linkRestoredWebhookData = %s, missing %s", string(restoredJSON), want)
+		}
 	}
 	if _, err := NormalizeSubscribableEvents([]EventType{EventPing}); !errors.Is(err, ErrInvalidEvents) {
 		t.Fatalf("ping subscribable err = %v, want ErrInvalidEvents", err)
@@ -431,11 +460,13 @@ func TestWebhookTracingDoesNotLeakTraceparentHeader(t *testing.T) {
 
 type recordingWebhookEventPub struct {
 	events []events.Event
+	ctxErr []error
 	err    error
 }
 
-func (p *recordingWebhookEventPub) Publish(_ context.Context, ev events.Event) error {
+func (p *recordingWebhookEventPub) Publish(ctx context.Context, ev events.Event) error {
 	p.events = append(p.events, ev)
+	p.ctxErr = append(p.ctxErr, ctx.Err())
 	return p.err
 }
 
@@ -614,4 +645,170 @@ func TestClassifyOutcomeSanitizesInternalNetworkErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandlerDecryptParseRetryAfterAndShutdownPublish(t *testing.T) {
+	key, _ := ParseMasterKeyHex(strings.Repeat("11", 32))
+	secretCipher, _ := NewSecretCipher(key)
+	otherKey, _ := ParseMasterKeyHex(strings.Repeat("22", 32))
+	otherCipher, _ := NewSecretCipher(otherKey)
+	secretPlain, _, _ := GenerateSecret()
+	ct, _ := secretCipher.Encrypt(9, secretPlain)
+
+	t.Run("records sanitized failed delivery and publishes SSE on decrypt failure without HTTP call", func(t *testing.T) {
+		httpCalls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			httpCalls++
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		pub := &recordingWebhookEventPub{}
+		store := &fakeDeliveryStore{target: DeliveryTarget{ID: 5, TenantID: 9, URL: srv.URL, Enabled: true, SecretCiphertext: ct}}
+		h := NewHandler(HandlerOptions{
+			Store:      store,
+			HTTPClient: safehttp.NewClient(safehttp.ClientOptions{Timeout: time.Second, DisableRedirects: true, AllowedHostPorts: []string{srv.Listener.Addr().String()}}),
+			Cipher:     otherCipher,
+			Events:     pub,
+		})
+		payload, _ := json.Marshal(DeliverPayload{WebhookID: 5, EventID: "evt_dec_fail", Event: EventLinkRestored, OccurredAt: time.Now().UTC(), Data: json.RawMessage(`{"code":"abc"}`)})
+
+		err := h(context.Background(), job.Job{ID: 301, Attempts: 1, MaxAttempts: 6, Payload: payload})
+		if !job.IsPermanent(err) {
+			t.Fatalf("decrypt fail err = %v, want job.Permanent", err)
+		}
+		if httpCalls != 0 {
+			t.Fatalf("httpCalls = %d, want 0", httpCalls)
+		}
+		if len(store.recorded) != 1 {
+			t.Fatalf("recorded = %d, want 1", len(store.recorded))
+		}
+		rec := store.recorded[0]
+		if rec.Status != StatusFailed || !rec.TerminalFailure || rec.IsPing || rec.ErrorMessage != "failed to decrypt webhook signing secret" {
+			t.Fatalf("recorded = %+v", rec)
+		}
+		if len(pub.events) != 1 || pub.events[0].Type != events.EventWebhookDeliveryFailed {
+			t.Fatalf("published events = %+v, want webhook.delivery.failed", pub.events)
+		}
+	})
+
+	t.Run("records sanitized failed delivery and publishes SSE on invalid URL without HTTP call", func(t *testing.T) {
+		httpCalls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			httpCalls++
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		pub := &recordingWebhookEventPub{}
+		store := &fakeDeliveryStore{target: DeliveryTarget{ID: 5, TenantID: 9, URL: "https://", Enabled: true, SecretCiphertext: ct}}
+		h := NewHandler(HandlerOptions{
+			Store:      store,
+			HTTPClient: safehttp.NewClient(safehttp.ClientOptions{Timeout: time.Second, DisableRedirects: true, AllowedHostPorts: []string{srv.Listener.Addr().String()}}),
+			Cipher:     secretCipher,
+			Events:     pub,
+		})
+		payload, _ := json.Marshal(DeliverPayload{WebhookID: 5, EventID: "evt_url_fail", Event: EventPing, OccurredAt: time.Now().UTC(), Data: json.RawMessage(`{"ping":true}`)})
+
+		err := h(context.Background(), job.Job{ID: 302, Attempts: 1, MaxAttempts: 1, Payload: payload})
+		if !job.IsPermanent(err) {
+			t.Fatalf("url parse fail err = %v, want job.Permanent", err)
+		}
+		if httpCalls != 0 {
+			t.Fatalf("httpCalls = %d, want 0", httpCalls)
+		}
+		if len(store.recorded) != 1 || store.recorded[0].Status != StatusFailed || !store.recorded[0].TerminalFailure || !store.recorded[0].IsPing || store.recorded[0].ErrorMessage != "target URL is invalid" {
+			t.Fatalf("recorded = %+v", store.recorded)
+		}
+		if len(pub.events) != 1 || pub.events[0].Type != events.EventWebhookDeliveryFailed {
+			t.Fatalf("published events = %+v, want webhook.delivery.failed", pub.events)
+		}
+	})
+
+	t.Run("429 honors Retry-After delta-seconds and HTTP-date clamped to [retryBase, retryMax]", func(t *testing.T) {
+		fixedNow := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+		var retryAfterHeader string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if retryAfterHeader != "" {
+				w.Header().Set("Retry-After", retryAfterHeader)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		store := &fakeDeliveryStore{target: DeliveryTarget{ID: 5, TenantID: 9, URL: srv.URL, Enabled: true, SecretCiphertext: ct}}
+		h := NewHandler(HandlerOptions{
+			Store:          store,
+			HTTPClient:     safehttp.NewClient(safehttp.ClientOptions{Timeout: time.Second, DisableRedirects: true, AllowedHostPorts: []string{srv.Listener.Addr().String()}}),
+			Cipher:         secretCipher,
+			RetryBaseDelay: 10 * time.Second,
+			RetryMaxDelay:  2 * time.Minute,
+			Now:            func() time.Time { return fixedNow },
+		})
+		payload, _ := json.Marshal(DeliverPayload{WebhookID: 5, EventID: "evt_429", Event: EventLinkCreated, OccurredAt: fixedNow, Data: json.RawMessage(`{}`)})
+
+		cases := []struct {
+			name    string
+			header  string
+			minWant time.Duration
+			maxWant time.Duration
+		}{
+			{name: "in-range delta seconds", header: "45", minWant: 45 * time.Second, maxWant: 45 * time.Second},
+			{name: "below retryBase clamped up", header: "2", minWant: 10 * time.Second, maxWant: 10 * time.Second},
+			{name: "above retryMax clamped down", header: "999999", minWant: 2 * time.Minute, maxWant: 2 * time.Minute},
+			{name: "HTTP-date inside range", header: fixedNow.Add(75 * time.Second).Format(http.TimeFormat), minWant: 75 * time.Second, maxWant: 75 * time.Second},
+			{name: "past HTTP-date clamped up", header: fixedNow.Add(-30 * time.Second).Format(http.TimeFormat), minWant: 10 * time.Second, maxWant: 10 * time.Second},
+			{name: "missing header falls back to Backoff", header: "", minWant: 8 * time.Second, maxWant: 10 * time.Second},
+			{name: "invalid header falls back to Backoff", header: "not-a-delay", minWant: 8 * time.Second, maxWant: 10 * time.Second},
+		}
+		for i, tc := range cases {
+			retryAfterHeader = tc.header
+			err := h(context.Background(), job.Job{ID: int64(310 + i), Attempts: 1, MaxAttempts: 6, Payload: payload})
+			delay, ok := job.RetryAfterDelay(err)
+			if !ok || delay < tc.minWant || delay > tc.maxWant {
+				t.Errorf("%s: RetryAfterDelay = (%v, %v), want [%v, %v] (err=%v)", tc.name, delay, ok, tc.minWant, tc.maxWant, err)
+			}
+		}
+	})
+
+	t.Run("publishWebhookEvent receives non-canceled ctx when request ctx is canceled after HTTP response", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		pub := &recordingWebhookEventPub{}
+		baseStore := &fakeDeliveryStore{target: DeliveryTarget{ID: 5, TenantID: 9, URL: srv.URL, Enabled: true, SecretCiphertext: ct}}
+		store := &cancelingDeliveryStore{
+			fakeDeliveryStore: baseStore,
+			onRecord:          cancel,
+		}
+		h := NewHandler(HandlerOptions{
+			Store:      store,
+			HTTPClient: safehttp.NewClient(safehttp.ClientOptions{Timeout: time.Second, DisableRedirects: true, AllowedHostPorts: []string{srv.Listener.Addr().String()}}),
+			Cipher:     secretCipher,
+			Events:     pub,
+		})
+		payload, _ := json.Marshal(DeliverPayload{WebhookID: 5, EventID: "evt_shutdown_pub", Event: EventLinkCreated, OccurredAt: time.Now().UTC(), Data: json.RawMessage(`{}`)})
+
+		if err := h(ctx, job.Job{ID: 320, Attempts: 1, MaxAttempts: 6, Payload: payload}); err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		if len(pub.events) != 1 || len(pub.ctxErr) != 1 || pub.ctxErr[0] != nil {
+			t.Fatalf("pub = (events=%d, ctxErr=%v), want 1 event with nil ctx.Err()", len(pub.events), pub.ctxErr)
+		}
+	})
+}
+
+type cancelingDeliveryStore struct {
+	*fakeDeliveryStore
+	onRecord func()
+}
+
+func (s *cancelingDeliveryStore) RecordWebhookDelivery(ctx context.Context, p RecordDeliveryParams) (bool, error) {
+	if s.onRecord != nil {
+		s.onRecord()
+	}
+	return s.fakeDeliveryStore.RecordWebhookDelivery(ctx, p)
 }

@@ -374,11 +374,17 @@ func TestListAuditLogsFilteringCursorValidationAndCanceled(t *testing.T) {
 	ctx := context.Background()
 	tenantB := insertTestTenant(t, store.db, "audit-filter-b")
 
-	var userID int64
+	var userID, apiKeyID int64
 	if err := store.db.QueryRowContext(ctx,
 		`INSERT INTO users (email, name) VALUES ('audit-user@example.com', 'Audit User') RETURNING id`,
 	).Scan(&userID); err != nil {
 		t.Fatalf("insert user: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO api_keys (tenant_id, key_hash, name, scopes) VALUES ($1, decode(repeat('aa', 32), 'hex'), 'CI Deploy', ARRAY['links:read']) RETURNING id`,
+		tenantA,
+	).Scan(&apiKeyID); err != nil {
+		t.Fatalf("insert api key: %v", err)
 	}
 
 	sameTS := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Hour)
@@ -386,20 +392,33 @@ func TestListAuditLogsFilteringCursorValidationAndCanceled(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `
 INSERT INTO audit_logs (tenant_id, actor_kind, actor_id, action, target_type, target_id, request_id, metadata, created_at)
 VALUES
-    ($1, 'user', $2, 'link.update', 'link', 'TieCode1', 'req-tie-1', '{"previous_url":"https://v1.example.com/landing","url":"https://v2.example.com/promo"}'::jsonb, $3),
-    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode2', 'req-tie-2', '{"reason":"phishing"}'::jsonb, $3),
-    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode3', 'req-tie-3', '{"reason":"phishing"}'::jsonb, $3),
-    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode4', 'req-tie-4', '{"reason":"phishing"}'::jsonb, $3),
-    ($1, 'system', NULL, 'link.ban', 'link', 'OldCode0', 'req-old-0', '{"reason":"phishing"}'::jsonb, $4),
-    ($5, 'system', NULL, 'link.ban', 'link', 'OtherTenant', 'req-other', '{"reason":"phishing"}'::jsonb, $3)`,
-		tenantA, userID, sameTS, oldTS, tenantB); err != nil {
+    ($1, 'user', $2, 'link.update', 'link', 'TieCode1', 'req-tie-1', '{"previous_url":"https://v1.example.com/landing","url":"https://v2.example.com/promo"}'::jsonb, $4),
+    ($1, 'api_key', $3, 'link.create', 'link', 'ApiCode1', 'req-api-1', '{"url":"https://api.example.com"}'::jsonb, $4),
+    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode2', 'req-tie-2', '{"reason":"phishing"}'::jsonb, $4),
+    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode3', 'req-tie-3', '{"reason":"phishing"}'::jsonb, $4),
+    ($1, 'system', NULL, 'link.ban', 'link', 'TieCode4', 'req-tie-4', '{"reason":"phishing"}'::jsonb, $4),
+    ($1, 'system', NULL, 'link.ban', 'link', 'OldCode0', 'req-old-0', '{"reason":"phishing"}'::jsonb, $5),
+    ($6, 'system', NULL, 'link.ban', 'link', 'OtherTenant', 'req-other', '{"reason":"phishing"}'::jsonb, $4)`,
+		tenantA, userID, apiKeyID, sameTS, oldTS, tenantB); err != nil {
 		t.Fatalf("seed audit rows: %v", err)
 	}
 
-	// 1. user 元数据联表回填 + 跨租户隔离。
+	// 1. user & api_key 元数据联表回填 + actor_kind/actor_id 过滤 + 跨租户隔离。
 	allA, err := store.ListAuditLogs(ctx, audit.ListOptions{TenantID: tenantA, Limit: 20})
-	if err != nil || len(allA) != 5 {
-		t.Fatalf("tenantA ListAuditLogs = (%d, %v), want 5", len(allA), err)
+	if err != nil || len(allA) != 6 {
+		t.Fatalf("tenantA ListAuditLogs = (%d, %v), want 6", len(allA), err)
+	}
+	apiKeyEvents, err := store.ListAuditLogs(ctx, audit.ListOptions{
+		TenantID:        tenantA,
+		ActorKind:       audit.ActorAPIKey,
+		ActorID:         &apiKeyID,
+		MetaKey:         audit.MetaKeyURL,
+		MetaValue:       "https://api.example.com",
+		SkipSearchProbe: true,
+		Limit:           10,
+	})
+	if err != nil || len(apiKeyEvents) != 1 || apiKeyEvents[0].ActorName != "CI Deploy" || apiKeyEvents[0].TargetID != "ApiCode1" {
+		t.Fatalf("apiKeyEvents = %+v, err=%v", apiKeyEvents, err)
 	}
 	for _, ev := range allA {
 		if ev.TenantID != tenantA {
@@ -500,5 +519,63 @@ VALUES
 	// nil db 若未在入口检查 ctx.Err()，WithTenantReadTx 会触发 nil 解引用；这里同时验证纯单测即可跑通短路保护。
 	if _, err := NewStore(nil).ListAuditLogs(canceledCtx, audit.ListOptions{TenantID: tenantA, Limit: 10}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ListAuditLogs(canceled) = %v, want context.Canceled", err)
+	}
+}
+
+func TestPrepareAndBuildListAuditLogsQueryUnit(t *testing.T) {
+	posID := int64(42)
+	zeroID := int64(0)
+	negID := int64(-1)
+
+	for _, tc := range []struct {
+		name    string
+		opts    audit.ListOptions
+		wantErr bool
+	}{
+		{name: "valid user with actor_id", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorUser, ActorID: &posID}},
+		{name: "valid api_key with actor_id", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorAPIKey, ActorID: &posID}},
+		{name: "valid system without actor_id", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorSystem}},
+		{name: "invalid actor_kind", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorKind("bot")}, wantErr: true},
+		{name: "actor_id without actor_kind", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorID: &posID}, wantErr: true},
+		{name: "actor_id with system", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorSystem, ActorID: &posID}, wantErr: true},
+		{name: "actor_id with operator", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorOperator, ActorID: &posID}, wantErr: true},
+		{name: "non-positive actor_id zero", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorAPIKey, ActorID: &zeroID}, wantErr: true},
+		{name: "non-positive actor_id negative", opts: audit.ListOptions{TenantID: 1, Limit: 10, ActorKind: audit.ActorUser, ActorID: &negID}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := prepareAuditListQuery(tc.opts)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("prepareAuditListQuery(%+v) err = %v, wantErr=%v", tc.opts, err, tc.wantErr)
+			}
+		})
+	}
+
+	opts := audit.ListOptions{
+		TenantID:        5,
+		Limit:           20,
+		ActorKind:       audit.ActorAPIKey,
+		ActorID:         &posID,
+		MetaKey:         audit.MetaKeyReason,
+		MetaValue:       "phishing",
+		SkipSearchProbe: true,
+	}
+	metaJSON, upperBound, err := prepareAuditListQuery(opts)
+	if err != nil {
+		t.Fatalf("prepareAuditListQuery: %v", err)
+	}
+	query, args := buildListAuditLogsQuery(opts, upperBound, metaJSON, nil, nil, false)
+	for _, substr := range []string{
+		"LEFT JOIN api_keys ak ON a.actor_kind = 'api_key' AND ak.id = a.actor_id",
+		"COALESCE(NULLIF(u.name, ''), NULLIF(ak.name, ''), '')",
+		"AND a.actor_kind = $2",
+		"AND a.actor_id = $3",
+		"AND a.metadata @> $4::jsonb",
+	} {
+		if !strings.Contains(query, substr) {
+			t.Errorf("query missing %q:\n%s", substr, query)
+		}
+	}
+	if len(args) != 5 || args[0] != int64(5) || args[1] != "api_key" || args[2] != int64(42) || args[4] != 20 {
+		t.Fatalf("args = %#v, want [5 api_key 42 metaJSON 20]", args)
 	}
 }

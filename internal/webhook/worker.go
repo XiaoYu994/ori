@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -145,6 +146,11 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			slog.String("delivery_id", deliveryID),
 		)
 		isPing := p.Event == EventPing
+		maxAttempts := j.MaxAttempts
+		if maxAttempts <= 0 {
+			maxAttempts = DefaultMaxAttempts
+		}
+		attempt := max(j.Attempts, 1)
 
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
@@ -165,11 +171,20 @@ func NewHandler(opts HandlerOptions) job.Handler {
 
 		secret, err := opts.Cipher.Decrypt(target.TenantID, target.SecretCiphertext)
 		if err != nil {
-			return job.Permanent(err)
+			return finalizeDeliveryOutcome(ctx, opts, logger, m, j, target, deliveryID, p.Event, attempt, maxAttempts, 0, isPing, failureThreshold, retryBase, retryMax, nowFn, deliveryOutcome{
+				permanent: true,
+				errMsg:    "failed to decrypt webhook signing secret",
+				err:       err,
+			})
 		}
 		u, err := url.Parse(target.URL)
 		if err != nil || u.Hostname() == "" {
-			return job.Permanent(fmt.Errorf("%w: %q", ErrInvalidURL, target.URL))
+			parseErr := fmt.Errorf("%w: %q", ErrInvalidURL, target.URL)
+			return finalizeDeliveryOutcome(ctx, opts, logger, m, j, target, deliveryID, p.Event, attempt, maxAttempts, 0, isPing, failureThreshold, retryBase, retryMax, nowFn, deliveryOutcome{
+				permanent: true,
+				errMsg:    "target URL is invalid",
+				err:       parseErr,
+			})
 		}
 		logx.AddJobAttrs(ctx, slog.String("dest_host", logx.URLHost(target.URL)))
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -204,7 +219,12 @@ func NewHandler(opts HandlerOptions) job.Handler {
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, bytes.NewReader(body))
 		if err != nil {
-			return job.Permanent(fmt.Errorf("build webhook request: %w", err))
+			reqBuildErr := fmt.Errorf("build webhook request: %w", err)
+			return finalizeDeliveryOutcome(ctx, opts, logger, m, j, target, deliveryID, p.Event, attempt, maxAttempts, 0, isPing, failureThreshold, retryBase, retryMax, nowFn, deliveryOutcome{
+				permanent: true,
+				errMsg:    "target URL is invalid",
+				err:       reqBuildErr,
+			})
 		}
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 		req.Header.Set("User-Agent", UserAgent)
@@ -215,11 +235,6 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return ctx.Err()
 		}
-		maxAttempts := j.MaxAttempts
-		if maxAttempts <= 0 {
-			maxAttempts = DefaultMaxAttempts
-		}
-		attempt := max(j.Attempts, 1)
 
 		httpCtx, httpSpan := otel.Tracer(webhookTracerName).Start(ctx, "webhook.http_deliver",
 			trace.WithSpanKind(trace.SpanKindClient),
@@ -246,16 +261,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		m.duration.WithLabelValues(string(p.Event)).Observe(float64(durationMs) / 1000.0)
 
 		outcome := classifyOutcome(resp, reqErr)
-		terminalFailure := !outcome.succeeded && (outcome.permanent || attempt >= maxAttempts)
-
-		recStatus := StatusSuccess
-		if !outcome.succeeded {
-			if terminalFailure {
-				recStatus = StatusFailed
-			} else {
-				recStatus = StatusRetry
-			}
-		}
+		_, recStatus := resolveDeliveryStatus(outcome, attempt, maxAttempts)
 		if outcome.httpStatus != nil {
 			logx.AddJobAttrs(ctx, slog.Int("http_status", *outcome.httpStatus))
 			httpSpan.SetAttributes(attribute.Int("http.response.status_code", *outcome.httpStatus))
@@ -267,55 +273,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		}
 		httpSpan.End()
 
-		// 如果恰在 worker 关闭取消 context 时收到瞬断，不覆盖正常状态落库超时（用 WithoutCancel 保留 trace 但独立短超时）。
-		recordBaseCtx := audit.EnsureMeta(context.WithoutCancel(ctx), audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
-		recordCtx, cancelRecord := context.WithTimeout(recordBaseCtx, 5*time.Second)
-		defer cancelRecord()
-
-		autoDisabled, recErr := opts.Store.RecordWebhookDelivery(recordCtx, RecordDeliveryParams{
-			TenantID:               target.TenantID,
-			WebhookID:              target.ID,
-			JobID:                  j.ID,
-			DeliveryID:             deliveryID,
-			Event:                  p.Event,
-			Attempt:                attempt,
-			Status:                 recStatus,
-			HTTPStatus:             outcome.httpStatus,
-			DurationMs:             durationMs,
-			ErrorMessage:           sanitizeAndTruncate(outcome.errMsg, MaxErrorBytes),
-			ResponseSnippet:        sanitizeAndTruncate(outcome.snippet, MaxSnippetBytes),
-			TerminalFailure:        terminalFailure,
-			IsPing:                 isPing,
-			MaxConsecutiveFailures: failureThreshold,
-		})
-		if recErr != nil {
-			// 投递记录落库失败只记日志，仍须继续执行指标计数与 Permanent / RetryAfter 分类，
-			// 避免把 3xx/4xx 误打回默认重试，或丢失 5xx 的 Webhook 专用退避节拍。
-			logger.ErrorContext(ctx, "record webhook delivery", "webhook_id", target.ID, "err", recErr)
-		} else if autoDisabled {
-			m.autoDisabled.Inc()
-			logx.AddJobAttrs(ctx, slog.Bool("auto_disabled", true))
-			logger.WarnContext(ctx, "webhook auto-disabled after consecutive failures",
-				"webhook_id", target.ID, "threshold", failureThreshold)
-		}
-
-		if recErr == nil && (outcome.succeeded || terminalFailure) {
-			publishWebhookEvent(ctx, opts.Events, logger, target, deliveryID, p.Event, outcome, autoDisabled, failureThreshold)
-		}
-
-		if outcome.succeeded {
-			m.deliveries.WithLabelValues(string(p.Event), "success").Inc()
-			return nil
-		}
-		if terminalFailure {
-			m.deliveries.WithLabelValues(string(p.Event), "failed").Inc()
-			if outcome.permanent {
-				return job.Permanent(outcome.err)
-			}
-			return outcome.err
-		}
-		m.deliveries.WithLabelValues(string(p.Event), "retry").Inc()
-		return job.RetryAfter(job.Backoff(attempt, retryBase, retryMax), outcome.err)
+		return finalizeDeliveryOutcome(ctx, opts, logger, m, j, target, deliveryID, p.Event, attempt, maxAttempts, durationMs, isPing, failureThreshold, retryBase, retryMax, nowFn, outcome)
 	})
 
 	return func(ctx context.Context, j job.Job) error {
@@ -324,6 +282,95 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		}
 		return inner(ctx, j)
 	}
+}
+
+func resolveDeliveryStatus(outcome deliveryOutcome, attempt, maxAttempts int) (bool, DeliveryStatus) {
+	if outcome.succeeded {
+		return false, StatusSuccess
+	}
+	terminalFailure := outcome.permanent || attempt >= maxAttempts
+	if terminalFailure {
+		return true, StatusFailed
+	}
+	return false, StatusRetry
+}
+
+func finalizeDeliveryOutcome(
+	ctx context.Context,
+	opts HandlerOptions,
+	logger *slog.Logger,
+	m *metrics,
+	j job.Job,
+	target DeliveryTarget,
+	deliveryID string,
+	event EventType,
+	attempt int,
+	maxAttempts int,
+	durationMs int,
+	isPing bool,
+	failureThreshold int,
+	retryBase time.Duration,
+	retryMax time.Duration,
+	nowFn func() time.Time,
+	outcome deliveryOutcome,
+) error {
+	terminalFailure, recStatus := resolveDeliveryStatus(outcome, attempt, maxAttempts)
+
+	// 如果恰在 worker 关闭取消 context 时收到瞬断，不覆盖正常状态落库超时（用 WithoutCancel 保留 trace 但独立短超时）。
+	recordBaseCtx := audit.EnsureMeta(context.WithoutCancel(ctx), audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
+	recordCtx, cancelRecord := context.WithTimeout(recordBaseCtx, 5*time.Second)
+	defer cancelRecord()
+
+	autoDisabled, recErr := opts.Store.RecordWebhookDelivery(recordCtx, RecordDeliveryParams{
+		TenantID:               target.TenantID,
+		WebhookID:              target.ID,
+		JobID:                  j.ID,
+		DeliveryID:             deliveryID,
+		Event:                  event,
+		Attempt:                attempt,
+		Status:                 recStatus,
+		HTTPStatus:             outcome.httpStatus,
+		DurationMs:             durationMs,
+		ErrorMessage:           sanitizeAndTruncate(outcome.errMsg, MaxErrorBytes),
+		ResponseSnippet:        sanitizeAndTruncate(outcome.snippet, MaxSnippetBytes),
+		TerminalFailure:        terminalFailure,
+		IsPing:                 isPing,
+		MaxConsecutiveFailures: failureThreshold,
+	})
+	if recErr != nil {
+		// 投递记录落库失败只记日志，仍须继续执行指标计数与 Permanent / RetryAfter 分类，
+		// 避免把 3xx/4xx 误打回默认重试，或丢失 5xx 的 Webhook 专用退避节拍。
+		logger.ErrorContext(ctx, "record webhook delivery", "webhook_id", target.ID, "err", recErr)
+	} else if autoDisabled {
+		m.autoDisabled.Inc()
+		logx.AddJobAttrs(ctx, slog.Bool("auto_disabled", true))
+		logger.WarnContext(ctx, "webhook auto-disabled after consecutive failures",
+			"webhook_id", target.ID, "threshold", failureThreshold)
+	}
+
+	if recErr == nil && (outcome.succeeded || terminalFailure) {
+		publishWebhookEvent(recordBaseCtx, opts.Events, logger, target, deliveryID, event, outcome, autoDisabled, failureThreshold)
+	}
+
+	if outcome.succeeded {
+		m.deliveries.WithLabelValues(string(event), "success").Inc()
+		return nil
+	}
+	if terminalFailure {
+		m.deliveries.WithLabelValues(string(event), "failed").Inc()
+		if outcome.permanent {
+			return job.Permanent(outcome.err)
+		}
+		return outcome.err
+	}
+	m.deliveries.WithLabelValues(string(event), "retry").Inc()
+	delay := job.Backoff(attempt, retryBase, retryMax)
+	if outcome.retryAfterRaw != "" {
+		if parsedDelay, ok := parseRetryAfterHeader(outcome.retryAfterRaw, nowFn(), retryBase, retryMax); ok {
+			delay = parsedDelay
+		}
+	}
+	return job.RetryAfter(delay, outcome.err)
 }
 
 func publishWebhookEvent(
@@ -377,12 +424,13 @@ func publishWebhookEvent(
 }
 
 type deliveryOutcome struct {
-	succeeded  bool
-	permanent  bool
-	httpStatus *int
-	snippet    string
-	errMsg     string
-	err        error
+	succeeded     bool
+	permanent     bool
+	httpStatus    *int
+	snippet       string
+	errMsg        string
+	err           error
+	retryAfterRaw string
 }
 
 func classifyOutcome(resp *http.Response, reqErr error) deliveryOutcome {
@@ -435,13 +483,52 @@ func classifyOutcome(resp *http.Response, reqErr error) deliveryOutcome {
 			err:        err,
 		}
 	}
-	return deliveryOutcome{
-		permanent:  false,
-		httpStatus: statusPtr,
-		snippet:    snippet,
-		errMsg:     err.Error(),
-		err:        err,
+	var retryAfterRaw string
+	if code == http.StatusTooManyRequests {
+		retryAfterRaw = resp.Header.Get("Retry-After")
 	}
+	return deliveryOutcome{
+		permanent:     false,
+		httpStatus:    statusPtr,
+		snippet:       snippet,
+		errMsg:        err.Error(),
+		err:           err,
+		retryAfterRaw: retryAfterRaw,
+	}
+}
+
+func parseRetryAfterHeader(raw string, now time.Time, minDelay, maxDelay time.Duration) (time.Duration, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0, false
+	}
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if secs < 0 {
+			return 0, false
+		}
+		if secs > math.MaxInt64/int64(time.Second) {
+			return maxDelay, true
+		}
+		d := time.Duration(secs) * time.Second
+		if d < minDelay {
+			return minDelay, true
+		}
+		if d > maxDelay {
+			return maxDelay, true
+		}
+		return d, true
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		d := t.Sub(now)
+		if d < minDelay {
+			return minDelay, true
+		}
+		if d > maxDelay {
+			return maxDelay, true
+		}
+		return d, true
+	}
+	return 0, false
 }
 
 // sanitizeDeliveryError 对写给租户查看的投递错误信息脱敏，避免把内网 DNS 解析 IP、私有网段或本地拓扑暴露为探测信号。

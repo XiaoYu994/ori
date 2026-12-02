@@ -15,6 +15,7 @@ type linkCreatedWebhookData struct {
 	URL       string     `json:"url"`
 	Title     string     `json:"title,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	TagIDs    []int64    `json:"tag_ids,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
 }
 
@@ -25,6 +26,7 @@ type linkUpdatedWebhookData struct {
 	Title         string     `json:"title,omitempty"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	DisabledAt    *time.Time `json:"disabled_at,omitempty"`
+	TagIDs        []int64    `json:"tag_ids,omitempty"`
 	ChangedFields []string   `json:"changed_fields"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
@@ -34,6 +36,17 @@ type linkDeletedWebhookData struct {
 	Code      string    `json:"code"`
 	URL       string    `json:"url"`
 	DeletedAt time.Time `json:"deleted_at"`
+}
+
+type linkRestoredWebhookData struct {
+	LinkID     int64      `json:"link_id"`
+	Code       string     `json:"code"`
+	URL        string     `json:"url"`
+	Title      string     `json:"title,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	DisabledAt *time.Time `json:"disabled_at,omitempty"`
+	TagIDs     []int64    `json:"tag_ids,omitempty"`
+	RestoredAt time.Time  `json:"restored_at"`
 }
 
 type linkBannedWebhookData struct {
@@ -56,7 +69,7 @@ type linkUnbannedWebhookData struct {
 	UnbannedAt     time.Time      `json:"unbanned_at"`
 }
 
-// FanoutHook 返回租户 Webhook 事务内事件扇出钩子：覆盖短链 5 类生命周期事件。
+// FanoutHook 返回租户 Webhook 事务内事件扇出钩子：覆盖短链 6 类生命周期事件。
 func FanoutHook() pgtx.TxHook {
 	return func(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
 		switch e := ev.(type) {
@@ -67,6 +80,7 @@ func FanoutHook() pgtx.TxHook {
 				URL:       e.Link.URL,
 				Title:     e.Link.Title,
 				ExpiresAt: e.Link.ExpiresAt,
+				TagIDs:    e.Link.TagIDs,
 				CreatedAt: e.Link.CreatedAt,
 			})
 		case link.UpdatedEvent:
@@ -77,6 +91,7 @@ func FanoutHook() pgtx.TxHook {
 				Title:         e.Link.Title,
 				ExpiresAt:     e.Link.ExpiresAt,
 				DisabledAt:    e.Link.DisabledAt,
+				TagIDs:        e.Link.TagIDs,
 				ChangedFields: e.ChangedFields,
 				UpdatedAt:     e.UpdatedAt,
 			})
@@ -86,6 +101,17 @@ func FanoutHook() pgtx.TxHook {
 				Code:      e.Code,
 				URL:       e.URL,
 				DeletedAt: e.DeletedAt,
+			})
+		case link.RestoredEvent:
+			return enqueueWebhookEventTx(ctx, tx, e.Link.TenantID, EventLinkRestored, e.RestoredAt, linkRestoredWebhookData{
+				LinkID:     e.Link.ID,
+				Code:       e.Link.Code,
+				URL:        e.Link.URL,
+				Title:      e.Link.Title,
+				ExpiresAt:  e.Link.ExpiresAt,
+				DisabledAt: e.Link.DisabledAt,
+				TagIDs:     e.Link.TagIDs,
+				RestoredAt: e.RestoredAt,
 			})
 		case link.BannedEvent:
 			if !e.NewlyBanned || e.Link.Ban == nil {

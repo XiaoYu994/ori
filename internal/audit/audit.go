@@ -368,7 +368,7 @@ func cloneMeta(m Meta) Meta {
 	return out
 }
 
-// Event 是一条持久化审计日志事件，在查询 user 执行者时会关联补全邮箱与姓名。
+// Event 是一条持久化审计日志事件，在查询 user 或 api_key 执行者时会关联补全邮箱与名称。
 type Event struct {
 	ID         int64
 	TenantID   int64
@@ -392,15 +392,18 @@ type ListCursor struct {
 
 // ListOptions 指定按租户查询审计日志的过滤和分页参数。
 type ListOptions struct {
-	TenantID   int64
-	Action     Action
-	From       *time.Time
-	To         *time.Time
-	TargetType TargetType
-	TargetID   string
-	RequestID  string
-	MetaKey    MetaFilterKey
-	MetaValue  string
-	Limit      int
-	Cursor     *ListCursor
+	TenantID        int64
+	Action          Action
+	ActorKind       ActorKind
+	ActorID         *int64
+	From            *time.Time
+	To              *time.Time
+	TargetType      TargetType
+	TargetID        string
+	RequestID       string
+	MetaKey         MetaFilterKey
+	MetaValue       string
+	Limit           int
+	Cursor          *ListCursor
+	SkipSearchProbe bool
 }

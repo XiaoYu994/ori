@@ -1,7 +1,7 @@
 /*
 Package webhook 实现租户生命周期 Webhook 订阅校验、密钥静态加密、HMAC-SHA256 签名与后台可靠投递（详见 docs/domains/jobs-integrations.md）。
 
-所有业务状态事件（link.created / link.updated / link.deleted / link.banned / link.unbanned）
+所有业务状态事件（link.created / link.updated / link.deleted / link.restored / link.banned / link.unbanned）
 经 PostgreSQL Outbox 在业务写事务内原子扇出到 jobs，并由 console worker 消费。
 */
 package webhook
@@ -62,6 +62,7 @@ const (
 	EventLinkCreated  EventType = "link.created"
 	EventLinkUpdated  EventType = "link.updated"
 	EventLinkDeleted  EventType = "link.deleted"
+	EventLinkRestored EventType = "link.restored"
 	EventLinkBanned   EventType = "link.banned"
 	EventLinkUnbanned EventType = "link.unbanned"
 	EventPing         EventType = "webhook.ping"
@@ -73,6 +74,7 @@ func AllSubscribableEvents() []EventType {
 		EventLinkCreated,
 		EventLinkUpdated,
 		EventLinkDeleted,
+		EventLinkRestored,
 		EventLinkBanned,
 		EventLinkUnbanned,
 	}

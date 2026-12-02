@@ -176,8 +176,12 @@ components:
         - link.created
         - link.updated
         - link.deleted
+        - link.restored
         - link.banned
         - link.unbanned
+    AuditActorKind:
+      type: string
+      enum: [user, api_key, operator, system]
     AuditAction:
       type: string
       enum:
@@ -1503,8 +1507,7 @@ components:
           type: integer
           format: int64
         actor_kind:
-          type: string
-          enum: [user, api_key, operator, system]
+          $ref: "#/components/schemas/AuditActorKind"
         actor_id:
           type: integer
           format: int64
@@ -1639,8 +1642,7 @@ components:
           type: integer
           format: int64
         actor_kind:
-          type: string
-          enum: [user, api_key, operator, system]
+          $ref: "#/components/schemas/AuditActorKind"
         actor_id:
           type: integer
           format: int64
@@ -2787,6 +2789,19 @@ paths:
           required: false
           schema:
             $ref: "#/components/schemas/AuditAction"
+        - name: actor_kind
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditActorKind"
+        - name: actor_id
+          in: query
+          required: false
+          description: Positive actor ID (only allowed when `actor_kind` is `user` or `api_key`)
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
         - name: from
           in: query
           required: false
@@ -2862,6 +2877,19 @@ paths:
           required: false
           schema:
             $ref: "#/components/schemas/AuditAction"
+        - name: actor_kind
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/AuditActorKind"
+        - name: actor_id
+          in: query
+          required: false
+          description: Positive actor ID (only allowed when `actor_kind` is `user` or `api_key`)
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
         - name: from
           in: query
           required: false
