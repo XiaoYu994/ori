@@ -546,6 +546,9 @@ components:
         clicks_today:
           type: integer
           format: int64
+        unique_visitors:
+          type: integer
+          format: int64
         last_clicked_at:
           type: string
           format: date-time
@@ -606,6 +609,21 @@ components:
         expected_version:
           type: integer
           minimum: 1
+    FetchLinkTitleRequest:
+      type: object
+      required: [url]
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+    FetchLinkTitleResponse:
+      type: object
+      required: [title]
+      additionalProperties: false
+      properties:
+        title:
+          type: string
     TagResponse:
       type: object
       required: [id, name, color, link_count, created_at, updated_at]
@@ -3080,7 +3098,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [id, clicks, clicks_today]
+            enum: [id, clicks, clicks_today, unique_visitors]
         - name: status
           in: query
           required: false
@@ -3158,6 +3176,35 @@ paths:
           $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/v1/links/fetch-title:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    post:
+      summary: Best-effort fetch of target webpage title for link creation form
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FetchLinkTitleRequest"
+      responses:
+        "200":
+          description: Fetched title (empty string if target unreachable or non-HTML)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FetchLinkTitleResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           $ref: "#/components/responses/TooManyRequests"
   /api/v1/links/bulk:

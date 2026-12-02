@@ -154,7 +154,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 		switch link.Sort(raw) {
 		case link.SortID:
 			sort = link.SortID
-		case link.SortClicks, link.SortClicksToday:
+		case link.SortClicks, link.SortClicksToday, link.SortUniqueVisitors:
 			if filters.Trashed {
 				return link.ListOptions{}, console.InvalidRequestError("sort is not supported for trashed links")
 			}
@@ -223,6 +223,8 @@ func encodeListCursor(trashed bool, sort link.Sort, last link.AdminLink) string 
 		return strconv.FormatInt(last.Clicks, 10) + ":" + strconv.FormatInt(last.ID, 10)
 	case link.SortClicksToday:
 		return strconv.FormatInt(last.ClicksToday, 10) + ":" + strconv.FormatInt(last.ID, 10)
+	case link.SortUniqueVisitors:
+		return strconv.FormatInt(last.UniqueVisitors, 10) + ":" + strconv.FormatInt(last.ID, 10)
 	default:
 		return strconv.FormatInt(last.ID, 10)
 	}
@@ -261,7 +263,7 @@ func decodeListCursor(raw string, trashed bool, sort link.Sort) (*link.ListCurso
 		}
 		return &link.ListCursor{ID: id}, nil
 
-	case link.SortClicks, link.SortClicksToday:
+	case link.SortClicks, link.SortClicksToday, link.SortUniqueVisitors:
 		keyPart, idPart, ok := strings.Cut(raw, ":")
 		if !ok {
 			return nil, console.InvalidRequestError("invalid cursor")
@@ -274,10 +276,14 @@ func decodeListCursor(raw string, trashed bool, sort link.Sort) (*link.ListCurso
 		if !ok || id <= 0 {
 			return nil, console.InvalidRequestError("invalid cursor")
 		}
-		if sort == link.SortClicks {
+		switch sort {
+		case link.SortClicks:
 			return &link.ListCursor{ID: id, Clicks: key}, nil
+		case link.SortClicksToday:
+			return &link.ListCursor{ID: id, ClicksToday: key}, nil
+		case link.SortUniqueVisitors:
+			return &link.ListCursor{ID: id, UniqueVisitors: key}, nil
 		}
-		return &link.ListCursor{ID: id, ClicksToday: key}, nil
 	}
 	return nil, console.InvalidRequestError("invalid sort")
 }

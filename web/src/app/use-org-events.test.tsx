@@ -3,6 +3,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { auditKeys } from '@/features/audit/api';
+import { authKeys } from '@/features/auth/api';
 import { type ListLinksResponse, linkImportKeys, linkKeys } from '@/features/links/api';
 import { overviewKeys } from '@/features/overview/api';
 import { webhookKeys } from '@/features/webhooks/api';
@@ -217,6 +218,7 @@ describe('useOrgEvents', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(6) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(6) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(6) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: authKeys.me });
   });
 
   it('deduplicates replayed event IDs and coalesces resync invalidation bursts', async () => {

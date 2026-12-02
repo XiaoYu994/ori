@@ -26,6 +26,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/identity/identityapi"
 	"ori/internal/identity/oauth"
+	"ori/internal/link"
 	"ori/internal/link/linkapi"
 	"ori/internal/link/linkmetrics"
 	"ori/internal/platform/buildinfo"
@@ -36,6 +37,7 @@ import (
 	"ori/internal/platform/ratelimit/redisrl"
 	"ori/internal/platform/redisdb"
 	"ori/internal/platform/tracex"
+	"ori/internal/platform/webmeta"
 	"ori/internal/sse"
 	"ori/internal/webhook"
 )
@@ -159,7 +161,11 @@ func runServe(cliOpts serveCLIOptions) error {
 		identityBinder console.IdentityBinder
 		modules        []console.Module
 	)
-	if m := linkapi.NewLinksModule(store); m != nil {
+	titleFetcher := webmeta.NewFetcher(webmeta.Options{
+		AllowedHostPorts: cliOpts.allowTestHosts,
+		MaxTitleBytes:    link.MaxTitleBytes,
+	})
+	if m := linkapi.NewLinksModule(store, linkapi.WithTitleFetcher(titleFetcher)); m != nil {
 		modules = append(modules, m)
 	}
 	if m := analyticsConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {

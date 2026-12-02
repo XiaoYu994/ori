@@ -559,8 +559,8 @@ func TestAnalyticsDisabledOmitsClickFieldsAndRejectsClickSort(t *testing.T) {
 	assertNoClickFields := func(label string, body []byte) {
 		t.Helper()
 		s := string(body)
-		if strings.Contains(s, `"clicks"`) || strings.Contains(s, `"clicks_today"`) {
-			t.Errorf("%s leaked click fields when analytics disabled: %s", label, s)
+		if strings.Contains(s, `"clicks"`) || strings.Contains(s, `"clicks_today"`) || strings.Contains(s, `"unique_visitors"`) {
+			t.Errorf("%s leaked click/uv fields when analytics disabled: %s", label, s)
 		}
 	}
 
@@ -591,7 +591,7 @@ func TestAnalyticsDisabledOmitsClickFieldsAndRejectsClickSort(t *testing.T) {
 		t.Fatalf("listCalls = %d, want 1", listCalls)
 	}
 
-	for _, sortVal := range []string{"clicks", "clicks_today"} {
+	for _, sortVal := range []string{"clicks", "clicks_today", "unique_visitors"} {
 		rec := doAdminRequest(t, h, http.MethodGet, "/api/v1/links?sort="+sortVal, "")
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "analytics is disabled") {
 			t.Errorf("GET /links?sort=%s = %d %s, want 400 analytics is disabled", sortVal, rec.Code, rec.Body.String())

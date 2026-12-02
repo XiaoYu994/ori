@@ -12,6 +12,7 @@ import {
   Power,
   QrCode,
   RotateCcw,
+  ScrollText,
   Trash2,
   TrendingUp,
   User,
@@ -52,6 +53,7 @@ interface LinkCardProps {
   link: AdminLink;
   publicBaseUrl?: string;
   analyticsEnabled?: boolean;
+  auditAllowed?: boolean;
   view: LinksViewMode;
   writable: boolean;
   trashed?: boolean;
@@ -77,6 +79,7 @@ export function LinkCard({
   link,
   publicBaseUrl,
   analyticsEnabled = true,
+  auditAllowed = false,
   view,
   writable,
   trashed = false,
@@ -105,7 +108,8 @@ export function LinkCard({
   const isBanned = link.status === 'banned';
   const isDisabled = link.status === 'disabled';
   const compact = view === 'rows';
-  const canOpenDetail = !trashed && analyticsEnabled;
+  const canOpenDetail = !trashed && (analyticsEnabled || auditAllowed);
+  const detailPath = analyticsEnabled ? statsPath : `${statsPath}?tab=history`;
   const creatorLabel = link.created_by
     ? link.created_by.name || link.created_by.email || `#${link.created_by.id}`
     : null;
@@ -134,7 +138,7 @@ export function LinkCard({
       return;
     }
     if (!canOpenDetail) return;
-    void navigate(statsPath, { state: { from: fromPath } });
+    void navigate(detailPath, { state: { from: fromPath } });
   }
 
   const stampAvatar = (
@@ -316,6 +320,15 @@ export function LinkCard({
                 <TrendingUp className="size-3.5 shrink-0 text-ink" />
                 <span className="font-mono tabular-nums">{formatCompactNumber(link.clicks)}</span>
                 <span className="text-ink-secondary">次点击</span>
+                {link.unique_visitors !== undefined && (
+                  <>
+                    <span className="text-ink/35">·</span>
+                    <span className="font-mono tabular-nums">
+                      {formatCompactNumber(link.unique_visitors)}
+                    </span>
+                    <span className="text-ink-secondary">访客</span>
+                  </>
+                )}
                 {(link.clicks_today ?? 0) > 0 && (
                   <span className="rounded border border-ink/45 bg-card px-1.5 py-0.5 font-mono text-xs font-bold text-emerald-800 tabular-nums">
                     +{formatCompactNumber(link.clicks_today ?? 0)}
@@ -324,8 +337,12 @@ export function LinkCard({
               </Link>
             </TooltipTrigger>
             <TooltipContent>
-              累计 {formatNumber(link.clicks)} 次点击，今日 {formatNumber(link.clicks_today ?? 0)}{' '}
-              次{link.last_clicked_at ? ` · 最近访问 ${formatDateTime(link.last_clicked_at)}` : ''}
+              累计 {formatNumber(link.clicks)} 次点击
+              {link.unique_visitors !== undefined
+                ? ` · ${formatNumber(link.unique_visitors)} 位访客`
+                : ''}
+              ，今日 {formatNumber(link.clicks_today ?? 0)} 次
+              {link.last_clicked_at ? ` · 最近访问 ${formatDateTime(link.last_clicked_at)}` : ''}
               （点击查看详情）
             </TooltipContent>
           </Tooltip>
@@ -374,14 +391,21 @@ export function LinkCard({
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
-            {analyticsEnabled && (
+            {analyticsEnabled ? (
               <DropdownMenuItem
                 onSelect={() => void navigate(statsPath, { state: { from: fromPath } })}
               >
                 <BarChart3 className="size-4 text-ink-secondary" />
                 查看点击统计
               </DropdownMenuItem>
-            )}
+            ) : auditAllowed ? (
+              <DropdownMenuItem
+                onSelect={() => void navigate(detailPath, { state: { from: fromPath } })}
+              >
+                <ScrollText className="size-4 text-ink-secondary" />
+                查看操作历史
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem onSelect={() => void handleMenuCopy()}>
               <Copy className="size-4 text-ink-secondary" />
               复制完整短链

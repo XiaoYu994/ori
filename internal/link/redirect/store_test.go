@@ -135,13 +135,13 @@ func TestRecordClicksAggregates(t *testing.T) {
 	}
 
 	var (
-		total, daily, dailyBot, hourly, hourlyBot, visitors int64
-		lastClickedAt                                       sql.NullTime
+		total, totalUV, daily, dailyBot, dailyUV, hourly, hourlyBot, visitors int64
+		lastClickedAt                                                         sql.NullTime
 	)
-	if err := db.QueryRowContext(ctx, `SELECT clicks, last_clicked_at FROM links WHERE id = $1`, linkID).Scan(&total, &lastClickedAt); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT clicks, unique_visitors, last_clicked_at FROM links WHERE id = $1`, linkID).Scan(&total, &totalUV, &lastClickedAt); err != nil {
 		t.Fatalf("select total clicks: %v", err)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT clicks, bot_clicks FROM link_clicks_daily WHERE link_id = $1 AND day = '2026-11-10'`, linkID).Scan(&daily, &dailyBot); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT clicks, bot_clicks, unique_visitors FROM link_clicks_daily WHERE link_id = $1 AND day = '2026-11-10'`, linkID).Scan(&daily, &dailyBot, &dailyUV); err != nil {
 		t.Fatalf("select daily clicks: %v", err)
 	}
 	if err := db.QueryRowContext(ctx, `SELECT clicks, bot_clicks FROM link_clicks_hourly WHERE link_id = $1 AND hour = '2026-11-10T12:00:00Z'`, linkID).Scan(&hourly, &hourlyBot); err != nil {
@@ -150,9 +150,9 @@ func TestRecordClicksAggregates(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM link_visitors_daily WHERE link_id = $1 AND day = '2026-11-10'`, linkID).Scan(&visitors); err != nil {
 		t.Fatalf("count visitors: %v", err)
 	}
-	if total != 3 || daily != 3 || dailyBot != 1 || hourly != 3 || hourlyBot != 1 || visitors != 1 {
-		t.Fatalf("counts = (total=%d daily=%d/%d hourly=%d/%d visitors=%d), want (3, 3/1, 3/1, 1)",
-			total, daily, dailyBot, hourly, hourlyBot, visitors)
+	if total != 3 || totalUV != 1 || daily != 3 || dailyBot != 1 || dailyUV != 1 || hourly != 3 || hourlyBot != 1 || visitors != 1 {
+		t.Fatalf("counts = (total=%d uv=%d daily=%d/%d/uv=%d hourly=%d/%d visitors=%d), want (3, 1, 3/1/1, 3/1, 1)",
+			total, totalUV, daily, dailyBot, dailyUV, hourly, hourlyBot, visitors)
 	}
 	wantLast := day.Add(2 * time.Minute)
 	if !lastClickedAt.Valid || !lastClickedAt.Time.UTC().Equal(wantLast) {

@@ -1,10 +1,10 @@
-import { type KeyboardEvent, useState } from 'react';
+import { type KeyboardEvent, useCallback, useState } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Check,
-  ExternalLink,
+  Loader2,
   Plus,
   RefreshCw,
   Sparkles,
@@ -14,8 +14,6 @@ import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { CopyButton } from '@/components/CopyButton';
-import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import {
   createInitialExpiration,
@@ -23,7 +21,6 @@ import {
   resolveExpiration,
 } from '@/components/expiration-helpers';
 import { ExpirationPicker } from '@/components/ExpirationPicker';
-import { QRCodeCard } from '@/components/QRCodeCard';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -45,7 +42,6 @@ import {
   hasControlChars,
   utf8ByteLength,
 } from '@/lib/form-helpers';
-import { appendQRMarker, buildShortUrl } from '@/lib/short-url';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import {
   type AdminLink,
@@ -58,8 +54,9 @@ import {
   useTags,
   useUpdateLink,
 } from './api';
+import { LinkCreatedView } from './LinkCreatedView';
 import { TAG_COLOR_META, TAG_COLOR_OPTIONS } from './tag-colors';
-import { TagBadge } from './TagBadge';
+import { useLinkTitleFetch } from './useLinkTitleFetch';
 
 function validLinkHTTPURL(raw: string): boolean {
   try {
@@ -275,17 +272,40 @@ function LinkFormInner({
   const url = watch('url');
   const selectedTagIds = watch('tag_ids');
 
-  function updateDirtyFlag(
-    nextFormDirty: boolean,
-    nextExp: ExpirationSelection,
-    nextCreated = createdLink,
-  ) {
-    if (nextCreated) {
-      onDirtyChange(false);
-      return;
-    }
-    onDirtyChange(nextFormDirty || !sameExpiration(nextExp, initialExpiration));
-  }
+  const updateDirtyFlag = useCallback(
+    (nextFormDirty: boolean, nextExp: ExpirationSelection, nextCreated = createdLink) => {
+      if (nextCreated) {
+        onDirtyChange(false);
+        return;
+      }
+      onDirtyChange(nextFormDirty || !sameExpiration(nextExp, initialExpiration));
+    },
+    [createdLink, initialExpiration, onDirtyChange],
+  );
+
+  const handleApplyFetchedTitle = useCallback(
+    (fetchedTitle: string, markDirty: boolean) => {
+      setValue('title', fetchedTitle, { shouldDirty: markDirty, shouldValidate: true });
+      if (markDirty) {
+        updateDirtyFlag(true, expiration);
+      }
+    },
+    [expiration, setValue, updateDirtyFlag],
+  );
+
+  const {
+    fetchingTitle,
+    scheduleTitleFetch,
+    markManualTitleEdit,
+    triggerManualFetch,
+    cancelPendingTitleFetch,
+    resetTitleFetchState,
+  } = useLinkTitleFetch({
+    orgId,
+    enabled: !isEdit && !createdLink,
+    isValidURL: validLinkHTTPURL,
+    onApplyTitle: handleApplyFetchedTitle,
+  });
 
   function toggleTag(tagId: number) {
     setFormError(null);
@@ -435,6 +455,7 @@ function LinkFormInner({
   }
 
   async function onValidSubmit(values: LinkFormValues) {
+    cancelPendingTitleFetch();
     const trimmedUrl = values.url.trim();
     const trimmedTitle = values.title.trim();
 
@@ -539,6 +560,7 @@ function LinkFormInner({
   }
 
   function handleCreateAnother() {
+    resetTitleFetchState();
     setCreatedLink(null);
     linkIdem.reset();
     reset({ url: '', title: '', tag_ids: [] });
@@ -551,60 +573,13 @@ function LinkFormInner({
   }
 
   if (createdLink) {
-    const shortUrl = buildShortUrl(createdLink.code, publicBaseUrl);
     return (
-      <>
-        <DialogHeader>
-          <div className="flex items-center gap-3">
-            <CourierCat pose="success" className="size-16 shrink-0" />
-            <div className="space-y-1">
-              <DialogTitle>短链已生成</DialogTitle>
-              <DialogDescription>复制短链或下载二维码即可分享。</DialogDescription>
-            </div>
-          </div>
-        </DialogHeader>
-
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 rounded-xl border-[1.25px] border-ink bg-hl-mint/35 px-3 py-2.5">
-            <a
-              href={shortUrl}
-              target="_blank"
-              rel="noreferrer"
-              data-testid="created-short-url"
-              className="min-w-0 flex-1 truncate font-mono text-sm font-bold text-ink hover:underline"
-            >
-              {shortUrl}
-            </a>
-            <ExternalLink className="size-3.5 shrink-0 text-ink-secondary" />
-            <CopyButton
-              value={shortUrl}
-              variant="pill"
-              size="sm"
-              label="复制短链"
-              toastMessage={`已复制 ${shortUrl}`}
-            />
-          </div>
-
-          {createdLink.tags && createdLink.tags.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {createdLink.tags.map((tag) => (
-                <TagBadge key={tag.id} tag={tag} size="sm" />
-              ))}
-            </div>
-          )}
-
-          <QRCodeCard url={appendQRMarker(shortUrl)} code={createdLink.code} />
-        </div>
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={handleCreateAnother}>
-            继续创建下一条
-          </Button>
-          <Button type="button" variant="highlight" onClick={onClose}>
-            完成
-          </Button>
-        </DialogFooter>
-      </>
+      <LinkCreatedView
+        createdLink={createdLink}
+        publicBaseUrl={publicBaseUrl}
+        onCreateAnother={handleCreateAnother}
+        onClose={onClose}
+      />
     );
   }
 
@@ -635,9 +610,10 @@ function LinkFormInner({
             placeholder="https://example.com/landing?ref=ori"
             aria-invalid={Boolean(errors.url)}
             {...register('url', {
-              onChange: () => {
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
                 setFormError(null);
                 updateDirtyFlag(true, expiration);
+                scheduleTitleFetch(e.target.value);
               },
             })}
           />
@@ -652,11 +628,13 @@ function LinkFormInner({
               <button
                 type="button"
                 onClick={() => {
-                  setValue('url', `https://${url.trim()}`, {
+                  const completed = `https://${url.trim()}`;
+                  setValue('url', completed, {
                     shouldDirty: true,
                     shouldValidate: true,
                   });
                   updateDirtyFlag(true, expiration);
+                  scheduleTitleFetch(completed);
                 }}
                 className="inline-flex shrink-0 items-center gap-1 rounded-md border border-ink bg-card px-2 py-0.5 font-medium hover:bg-hl-yellow cursor-pointer"
               >
@@ -668,7 +646,29 @@ function LinkFormInner({
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="link-title">标题 / 备注（可选）</Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="link-title">标题 / 备注（可选）</Label>
+            {!isEdit && (
+              <div className="flex items-center gap-2">
+                {fetchingTitle && (
+                  <span className="inline-flex items-center gap-1 text-xs text-ink-secondary">
+                    <Loader2 className="size-3 animate-spin" />
+                    获取标题中…
+                  </span>
+                )}
+                <button
+                  type="button"
+                  aria-label="自动获取网页标题"
+                  disabled={!validLinkHTTPURL(url.trim()) || fetchingTitle || busy}
+                  onClick={() => triggerManualFetch(url)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-ink-secondary hover:bg-paper-warm hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <RefreshCw className={cn('size-3', fetchingTitle && 'animate-spin')} />
+                  获取标题
+                </button>
+              </div>
+            )}
+          </div>
           <Input
             id="link-title"
             type="text"
@@ -676,6 +676,7 @@ function LinkFormInner({
             aria-invalid={Boolean(errors.title)}
             {...register('title', {
               onChange: () => {
+                markManualTitleEdit();
                 setFormError(null);
                 updateDirtyFlag(true, expiration);
               },

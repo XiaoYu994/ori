@@ -36,7 +36,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAnalyticsEnabled, usePublicBaseUrl } from '@/features/auth/api';
-import { canWriteLinks } from '@/features/auth/permissions';
+import { canReadAuditLogs, canWriteLinks } from '@/features/auth/permissions';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { buildShortUrl } from '@/lib/short-url';
@@ -73,6 +73,7 @@ export function LinksPage() {
   const publicBaseUrl = usePublicBaseUrl();
   const analyticsEnabled = useAnalyticsEnabled();
   const writable = canWriteLinks(org.role);
+  const auditAllowed = canReadAuditLogs(org.role);
   const quotaUnavailable = org.link_quota === 0 || org.link_usage >= org.link_quota;
 
   useDocumentTitle(`短链管理 · ${org.name}`);
@@ -586,6 +587,7 @@ export function LinksPage() {
                     link={link}
                     publicBaseUrl={publicBaseUrl}
                     analyticsEnabled={analyticsEnabled}
+                    auditAllowed={auditAllowed}
                     view={query.view}
                     writable={writable}
                     trashed={query.trashed}

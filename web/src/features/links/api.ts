@@ -17,7 +17,7 @@ import type { components } from '@/lib/openapi.generated';
 
 export type LinkStatus = 'active' | 'disabled' | 'expired' | 'banned';
 export type LinkStatusFilter = '' | LinkStatus;
-export type LinkSort = 'id' | 'clicks' | 'clicks_today';
+export type LinkSort = 'id' | 'clicks' | 'clicks_today' | 'unique_visitors';
 export type TagColor = 'slate' | 'yellow' | 'mint' | 'peach' | 'sky' | 'rose' | 'violet';
 export type TagMatchMode = 'all' | 'any';
 export type StatsGranularity = 'day' | 'hour';
@@ -74,6 +74,7 @@ export interface AdminLink {
   tags?: LinkTag[];
   clicks?: number;
   clicks_today?: number;
+  unique_visitors?: number;
   last_clicked_at?: string;
 }
 
@@ -326,6 +327,19 @@ export function fetchLinkDetail(
   signal?: AbortSignal,
 ): Promise<AdminLink> {
   return apiRequest<AdminLink>(ENDPOINTS.links.detail(code), { orgId, signal });
+}
+
+export function fetchLinkTitle(
+  orgId: number,
+  url: string,
+  signal?: AbortSignal,
+): Promise<{ title: string }> {
+  return apiRequest<{ title: string }>(ENDPOINTS.links.fetchTitle, {
+    method: 'POST',
+    orgId,
+    body: { url },
+    signal,
+  });
 }
 
 export function restoreLink(orgId: number, code: string): Promise<AdminLink | undefined> {

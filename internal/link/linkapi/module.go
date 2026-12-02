@@ -50,10 +50,16 @@ type TagStore interface {
 	DeleteTag(ctx context.Context, tenantID, tagID int64) error
 }
 
+// TitleFetcher 抽象安全抓取目标网页标题的能力，避免 linkapi 直接依赖出站网络与 SSRF 实现。
+type TitleFetcher interface {
+	FetchTitle(ctx context.Context, rawURL string) (string, error)
+}
+
 type linkHandler struct {
 	logger           *slog.Logger
 	store            LinkCreator
 	admin            LinkAdminStore
+	titleFetcher     TitleFetcher
 	authz            console.Authorizer
 	analyticsEnabled bool
 	shutdownCh       <-chan struct{}
@@ -68,16 +74,33 @@ func (h *linkHandler) handleAdminStoreError(w http.ResponseWriter, r *http.Reque
 	console.WriteMappedError(h.logger, w, r, op, err, "code", code)
 }
 
+// LinksOption 配置核心短链 HTTP 模块的可选依赖。
+type LinksOption func(*linksModule)
+
+// WithTitleFetcher 为 POST /api/v1/links/fetch-title 注入目标网页标题抓取器。
+func WithTitleFetcher(fetcher TitleFetcher) LinksOption {
+	return func(m *linksModule) {
+		m.titleFetcher = fetcher
+	}
+}
+
 type linksModule struct {
-	store LinkStore
+	store        LinkStore
+	titleFetcher TitleFetcher
 }
 
 // NewLinksModule 构造核心短链 CRUD 管理模块（/api/v1/links*，同时支持会话与 API Key 鉴权）。
-func NewLinksModule(store LinkStore) console.Module {
+func NewLinksModule(store LinkStore, opts ...LinksOption) console.Module {
 	if store == nil {
 		return nil
 	}
-	return &linksModule{store: store}
+	m := &linksModule{store: store}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
 }
 
 func (m *linksModule) Name() string { return console.ModuleLinks }
@@ -92,11 +115,13 @@ func (m *linksModule) RegisterRoutes(r console.RouteRegistrar) {
 		logger:           r.Logger,
 		store:            m.store,
 		admin:            m.store,
+		titleFetcher:     m.titleFetcher,
 		authz:            r.Authorizer,
 		analyticsEnabled: r.HasModule != nil && r.HasModule(console.ModuleAnalytics),
 		shutdownCh:       r.ShutdownCh,
 	}
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/links", r.Console(identity.PermLinksWrite, console.WrapModuleIdempotency(r, console.IdempotencyScopeTenant, "POST "+console.APIV1Prefix+"/links", h.handleCreate)))
+	r.Mux.Handle("POST "+console.APIV1Prefix+"/links/fetch-title", r.Console(identity.PermLinksWrite, h.handleFetchTitle))
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/links/bulk", r.Console(identity.PermLinksWrite, h.handleBulkAction))
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/links/export", r.StreamConsole(identity.PermLinksRead, h.handleExport))
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/links", r.Console(identity.PermLinksRead, h.handleList))

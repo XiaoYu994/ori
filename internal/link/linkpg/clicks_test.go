@@ -106,17 +106,31 @@ WHERE link_id = $1 AND day = '2026-11-11' AND dimension <> 'device'`, first.ID).
 	assertVisitorRows(t, store, first.ID, "2026-11-10", 2)
 	assertVisitorRows(t, store, first.ID, "2026-11-11", 0)
 	assertVisitorRows(t, store, second.ID, "2026-11-10", 0)
+	assertLinkUV(t, store, first.ID, 2)
+	assertLinkUV(t, store, second.ID, 0)
+	assertDailyUV(t, store, first.ID, "2026-11-10", 2)
+	assertDailyUV(t, store, first.ID, "2026-11-11", 0)
 
-	// 第二批继续累加，不覆盖已有行。
-	if err := store.RecordClicks(ctx, []click.Click{{
-		LinkID: first.ID, At: day1, Referrer: "news.ycombinator.com",
-		Device: click.DeviceDesktop, OS: click.OSWindows, Browser: click.BrowserChrome,
-		Country: "US", Trigger: click.TriggerClick, VisitorHash: visitorA,
-	}}); err != nil {
+	// 第二批继续累加，不覆盖已有行；同天重复访客不重复累加 UV，跨天同一访客计入新一天 UV。
+	if err := store.RecordClicks(ctx, []click.Click{
+		{
+			LinkID: first.ID, At: day1, Referrer: "news.ycombinator.com",
+			Device: click.DeviceDesktop, OS: click.OSWindows, Browser: click.BrowserChrome,
+			Country: "US", Trigger: click.TriggerClick, VisitorHash: visitorA,
+		},
+		{
+			LinkID: first.ID, At: day2, Referrer: "news.ycombinator.com",
+			Device: click.DeviceDesktop, OS: click.OSWindows, Browser: click.BrowserChrome,
+			Country: "US", Trigger: click.TriggerClick, VisitorHash: visitorA,
+		},
+	}); err != nil {
 		t.Fatalf("second RecordClicks: %v", err)
 	}
-	assertLinkClicks(t, store, first.ID, 5)
+	assertLinkClicks(t, store, first.ID, 6)
+	assertLinkUV(t, store, first.ID, 3)
 	assertDailyClicks(t, store, first.ID, "2026-11-10", 4, 0)
+	assertDailyUV(t, store, first.ID, "2026-11-10", 2)
+	assertDailyUV(t, store, first.ID, "2026-11-11", 1)
 	assertHourlyClicks(t, store, first.ID, day1, 3, 0)
 	assertDimensionClicks(t, store, first.ID, "2026-11-10", click.DimensionReferrer, "news.ycombinator.com", 3)
 	// 较早时间的新批次不得把 last_clicked_at 往回拨。
@@ -343,6 +357,28 @@ func assertLinkClicks(t *testing.T, store *Store, id, want int64) {
 	}
 	if got != want {
 		t.Errorf("links.clicks[%d] = %d, want %d", id, got, want)
+	}
+}
+
+func assertLinkUV(t *testing.T, store *Store, id, want int64) {
+	t.Helper()
+	var got int64
+	if err := store.db.QueryRow(`SELECT unique_visitors FROM `+linksTable+` WHERE id = $1`, id).Scan(&got); err != nil {
+		t.Fatalf("select unique_visitors: %v", err)
+	}
+	if got != want {
+		t.Errorf("links.unique_visitors[%d] = %d, want %d", id, got, want)
+	}
+}
+
+func assertDailyUV(t *testing.T, store *Store, linkID int64, day string, want int64) {
+	t.Helper()
+	var got int64
+	if err := store.db.QueryRow(`SELECT unique_visitors FROM link_clicks_daily WHERE link_id = $1 AND day = $2::date`, linkID, day).Scan(&got); err != nil {
+		t.Fatalf("select daily unique_visitors: %v", err)
+	}
+	if got != want {
+		t.Errorf("daily unique_visitors[%d %s] = %d, want %d", linkID, day, got, want)
 	}
 }
 

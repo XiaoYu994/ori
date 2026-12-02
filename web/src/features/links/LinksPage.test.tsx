@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { NavLink } from 'react-router';
+import { NavLink, Route, Routes, useLocation } from 'react-router';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { routes } from '@/app/routes';
@@ -194,7 +194,7 @@ describe('LinksPage', () => {
     await user.click(screen.getByRole('button', { name: '完成' }));
     expect(await screen.findByText('127.0.0.1:8080/r/New12345')).toBeInTheDocument();
 
-    // 使用顶部极速缩短框快速缩短
+    // 使用顶部极速缩短框快速缩短（零延迟不触发 fetch-title，且携带 Idempotency-Key）
     await user.type(screen.getByLabelText('极速缩短长链接'), 'https://example.com/quick');
     await user.click(screen.getByRole('button', { name: /立即缩短/ }));
 
@@ -202,6 +202,19 @@ describe('LinksPage', () => {
     expect(
       screen.getByRole('link', { name: 'http://127.0.0.1:8080/r/Qck67890' }),
     ).toBeInTheDocument();
+    const quickPostCall = fetchSpy.mock.calls.find(
+      ([u, i]) =>
+        String(u) === '/api/v1/links' &&
+        i?.method === 'POST' &&
+        String(i?.body).includes('https://example.com/quick'),
+    );
+    expect(quickPostCall).toBeDefined();
+    expect(
+      (quickPostCall?.[1]?.headers as Record<string, string> | undefined)?.['Idempotency-Key'],
+    ).toBeTruthy();
+    expect(fetchSpy.mock.calls.some(([u]) => String(u) === '/api/v1/links/fetch-title')).toBe(
+      false,
+    );
   });
 
   it('deduplicates overlapping items across cursor pages and does not render banned url as link', async () => {
@@ -387,11 +400,13 @@ describe('LinksPage', () => {
     await user.click(screen.getByRole('combobox', { name: '排序方式' }));
     expect(screen.queryByRole('option', { name: '按累计点击' })).not.toBeInTheDocument();
     expect(screen.queryByRole('option', { name: '按今日点击' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '按访客数' })).not.toBeInTheDocument();
     await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: '操作 Lite1234' }));
     expect(await screen.findByRole('menuitem', { name: /查看二维码/ })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /查看点击统计/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /查看操作历史/ })).toBeInTheDocument();
   });
 
   it('conservatively hides click controls while capabilities fails or is pending', async () => {
@@ -1757,5 +1772,109 @@ describe('LinksPage C3 features', () => {
         tag_ids: [10],
       });
     });
+  });
+
+  it('displays unique_visitors on link cards and supports sorting by unique_visitors', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload({ analytics: true }));
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'UvSort01',
+              url: 'https://example.com/uv-sort',
+              title: '访客测试链接',
+              status: 'active',
+              created_at: '2026-11-28T08:00:00Z',
+              clicks: 120,
+              clicks_today: 8,
+              unique_visitors: 47,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 1, role: 'owner' });
+    expect(await screen.findByText('/r/UvSort01')).toBeInTheDocument();
+    expect(screen.getByText('47')).toBeInTheDocument();
+    expect(screen.getByText('访客')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('combobox', { name: '排序方式' }));
+    await user.click(await screen.findByRole('option', { name: '按访客数' }));
+
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(
+          ([u]) =>
+            String(u).includes('/api/v1/links') && String(u).includes('sort=unique_visitors'),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('navigates to link history tab when analytics is disabled for audit-authorized roles, and hides it for viewer', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse(capabilitiesPayload({ analytics: false }));
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'Hist0001',
+              url: 'https://example.com/hist',
+              status: 'active',
+              created_at: '2026-11-28T08:00:00Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    function DetailProbe() {
+      const loc = useLocation();
+      return <div data-testid="detail-route">{loc.pathname + loc.search}</div>;
+    }
+
+    const { unmount } = renderWithOrg(
+      <Routes>
+        <Route path="/orgs/:orgId/links" element={<LinksPage />} />
+        <Route path="/orgs/:orgId/links/:code" element={<DetailProbe />} />
+      </Routes>,
+      {
+        orgId: 1,
+        role: 'owner',
+        route: '/orgs/1/links',
+      },
+    );
+
+    expect(await screen.findByText('/r/Hist0001')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '操作 Hist0001' }));
+    await user.click(await screen.findByRole('menuitem', { name: /查看操作历史/ }));
+    expect(await screen.findByTestId('detail-route')).toHaveTextContent(
+      '/orgs/1/links/Hist0001?tab=history',
+    );
+    unmount();
+
+    renderWithOrg(<LinksPage />, { orgId: 1, role: 'viewer', route: '/orgs/1/links' });
+    expect(await screen.findByText('/r/Hist0001')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '操作 Hist0001' }));
+    expect(await screen.findByRole('menuitem', { name: /查看二维码/ })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /查看操作历史/ })).not.toBeInTheDocument();
   });
 });

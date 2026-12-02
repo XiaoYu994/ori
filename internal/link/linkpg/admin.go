@@ -24,10 +24,10 @@ clicks_today 用左连接取 UTC 今天的行；没有点击时补 0。
 封禁的三个字段同有同无，由数据库 CHECK 保证。
 */
 const (
-	adminLinkColumns          = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, COALESCE(d.clicks, 0), l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
-	unclickedTodayLinkColumns = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
-	zeroTodayLinkColumns      = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, NULL::timestamptz, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
-	updAdminLinkColumns       = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, l.updated_at, l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
+	adminLinkColumns          = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, COALESCE(d.clicks, 0), l.unique_visitors, l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
+	unclickedTodayLinkColumns = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, l.unique_visitors, l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
+	zeroTodayLinkColumns      = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, 0::bigint, 0::bigint, NULL::timestamptz, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
+	updAdminLinkColumns       = `l.id, l.code, l.url, l.title, l.expires_at, l.created_at, l.tenant_id, l.created_by, l.version, l.disabled_at, l.deleted_at, l.banned_at, l.ban_reason, l.ban_source, l.clicks, l.unique_visitors, l.updated_at, l.last_clicked_at, u.id, COALESCE(u.name, ''), COALESCE(u.email, '')`
 	todayJoin                 = ` LEFT JOIN link_clicks_daily d ON d.link_id = l.id AND d.day = (now() AT TIME ZONE 'UTC')::date`
 	creatorJoin               = ` LEFT JOIN users u ON u.id = l.created_by`
 
@@ -114,7 +114,7 @@ FOR UPDATE`
         version = version + 1,
         updated_at = now()
     WHERE id = $7 AND deleted_at IS NULL AND version = $8
-    RETURNING ` + linkColumns + `, clicks, updated_at, last_clicked_at
+    RETURNING ` + linkColumns + `, clicks, unique_visitors, updated_at, last_clicked_at
 )
 SELECT ` + updAdminLinkColumns + `
 FROM upd l` + creatorJoin
@@ -136,7 +136,7 @@ RETURNING deleted_at`
         version = version + 1,
         updated_at = now()
     WHERE id = $1 AND deleted_at IS NOT NULL AND banned_at IS NULL
-    RETURNING ` + linkColumns + `, clicks, updated_at, last_clicked_at
+    RETURNING ` + linkColumns + `, clicks, unique_visitors, updated_at, last_clicked_at
 )
 SELECT ` + updAdminLinkColumns + `
 FROM upd l` + creatorJoin
@@ -220,7 +220,7 @@ func scanUpdatedAdminLink(scanner rowScanner) (*link.AdminLink, time.Time, error
 		creatorName   string
 		creatorEmail  string
 	)
-	base, err := scanLink(scanner, &got.Clicks, &updatedAt, &lastClickedAt, &creatorID, &creatorName, &creatorEmail)
+	base, err := scanLink(scanner, &got.Clicks, &got.UniqueVisitors, &updatedAt, &lastClickedAt, &creatorID, &creatorName, &creatorEmail)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -426,6 +426,14 @@ func buildListLinksQuery(sort link.Sort, cursor *link.ListCursor, tenantID int64
 			fmt.Fprintf(&b, " AND (l.clicks, l.id) < ($%d, $%d)", len(args)-1, len(args))
 		}
 		orderBy = "\nORDER BY l.clicks DESC, l.id DESC\nLIMIT $%d"
+	case link.SortUniqueVisitors:
+		b.WriteString(baseSQL)
+		args = []any{tenantID}
+		if cursor != nil {
+			args = append(args, cursor.UniqueVisitors, cursor.ID)
+			fmt.Fprintf(&b, " AND (l.unique_visitors, l.id) < ($%d, $%d)", len(args)-1, len(args))
+		}
+		orderBy = "\nORDER BY l.unique_visitors DESC, l.id DESC\nLIMIT $%d"
 	default:
 		return "", nil, fmt.Errorf("list links: unknown sort %q", sort)
 	}
@@ -570,7 +578,7 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 		return nil, fmt.Errorf("list links: invalid status %q", opts.Status)
 	}
 
-	if !s.analyticsEnabled && (opts.Sort == link.SortClicks || opts.Sort == link.SortClicksToday) {
+	if !s.analyticsEnabled && (opts.Sort == link.SortClicks || opts.Sort == link.SortClicksToday || opts.Sort == link.SortUniqueVisitors) {
 		return nil, fmt.Errorf("list links: %w", link.ErrAnalyticsDisabled)
 	}
 	if opts.Sort == link.SortClicksToday {
@@ -865,6 +873,7 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 			scanned.Tags = byLinkID[id]
 		}
 		if !s.analyticsEnabled {
+			scanned.UniqueVisitors = 0
 			scanned.LastClickedAt = nil
 		} else {
 			if err := tx.QueryRowContext(ctx, selectTodayLinkClicksSQL, id).Scan(&scanned.ClicksToday); err != nil {
@@ -999,6 +1008,7 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link
 		}
 		scanned.Tags = byLinkID[id]
 		if !s.analyticsEnabled {
+			scanned.UniqueVisitors = 0
 			scanned.LastClickedAt = nil
 		} else {
 			if err := tx.QueryRowContext(ctx, selectTodayLinkClicksSQL, id).Scan(&scanned.ClicksToday); err != nil {
@@ -1351,7 +1361,7 @@ func scanAdminLink(scanner rowScanner) (*link.AdminLink, error) {
 		creatorName   string
 		creatorEmail  string
 	)
-	base, err := scanLink(scanner, &got.Clicks, &got.ClicksToday, &lastClickedAt, &creatorID, &creatorName, &creatorEmail)
+	base, err := scanLink(scanner, &got.Clicks, &got.ClicksToday, &got.UniqueVisitors, &lastClickedAt, &creatorID, &creatorName, &creatorEmail)
 	if err != nil {
 		return nil, err
 	}
