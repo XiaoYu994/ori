@@ -157,6 +157,12 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		); err != nil {
 			t.Fatalf("seed link_clicks_daily %s: %v", suffix, err)
 		}
+		if _, err := store.db.ExecContext(ctx,
+			`INSERT INTO tenant_dimension_daily (tenant_id, day, dimension, value, clicks) VALUES ($1, '2026-11-28', 'country', 'CN', 5)`,
+			tid,
+		); err != nil {
+			t.Fatalf("seed tenant_dimension_daily %s: %v", suffix, err)
+		}
 		if err := store.db.QueryRowContext(ctx,
 			`INSERT INTO api_keys (tenant_id, key_hash, scopes) VALUES ($1, decode(repeat($2, 32), 'hex'), ARRAY['links:read']) RETURNING id`,
 			tid, suffix,
@@ -240,22 +246,23 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 	}
 
 	err := store.withTenantTx(ctx, tenantA, nil, func(tx *sql.Tx) error {
-		// 1. 故意不写 WHERE tenant_id：14 张受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
+		// 1. 故意不写 WHERE tenant_id：15 张业务行受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
 		expectedCounts := map[string]int{
-			"tenants":            1,
-			"links":              1,
-			"link_clicks_daily":  1,
-			"tags":               1,
-			"link_tags":          1,
-			"api_keys":           1,
-			"memberships":        1,
-			"invitations":        1,
-			"audit_logs":         1,
-			"webhooks":           1,
-			"webhook_deliveries": 1,
-			"idempotency_keys":   1,
-			"import_jobs":        1,
-			"import_job_errors":  1,
+			"tenants":                1,
+			"links":                  1,
+			"link_clicks_daily":      1,
+			"tenant_dimension_daily": 1,
+			"tags":                   1,
+			"link_tags":              1,
+			"api_keys":               1,
+			"memberships":            1,
+			"invitations":            1,
+			"audit_logs":             1,
+			"webhooks":               1,
+			"webhook_deliveries":     1,
+			"idempotency_keys":       1,
+			"import_jobs":            1,
+			"import_job_errors":      1,
 		}
 		for table, wantCount := range expectedCounts {
 			total, tenantsSeen := countTableRowsTx(t, ctx, tx, table)
@@ -375,6 +382,8 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			`INSERT INTO link_clicks_hourly (link_id, hour, clicks) VALUES ($1, '2026-11-28T00:00:00Z', 1)`, linkAID)
 		execExpectDenied(t, ctx, tx, "insert link_clicks_daily",
 			`INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 1)`, tenantA, linkAID)
+		execExpectDenied(t, ctx, tx, "insert tenant_dimension_daily",
+			`INSERT INTO tenant_dimension_daily (tenant_id, day, dimension, value, clicks) VALUES ($1, '2026-11-28', 'country', 'US', 1)`, tenantA)
 		execExpectDenied(t, ctx, tx, "update audit_logs", `UPDATE audit_logs SET target_id = 'tamper'`)
 		execExpectDenied(t, ctx, tx, "delete webhook_deliveries", `DELETE FROM webhook_deliveries`)
 		execExpectDenied(t, ctx, tx, "delete import_jobs", `DELETE FROM import_jobs`)
@@ -454,6 +463,9 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO link_clicks_daily (tenant_id, link_id, day, clicks) VALUES ($1, $2, '2026-11-28', 1)`, tenantA, seededLinkID); err != nil {
 		t.Fatalf("seed link_clicks_daily: %v", err)
 	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO tenant_dimension_daily (tenant_id, day, dimension, value, clicks) VALUES ($1, '2026-11-28', 'country', 'CN', 1)`, tenantA); err != nil {
+		t.Fatalf("seed tenant_dimension_daily: %v", err)
+	}
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO audit_logs (tenant_id, actor_kind, action, target_type, target_id, request_id, metadata) VALUES ($1, 'system', 'link.create', 'link', 'rlsfail1', 'req-1', '{}'::jsonb)`, tenantA); err != nil {
 		t.Fatalf("seed audit: %v", err)
 	}
@@ -487,7 +499,7 @@ func TestRLSFailClosedWithoutTenantSetting(t *testing.T) {
 			}
 		}
 
-		for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors"} {
+		for _, table := range []string{"tenants", "links", "link_clicks_daily", "tenant_dimension_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors"} {
 			total, _ := countTableRowsTx(t, ctx, tx, table)
 			if total != 0 {
 				_ = tx.Rollback()
@@ -732,7 +744,7 @@ func TestWithTenantTxGuardrails(t *testing.T) {
 		t.Fatalf("withTenantTx(canceled) callback calls = %d, want 0", calls)
 	}
 
-	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors", "jobs"} {
+	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tenant_dimension_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors", "jobs"} {
 		var rlsEnabled, rlsForced bool
 		if err := store.db.QueryRowContext(ctx,
 			`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)`,

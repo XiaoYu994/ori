@@ -94,7 +94,7 @@ func newTestStoreWithOptions(t testing.TB, opts ...StoreOption) (*Store, int64) 
 		所有表写在同一条语句里，有没有外键都能清空。
 	*/
 	if _, err := db.ExecContext(ctx, `TRUNCATE links, tags, link_tags, api_keys, tenants,
-    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily,
+    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily, tenant_dimension_daily,
     users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
     webhooks, webhook_deliveries, otp_challenges, idempotency_keys,
     import_jobs, import_job_errors RESTART IDENTITY`); err != nil {

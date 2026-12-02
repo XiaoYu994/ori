@@ -13,6 +13,7 @@ import (
 	"ori/internal/analytics"
 	"ori/internal/analytics/click"
 	"ori/internal/link"
+	"ori/internal/link/redirect"
 )
 
 func TestRecordClicksWritesAggregates(t *testing.T) {
@@ -153,6 +154,13 @@ WHERE link_id = $1 AND day = '2026-11-11' AND dimension <> 'device'`, first.ID).
 	if lateRows != 0 {
 		t.Errorf("deleted link late dimension rows = %d, want 0", lateRows)
 	}
+	var lateTenantRows int
+	if err := store.db.QueryRow(`SELECT count(*) FROM tenant_dimension_daily WHERE tenant_id = $1 AND value = 'late.example'`, tenantID).Scan(&lateTenantRows); err != nil {
+		t.Fatalf("count deleted link late tenant dimensions: %v", err)
+	}
+	if lateTenantRows != 0 {
+		t.Errorf("deleted link late tenant dimension rows = %d, want 0", lateTenantRows)
+	}
 	if _, err := analytics.NewStore(store.db).PurgeLinkStatsBatch(ctx, second.ID, 100); err != nil {
 		t.Fatalf("PurgeLinkStatsBatch: %v", err)
 	}
@@ -164,6 +172,21 @@ WHERE link_id = $1 AND day = '2026-11-11' AND dimension <> 'device'`, first.ID).
 		if rows != 0 {
 			t.Errorf("deleted link %s rows = %d, want 0", tbl, rows)
 		}
+	}
+	// second 被回收后，其专有 country=unknown 行已从 tenant_dimension_daily 归零删除，而 first 的 country=US (3 次) 完好保留。
+	var remainUnknown int
+	if err := store.db.QueryRow(`SELECT count(*) FROM tenant_dimension_daily WHERE tenant_id = $1 AND dimension = 'country' AND value = 'unknown'`, tenantID).Scan(&remainUnknown); err != nil {
+		t.Fatalf("count unknown country in tenant_dimension_daily: %v", err)
+	}
+	if remainUnknown != 0 {
+		t.Errorf("purged second link country=unknown rows in tenant_dimension_daily = %d, want 0", remainUnknown)
+	}
+	var remainUS int64
+	if err := store.db.QueryRow(`SELECT clicks FROM tenant_dimension_daily WHERE tenant_id = $1 AND day = '2026-11-10' AND dimension = 'country' AND value = 'US'`, tenantID).Scan(&remainUS); err != nil {
+		t.Fatalf("select US clicks in tenant_dimension_daily: %v", err)
+	}
+	if remainUS != 3 {
+		t.Errorf("first link country=US clicks in tenant_dimension_daily = %d, want 3", remainUS)
 	}
 }
 
@@ -561,5 +584,75 @@ func BenchmarkRecordClicksBatchSizes(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+/*
+BenchmarkRecordClicksShardsAndAsyncCommit 对比单写入者同步提交与 LinkID 分片并行 + 事务级异步提交在真实 PG 上的吞吐倍数。
+*/
+func BenchmarkRecordClicksShardsAndAsyncCommit(b *testing.B) {
+	store, tenantID := newTestStore(b)
+	if _, err := store.db.Exec(`UPDATE tenants SET link_quota = 1000 WHERE id = $1`, tenantID); err != nil {
+		b.Fatalf("update quota: %v", err)
+	}
+	allIDs := make([]int64, 500)
+	for i := range allIDs {
+		allIDs[i] = createLink(b, store, tenantID, fmt.Sprintf("https://example.com/bench-sh-%d", i)).ID
+	}
+	hotIDs := allIDs[:50]
+	tailIDs := allIDs[50:]
+	ctx := context.Background()
+
+	const (
+		batchSize   = 1000
+		totalStream = 8000
+	)
+	stream := benchMixedClicks(hotIDs, tailIDs, totalStream)
+
+	modes := []struct {
+		name        string
+		shards      int
+		asyncCommit bool
+	}{
+		{name: "shards_1_sync", shards: 1, asyncCommit: false},
+		{name: "shards_4_sync", shards: 4, asyncCommit: false},
+		{name: "shards_4_async", shards: 4, asyncCommit: true},
+	}
+
+	for _, m := range modes {
+		rs := redirect.NewStore(store.db, redirect.WithAsyncCommit(m.asyncCommit))
+		buckets := make([][]click.Click, m.shards)
+		for _, c := range stream {
+			idx := int(uint64(c.LinkID) % uint64(m.shards))
+			buckets[idx] = append(buckets[idx], c)
+		}
+		b.Run(m.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				errCh := make(chan error, m.shards)
+				var wg sync.WaitGroup
+				for s := range m.shards {
+					wg.Add(1)
+					go func(items []click.Click) {
+						defer wg.Done()
+						for off := 0; off < len(items); off += batchSize {
+							end := min(off+batchSize, len(items))
+							if err := rs.RecordClicks(ctx, items[off:end]); err != nil {
+								errCh <- err
+								return
+							}
+						}
+					}(buckets[s])
+				}
+				wg.Wait()
+				close(errCh)
+				if err := <-errCh; err != nil {
+					b.Fatalf("RecordClicks: %v", err)
+				}
+			}
+			if elapsed := b.Elapsed(); elapsed > 0 {
+				b.ReportMetric(float64(totalStream)*float64(b.N)/elapsed.Seconds(), "clicks/s")
+			}
+		})
 	}
 }

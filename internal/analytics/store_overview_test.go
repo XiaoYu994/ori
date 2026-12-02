@@ -363,7 +363,7 @@ func TestOrgOverviewExplainPlansOnSyntheticData(t *testing.T) {
 	ctx := context.Background()
 	// LIFO：在 newTestAnalyticsStore 注册的 release/db.Close 之前清空合成大数据集，避免残留测试库。
 	t.Cleanup(func() {
-		_, _ = store.db.ExecContext(context.Background(), `TRUNCATE links, tags, link_tags, tenants, link_clicks_daily, link_dimension_daily, link_visitors_daily RESTART IDENTITY`)
+		_, _ = store.db.ExecContext(context.Background(), `TRUNCATE links, tags, link_tags, tenants, link_clicks_daily, link_dimension_daily, link_visitors_daily, tenant_dimension_daily RESTART IDENTITY`)
 	})
 
 	// 确保当月与上月日统计分区就绪。
@@ -444,6 +444,14 @@ CROSS JOIN (VALUES
 		t.Fatalf("seed link_dimension_daily: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx, `
+INSERT INTO tenant_dimension_daily (tenant_id, day, dimension, value, clicks)
+SELECT c.tenant_id, d.day, d.dimension, d.value, SUM(d.clicks)::bigint
+FROM link_clicks_daily c
+JOIN link_dimension_daily d ON d.link_id = c.link_id AND d.day = c.day
+GROUP BY c.tenant_id, d.day, d.dimension, d.value`); err != nil {
+		t.Fatalf("seed tenant_dimension_daily: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
 INSERT INTO link_visitors_daily (link_id, day, visitor_hash)
 SELECT l.id, d::date, decode(md5(l.id::text || '-' || d::text), 'hex')
 FROM links l
@@ -451,7 +459,7 @@ CROSS JOIN generate_series($1::date, $2::date, interval '4 day') AS d`, startKey
 		t.Fatalf("seed link_visitors_daily: %v", err)
 	}
 
-	if _, err := store.db.ExecContext(ctx, `ANALYZE tenants, links, tags, link_tags, link_clicks_daily, link_dimension_daily, link_visitors_daily`); err != nil {
+	if _, err := store.db.ExecContext(ctx, `ANALYZE tenants, links, tags, link_tags, link_clicks_daily, link_dimension_daily, link_visitors_daily, tenant_dimension_daily`); err != nil {
 		t.Fatalf("ANALYZE: %v", err)
 	}
 
@@ -475,19 +483,19 @@ CROSS JOIN generate_series($1::date, $2::date, interval '4 day') AS d`, startKey
 				name:    "overviewDailyTrend",
 				sqlText: overviewDailyTrendSQL,
 				args:    []any{startKey, toKey, tenantA, int32(30), fromKey},
-				wantIdx: "_tenant_id_day_clicks_link_id_idx",
+				wantIdx: "_tenant_id_day_clicks_link_id",
 			},
 			{
 				name:    "overviewDimensions",
 				sqlText: overviewDimensionsSQL,
 				args:    []any{tenantA, startKey, toKey, fromKey, int32(OverviewTopDimensionsLimit)},
-				wantIdx: "_tenant_id_day_clicks_link_id_idx",
+				wantIdx: "tenant_dimension_daily_",
 			},
 			{
 				name:    "overviewTopLinks",
 				sqlText: overviewTopLinksSQL,
 				args:    []any{fromKey, tenantA, startKey, toKey, int32(OverviewTopLinksLimit)},
-				wantIdx: "_tenant_id_day_clicks_link_id_idx",
+				wantIdx: "_tenant_id_day_clicks_link_id",
 			},
 			{
 				name:    "overviewTagBreakdown",

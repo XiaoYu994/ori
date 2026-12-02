@@ -52,10 +52,12 @@ redirector:
     country_header: ""
     mmdb_path: ""
   clicks:
-    # 16384 约占 2.6 MiB 缓冲，可兜住万级突发脉冲约 1.6s；单批 1000 条配合内存去重与 UNNEST 显著摊薄 PG 事务开销。
+    # 16384 总缓冲按 4 路 LinkID 分片均分，配合每批 1000 条内存去重、UNNEST 与事务级异步提交实现零行锁冲突并行写库。
     buffer: 16384
     batch_size: 1000
+    shards: 4
     flush_interval: "1s"
+    async_commit: true
 
 console:
   addr: ":8081"

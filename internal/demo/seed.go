@@ -303,6 +303,7 @@ WHERE m.user_id = ANY($2)
 
 	if len(tenantIDs) > 0 {
 		for _, q := range []string{
+			`DELETE FROM tenant_dimension_daily WHERE tenant_id = ANY($1)`,
 			`DELETE FROM link_tags WHERE tenant_id = ANY($1)`,
 			`DELETE FROM links WHERE tenant_id = ANY($1)`,
 			`DELETE FROM tags WHERE tenant_id = ANY($1)`,
@@ -850,6 +851,19 @@ FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::bigint[])
 			dimLinkIDs, dimDays, dimNames, dimValues, dimCounts,
 		); err != nil {
 			return analyticsSummary{}, fmt.Errorf("insert demo link_dimension_daily: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO tenant_dimension_daily (tenant_id, day, dimension, value, clicks)
+SELECT c.tenant_id, d.day, d.dimension, d.value, SUM(d.clicks)::bigint
+FROM link_clicks_daily c
+JOIN link_dimension_daily d
+  ON d.link_id = c.link_id
+ AND d.day = c.day
+WHERE c.link_id = ANY($1::bigint[])
+GROUP BY c.tenant_id, d.day, d.dimension, d.value`,
+			updLinkIDs,
+		); err != nil {
+			return analyticsSummary{}, fmt.Errorf("insert demo tenant_dimension_daily: %w", err)
 		}
 	}
 

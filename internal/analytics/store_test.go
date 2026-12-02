@@ -51,7 +51,7 @@ func newTestAnalyticsStore(t testing.TB, opts ...StoreOption) (*Store, int64) {
 	t.Cleanup(release)
 
 	if _, err := db.ExecContext(ctx, `TRUNCATE links, tags, link_tags, api_keys, tenants,
-    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily,
+    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily, tenant_dimension_daily,
     users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
     webhooks, webhook_deliveries, otp_challenges, idempotency_keys RESTART IDENTITY`); err != nil {
 		t.Fatalf("truncate: %v", err)
@@ -414,6 +414,7 @@ func TestEnsureAndDropStatsMonthlyPartitions(t *testing.T) {
 		`CREATE TABLE IF NOT EXISTS link_clicks_hourly_2019_01 PARTITION OF link_clicks_hourly FOR VALUES FROM ('2019-01-01 00:00:00+00') TO ('2019-02-01 00:00:00+00')`,
 		`CREATE TABLE IF NOT EXISTS link_dimension_daily_2019_01 PARTITION OF link_dimension_daily FOR VALUES FROM ('2019-01-01') TO ('2019-02-01')`,
 		`CREATE TABLE IF NOT EXISTS link_visitors_daily_2019_01 PARTITION OF link_visitors_daily FOR VALUES FROM ('2019-01-01') TO ('2019-02-01')`,
+		`CREATE TABLE IF NOT EXISTS tenant_dimension_daily_2019_01 PARTITION OF tenant_dimension_daily FOR VALUES FROM ('2019-01-01') TO ('2019-02-01')`,
 	} {
 		if _, err := store.db.ExecContext(ctx, ddl); err != nil {
 			t.Fatalf("create old test partition: %v", err)
@@ -423,11 +424,11 @@ func TestEnsureAndDropStatsMonthlyPartitions(t *testing.T) {
 		base := pgtx.UTCMonthStart(now)
 		for offset := 3; offset <= 5; offset++ {
 			m := base.AddDate(0, offset, 0)
-			for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily"} {
+			for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "tenant_dimension_daily"} {
 				_, _ = store.db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+tbl+"_"+m.Format("2006_01"))
 			}
 		}
-		for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily"} {
+		for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "tenant_dimension_daily"} {
 			_, _ = store.db.ExecContext(context.Background(), "DROP TABLE IF EXISTS "+tbl+"_2019_01")
 		}
 	})
@@ -436,8 +437,8 @@ func TestEnsureAndDropStatsMonthlyPartitions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DropExpiredStatsPartitions: %v", err)
 	}
-	if droppedStats < 3 {
-		t.Fatalf("droppedStats = %d, want >= 3", droppedStats)
+	if droppedStats < 4 {
+		t.Fatalf("droppedStats = %d, want >= 4", droppedStats)
 	}
 	droppedHourly, err := store.DropExpiredHourlyStatsPartitions(ctx, now, 30)
 	if err != nil {
@@ -448,7 +449,7 @@ func TestEnsureAndDropStatsMonthlyPartitions(t *testing.T) {
 	}
 
 	curSuffix := pgtx.UTCMonthStart(now).Format("2006_01")
-	for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily"} {
+	for _, tbl := range []string{"link_clicks_daily", "link_clicks_hourly", "link_dimension_daily", "link_visitors_daily", "tenant_dimension_daily"} {
 		for _, mustExist := range []string{tbl + "_default", tbl + "_" + curSuffix} {
 			var reg *string
 			if err := store.db.QueryRowContext(ctx, `SELECT to_regclass($1)::text`, mustExist).Scan(&reg); err != nil {
@@ -505,6 +506,11 @@ func TestStatsPartitionPruningAndPurgePKExplainAnalyze(t *testing.T) {
 					linkID, day); err != nil {
 					t.Fatalf("seed dimension: %v", err)
 				}
+			}
+			if _, err := store.db.ExecContext(ctx,
+				`INSERT INTO tenant_dimension_daily (tenant_id, day, dimension, value, clicks) VALUES ($1, $2, 'referrer', 'example.com', 10)`,
+				tenantID, day); err != nil {
+				t.Fatalf("seed tenant dimension: %v", err)
 			}
 			for v := range 10 {
 				var buf [8]byte
@@ -630,6 +636,34 @@ func TestStatsPartitionPruningAndPurgePKExplainAnalyze(t *testing.T) {
 		if remain != 0 {
 			t.Errorf("%s remaining rows after purge = %d, want 0", tbl, remain)
 		}
+	}
+	// lID 回收后，tenant_dimension_daily 精确扣减 lID 的 5 次/天，保留同租户 otherID 的 5 次/天（共 15 天 * 5 = 75）。
+	var remainTenantDimSum int64
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(clicks), 0) FROM tenant_dimension_daily WHERE tenant_id = $1`, tenantID,
+	).Scan(&remainTenantDimSum); err != nil {
+		t.Fatalf("sum tenant_dimension_daily after partial purge: %v", err)
+	}
+	if remainTenantDimSum != 75 {
+		t.Fatalf("tenant_dimension_daily sum after purging lID = %d, want 75", remainTenantDimSum)
+	}
+	for {
+		n, err := store.PurgeLinkStatsBatch(ctx, otherID, 200)
+		if err != nil {
+			t.Fatalf("PurgeLinkStatsBatch(otherID): %v", err)
+		}
+		if n < 200 {
+			break
+		}
+	}
+	var remainTenantDimRows int
+	if err := store.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM tenant_dimension_daily WHERE tenant_id = $1`, tenantID,
+	).Scan(&remainTenantDimRows); err != nil {
+		t.Fatalf("count tenant_dimension_daily after full purge: %v", err)
+	}
+	if remainTenantDimRows != 0 {
+		t.Fatalf("tenant_dimension_daily rows after full purge = %d, want 0", remainTenantDimRows)
 	}
 }
 

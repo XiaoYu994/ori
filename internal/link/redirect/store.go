@@ -35,12 +35,33 @@ WHERE l.code = $1
 
 // Store 实现公开短链跳转的 GetByCode 与点击批次写出 RecordClicks。
 type Store struct {
-	db *sql.DB
+	db          *sql.DB
+	asyncCommit bool
+}
+
+// StoreOption 配置公开跳转 PostgreSQL 存储的可选行为。
+type StoreOption func(*Store)
+
+/*
+WithAsyncCommit 控制 RecordClicks 事务是否开启局部 SET LOCAL synchronous_commit = off。
+仅影响点击统计写入事务（不改变连接池上其他事务的 ACID 同步刷盘级别），
+省去单批提交等待磁盘 WAL fsync 的开销；即使操作系统崩溃也绝不损坏数据库页。
+*/
+func WithAsyncCommit(enabled bool) StoreOption {
+	return func(s *Store) {
+		s.asyncCommit = enabled
+	}
 }
 
 // NewStore 包装已打开的数据库连接池。
-func NewStore(db *sql.DB) *Store {
-	return &Store{db: db}
+func NewStore(db *sql.DB, opts ...StoreOption) *Store {
+	s := &Store{db: db}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 /*

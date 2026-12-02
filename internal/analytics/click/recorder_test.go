@@ -141,7 +141,7 @@ func TestFlushesWhenBatchFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &memStore{}
 		reg := prometheus.NewRegistry()
-		r := New(store, discardLogger(), reg, Options{Buffer: 8, BatchSize: 2, Interval: time.Hour})
+		r := New(store, discardLogger(), reg, Options{Buffer: 8, BatchSize: 2, Shards: 1, Interval: time.Hour})
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -216,7 +216,7 @@ func TestRecordDropsWhenBufferFull(t *testing.T) {
 		}
 		var releaseOnce sync.Once
 		reg := prometheus.NewRegistry()
-		r := New(store, discardLogger(), reg, Options{Buffer: 2, BatchSize: 1, Interval: time.Hour})
+		r := New(store, discardLogger(), reg, Options{Buffer: 2, BatchSize: 1, Shards: 1, Interval: time.Hour})
 		t.Cleanup(func() {
 			releaseOnce.Do(func() { close(store.release) })
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -397,7 +397,7 @@ func TestDrainFullBatchError(t *testing.T) {
 			return storeErr
 		}}
 		reg := prometheus.NewRegistry()
-		r := New(store, discardLogger(), reg, Options{Buffer: 8, BatchSize: 2, Interval: time.Hour})
+		r := New(store, discardLogger(), reg, Options{Buffer: 8, BatchSize: 2, Shards: 1, Interval: time.Hour})
 		t.Cleanup(func() {
 			releaseOnce.Do(func() { close(release) })
 			_ = r.Close(context.Background())
@@ -473,7 +473,7 @@ func TestDrainStopsWhenCloseContextEnds(t *testing.T) {
 		}}
 		reg := prometheus.NewRegistry()
 		r := New(store, discardLogger(), reg, Options{
-			Buffer: 16, BatchSize: 2, Interval: time.Hour, WriteTimeout: 5 * time.Second,
+			Buffer: 16, BatchSize: 2, Shards: 1, Interval: time.Hour, WriteTimeout: 5 * time.Second,
 		})
 		t.Cleanup(func() {
 			releaseOnce.Do(func() { close(release) })
@@ -743,10 +743,10 @@ func TestFlushErrorLogIsThrottledWithSuppressedCount(t *testing.T) {
 
 func TestOptionsWithDefaults(t *testing.T) {
 	got := (Options{}).withDefaults()
-	if got.Buffer != DefaultBuffer || got.BatchSize != DefaultBatchSize ||
+	if got.Buffer != DefaultBuffer || got.BatchSize != DefaultBatchSize || got.Shards != DefaultShards ||
 		got.Interval != DefaultFlushInterval || got.WriteTimeout != DefaultWriteTimeout {
-		t.Fatalf("withDefaults() = %+v, want (%d, %d, %s, %s)",
-			got, DefaultBuffer, DefaultBatchSize, DefaultFlushInterval, DefaultWriteTimeout)
+		t.Fatalf("withDefaults() = %+v, want (%d, %d, %d, %s, %s)",
+			got, DefaultBuffer, DefaultBatchSize, DefaultShards, DefaultFlushInterval, DefaultWriteTimeout)
 	}
 }
 
@@ -767,6 +767,7 @@ func TestBurstFlushAndDrainZeroDrop(t *testing.T) {
 	r := New(store, discardLogger(), reg, Options{
 		Buffer:    4096,
 		BatchSize: 1000,
+		Shards:    1,
 		Interval:  time.Hour,
 	})
 
@@ -792,5 +793,118 @@ func TestBurstFlushAndDrainZeroDrop(t *testing.T) {
 	}
 	if len(batches) != 3 || batches[0] != 1000 || batches[1] != 1000 || batches[2] != 500 {
 		t.Errorf("batches = %v, want [1000 1000 500]", batches)
+	}
+}
+
+func TestShardedRecorderIsolatesLinkKeysAndFlushesConcurrently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shard1Blocked := make(chan struct{})
+		releaseShard1 := make(chan struct{})
+		var releaseOnce sync.Once
+
+		var (
+			mu          sync.Mutex
+			batchShards []uint64
+			counts      = make(map[int64]int)
+		)
+		store := &fnStore{fn: func(_ context.Context, clicks []Click) error {
+			rem := uint64(clicks[0].LinkID) % 4
+			for _, c := range clicks {
+				if uint64(c.LinkID)%4 != rem {
+					t.Errorf("mixed shard residues in single batch: %d vs %d", c.LinkID, clicks[0].LinkID)
+				}
+			}
+			if rem == 1 {
+				close(shard1Blocked)
+				<-releaseShard1
+			}
+			mu.Lock()
+			batchShards = append(batchShards, rem)
+			for _, c := range clicks {
+				counts[c.LinkID]++
+			}
+			mu.Unlock()
+			return nil
+		}}
+
+		reg := prometheus.NewRegistry()
+		r := New(store, discardLogger(), reg, Options{
+			Buffer:    16,
+			BatchSize: 2,
+			Shards:    4,
+			Interval:  time.Hour,
+		})
+		t.Cleanup(func() {
+			releaseOnce.Do(func() { close(releaseShard1) })
+			_ = r.Close(context.Background())
+		})
+
+		// 分片 1（LinkID=1, 5）触发刷盘并挂起；其余分片（LinkID=2, 6 -> 分片 2）不受阻塞照常刷盘落库。
+		record(r, 1)
+		record(r, 5)
+		synctest.Wait()
+		select {
+		case <-shard1Blocked:
+		default:
+			t.Fatal("shard 1 did not enter RecordClicks")
+		}
+
+		record(r, 2)
+		record(r, 6)
+		synctest.Wait()
+
+		mu.Lock()
+		got2, got6 := counts[2], counts[6]
+		mu.Unlock()
+		if got2 != 1 || got6 != 1 {
+			t.Fatalf("shard 2 blocked by shard 1: counts[2]=%d counts[6]=%d, want 1/1", got2, got6)
+		}
+
+		releaseOnce.Do(func() { close(releaseShard1) })
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := r.Close(ctx); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if counts[1] != 1 || counts[5] != 1 || len(batchShards) != 2 {
+			t.Fatalf("final counts=%v batchShards=%v", counts, batchShards)
+		}
+	})
+}
+
+func TestShardedWorkerPanicStopsAllShardsCleanly(t *testing.T) {
+	store := &fnStore{fn: func(_ context.Context, clicks []Click) error {
+		if clicks[0].LinkID%4 == 0 {
+			panic("shard-0 boom")
+		}
+		return nil
+	}}
+	reg := prometheus.NewRegistry()
+	r := New(store, discardLogger(), reg, Options{
+		Buffer:    16,
+		BatchSize: 1,
+		Shards:    4,
+		Interval:  time.Hour,
+	})
+	record(r, 1)
+	record(r, 4) // 触发分片 0 panic，进而安全关闭其余全部分片通道
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := r.Close(ctx)
+	if err == nil || !strings.Contains(err.Error(), "shard-0 boom") {
+		t.Fatalf("Close err = %v, want shard-0 boom", err)
+	}
+	if got := gatheredGauge(t, reg, stoppedMetricName); got != 1 {
+		t.Fatalf("%s = %v, want 1", stoppedMetricName, got)
+	}
+	// panic 停机后继续向任意分片写入都不应 panic，也不应误计为缓冲满丢弃。
+	for id := int64(1); id <= 8; id++ {
+		record(r, id)
+	}
+	if got := gatheredCounter(t, reg, droppedMetricName, nil); got != 0 {
+		t.Fatalf("dropped after panic = %v, want 0", got)
 	}
 }

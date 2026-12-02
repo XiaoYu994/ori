@@ -14,6 +14,7 @@ func TestMigration013PartitionedTablesAndDefault(t *testing.T) {
 		"link_clicks_hourly",
 		"link_dimension_daily",
 		"link_visitors_daily",
+		"tenant_dimension_daily",
 		"audit_logs",
 	} {
 		var relKind string

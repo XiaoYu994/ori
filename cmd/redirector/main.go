@@ -155,7 +155,7 @@ func run(configPath string) error {
 		httpx.NewLogLevelCollector(levelVar),
 	)
 
-	pgStore := redirect.NewStore(db)
+	pgStore := redirect.NewStore(db, redirect.WithAsyncCommit(cfg.Clicks.AsyncCommit))
 	var store redirector.LinkStore = linkmetrics.NewReader(pgStore, registry)
 	if cfg.RedisURL != "" {
 		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
@@ -204,6 +204,7 @@ func run(configPath string) error {
 		rec := click.New(pgStore, logger, registry, click.Options{
 			Buffer:    cfg.Clicks.Buffer,
 			BatchSize: cfg.Clicks.BatchSize,
+			Shards:    cfg.Clicks.Shards,
 			Interval:  cfg.Clicks.FlushInterval,
 		})
 		clicks = rec

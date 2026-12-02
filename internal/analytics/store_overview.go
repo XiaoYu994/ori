@@ -113,23 +113,15 @@ FROM windowed
 WHERE day >= $5::date
 ORDER BY day ASC`
 
-	overviewDimensionsSQL = `WITH active_link_days AS (
-    SELECT c.link_id, c.day
-    FROM link_clicks_daily c
-    WHERE c.tenant_id = $1
-      AND c.day BETWEEN $2::date AND $3::date
-),
-dim_agg AS (
+	overviewDimensionsSQL = `WITH dim_agg AS (
     SELECT d.dimension,
            d.value,
            GROUPING(d.dimension, d.value) AS grp_mask,
            COALESCE(SUM(d.clicks) FILTER (WHERE d.day >= $4::date), 0)::bigint AS clicks,
            COALESCE(SUM(d.clicks) FILTER (WHERE d.day < $4::date), 0)::bigint AS previous_clicks
-    FROM active_link_days a
-    JOIN link_dimension_daily d
-      ON d.link_id = a.link_id
-     AND d.day = a.day
-    WHERE d.day BETWEEN $2::date AND $3::date
+    FROM tenant_dimension_daily d
+    WHERE d.tenant_id = $1
+      AND d.day BETWEEN $2::date AND $3::date
       AND d.dimension IN ('referrer', 'device', 'browser', 'os', 'country', 'trigger')
     GROUP BY GROUPING SETS ((d.dimension, d.value), (d.dimension))
 ),

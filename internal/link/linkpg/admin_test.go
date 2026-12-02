@@ -675,6 +675,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`)
 				expiresAt = past
 			case i < 36:
 				deletedAt = now.Add(-time.Duration(i) * time.Minute)
+			case i < 80:
+				// 大量带未来过期时间的正常活跃短链，验证 idx_links_tenant_expiring 覆盖 expires_at 不退化全表扫描。
+				expiresAt = now.Add(30 * 24 * time.Hour)
 			}
 			if _, err := stmt.ExecContext(ctx, code, url, expiresAt, tid, disabledAt, deletedAt, bannedAt, banReason, banSource); err != nil {
 				t.Fatalf("insert synthetic link (%d,%d): %v", tIdx, i, err)

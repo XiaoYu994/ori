@@ -58,7 +58,9 @@ type RedirectorConfig struct {
 type ClicksConfig struct {
 	Buffer        int
 	BatchSize     int
+	Shards        int
 	FlushInterval time.Duration
+	AsyncCommit   bool
 }
 
 // LogValue 输出点击采集配置摘要。
@@ -66,7 +68,9 @@ func (c ClicksConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.Int("buffer", c.Buffer),
 		slog.Int("batch_size", c.BatchSize),
+		slog.Int("shards", c.Shards),
 		slog.Duration("flush_interval", c.FlushInterval),
+		slog.Bool("async_commit", c.AsyncCommit),
 	)
 }
 
@@ -103,7 +107,9 @@ type redirectorGeoIPYAML struct {
 type redirectorClicksYAML struct {
 	Buffer        *int             `yaml:"buffer"`
 	BatchSize     *int             `yaml:"batch_size"`
+	Shards        *int             `yaml:"shards"`
 	FlushInterval *config.Duration `yaml:"flush_interval"`
+	AsyncCommit   *bool            `yaml:"async_commit"`
 }
 
 // LogValue 掩码 VisitorSalt 与基础连接串。
@@ -185,7 +191,9 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		Clicks: ClicksConfig{
 			Buffer:        click.DefaultBuffer,
 			BatchSize:     click.DefaultBatchSize,
+			Shards:        click.DefaultShards,
 			FlushInterval: click.DefaultFlushInterval,
+			AsyncCommit:   click.DefaultAsyncCommit,
 		},
 	}
 	if cfg.GeoIP.CountryHeader != "" {
@@ -206,8 +214,14 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	if sec.Clicks.BatchSize != nil {
 		cfg.Clicks.BatchSize = *sec.Clicks.BatchSize
 	}
+	if sec.Clicks.Shards != nil {
+		cfg.Clicks.Shards = *sec.Clicks.Shards
+	}
 	if sec.Clicks.FlushInterval != nil {
 		cfg.Clicks.FlushInterval = sec.Clicks.FlushInterval.Std()
+	}
+	if sec.Clicks.AsyncCommit != nil {
+		cfg.Clicks.AsyncCommit = *sec.Clicks.AsyncCommit
 	}
 
 	if cfg.OpsAddr != "" && cfg.OpsAddr == cfg.Addr {
@@ -244,6 +258,9 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 	}
 	if cfg.Clicks.BatchSize <= 0 {
 		return RedirectorConfig{}, errors.New("redirector.clicks.batch_size must be positive")
+	}
+	if cfg.Clicks.Shards <= 0 || cfg.Clicks.Shards > 64 {
+		return RedirectorConfig{}, errors.New("redirector.clicks.shards must be between 1 and 64")
 	}
 	if cfg.Clicks.FlushInterval <= 0 {
 		return RedirectorConfig{}, errors.New("redirector.clicks.flush_interval must be positive")

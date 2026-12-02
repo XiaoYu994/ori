@@ -45,7 +45,7 @@ func openTestRedirectStore(t *testing.T) (*Store, *sql.DB, int64) {
 	t.Cleanup(release)
 
 	if _, err := db.ExecContext(ctx, `TRUNCATE links, api_keys, tenants,
-    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily,
+    link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily, tenant_dimension_daily,
     users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
     webhooks, webhook_deliveries RESTART IDENTITY`); err != nil {
 		t.Fatalf("truncate: %v", err)
