@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: >
     Single source of truth for Ori public redirector, operational probes,
-    and console v1 APIs (ADR 0042, ADR 0043).
+    and console v1 APIs.
 servers:
   - url: /
     description: Console / API base

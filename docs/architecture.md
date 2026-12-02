@@ -15,8 +15,8 @@
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
 | `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem)` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
-| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0047](adr/0047-sse-realtime-events.md)） |
-| `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
+| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)） |
+| `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0010](adr/0010-postgres-outbox-jobs-and-worker-isolation.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
 
 反向代理将 `/r/` 转到 `redirector`、将 `/api/v1/`（与前端 `/`）转到 `console`：`deploy/nginx.conf`（宿主机）与 `deploy/nginx.stack.conf`（容器栈）。
 
@@ -142,11 +142,11 @@ GET /r/{code} (同配 HEAD)
   -> writeMappedError (集中领域错误映射为 {code, message, details?})
 ```
 
-`timeout` 在全局中间件最内层控制 handler 与 `pgx` 查询时限；`http.Server` 的 `ReadTimeout`/`WriteTimeout` 恒为 `request_timeout + 5s`，留出完整请求体读取与 `504` 写出窗口。流式 SSE 路由（`GET /api/v1/events`）与流式 CSV 导出路由（`GET /api/v1/links/export`、`GET /api/v1/audit-logs/export`、`GET /api/v1/link-imports/{id}/errors.csv`）通过 `SetStreamRoutes` 豁免全局短超时与常规耗时直方图；SSE 在握手后切回长连接并按帧 `SetWriteDeadline` 防慢消费者阻塞（[ADR 0047](adr/0047-sse-realtime-events.md)），CSV 导出则借助 `csvx.StreamHTTP` 的 `io.Pipe` 沿请求 `ctx` 及时终止上游分页查询。
+`timeout` 在全局中间件最内层控制 handler 与 `pgx` 查询时限；`http.Server` 的 `ReadTimeout`/`WriteTimeout` 恒为 `request_timeout + 5s`，留出完整请求体读取与 `504` 写出窗口。流式 SSE 路由（`GET /api/v1/events`）与流式 CSV 导出路由（`GET /api/v1/links/export`、`GET /api/v1/audit-logs/export`、`GET /api/v1/link-imports/{id}/errors.csv`）通过 `SetStreamRoutes` 豁免全局短超时与常规耗时直方图；SSE 在握手后切回长连接并按帧 `SetWriteDeadline` 防慢消费者阻塞（[platform.md](domains/platform.md)），CSV 导出则借助 `csvx.StreamHTTP` 的 `io.Pipe` 沿请求 `ctx` 及时终止上游分页查询。
 
 ## 配置
 
-采用**「代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag」**分层模型（[ADR 0035](adr/0035-layered-config-and-secret-separation.md)），三进程按 `yaml.Node` 仅解码各自节点；可用 `make console ARGS="config dump"` 校验并脱敏输出生效配置。
+采用**「代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag」**分层模型（[ADR 0002](adr/0002-layered-config-and-secret-separation.md)），三进程按 `yaml.Node` 仅解码各自节点；可用 `make console ARGS="config dump"` 校验并脱敏输出生效配置。
 
 - **Env-only 连接串与密钥（11 个，严禁写入 YAML）**：`DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`（可选，`cmd/migrate` 专用 DDL 账号覆盖）、`REDIS_URL`（留空禁用缓存与分布式限流）、`VISITOR_SALT`（开统计时 `redirector` 必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`。
 - **配置入口与高频覆盖（13 个）**：`ORI_CONFIG`、`ADDR`、`OPS_ADDR`、`CONSOLE_ADDR`、`CONSOLE_OPS_ADDR`、`WORKER_ADDR`、`LOG_LEVEL`、`LOG_FORMAT`、`DRAIN_DELAY`、`TRUSTED_PROXIES`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`FEATURE_ANALYTICS`、`FEATURE_RISK_SCAN`。

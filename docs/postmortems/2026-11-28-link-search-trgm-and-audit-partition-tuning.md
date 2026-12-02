@@ -2,7 +2,7 @@
 
 ## 背景
 
-在实施闭环 B2（迁移 `027`，设计见 [links.md](../domains/links.md)、[jobs-integrations.md](../domains/jobs-integrations.md) 与 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）时，按本仓库「性能/索引改动先用实测举证」红线，在 PostgreSQL 17（`postgres:17-alpine`）独立测试库 `ori_b2_test` 灌入 **100,000 行 `links`**（Tenant 1 占 50,000 行，Tenant 2–20 均分其余 50,000 行）与 **100,000 行跨 6 个历史/当月分区的 `audit_logs`**（`2026-06` 至 `2026-11`，加 2 个预建未来分区与 `default` 共 9 个子表），对比迁移 `027` 前后、及真实运行时 `SET LOCAL ROLE ori_tenant` RLS 事务下的 `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)`。
+在实施闭环 B2（迁移 `027`，设计见 [links.md](../domains/links.md)、[jobs-integrations.md](../domains/jobs-integrations.md) 与 [ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)）时，按本仓库「性能/索引改动先用实测举证」红线，在 PostgreSQL 17（`postgres:17-alpine`）独立测试库 `ori_b2_test` 灌入 **100,000 行 `links`**（Tenant 1 占 50,000 行，Tenant 2–20 均分其余 50,000 行）与 **100,000 行跨 6 个历史/当月分区的 `audit_logs`**（`2026-06` 至 `2026-11`，加 2 个预建未来分区与 `default` 共 9 个子表），对比迁移 `027` 前后、及真实运行时 `SET LOCAL ROLE ori_tenant` RLS 事务下的 `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)`。
 
 ## 基准环境与数据集
 

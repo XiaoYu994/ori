@@ -4,7 +4,7 @@
 
 本域覆盖双轨凭证鉴权、可插拔登录与绑定、多身份防锁死、多设备会话治理、组织/成员/RBAC/API Key/邀请链接直兑，以及 PostgreSQL RLS 隔离边界。详细接口契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。
 
-- 关联核心 ADR：[ADR 0009](../adr/0009-process-split-and-credentials.md)（双进程与统一身份）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（PostgreSQL RLS）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（模块化插件架构）
+- 关联核心 ADR：[ADR 0001](../adr/0001-modular-monolith-and-package-boundaries.md)（三进程隔离、统一身份与可插拔扩展点）、[ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)（PostgreSQL RLS）
 
 ## 1. 双轨鉴权与安全边界（`console`）
 
@@ -63,7 +63,7 @@
 
 ## 6. 多租户 RLS 边界（16 张受保护表）
 
-所有租户作用域读写必须走 `withTenantTx` / `withTenantReadTx`（事务内 `SET LOCAL ROLE ori_tenant` + `set_config('app.tenant_id', $1, true)`），目前已覆盖全部 **16 张业务与计费外围表**：`tenants`、`links`、`link_clicks_daily`、`tenant_dimension_daily`、`tags`、`link_tags`、`api_keys`、`memberships`、`invitations`、`audit_logs`、`webhooks`、`webhook_deliveries`、`idempotency_keys`、`import_jobs`、`import_job_errors`、`jobs`（另登录前/跨租户白名单路径见 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）。
+所有租户作用域读写必须走 `withTenantTx` / `withTenantReadTx`（事务内 `SET LOCAL ROLE ori_tenant` + `set_config('app.tenant_id', $1, true)`），目前已覆盖全部 **16 张业务与计费外围表**：`tenants`、`links`、`link_clicks_daily`、`tenant_dimension_daily`、`tags`、`link_tags`、`api_keys`、`memberships`、`invitations`、`audit_logs`、`webhooks`、`webhook_deliveries`、`idempotency_keys`、`import_jobs`、`import_job_errors`、`jobs`（另登录前/跨租户白名单路径见 [ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)）。
 
 ## 7. 关键源码
 

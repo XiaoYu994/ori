@@ -1,4 +1,4 @@
-# 共享 YAML 配置文件参考模板（ADR 0035）。
+# 共享 YAML 配置文件参考模板。
 #
 # 使用方式：
 #   1. 复制为 config.yaml（已被 .gitignore / .dockerignore 忽略）按需修改；
@@ -8,7 +8,7 @@
 #      DATABASE_URL, REDIS_URL, VISITOR_SALT, OIDC_CLIENT_SECRET, GITHUB_CLIENT_SECRET,
 #      SMS_WEBHOOK_TOKEN, WEBHOOK_SECRET_KEY, SMTP_PASSWORD, RISK_GSB_API_KEY, RISK_LLM_API_KEY。
 
-# 内置可开关业务模块（ADR 0029；默认全开，极简单 PG 模式可设为 false；可用 FEATURE_* 环境变量覆盖）。
+# 内置可开关业务模块（默认全开，极简单 PG 模式可设为 false；可用 FEATURE_* 环境变量覆盖）。
 features:
   analytics: true
   risk_scan: true
@@ -45,7 +45,7 @@ log:
   level: "info"
   format: "text"
 
-# OpenTelemetry OTLP/HTTP 链路追踪（ADR 0032；endpoint 为空时关闭，可用 OTEL_EXPORTER_OTLP_ENDPOINT 覆盖）。
+# OpenTelemetry OTLP/HTTP 链路追踪（endpoint 为空时关闭，可用 OTEL_EXPORTER_OTLP_ENDPOINT 覆盖）。
 tracing:
   endpoint: ""
   sample_rate: 1.0
@@ -94,7 +94,7 @@ console:
     # GitHub OAuth 2.0 登录（需同时通过环境变量提供 GITHUB_CLIENT_SECRET，并配置 console.public_url）。
     github:
       client_id: ""
-    # 手机号短信验证码登录（ADR 0030；provider 取 "webhook" 或本地自测 "log"；webhook 令牌通过 SMS_WEBHOOK_TOKEN 注入）。
+    # 手机号短信验证码登录（provider 取 "webhook" 或本地自测 "log"；webhook 令牌通过 SMS_WEBHOOK_TOKEN 注入）。
     phone_otp:
       provider: ""
       webhook_url: ""
@@ -103,7 +103,7 @@ console:
       cooldown: "60s"
       max_per_hour: 5
       max_attempts: 5
-    # 邮箱一次性验证码登录（ADR 0037；provider 取 "smtp" 复用下方 smtp 配置，或本地自测 "log"）。
+    # 邮箱一次性验证码登录（provider 取 "smtp" 复用下方 smtp 配置，或本地自测 "log"）。
     email_otp:
       provider: ""
       ttl: "5m"
@@ -141,7 +141,7 @@ worker:
     gsb:
       base_url: "https://safebrowsing.googleapis.com"
       timeout: "3s"
-    # OpenAI 兼容 LLM 语义风控（ADR 0034；配置 base_url + model 后启用，密钥通过 RISK_LLM_API_KEY 注入）。
+    # OpenAI 兼容 LLM 语义风控（配置 base_url + model 后启用，密钥通过 RISK_LLM_API_KEY 注入）。
     llm:
       base_url: ""
       model: ""

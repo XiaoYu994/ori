@@ -28,7 +28,7 @@
 ## 二、全阶段上线前 6 问核对清单与 SQL 能力索引
 
 每个闭环合并前逐项核对：
-1. **入口与降级闭环**：控制台交互、空态与能力开关/权限降级（[ADR 0029](adr/0029-modular-feature-plugins.md)）是否一致？
+1. **入口与降级闭环**：控制台交互、空态与能力开关/权限降级（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)）是否一致？
 2. **数据与安全闭环**：新租户表是否授权 `ori_tenant`、`ENABLE ROW LEVEL SECURITY`（不加 `FORCE`）并配零 `OR` fail-closed 策略？写操作是否必写审计且不阻塞跳转？缓存失效/覆盖是否处理？
 3. **并发闭环**：是否存在双人编辑覆盖（乐观锁）、弱网重试（`Idempotency-Key`）或跨表锁序死锁？
 4. **异常与幂等闭环**：外呼超时、回调乱序、Redis 抖动或慢延迟是否会留下脏数据？
@@ -48,27 +48,27 @@
 
 ### 核心工程阶段（阶段 1–16）
 
-- [x] 阶段 1–4：随机 8 位 Base62 短码（[ADR 0002](adr/0002-random-short-codes.md)）、HTTP 路由命名空间（[ADR 0001](adr/0001-api-versioning-and-route-namespace.md)）、PostgreSQL 存储与 `golang-migrate` 迁移、优雅退出与中间件底座
-- [x] 阶段 5：Prometheus 自建 Registry、Redis 写穿读缓存、冷缓存 `singleflight` + 双路舱壁保护与异步 `ClickRecorder`（[ADR 0006](adr/0006-redis-cache-design.md)、[ADR 0007](adr/0007-async-click-recording.md)、[早期压测复盘](postmortems/2026-11-23-early-benchmarks-and-profiling.md)）
-- [x] 阶段 6–8：拆分 `cmd/redirector` 与 `cmd/console`（[ADR 0009](adr/0009-process-split-and-credentials.md)）、短链 CRUD 与点击日聚合、回环 `pprof` 剖析与单写入者保留取舍（[ADR 0007](adr/0007-async-click-recording.md)）
+- [x] 阶段 1–4：随机 8 位 Base62 短码（[ADR 0004](adr/0004-random-short-codes.md)）、HTTP 路由命名空间（[ADR 0003](adr/0003-http-api-contract-error-model-and-idempotency.md)）、PostgreSQL 存储与 `golang-migrate` 迁移、优雅退出与中间件底座
+- [x] 阶段 5：Prometheus 自建 Registry、Redis 写穿读缓存、冷缓存 `singleflight` + 双路舱壁保护与异步 `ClickRecorder`（[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)、[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)、[早期压测复盘](postmortems/2026-11-23-early-benchmarks-and-profiling.md)）
+- [x] 阶段 6–8：拆分 `cmd/redirector` 与 `cmd/console`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)）、短链 CRUD 与点击日聚合、回环 `pprof` 剖析与单写入者保留取舍（[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)）
 - [x] 阶段 9–10：租户限流、UTC 自然月创建配额（删除不返还）、`active/expired/disabled/banned` 独立状态与下架（[links.md](domains/links.md)）
-- [x] 阶段 11–13：用户/组织/RBAC（OIDC + GitHub）、`jobs` Outbox + 异步防 SSRF 风控、租户自助闭环与 `web/` 前端控制台（[ADR 0020](adr/0020-background-jobs-and-async-risk-scan.md)、[auth-tenancy.md](domains/auth-tenancy.md)）
-- [x] 阶段 14–16：不可变审计日志、Webhook 投递与异步邀请邮件、12 表 PostgreSQL RLS（[ADR 0028](adr/0028-postgres-rls-tenant-isolation.md)）、OpenTelemetry 追踪与 `logx` 宽访问日志（[ADR 0032](adr/0032-opentelemetry-tracing-and-log-correlation.md)）
-- [x] 架构审查加固 & 模块化插件演进：四批系统加固（`arch-check`、运维端口、可信代理、按月分区与 `DROP TABLE`）、`TxHook`/`AuthMethod`/`Module`/`WorkerModule` 插件架构、5 分钟短 TTL 减法、分层 YAML+Env 配置与分层 URL 风控漏斗（[ADR 0024](adr/0024-process-boundary-and-ops-isolation.md)、[ADR 0026](adr/0026-timeseries-partitioning-and-retention.md)、[ADR 0029](adr/0029-modular-feature-plugins.md)、[ADR 0034](adr/0034-layered-risk-scan-and-ai-judge.md)、[ADR 0035](adr/0035-layered-config-and-secret-separation.md)）
+- [x] 阶段 11–13：用户/组织/RBAC（OIDC + GitHub）、`jobs` Outbox + 异步防 SSRF 风控、租户自助闭环与 `web/` 前端控制台（[ADR 0010](adr/0010-postgres-outbox-jobs-and-worker-isolation.md)、[auth-tenancy.md](domains/auth-tenancy.md)）
+- [x] 阶段 14–16：不可变审计日志、Webhook 投递与异步邀请邮件、12 表 PostgreSQL RLS（[ADR 0006](adr/0006-postgres-rls-tenant-isolation.md)）、OpenTelemetry 追踪与 `logx` 宽访问日志（[ADR 0011](adr/0011-opentelemetry-tracing-and-log-correlation.md)）
+- [x] 架构审查加固 & 模块化插件演进：四批系统加固（`arch-check`、运维端口、可信代理、按月分区与 `DROP TABLE`）、`TxHook`/`AuthMethod`/`Module`/`WorkerModule` 插件架构、5 分钟短 TTL 减法、分层 YAML+Env 配置与分层 URL 风控漏斗（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0002](adr/0002-layered-config-and-secret-separation.md)、[ADR 0007](adr/0007-timeseries-partitioning-and-retention.md)、[jobs-integrations.md](domains/jobs-integrations.md)）
 - [ ] （可选练习）将 `Authorizer` 替换为 Casbin 实现验证策略模式边界
 
 ### SaaS 闭环演进（A1–C3）
 
 - [x] **闭环 A1 + 多通道 OTP**：全登录方式通用的直兑邀请链接（`orii_` 令牌 `token_hash`、终态剥离邮件载荷令牌）、Phone OTP 与 Email OTP 及统一 `otp_challenges` 模型（[auth-tenancy.md](domains/auth-tenancy.md)）
-- [x] **点击分析 V2**：Bot 去噪、6 维体系（淘汰 `client`）、零 I/O GeoIP、24h 小时分区表、扫码归因 `?qr=1` 与 PG UV 边界锁定（[ADR 0038](adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)、[analytics.md](domains/analytics.md)）
+- [x] **点击分析 V2**：Bot 去噪、6 维体系（淘汰 `client`）、零 I/O GeoIP、24h 小时分区表、扫码归因 `?qr=1` 与 PG UV 边界锁定（[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)、[analytics.md](domains/analytics.md)）
 - [x] **闭环 A2**：个人账号设置、多身份绑定/防并户/防锁死解绑、`Link CSRF` 防护与多设备会话 HOT Update 治理（[auth-tenancy.md](domains/auth-tenancy.md)）
 - [x] **闭环 A3**：RLS 全覆盖兜底、短链协作（`title`/`created_by`/乐观锁 `version`/30 天回收站）、多对多标签（`FOR SHARE` 防孤儿行）与前端 `React.lazy` 拆包自愈（[links.md](domains/links.md)、[web/README.md](../web/README.md)）
-- [x] **闭环 B1**：统一扁平错误模型（不做 2xx 信封）、OpenAPI 3.1 单一契约源双向校验、`Idempotency-Key` 写幂等与前端 Zod/RHF 表单升级（[ADR 0042](adr/0042-api-error-model-and-envelope-policy.md)、[ADR 0043](adr/0043-openapi-contract-and-idempotency-keys.md)、[platform.md](domains/platform.md)）
+- [x] **闭环 B1**：统一扁平错误模型（不做 2xx 信封）、OpenAPI 3.1 单一契约源双向校验、`Idempotency-Key` 写幂等与前端 Zod/RHF 表单升级（[ADR 0003](adr/0003-http-api-contract-error-model-and-idempotency.md)、[platform.md](domains/platform.md)）
 - [x] **闭环 B2**：短链 8 位精确探针 + `pg_trgm` GIN 与 `audit_logs` 分区裁剪、复合游标、受控 JSONB 探针及 10 万行 `EXPLAIN` 实证（[B2 调优复盘](postmortems/2026-11-28-link-search-trgm-and-audit-partition-tuning.md)）
-- [x] **闭环 B3**：`internal/platform/ratelimit/redisrl` 分布式 Lua GCRA 限流与平滑降级、多副本缓存击穿实测取舍、`internal/platform/chaos` 混沌演练、PG 线上诊断 SOP 与前端 429 倒计时（[ADR 0045](adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)、[B3 复盘](postmortems/2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md)）
+- [x] **闭环 B3**：`internal/platform/ratelimit/redisrl` 分布式 Lua GCRA 限流与平滑降级、多副本缓存击穿实测取舍、`internal/platform/chaos` 混沌演练、PG 线上诊断 SOP 与前端 429 倒计时（[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)、[B3 复盘](postmortems/2026-11-28-b3-distributed-ratelimit-cache-and-chaos.md)）
 - [x] **闭环 C1**：组织级宏观数据看板（`GET /api/v1/analytics/overview`，零迁移 `REPEATABLE READ` + 5 条分析 SQL + 10 万级跨分区实证 + `features/overview/` 手绘风 SVG 图表，[analytics.md](domains/analytics.md)）
-- [x] **闭环 C2**：SSE 跨副本实时事件推送（`worker -> Redis Pub/Sub -> console serve (GET /api/v1/events) -> web` 零迁移 Notify-then-Fetch、流式路由短超时豁免、单连接复用 Pub/Sub、停机广播与 `useEventSource` 缓存联动，[ADR 0047](adr/0047-sse-realtime-events.md)、[platform.md](domains/platform.md)）
-- [x] **垂直模块与底座分层重构**：抽离 `internal/pgtx` 并瘦身 `internal/console` 为纯控制面 HTTP 外壳，退役旧 `postgres` 包，按垂直域拆分 `webhook`/`analytics`/`risk`/`sse`/`audit`/`identity`/`link` 并将 14 个零业务依赖底座包统一归位至 `internal/platform/`（含 `pgdb`/`redisdb`），由 `make arch-check` 锁定单向 DAG 依赖（[ADR 0048](adr/0048-vertical-module-package-layout.md)、[architecture.md](architecture.md)）
+- [x] **闭环 C2**：SSE 跨副本实时事件推送（`worker -> Redis Pub/Sub -> console serve (GET /api/v1/events) -> web` 零迁移 Notify-then-Fetch、流式路由短超时豁免、单连接复用 Pub/Sub、停机广播与 `useEventSource` 缓存联动，[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)、[platform.md](domains/platform.md)）
+- [x] **垂直模块与底座分层重构**：抽离 `internal/pgtx` 并瘦身 `internal/console` 为纯控制面 HTTP 外壳，退役旧 `postgres` 包，按垂直域拆分 `webhook`/`analytics`/`risk`/`sse`/`audit`/`identity`/`link` 并将 14 个零业务依赖底座包统一归位至 `internal/platform/`（含 `pgdb`/`redisdb`），由 `make arch-check` 锁定单向 DAG 依赖（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[architecture.md](architecture.md)）
 - [x] **闭环 C3**：CSV 批量导入与流式导出报表闭环（`internal/platform/csvx` `io.Pipe` + 公式注入防御、`GET /api/v1/{links,audit-logs}/export` Keyset 流式导出、`POST /api/v1/links/bulk` 部分成功批量操作、`/api/v1/link-imports*` + `link.bulk_import` 断点分块与 `unnest` 批量落库、14 表 RLS 扩展、前端 `@tanstack/react-virtual` 虚拟列表与 `BulkImportDialog`，[links.md](domains/links.md)、[jobs-integrations.md](domains/jobs-integrations.md)、[platform.md](domains/platform.md)、[C3 复盘](postmortems/2026-11-29-c3-bulk-import-unnest-vs-copy-and-streaming-export.md)）
 - [x] **体验与治理完善 + 一键演示环境**：短链自动抓取标题（`internal/platform/webmeta` + `POST /api/v1/links/fetch-title`）与 `unique_visitors` 原子维护及排序（迁移 `030`）、组织重命名/退出/软删解散与 `tenant.purge` 异步回收（迁移 `031`）、`audit_logs` `actor_kind`/`actor_id` 过滤与 Webhook `link.restored` / `429 Retry-After` 完善（迁移 `032`），以及 `console demo seed [--reset]` + `DemoAuthMethod`（`DEMO_MODE`）+ `make demo` 一键演示栈（[links.md](domains/links.md)、[analytics.md](domains/analytics.md)、[auth-tenancy.md](domains/auth-tenancy.md)、[jobs-integrations.md](domains/jobs-integrations.md)、[platform.md](domains/platform.md)）
-- [x] **点击分片并行落库与分析表结构深度调优**：`click.Recorder` 按 `LinkID` 分片并行写入 + 点击事务级 `synchronous_commit = off`（实测写吞吐提升 `3.7x ~ 8.3x`）、迁移 `033` 引入按月分区与 RLS 保护的 `tenant_dimension_daily` 租户维度预聚合表（16 表 RLS，组织看板维度聚合提速 `180.5x`）、重建 `idx_links_tenant_expiring` 覆盖 `expires_at` 消除 `status=expired` 全表扫描、单链统计单遍窗口查询与零访客表扫描，以及 `linkcache.DeleteCodes` 缓存键事实源收口（[ADR 0007](adr/0007-async-click-recording.md)、[analytics.md](domains/analytics.md)、[links.md](domains/links.md)、[分片与预聚合调优复盘](postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)）
+- [x] **点击分片并行落库与分析表结构深度调优**：`click.Recorder` 按 `LinkID` 分片并行写入 + 点击事务级 `synchronous_commit = off`（实测写吞吐提升 `3.7x ~ 8.3x`）、迁移 `033` 引入按月分区与 RLS 保护的 `tenant_dimension_daily` 租户维度预聚合表（16 表 RLS，组织看板维度聚合提速 `180.5x`）、重建 `idx_links_tenant_expiring` 覆盖 `expires_at` 消除 `status=expired` 全表扫描、单链统计单遍窗口查询与零访客表扫描，以及 `linkcache.DeleteCodes` 缓存键事实源收口（[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)、[analytics.md](domains/analytics.md)、[links.md](domains/links.md)、[分片与预聚合调优复盘](postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)）

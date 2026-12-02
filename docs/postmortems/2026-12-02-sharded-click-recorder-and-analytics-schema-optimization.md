@@ -2,14 +2,14 @@
 
 - 日期：2026-12-02
 - 来源：架构审查与性能压测实证
-- 关联：[ADR 0007](../adr/0007-async-click-recording.md)、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)、[ADR 0038](../adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)、迁移 `033`
+- 关联：[ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)、[ADR 0007](../adr/0007-timeseries-partitioning-and-retention.md)、[ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)、迁移 `033`
 
 ## 现象与影响
 
 在 v1.0.2 落地 `batch=1000` 单写入者批聚合后，进一步围绕「能否引入 Redis 消息队列提升点击上限」与「全库 23 张表 / 86 个索引是否存在结构性查询瓶颈」展开深度实测审查，定位出五项真实瓶颈与认知偏差：
 
 1. **单写入者串行瓶颈与长尾低折叠率**：`click.Recorder` 仅运行单一后台协程，在 PostgreSQL 执行多表 B-Tree 更新的 `40~150ms` 窗口内完全串行；500 条均匀长尾分布下单批混杂全部短链，内存去重折叠率极低，吞吐跌至 `5,539 clicks/s`。
-2. **组织看板维度聚合（`OV_3`）跨表大扫描**：因 `link_dimension_daily` 不含 `tenant_id`（遵循 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md) 不在高基数单链子表冗余租户列），`GET /api/v1/analytics/overview` 被迫将 `link_clicks_daily` 与 `link_dimension_daily` 全月分区做大表 Join，3 万链 / 36 万维度行下耗时 **`199.61 ms`**、读取 **`4,622` 页**（10 万链标杆压测下更高达 `407.3 ms` / `388,829` 逻辑页读）。
+2. **组织看板维度聚合（`OV_3`）跨表大扫描**：因 `link_dimension_daily` 不含 `tenant_id`（遵循 [ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md) 不在高基数单链子表冗余租户列），`GET /api/v1/analytics/overview` 被迫将 `link_clicks_daily` 与 `link_dimension_daily` 全月分区做大表 Join，3 万链 / 36 万维度行下耗时 **`199.61 ms`**、读取 **`4,622` 页**（10 万链标杆压测下更高达 `407.3 ms` / `388,829` 逻辑页读）。
 3. **单链统计详情（`Stats`）冗余扫描**：迁移 `030` 已在 `link_clicks_daily` 原子维护 `unique_visitors`，但单链详情仍额外扫描 `link_visitors_daily` 分区表执行 `COUNT(*) GROUP BY day`，且对同一时间窗连发 4 条维度 SQL 重复扫描分区。
 4. **部分索引 `idx_links_tenant_expiring` 漏列退化全表扫描**：原索引仅建在 `(tenant_id, id DESC) WHERE ... expires_at IS NOT NULL`。当租户存在大量带未来有效期的活跃短链时，管理端筛选 `status=expired`（`expires_at <= now()`）会放弃索引退化为全表 `Seq Scan` + `Sort`。
 5. **`links` 主表“伪 HOT Update”认知盲区**：旧注释认为“不给 `last_clicked_at` 建索引即可保护 `links` 的 HOT Update”，实测证明由于 `clicks` 与 `unique_visitors` 持有排序部分索引，`links` 在点击更新下的 HOT 比例恒为 **`0.00%`**。

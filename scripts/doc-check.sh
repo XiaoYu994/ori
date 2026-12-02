@@ -3,8 +3,8 @@
 # 1. Markdown 相对路径链接全部指向真实存在的文件（跳过代码块与行内代码）；
 # 2. docs/adr/、docs/domains/、docs/postmortems/ 目录索引零遗漏；
 # 3. Markdown 文档零悬空 ADR NNNN 引用；
-# 4. 代码注释、脚本与 Makefile 不绑定 ADR NNNN 编号（跳过 migrations/ 历史 SQL）；
-# 5. 新增 ADR 具备必备决策章节（状态 / 背景 / 不做什么 / 后果，豁免早期 0001-0002）；
+# 4. 代码注释、配置文件、脚本与 Makefile 不绑定 ADR NNNN 编号（跳过 migrations/ 历史 SQL）；
+# 5. 所有 ADR 具备必备决策章节（状态 / 背景 / 不做什么 / 后果）且篇幅 <= 100 行；
 # 6. 活文档反引号内的仓库路径与 make 目标真实存在（豁免 gitignore 运行期生成物）；
 # 7. 活文档 <!-- last-reviewed: YYYY-MM-DD --> 新鲜度软提醒（仅 WARN，不阻断 CI）。
 set -eu
@@ -20,12 +20,18 @@ ROOT = Path(".").resolve()
 errors: list[str] = []
 warnings: list[str] = []
 
-# 1. 收集有效 ADR 编号（以 docs/adr/NNNN-*.md 为唯一事实来源）
+# 1. 收集有效 ADR 编号（以 docs/adr/NNNN-*.md 为唯一事实来源，校验从 0001 连续无重号）
 adr_dir = ROOT / "docs" / "adr"
 valid_adrs: set[str] = set()
 adr_files = sorted(adr_dir.glob("[0-9][0-9][0-9][0-9]-*.md"))
-for f in adr_files:
-    valid_adrs.add(f.name[:4])
+for idx, f in enumerate(adr_files, 1):
+    num = f.name[:4]
+    expected = f"{idx:04d}"
+    if num != expected:
+        errors.append(
+            f"docs/adr/{f.name}: expected contiguous ADR number {expected}, got {num}"
+        )
+    valid_adrs.add(num)
 
 if not valid_adrs:
     errors.append("docs/adr: no ADR files matching [0-9]{4}-*.md found")
@@ -132,14 +138,30 @@ for md in sorted(md_files):
                 if num not in valid_adrs:
                     errors.append(f"{rel_md}:{lno}: dangling reference -> ADR {num}")
 
-# 4b. 禁止源码、脚本与 Makefile 绑定 ADR NNNN 编号（跳过 migrations/）
+# 4b. 禁止源码、配置文件、脚本与 Makefile 绑定 ADR NNNN 编号（跳过 migrations/）
 code_adr_re = re.compile(r"ADR\s+\d{4}")
 code_files: set[Path] = set()
-if (ROOT / "Makefile").is_file():
-    code_files.add(ROOT / "Makefile")
+for root_rel in [
+    "Makefile",
+    ".env.example",
+    ".gitignore",
+    "config.example.yaml",
+    "docker-compose.yml",
+    "api/openapi.yaml",
+]:
+    p = ROOT / root_rel
+    if p.is_file():
+        code_files.add(p)
 
 code_suffixes = {".go", ".ts", ".tsx", ".js", ".jsx", ".sh", ".yml", ".yaml"}
-for base in [ROOT / "cmd", ROOT / "internal", ROOT / "web" / "src", ROOT / "scripts", ROOT / ".github"]:
+for base in [
+    ROOT / "cmd",
+    ROOT / "internal",
+    ROOT / "web" / "src",
+    ROOT / "scripts",
+    ROOT / "deploy",
+    ROOT / ".github",
+]:
     if not base.exists():
         continue
     for f in base.rglob("*"):
@@ -157,13 +179,13 @@ for f in sorted(code_files):
                 f"{rel_f}:{lno}: code comment must explain Why inline instead of binding to {m.group(0)}"
             )
 
-# 5. 检查 ADR 必备决策章节（豁免早期 0001-0002）
+# 5. 检查 ADR 必备决策章节与篇幅上限
 for adr in adr_files:
-    num = int(adr.name[:4])
-    if num < 6:
-        continue
     rel_adr = adr.relative_to(ROOT)
-    lines = [l for _, l in iter_non_fence_lines(adr.read_text(encoding="utf-8"))]
+    raw_lines = adr.read_text(encoding="utf-8").splitlines()
+    if len(raw_lines) > 100:
+        errors.append(f"{rel_adr}: {len(raw_lines)} lines exceeds 100-line ADR limit")
+    lines = [l for _, l in iter_non_fence_lines("\n".join(raw_lines))]
     has_status = any(l.strip().startswith("- 状态：") for l in lines)
     has_background = any(l.strip().startswith("## 背景") for l in lines)
     has_outcome = any(l.strip() == "## 后果" for l in lines)
@@ -200,6 +222,8 @@ for p in (ROOT / "docs").glob("*.md"):
     if p.is_file():
         living_anchor_docs.add(p)
 for p in domain_files:
+    living_anchor_docs.add(p)
+for p in adr_files:
     living_anchor_docs.add(p)
 
 makefile_path = ROOT / "Makefile"

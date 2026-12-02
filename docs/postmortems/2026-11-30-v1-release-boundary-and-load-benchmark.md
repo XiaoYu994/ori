@@ -16,7 +16,7 @@
 | **验收日期** | 2026-11-30 |
 | **前置收口提交** | `4a4c8e2`（修复窄屏统计页溢出、回收站虚拟列表缓存与导入标签预检）、`6700534`（修正静态托管与 RLS 文档） |
 | **关联文档** | [早期基准压测汇总（2026-11-23）](2026-11-23-early-benchmarks-and-profiling.md)、[架构总览](../architecture.md)、[运维手册](../runbook.md) |
-| **涉架构依据** | [ADR 0006](../adr/0006-redis-cache-design.md)、[ADR 0007](../adr/0007-async-click-recording.md)、[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)、[ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md) |
+| **涉架构依据** | [ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)、[ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)、[ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)、[ADR 0010](../adr/0010-postgres-outbox-jobs-and-worker-isolation.md) |
 
 ### 六大核心性能标杆（单实例 · 8 vCPU / 5.8 GiB）
 
@@ -169,7 +169,7 @@ xychart-beta
   - `ori_clicks_dropped_total` = **`566,061`**
   - 核对公式 1：`100,068 + 566,061 = 666,129` **≡ 精确等于 `302` 总数**（零漏记、零错账）
   - 核对公式 2：DB `SUM(links.clicks)` 实际增量 = **`100,068` ≡ 精确等于写出成功数**
-  - **架构解读**：单热链场景因 100 条同链接同 UA 点击可合并为 1 行 SQL 更新，异步批写可达 **6,022 ~ 6,378 clicks/s**；在多长尾多维度真实混流下，单写入者稳定写库能力为 **1,668 clicks/s**，超出部分按 [ADR 0007](../adr/0007-async-click-recording.md) 有界通道直接丢弃以绝对保障跳转主路径 P99 稳定在 `9 ms`。
+  - **架构解读**：单热链场景因 100 条同链接同 UA 点击可合并为 1 行 SQL 更新，异步批写可达 **6,022 ~ 6,378 clicks/s**；在多长尾多维度真实混流下，单写入者稳定写库能力为 **1,668 clicks/s**，超出部分按 [ADR 0009](../adr/0009-click-recording-and-analytics-storage.md) 有界通道直接丢弃以绝对保障跳转主路径 P99 稳定在 `9 ms`。
 - **内存与协程零泄漏采样曲线**：
 
 | 采样时刻 | `0s`（起压前） | `10s` | `20s` | `30s` | `40s` | `50s` | `60s`（压测尾） | `62.5s`（排空后） |

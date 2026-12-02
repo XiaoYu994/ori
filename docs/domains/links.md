@@ -4,7 +4,7 @@
 
 本域覆盖短链全生命周期：公开跳转 `/r/{code}`、Redis 读缓存、短链 CRUD、月创建配额、状态机与封禁下架、团队协作乐观锁、30 天回收站、多对多标签与双路检索。HTTP 请求/响应字段与错误码以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构与索引以 [migrations/](../../migrations) 为准。
 
-- 关联核心 ADR：[ADR 0001](../adr/0001-api-versioning-and-route-namespace.md)（命名空间）、[ADR 0002](../adr/0002-random-short-codes.md)（随机短码）、[ADR 0006](../adr/0006-redis-cache-design.md)（Redis 缓存）、[ADR 0010](../adr/0010-app-level-referential-integrity.md)（无外键）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0043](../adr/0043-openapi-contract-and-idempotency-keys.md)（幂等键）
+- 关联核心 ADR：[ADR 0003](../adr/0003-http-api-contract-error-model-and-idempotency.md)（命名空间与写幂等）、[ADR 0004](../adr/0004-random-short-codes.md)（随机短码）、[ADR 0005](../adr/0005-app-level-referential-integrity.md)（无外键）、[ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)（Redis 缓存）
 
 ## 1. 公开跳转与 Redis 写穿缓存（`redirector` + `link/linkcache`）
 

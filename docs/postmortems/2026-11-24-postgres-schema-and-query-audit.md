@@ -2,7 +2,7 @@
 
 - 日期：2026-11-24
 - 来源：架构审查 + PostgreSQL 17 `EXPLAIN (ANALYZE, BUFFERS)` 实测
-- 关联：迁移 `010`、[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)、[analytics.md](../domains/analytics.md)、[jobs-integrations.md](../domains/jobs-integrations.md)
+- 关联：迁移 `010`、[ADR 0010](../adr/0010-postgres-outbox-jobs-and-worker-isolation.md)、[analytics.md](../domains/analytics.md)、[jobs-integrations.md](../domains/jobs-integrations.md)
 
 ## 现象与影响
 

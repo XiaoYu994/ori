@@ -4,7 +4,7 @@
 
 本域覆盖三进程运行时边界、HTTP 洋葱中间件与错误模型、OpenAPI 3.1 契约与写幂等、分布式限流、分层配置体系，以及日志/指标/链路追踪三支柱协同。具体 HTTP Schema 见 [api/openapi.yaml](../../api/openapi.yaml)，全部配置默认值见 [config.example.yaml](../../config.example.yaml)。
 
-- 关联核心 ADR：[ADR 0024](../adr/0024-process-boundary-and-ops-isolation.md)（进程边界与运维隔离）、[ADR 0032](../adr/0032-opentelemetry-tracing-and-log-correlation.md)（OTel 与日志关联）、[ADR 0035](../adr/0035-layered-config-and-secret-separation.md)（分层配置）、[ADR 0042](../adr/0042-api-error-model-and-envelope-policy.md)（错误模型与信封边界）、[ADR 0043](../adr/0043-openapi-contract-and-idempotency-keys.md)（OpenAPI 与幂等）、[ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)（分布式限流）、[ADR 0047](../adr/0047-sse-realtime-events.md)（SSE 跨副本实时事件推送）
+- 关联核心 ADR：[ADR 0001](../adr/0001-modular-monolith-and-package-boundaries.md)（进程边界与运维隔离）、[ADR 0002](../adr/0002-layered-config-and-secret-separation.md)（分层配置）、[ADR 0003](../adr/0003-http-api-contract-error-model-and-idempotency.md)（错误模型、OpenAPI 与写幂等）、[ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)（分布式限流与跨副本 Pub/Sub）、[ADR 0011](../adr/0011-opentelemetry-tracing-and-log-correlation.md)（OTel 与日志关联）
 
 ## 1. 进程边界、运维隔离与静态门禁
 
@@ -38,10 +38,11 @@
   - `2xx` 成功 → `context.WithoutCancel` 保存响应体与白名单头（`Content-Type`/`Location`/`ETag`），24h 内重放附带 `Idempotency-Replayed: true`；
   - 非 `2xx` 或 `panic` → 立即释放键占用不锁死重试。`worker` `idempotency_keys.cleanup` 定期批删过期记录。
 
-## 4. 两级限流与慢依赖弹性（`ratelimit` + `redisrl`）
+## 4. 两级限流、慢依赖弹性与跨副本 SSE 推送
 
 - **零依赖内核与分布式子包**：`internal/platform/ratelimit` 保持零外部基础设施依赖（仅 `time/rate`，供 `safehttp`、`sms` 与本地降级复用）；`internal/platform/ratelimit/redisrl` 封装 Redis Lua GCRA 原子限流（基于 Redis 服务端 `TIME` 防多副本时钟漂移、单键 `<rps>:<burst>|<tat_us>` 改值即生效、超限不写键、按回满时间设 `PX` 过期）。
 - **自动降级与取消边界**：`REDIS_URL` 非空时，`console` 鉴权前按源 IP（本地有界 LRU 上限 65536）与按租户限流自动切为 `redisrl`（单次调用受 `200ms` 子超时限制）；Redis 故障或超时时记录 `ori_ratelimit_fallback_total` 并平滑回落本地桶。**若父 `ctx` 已取消或超时（`Canceled`/`DeadlineExceeded`），立即短路不碰本地桶、不计 fallback、不误报 429**。
+- **跨副本 SSE 实时推送（`GET /api/v1/events`，`internal/platform/events` + `internal/sse`）**：`REDIS_URL != ""` 时挂载 `ModuleEvents` 并暴露 `capabilities.features.events=true`（无 Redis 极简模式不挂载返回 `404`）；单副本复用 **1 条 `*redis.PubSub` 连接**按活跃租户引用计数动态 `SUBSCRIBE`/`UNSUBSCRIBE` `tenant:<id>:events`（零 SQL 迁移，**Notify-then-Fetch**：携带 `Last-Event-ID` 重连或 Pub/Sub 恢复后下发 `event: resync` 驱动前端 TanStack Query 重查数据库真值）。入口要求 `PermLinksRead`，下发前逐事件二次过滤（`webhook.*` 仅推给具备 `PermWebhooksRead` 的 `ActorUser`）；流内锁定 `25s` 心跳、`15m` 最大存活、每帧 `http.ResponseController.SetWriteDeadline(5s)` 写完归零、`32` 条有界缓冲与单主体 `5` 并发上限，并监听 `SetDraining` 停机广播立即退出绝不阻塞优雅停机；前端使用 `fetch()` + `ReadableStream` 实现 `useEventSource`（原生 `EventSource` 无法携带 `X-Org-ID` 头及精细控制 `401`/`429`/切后台暂停）。明确**不建离线事件历史表或 Redis Streams 重放**，**不引入 WebSocket 或点击实时跳表**，也**不在 `REDIS_URL` 外增设 `FEATURE_EVENTS` 或心跳/缓冲配置开关**。
 
 ## 5. 分层配置与可观测性三支柱
 

@@ -4,7 +4,7 @@
 
 本域覆盖 `redirector` 异步点击采集、Bot 去噪、6 维分类与零 I/O 地域解析、按天盐访客 UV、日/小时月分区表与保留期治理、单链统计与组织级宏观数据看板。API 契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表与分区定义以 [migrations/](../../migrations) 为准。
 
-- 关联核心 ADR：[ADR 0007](../adr/0007-async-click-recording.md)（按链分片异步写入）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（按月分区与保留期）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`FEATURE_ANALYTICS` 裁剪）、[ADR 0038](../adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)（UV 持久边界与 Bot/GeoIP 决策）
+- 关联核心 ADR：[ADR 0001](../adr/0001-modular-monolith-and-package-boundaries.md)（`FEATURE_ANALYTICS` 模块裁剪）、[ADR 0007](../adr/0007-timeseries-partitioning-and-retention.md)（按月分区与保留期）、[ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)（按链分片异步写入与统计存储边界）
 
 ## 1. 异步采集与按链分片并行写入链（`analytics/click` + `link/redirect`）
 
@@ -17,7 +17,7 @@
   5. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`；通过 `ON CONFLICT DO NOTHING RETURNING link_id, day` 统计本次真正新增的非爬虫访客日记录，并在同一语句原子累加 `link_clicks_daily.unique_visitors`）；
   6. `links.clicks` 累加、`links.unique_visitors` 原子累加（由迁移 [030_link_unique_visitors.up.sql](../../migrations/030_link_unique_visitors.up.sql) 初始化回填并建立 `idx_links_tenant_uv_id`）与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）；
   7. `tenant_dimension_daily`（按 `(tenant_id, day, dimension, value)` 升序排在事务最末尾写入，紧邻 `COMMIT` 持锁 `< 0.5ms`，实测吞吐优于 16 路条带化表 `16%` 且跨分片零死锁）。
-  - **实测边界与演进路线**：升级至 4 分片 + 事务级异步提交后，真实 PG 17（含 30% 新增独立访客）实测吞吐达 50 热链 **`86,836 clicks/s`**（较单协程提速 **`3.71x`**，8 分片达 `113,160`）、80/20 混流 **`40,414 clicks/s`**（**`4.06x`**）、500 条均匀长尾 **`45,898 clicks/s`**（**`8.29x`**）；仓库内置 `BenchmarkRecordClicksShardsAndAsyncCommit` 实测 `15,601 -> 59,744 clicks/s`（**`3.83x`**，单批堆分配字节降 **`-32.5%`**），详见 [分片并行与预聚合调优复盘](../postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)。刻意不引入共用 Redis 消息队列（瓶颈在 PG 落库而非上游入队，积压会挤占 `/r/{code}` 读缓存且 PEL 崩溃重放会导致非幂等累加翻倍），也不做常驻 `2–5s` 时间窗双缓冲；后续若触及商业计费或数十万级稳态写拐点，按 [ADR 0007](../adr/0007-async-click-recording.md) 直接演进至 OLTP/OLAP 彻底分离（Kafka + 流式聚合 + ClickHouse/Doris）。
+  - **实测边界与演进路线**：升级至 4 分片 + 事务级异步提交后，真实 PG 17（含 30% 新增独立访客）实测吞吐达 50 热链 **`86,836 clicks/s`**（较单协程提速 **`3.71x`**，8 分片达 `113,160`）、80/20 混流 **`40,414 clicks/s`**（**`4.06x`**）、500 条均匀长尾 **`45,898 clicks/s`**（**`8.29x`**）；仓库内置 `BenchmarkRecordClicksShardsAndAsyncCommit` 实测 `15,601 -> 59,744 clicks/s`（**`3.83x`**，单批堆分配字节降 **`-32.5%`**），详见 [分片并行与预聚合调优复盘](../postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)。刻意不引入共用 Redis 消息队列（瓶颈在 PG 落库而非上游入队，积压会挤占 `/r/{code}` 读缓存且 PEL 崩溃重放会导致非幂等累加翻倍），也不做常驻 `2–5s` 时间窗双缓冲；后续若触及商业计费或数十万级稳态写拐点，按 [ADR 0009](../adr/0009-click-recording-and-analytics-storage.md) 直接演进至 OLTP/OLAP 彻底分离（Kafka + 流式聚合 + ClickHouse/Doris）。
 - **可裁剪边界**：配置 `FEATURE_ANALYTICS=false` 时，`redirector` 不要求 `VISITOR_SALT` 且传 `nil` `ClickRecorder`，`console` 不挂载单链统计与组织概览路由、列表忽略点击统计表、`sort=clicks*` 返回 `400 ANALYTICS_DISABLED`。
 
 ## 2. Bot 去噪、6 维解析、地域与 UV 隐私口径

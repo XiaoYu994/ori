@@ -2,7 +2,7 @@
 
 - 日期：2026-11-28
 - 来源：架构演进压测与故障混沌演练（闭环 B3）
-- 关联：[ADR 0045](../adr/0045-distributed-redis-ratelimit-and-slow-dependency-resilience.md)、[ADR 0006](../adr/0006-redis-cache-design.md)、[platform.md](../domains/platform.md)
+- 关联：[ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)、[platform.md](../domains/platform.md)
 
 ## 实验与验证环境
 

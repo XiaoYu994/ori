@@ -27,7 +27,7 @@ services:
       timeout: 3s
       retries: 10
 
-  # 本地 OIDC 身份提供方（ADR 0018）。配置文件里写死测试用户 alice@example.com 和 bob@example.com。
+  # 本地 OIDC 身份提供方。配置文件里写死测试用户 alice@example.com 和 bob@example.com。
   # 与 prometheus 一样挂整个 deploy 目录，避免 Docker Desktop 在 WSL 下绑定单文件失败。
   dex:
     image: ghcr.io/dexidp/dex:v2.41.1
@@ -289,7 +289,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # 可选的本地链路追踪接收器与查询 UI（ADR 0032）。默认不启动；
+  # 可选的本地链路追踪接收器与查询 UI。默认不启动；
   # 需要时执行 make tracing（或 docker compose --profile tracing up -d jaeger），UI 位于 http://127.0.0.1:16686。
   jaeger:
     image: jaegertracing/all-in-one:1.62.0

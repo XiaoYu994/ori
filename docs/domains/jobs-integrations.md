@@ -4,7 +4,7 @@
 
 本域覆盖 PostgreSQL Outbox `jobs` 引擎、5 类异步任务消费者（风控漏斗 / 批量 CSV 导入 / Webhook / 邀请邮件 / 统计清理）、出站防 SSRF 底座，以及不可变审计日志与分区裁剪/流式导出。契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表结构以 [migrations/](../../migrations) 为准。
 
-- 关联核心 ADR：[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)（Outbox 与按 Kind 抢占）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（分区与保留期）、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`TxHook` 与 `WorkerModule`）、[ADR 0034](../adr/0034-layered-risk-scan-and-ai-judge.md)（分层风控漏斗）、[ADR 0047](../adr/0047-sse-realtime-events.md)（跨副本 SSE 事件通知）
+- 关联核心 ADR：[ADR 0001](../adr/0001-modular-monolith-and-package-boundaries.md)（`TxHook` 与 `WorkerModule`）、[ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)（RLS）、[ADR 0007](../adr/0007-timeseries-partitioning-and-retention.md)（分区与保留期）、[ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)（跨副本 Pub/Sub 事件通知）、[ADR 0010](../adr/0010-postgres-outbox-jobs-and-worker-isolation.md)（Outbox、按 Kind 抢占与死信分流）
 
 ## 1. PostgreSQL Outbox 与 `job` 调度底座
 
@@ -32,6 +32,7 @@
   - `VerdictCache`（`ori:risk:url:<sha256>`，fail-open）将启用层规则指纹（含策略哈希、不含密钥）编入缓存键，重启改配置自动失效；4xx/降级/`shadow`/低置信度不写安全缓存。
   - 封禁调用 `BanIfURL` 核对 `links.url` 未改写才生效（遇竞态改 URL 或已删除直接 `job.Skip`）；命中软删行会同步拉出回收站留证；封禁写 Redis 负缓存失败仅记 Warn 不重抓外网。
   - 目标属于外部不可扫描（私网/禁端口/超跳/重试耗尽不可达）记录 `ori_risk_scans_total` 后走 `job.Skip`，避免无效污染 `OriJobsDead` 告警。
+  - **边界与不做什么**：HTML `<head>` 常含大量内联脚本/样式挤占上下文并放大注入风险，因此只将脱壳后的净文本交由规则与模型分析；明确**不引入无头浏览器（Headless Chrome）、重型 AI 编排框架（LangChainGo / Eino）、图片/PDF OCR 或运行期读磁盘提示词文件**，**不放开 LLM 自主联网抓取工具**，也**不对存量活跃短链做后台周期重扫**。
 
 ## 3. Webhook 订阅、投递熔断与异步邀请邮件
 

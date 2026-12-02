@@ -2,7 +2,7 @@
 
 - 日期：2026-11-12 ~ 2026-11-23
 - 来源：原 `docs/runbook.md` 归档的早期多轮压测、3 副本故障演练、点击写入剖析及后台风控基准测试
-- 关联：[ADR 0006](../adr/0006-redis-cache-design.md)、[ADR 0007](../adr/0007-async-click-recording.md)、[ADR 0020](../adr/0020-background-jobs-and-async-risk-scan.md)、[analytics.md](../domains/analytics.md)、[links.md](../domains/links.md)
+- 关联：[ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)、[ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)、[ADR 0010](../adr/0010-postgres-outbox-jobs-and-worker-isolation.md)、[analytics.md](../domains/analytics.md)、[links.md](../domains/links.md)
 
 ---
 
@@ -25,7 +25,7 @@
 
 ## 二、多 Key 冷缓存读路径保护压测（2026-11-14）
 
-- **目标**：量化确定 [ADR 0006](../adr/0006-redis-cache-design.md) 的 `redirector.cache_miss_concurrency`（默认值）与 `cache.fetch_timeout`（`1s`）。
+- **目标**：量化确定 [ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md) 的 `redirector.cache_miss_concurrency`（默认值）与 `cache.fetch_timeout`（`1s`）。
 - **环境**：AMD Ryzen 7 5700U（8C16T / 14 GiB）、PostgreSQL 17.12（`max_connections=100`、`DB_MAX_OPEN_CONNS=10`）、Redis 7.4.12、`vegeta -redirects=-1` 对 50 万库内短链及 50 万不存在短码发 `HEAD /r/{code}`（每轮 20s，不写点击）。
 
 | 场景 | 请求数 | 302 / 404 | 503 | 客户端成功吞吐 | 服务端 HTTP p50/p99 | 连接池峰值 / 等待数 | goroutine 峰值 |
@@ -69,7 +69,7 @@
 
 ### 3. PostgreSQL 故障与冷缓存（3,000 req/s 热链 + 50 req/s 冷链，停库 16s）
 
-- 热链接 `120,001` 次 **100% 302**（p99 `2.1ms` 不受停库影响）；冷链接 `800` 次中 `422` 次在 100ms 内 `503`、`370` 次在 1s `504`；停库期间约 16s 点击按 [ADR 0007](../adr/0007-async-click-recording.md) 语义直接丢弃，恢复即自愈。
+- 热链接 `120,001` 次 **100% 302**（p99 `2.1ms` 不受停库影响）；冷链接 `800` 次中 `422` 次在 100ms 内 `503`、`370` 次在 1s `504`；停库期间约 16s 点击按 [ADR 0009](../adr/0009-click-recording-and-analytics-storage.md) 语义直接丢弃，恢复即自愈。
 - 冷缓存 3 副本 vs 1 副本：3 副本允许同时 `3 x 8 = 24` 个回源，成功吞吐从 `3,469/s` 升至 `4,379/s`（`+26%`），因此多副本务必按副本数预算连接池。
 
 ### 4. 滚动重启
@@ -85,7 +85,7 @@
   - Go 侧 `BenchmarkAggregateClicks` 仅 **`0.053 ms`**（`242 allocs`）；`BenchmarkRecordClicks` 每批 **`11.9~12.5 ms`**（开 `synchronous_commit=off` 为 `10.4 ms`）。
   - Trace 显示写入协程 `Recorder.loop` **93%** 时间在等 PostgreSQL 网络应答，仅 `6%` 在 CPU 上。
   - PostgreSQL 侧 300 批均值：`BEGIN` `0.02ms` + 锁 `links` `0.09ms` + `link_clicks_daily` `1.10ms` + `link_dimension_daily` **`3.55ms`（占服务端时间 38%）** + `link_visitors_daily` `1.48ms` + `links.clicks` `0.57ms` + `COMMIT` `2.25ms` ≈ `9.1ms`（含 bind 约 `9.3ms`），其余 `~2.6ms` 为 7 次往返开销。
-- **决策沉淀**：单写入者上限已远超 `1,500/s` 持续基线，暂不做复杂优化，重评估触发条件与演进顺序记入 [ADR 0007](../adr/0007-async-click-recording.md)。
+- **决策沉淀**：单写入者上限已远超 `1,500/s` 持续基线，暂不做复杂优化，重评估触发条件与演进顺序记入 [ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)。
 
 ---
 
@@ -103,4 +103,4 @@
 | `BenchmarkRiskScanEndToEnd/no_cache` | `437.8 jobs/s`（16 worker，25ms 抓取延迟） | 受出站抓取耗时支配 |
 | `BenchmarkRiskScanEndToEnd/with_redis_cache` | `668.9 jobs/s`（**`+52.8%`**） | 同 URL 命中 Redis 缓存跳过抓取，吞吐回归 PG 队列上限 |
 
-- **结论**：同语句事务入队几乎零成本；`worker.concurrency` 默认 `8` 匹配 `max_open_conns=10`；fail-open 结果缓存可显著提高重复域名吞吐（另 [ADR 0038](../adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md) 上线小时表与 6 维后复测 `BenchmarkRecordClicksLongTail` 为 **`3,772` clicks/s**，仍达持续基线 `2.5x` 以上）。
+- **结论**：同语句事务入队几乎零成本；`worker.concurrency` 默认 `8` 匹配 `max_open_conns=10`；fail-open 结果缓存可显著提高重复域名吞吐（另 [ADR 0009](../adr/0009-click-recording-and-analytics-storage.md) 上线小时表与 6 维后复测 `BenchmarkRecordClicksLongTail` 为 **`3,772` clicks/s**，仍达持续基线 `2.5x` 以上）。

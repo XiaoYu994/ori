@@ -21,7 +21,7 @@
 
 ## 3. 统一错误模型、幂等与并发控制
 
-### 统一扁平错误体（[ADR 0042](adr/0042-api-error-model-and-envelope-policy.md)）
+### 统一扁平错误体（[ADR 0003](adr/0003-http-api-contract-error-model-and-idempotency.md)）
 
 `2xx` 直出资源 JSON 或 `204 No Content`（不套 `{"code":0,"data":...}` 信封）；所有 `4xx`/`5xx` 错误统一返回：
 
@@ -37,7 +37,7 @@
 
 - `code`：稳定的 `UPPER_SNAKE_CASE` 语义码（完整 74 个枚举见 [api/openapi.yaml](../api/openapi.yaml)）；`details` 按需附带 `field`、`retry_after` 等上下文。
 
-### 写接口幂等性（`Idempotency-Key`，[ADR 0043](adr/0043-openapi-contract-and-idempotency-keys.md)）
+### 写接口幂等性（`Idempotency-Key`，[ADR 0003](adr/0003-http-api-contract-error-model-and-idempotency.md)）
 
 - **支持端点**：`POST /api/v1/links`、`POST /api/v1/tags`、`POST /api/v1/link-imports`（租户作用域）与 `POST /api/v1/orgs`（用户作用域）；返回一次性明文凭据的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`）有意排除。
 - **格式与语义**：可选头，要求 `1..128` 字节可见 ASCII（`0x21..0x7e`，否则 `400 INVALID_IDEMPOTENCY_KEY`）。进行中并发请求返回 `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`；同键不同载荷返回 `422 IDEMPOTENCY_KEY_REUSED`；`24h` 内同键同载荷命中已完成的 `2xx` 直接重放状态码、白名单响应头（`Content-Type`/`Location`/`ETag`）与响应体，并附带 `Idempotency-Replayed: true`；非 `2xx` 与 panic 自动释放占用。
@@ -51,7 +51,7 @@
 
 短链 5 类状态变更（`link.created`/`updated`/`deleted`/`banned`/`unbanned`）与 `webhook.ping` 由 `console worker` 出站 `POST`（禁跟 3xx 重定向，请求头含 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>` 与 `X-Ori-Signature: t=<unix_sec>,v1=<hex>`）。接收端应验证 `|now - t| <= 300s`，并用常量时间比对 `HMAC-SHA256(secret, "<unix_sec>." + rawBody)`；连续终态失败达阈值（默认 `10`）自动熔断订阅。
 
-### SSE 实时事件流（`GET /api/v1/events`，[ADR 0047](adr/0047-sse-realtime-events.md)）
+### SSE 实时事件流（`GET /api/v1/events`，[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)）
 
 - **启用条件**：仅当 `REDIS_URL` 非空时挂载（`/api/v1/capabilities.features.events=true`）；极简无 Redis 模式返回 `404`。
 - **鉴权与按事件隔离**：支持 API Key（至少含 `links:read`）与 `ori_session` Cookie + `X-Org-ID`；`webhook.*` 事件额外限制仅向具备 `webhooks:read` 权限的会话用户（`owner`/`admin`）推送，API Key 与普通成员收不到 Webhook 事件。

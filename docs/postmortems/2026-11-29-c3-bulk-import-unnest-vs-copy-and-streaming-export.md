@@ -2,7 +2,7 @@
 
 - 日期：2026-11-29
 - 来源：闭环 C3（CSV 批量导入与流式导出）压测剖析与并发边界验证
-- 关联：[links.md](../domains/links.md)、[jobs-integrations.md](../domains/jobs-integrations.md)、[platform.md](../domains/platform.md)、[ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)、迁移 [028_bulk_import_jobs.up.sql](../../migrations/028_bulk_import_jobs.up.sql)
+- 关联：[links.md](../domains/links.md)、[jobs-integrations.md](../domains/jobs-integrations.md)、[platform.md](../domains/platform.md)、[ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)、迁移 [028_bulk_import_jobs.up.sql](../../migrations/028_bulk_import_jobs.up.sql)
 
 ## 现象与背景
 
