@@ -199,13 +199,21 @@ func TestDeleteOrgSoftDeleteFilteringAndPurge(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `
 INSERT INTO links (code, url, tenant_id) VALUES
     ('actv1111', 'https://example.com/1', $1),
-    ('actv2222', 'https://example.com/2', $1);
-INSERT INTO links (code, url, tenant_id, banned_at, ban_reason, ban_source)
-VALUES ('band3333', 'https://evil.example', $1, now(), 'phishing', 'operator');
-INSERT INTO webhooks (tenant_id, url, events, secret_ciphertext, secret_prefix, enabled)
-VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat('ab', 40), 'hex'), 'whsec_test11', TRUE);
+    ('actv2222', 'https://example.com/2', $1)
 `, org1.ID); err != nil {
-		t.Fatalf("seed org1 links/webhooks: %v", err)
+		t.Fatalf("seed org1 links: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+INSERT INTO links (code, url, tenant_id, banned_at, ban_reason, ban_source)
+VALUES ('band3333', 'https://evil.example', $1, now(), 'phishing', 'operator')
+`, org1.ID); err != nil {
+		t.Fatalf("seed org1 banned link: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `
+INSERT INTO webhooks (tenant_id, url, events, secret_ciphertext, secret_prefix, enabled)
+VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat('ab', 40), 'hex'), 'whsec_test11', TRUE)
+`, org1.ID); err != nil {
+		t.Fatalf("seed org1 webhook: %v", err)
 	}
 
 	issuedKey, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{

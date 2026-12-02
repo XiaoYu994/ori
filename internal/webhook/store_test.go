@@ -515,8 +515,8 @@ func TestRecordWebhookDeliveryCircuitBreakerAndCleanup(t *testing.T) {
 		Limit:     10,
 		Cursor:    &DeliveryListCursor{ID: page1[1].ID},
 	})
-	if err != nil || len(page2) != 3 || page2[0].DeliveryID != "dlv_103" || page2[2].DeliveryID != "dlv_101" {
-		t.Fatalf("page2 = (%+v, %v), want 3 remaining items (dlv_103..dlv_101)", page2, err)
+	if err != nil || len(page2) != 4 || page2[0].DeliveryID != "dlv_103" || page2[1].DeliveryID != "dlv_1020" || page2[2].DeliveryID != "dlv_102" || page2[3].DeliveryID != "dlv_101" {
+		t.Fatalf("page2 = (%+v, %v), want 4 remaining items (dlv_103, dlv_1020, dlv_102, dlv_101)", page2, err)
 	}
 
 	if _, err := store.db.ExecContext(ctx, `UPDATE webhook_deliveries SET created_at = now() - interval '10 days' WHERE delivery_id IN ('dlv_101', 'dlv_102')`); err != nil {
