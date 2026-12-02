@@ -318,6 +318,8 @@ func (s *Store) UpdateWebhook(ctx context.Context, p UpdateParams) (Subscription
 				nextReason = DisabledReasonManual
 				nextDisabledAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
 			}
+		} else if p.URL != nil && *p.URL != cur.URL && cur.Enabled {
+			nextFailures = 0
 		}
 		auditMeta["fields"] = changedFields
 

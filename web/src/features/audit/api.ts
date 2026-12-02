@@ -18,6 +18,7 @@ export interface AuditLogsFilters {
   from?: string;
   to?: string;
   action?: AuditAction | '';
+  actorKind?: AuditActorKind | '';
   targetType?: AuditTargetType | '';
   targetId?: string;
   requestId?: string;
@@ -87,6 +88,7 @@ function normalizeAuditListKey(filters: AuditLogsFilters) {
     from: range === 'custom' ? filters.from || '' : '',
     to: range === 'custom' ? filters.to || '' : '',
     action: filters.action || '',
+    actorKind: filters.actorKind || '',
     targetType,
     targetId: targetType ? filters.targetId || '' : '',
     requestId: filters.requestId || '',
@@ -107,6 +109,7 @@ export function buildAuditLogsQueryParams(
   const q = new URLSearchParams();
   if (params.limit) q.set('limit', String(params.limit));
   if (params.action) q.set('action', params.action);
+  if (params.actorKind) q.set('actor_kind', params.actorKind);
   const windowBounds = resolveAuditTimeWindow(params);
   if (windowBounds.from) q.set('from', windowBounds.from);
   if (windowBounds.to) q.set('to', windowBounds.to);

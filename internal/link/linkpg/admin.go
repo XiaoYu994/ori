@@ -3,8 +3,10 @@ package linkpg
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -156,6 +158,10 @@ WHERE id IN (
     FOR UPDATE SKIP LOCKED
 )
 RETURNING tenant_id, id, code, url, now()`
+
+	cleanupInsertAuditLogsSQL = `INSERT INTO audit_logs (tenant_id, actor_kind, actor_id, action, target_type, target_id, request_id, metadata)
+SELECT u.tenant_id, $1::text, $2::bigint, $3::text, $4::text, u.target_id, $5::text, u.metadata::jsonb
+FROM unnest($6::bigint[], $7::text[], $8::text[]) AS u(tenant_id, target_id, metadata)`
 
 	selectTodayLinkClicksSQL = `SELECT COALESCE((
     SELECT clicks
@@ -857,12 +863,14 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 				return err
 			}
 			scanned.Tags = tags
+			scanned.TagIDs = normTagIDs
 		} else {
 			byLinkID, err := loadLinkTagsBatchTx(ctx, tx, tenantID, []int64{id})
 			if err != nil {
 				return fmt.Errorf("update link: %w", err)
 			}
 			scanned.Tags = byLinkID[id]
+			scanned.TagIDs = tagIDsFromSummaries(scanned.Tags)
 		}
 		if !s.analyticsEnabled {
 			scanned.LastClickedAt = nil
@@ -998,6 +1006,7 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link
 			return fmt.Errorf("restore link: %w", err)
 		}
 		scanned.Tags = byLinkID[id]
+		scanned.TagIDs = tagIDsFromSummaries(scanned.Tags)
 		if !s.analyticsEnabled {
 			scanned.LastClickedAt = nil
 		} else {
@@ -1114,6 +1123,9 @@ func (s *Store) CleanupTrashedLinks(ctx context.Context, retention time.Duration
 			if _, err := tx.ExecContext(ctx, deleteLinkTagsByLinkIDsSQL, linkIDs); err != nil {
 				return fmt.Errorf("cleanup trashed links: delete link_tags: %w", err)
 			}
+			if err := insertCleanupPurgeAuditLogsTx(ctx, tx, events); err != nil {
+				return fmt.Errorf("cleanup trashed links: %w", err)
+			}
 		}
 		for _, ev := range events {
 			if err := s.dispatchTxHooks(ctx, tx, ev); err != nil {
@@ -1127,6 +1139,49 @@ func (s *Store) CleanupTrashedLinks(ctx context.Context, retention time.Duration
 		return 0, err
 	}
 	return count, nil
+}
+
+func insertCleanupPurgeAuditLogsTx(ctx context.Context, tx *sql.Tx, events []link.PurgedEvent) error {
+	auditCtx := audit.EnsureMeta(ctx, audit.SystemMeta("cleanup:trashed_links"))
+	actorKind, actorID, reqID, err := requireAuditMeta(auditCtx)
+	if err != nil {
+		return fmt.Errorf("audit meta: %w", err)
+	}
+	tenantIDs := make([]int64, len(events))
+	targetIDs := make([]string, len(events))
+	metaJSONs := make([]string, len(events))
+	for i, ev := range events {
+		tenantIDs[i] = ev.TenantID
+		targetIDs[i] = ev.Code
+		raw, err := json.Marshal(map[string]any{
+			"link_id": ev.LinkID,
+			"url":     ev.URL,
+			"trigger": "retention",
+		})
+		if err != nil {
+			return fmt.Errorf("marshal purge audit metadata: %w", err)
+		}
+		metaJSONs[i] = string(raw)
+	}
+	if _, err := tx.ExecContext(ctx, cleanupInsertAuditLogsSQL,
+		actorKind, actorID, string(audit.ActionLinkPurge), string(audit.TargetLink), reqID,
+		tenantIDs, targetIDs, metaJSONs,
+	); err != nil {
+		return fmt.Errorf("insert purge audit logs: %w", err)
+	}
+	return nil
+}
+
+func tagIDsFromSummaries(tags []link.TagSummary) []int64 {
+	if len(tags) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(tags))
+	for i, t := range tags {
+		ids[i] = t.ID
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func scanCleanupPurgedEvents(ctx context.Context, tx *sql.Tx, retention time.Duration, limit int) ([]link.PurgedEvent, error) {

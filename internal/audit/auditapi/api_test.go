@@ -225,6 +225,8 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 	toAnchor := now.Add(-5 * time.Minute).UTC()
 	q := url.Values{}
 	q.Set("action", "link.ban")
+	q.Set("actor_kind", "api_key")
+	q.Set("actor_id", "99")
 	q.Set("cursor", compositeCursor)
 	q.Set("limit", "5")
 	q.Set("to", toAnchor.Format(time.RFC3339))
@@ -238,6 +240,7 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		t.Fatalf("admin filtered GET /audit-logs = %d (%s)", rec.Code, rec.Body.String())
 	}
 	if auditStore.lastOpts.TenantID != 1 || auditStore.lastOpts.Action != audit.ActionLinkBan ||
+		auditStore.lastOpts.ActorKind != audit.ActorAPIKey || auditStore.lastOpts.ActorID == nil || *auditStore.lastOpts.ActorID != 99 ||
 		auditStore.lastOpts.Limit != 6 || auditStore.lastOpts.Cursor == nil ||
 		auditStore.lastOpts.Cursor.ID != 20 || !auditStore.lastOpts.Cursor.CreatedAt.Equal(cursorTS) ||
 		auditStore.lastOpts.TargetType != audit.TargetLink || auditStore.lastOpts.TargetID != "AbC12345" ||
@@ -289,6 +292,13 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 		"/api/v1/audit-logs?limit=101",
 		"/api/v1/audit-logs?limit=abc",
 		"/api/v1/audit-logs?action=unknown.op",
+		"/api/v1/audit-logs?actor_kind=bot",
+		"/api/v1/audit-logs?actor_id=7",
+		"/api/v1/audit-logs?actor_kind=system&actor_id=7",
+		"/api/v1/audit-logs?actor_kind=operator&actor_id=7",
+		"/api/v1/audit-logs?actor_kind=user&actor_id=0",
+		"/api/v1/audit-logs?actor_kind=api_key&actor_id=-1",
+		"/api/v1/audit-logs?actor_kind=api_key&actor_id=abc",
 		"/api/v1/audit-logs?cursor=0",
 		"/api/v1/audit-logs?cursor=20",
 		"/api/v1/audit-logs?cursor=-5",
@@ -571,6 +581,71 @@ func TestAuditLogsExport(t *testing.T) {
 		mu.Unlock()
 		if gotCalls != 2 {
 			t.Fatalf("ListAuditLogs calls = %d, want 2", gotCalls)
+		}
+	})
+
+	t.Run("sets_SkipSearchProbe_after_1000_exported_rows_and_forwards_actor_filter", func(t *testing.T) {
+		var capturedOpts []audit.ListOptions
+		auditStore := &fakeAuditLogStore{
+			listFn: func(_ context.Context, opts audit.ListOptions) ([]audit.Event, error) {
+				capturedOpts = append(capturedOpts, opts)
+				batchIdx := len(capturedOpts)
+				if batchIdx <= 2 {
+					batch := make([]audit.Event, 0, auditExportBatchSize+1)
+					for i := range auditExportBatchSize + 1 {
+						id := int64(5000 - (batchIdx-1)*auditExportBatchSize - i)
+						batch = append(batch, audit.Event{
+							ID:         id,
+							TenantID:   opts.TenantID,
+							ActorKind:  audit.ActorSystem,
+							Action:     audit.ActionLinkBan,
+							TargetType: audit.TargetLink,
+							TargetID:   "abc123",
+							CreatedAt:  fixedNow.Add(-time.Duration((batchIdx-1)*auditExportBatchSize+i) * time.Second),
+						})
+					}
+					return batch, nil
+				}
+				return []audit.Event{
+					{
+						ID:         1,
+						TenantID:   opts.TenantID,
+						ActorKind:  audit.ActorSystem,
+						Action:     audit.ActionLinkBan,
+						TargetType: audit.TargetLink,
+						TargetID:   "abc123",
+						CreatedAt:  fixedNow.Add(-2000 * time.Second),
+					},
+				}, nil
+			},
+		}
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		h := newAuditHandler(logger, auditStore)
+		h.now = func() time.Time { return fixedNow }
+		srv := console.New(logger, 2*time.Second, newTestRegistry(), console.Options{
+			Keys:       allowAPIKeyAuth{},
+			Authorizer: permissiveAuthorizer{},
+			Sessions:   &stubSessionStore{userID: 7, role: identity.RoleOwner, orgID: 1},
+			Modules:    []console.Module{fixedAuditModule{handler: h}},
+		})
+
+		req := httptest.NewRequest(http.MethodGet, console.APIV1Prefix+"/audit-logs/export?actor_kind=system&meta_key=reason&meta_value=phishing", nil)
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
+		req.Header.Set("X-Org-ID", "1")
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		if len(capturedOpts) != 3 {
+			t.Fatalf("batches = %d, want 3", len(capturedOpts))
+		}
+		if capturedOpts[0].ActorKind != audit.ActorSystem || capturedOpts[0].SkipSearchProbe || capturedOpts[1].SkipSearchProbe {
+			t.Fatalf("first two batches unexpected opts: %+v", capturedOpts[:2])
+		}
+		if !capturedOpts[2].SkipSearchProbe {
+			t.Fatalf("3rd batch after 1000 rows should set SkipSearchProbe=true: %+v", capturedOpts[2])
 		}
 	})
 }

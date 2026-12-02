@@ -888,6 +888,11 @@ func TestAdminTrashLifecycleAndCleanup(t *testing.T) {
 		if err := store.db.QueryRow(`SELECT count(*) FROM links WHERE code = $1`, purgedCode).Scan(&cnt); err != nil || cnt != 0 {
 			t.Errorf("code %s after cleanup: cnt=%d err=%v, want 0", purgedCode, cnt, err)
 		}
+		var trigger string
+		if err := store.db.QueryRow(`SELECT metadata->>'trigger' FROM audit_logs WHERE tenant_id = $1 AND action = $2 AND target_type = $3 AND target_id = $4`,
+			tenantID, string(audit.ActionLinkPurge), string(audit.TargetLink), purgedCode).Scan(&trigger); err != nil || trigger != "retention" {
+			t.Errorf("purge audit for %s = (%q, %v), want trigger=retention", purgedCode, trigger, err)
+		}
 	}
 	if got := countLinkJobKinds(t, ctx, store, t1.Code, t1.ID); !slices.Contains(got, job.KindLinkPurgeStats) {
 		t.Errorf("t1 jobs after CleanupTrashedLinks = %v, want link.purge_stats", got)

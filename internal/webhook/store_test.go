@@ -268,6 +268,7 @@ func TestFanoutHookDispatchesLinkLifecycleEvents(t *testing.T) {
 		Title:     "Hooked",
 		CreatedAt: now,
 		TenantID:  tenantID,
+		TagIDs:    []int64{3, 7},
 		Ban: &link.Ban{
 			At:     now.Add(time.Minute),
 			Reason: link.BanReasonPhishing,
@@ -303,6 +304,9 @@ func TestFanoutHookDispatchesLinkLifecycleEvents(t *testing.T) {
 		if err := hook(ctx, tx, link.DeletedEvent{TenantID: tenantID, LinkID: sampleLink.ID, Code: sampleLink.Code, URL: sampleLink.URL, DeletedAt: now}); err != nil {
 			return err
 		}
+		if err := hook(ctx, tx, link.RestoredEvent{Link: sampleLink, RestoredAt: now}); err != nil {
+			return err
+		}
 		return hook(ctx, tx, link.UnbannedEvent{Link: sampleLink, WasBanned: true, PreviousReason: link.BanReasonPhishing, PreviousSource: link.BanSourceRisk, UnbannedAt: now})
 	}); err != nil {
 		t.Fatalf("dispatch remaining link events: %v", err)
@@ -329,8 +333,18 @@ func TestFanoutHookDispatchesLinkLifecycleEvents(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate job payloads: %v", err)
 	}
-	if len(payloads) != 6 {
-		t.Fatalf("webhook.deliver jobs = %d, want 6 (1 created + 2 banned + 1 updated + 1 deleted + 1 unbanned)", len(payloads))
+	if len(payloads) != 7 {
+		t.Fatalf("webhook.deliver jobs = %d, want 7 (1 created + 2 banned + 1 updated + 1 deleted + 1 restored + 1 unbanned)", len(payloads))
+	}
+	for _, p := range payloads {
+		if p.Event == EventLinkCreated || p.Event == EventLinkUpdated || p.Event == EventLinkRestored {
+			var parsed struct {
+				TagIDs []int64 `json:"tag_ids"`
+			}
+			if err := json.Unmarshal(p.Data, &parsed); err != nil || len(parsed.TagIDs) != 2 || parsed.TagIDs[0] != 3 || parsed.TagIDs[1] != 7 {
+				t.Fatalf("event %s data = %s, want tag_ids=[3,7]", p.Event, string(p.Data))
+			}
+		}
 	}
 	if payloads[1].Event != EventLinkBanned || payloads[2].Event != EventLinkBanned ||
 		payloads[1].EventID != payloads[2].EventID || payloads[1].WebhookID == payloads[2].WebhookID {
@@ -381,6 +395,34 @@ func TestRecordWebhookDeliveryCircuitBreakerAndCleanup(t *testing.T) {
 	})
 	if err != nil || disabled1 {
 		t.Fatalf("1st terminal failure = (%v, %v), want (false, nil)", disabled1, err)
+	}
+
+	// 仅改备注保留连续失败计数；修改启用中订阅的 URL 时清零连续失败计数。
+	descOnly := "keep failures on desc update"
+	keptFail, err := store.UpdateWebhook(ctx, UpdateParams{TenantID: tenantID, WebhookID: sub.ID, Description: &descOnly})
+	if err != nil || keptFail.ConsecutiveFailures != 1 {
+		t.Fatalf("UpdateWebhook desc only = (%+v, %v), want consecutive_failures=1", keptFail, err)
+	}
+	fixedURL := "https://hooks.example.com/fixed"
+	urlReset, err := store.UpdateWebhook(ctx, UpdateParams{TenantID: tenantID, WebhookID: sub.ID, URL: &fixedURL})
+	if err != nil || urlReset.ConsecutiveFailures != 0 || urlReset.URL != fixedURL {
+		t.Fatalf("UpdateWebhook url change = (%+v, %v), want consecutive_failures=0", urlReset, err)
+	}
+	if _, err := store.RecordWebhookDelivery(ctx, RecordDeliveryParams{
+		TenantID:               tenantID,
+		WebhookID:              sub.ID,
+		JobID:                  1020,
+		DeliveryID:             "dlv_1020",
+		Event:                  EventLinkCreated,
+		Attempt:                6,
+		Status:                 StatusFailed,
+		HTTPStatus:             &code500,
+		DurationMs:             20,
+		ErrorMessage:           "http 500",
+		TerminalFailure:        true,
+		MaxConsecutiveFailures: 2,
+	}); err != nil {
+		t.Fatalf("re-seed 1st terminal failure: %v", err)
 	}
 
 	disabled2, err := store.RecordWebhookDelivery(ctx, RecordDeliveryParams{

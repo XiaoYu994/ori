@@ -110,6 +110,38 @@ describe('AuditLogsPage', () => {
                 metadata: { reason: 'phishing', source: 'risk' },
                 created_at: '2026-11-24T07:55:00Z',
               },
+              {
+                id: 19,
+                actor_kind: 'api_key',
+                actor_id: 42,
+                actor_name: 'CI Deploy',
+                action: 'link.create',
+                target_type: 'link',
+                target_id: 'XyZ98765',
+                request_id: 'req-api-19',
+                metadata: { url: 'https://api.example.com' },
+                created_at: '2026-11-24T07:50:00Z',
+              },
+              {
+                id: 18,
+                actor_kind: 'system',
+                action: 'link.purge',
+                target_type: 'link',
+                target_id: 'Old99999',
+                request_id: 'cleanup:trashed_links',
+                metadata: { trigger: 'retention' },
+                created_at: '2026-11-24T07:45:00Z',
+              },
+              {
+                id: 17,
+                actor_kind: 'system',
+                action: 'link.bulk_import',
+                target_type: 'import_job',
+                target_id: '88',
+                request_id: 'job:88',
+                metadata: { status: 'failed', reason: 'stale_timeout' },
+                created_at: '2026-11-24T07:40:00Z',
+              },
             ],
             next_cursor: compositeCursor,
           });
@@ -125,7 +157,12 @@ describe('AuditLogsPage', () => {
       screen.getByText('https://old.example.com/v1 → https://new.example.com/v2'),
     ).toBeInTheDocument();
     expect(screen.getByText('成员 → 管理员')).toBeInTheDocument();
-    expect(screen.getByText('安全系统')).toBeInTheDocument();
+    expect(screen.getByText('安全风控系统')).toBeInTheDocument();
+    expect(screen.getByText('CI Deploy (#42)')).toBeInTheDocument();
+    expect(screen.getAllByTitle('后台系统')).toHaveLength(2);
+    expect(screen.getByText('回收站过期清理')).toBeInTheDocument();
+    expect(screen.getByText('任务超时中止')).toBeInTheDocument();
+    expect(screen.getByText('失败')).toBeInTheDocument();
     expect(screen.getByText('钓鱼风险')).toBeInTheDocument();
     expect(screen.getByText('自动风控')).toBeInTheDocument();
 
@@ -140,7 +177,7 @@ describe('AuditLogsPage', () => {
     expect(targetLinks[0]).toHaveAttribute('href', '/orgs/5/links/AbC12345');
 
     await user.click(screen.getByRole('button', { name: '加载更多记录' }));
-    expect(await screen.findByText('平台管理员')).toBeInTheDocument();
+    expect(await screen.findByTitle('平台管理员')).toBeInTheDocument();
     expect(
       fetchSpy.mock.calls.some(
         ([input]) =>
@@ -386,9 +423,20 @@ describe('AuditLogsPage', () => {
       {
         orgId: 5,
         role: 'owner',
-        route: '/orgs/5/audit-logs?action=link.ban&range=7d',
+        route: '/orgs/5/audit-logs?action=link.ban&actor_kind=system&range=7d',
       },
     );
+
+    await user.click(screen.getByRole('combobox', { name: '执行者类型' }));
+    await user.click(await screen.findByRole('option', { name: 'API Key' }));
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(([input]) => {
+          const params = new URL(String(input), 'http://localhost').searchParams;
+          return params.get('actor_kind') === 'api_key';
+        }),
+      ).toBe(true);
+    });
 
     const exportBtn = await screen.findByRole('button', { name: '导出 CSV' });
     await user.click(exportBtn);
@@ -400,6 +448,7 @@ describe('AuditLogsPage', () => {
       expect(exportCall).toBeDefined();
       const params = new URL(String(exportCall?.[0]), 'http://localhost').searchParams;
       expect(params.get('action')).toBe('link.ban');
+      expect(params.get('actor_kind')).toBe('api_key');
       expect(params.get('from')).toBeTruthy();
       expect(params.get('limit')).toBeNull();
       expect(params.get('cursor')).toBeNull();

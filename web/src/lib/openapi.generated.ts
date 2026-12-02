@@ -1554,6 +1554,9 @@ export interface paths {
         query?: {
           limit?: number;
           action?: components['schemas']['AuditAction'];
+          actor_kind?: components['schemas']['AuditActorKind'];
+          /** @description Positive actor ID (only allowed when `actor_kind` is `user` or `api_key`) */
+          actor_id?: number;
           /** @description Inclusive RFC3339 start timestamp (defaults to 30 days before `to` or current UTC time; max span 366 days) */
           from?: string;
           /** @description Inclusive RFC3339 end timestamp */
@@ -1612,6 +1615,9 @@ export interface paths {
       parameters: {
         query?: {
           action?: components['schemas']['AuditAction'];
+          actor_kind?: components['schemas']['AuditActorKind'];
+          /** @description Positive actor ID (only allowed when `actor_kind` is `user` or `api_key`) */
+          actor_id?: number;
           from?: string;
           to?: string;
           target_type?: components['schemas']['AuditTargetType'];
@@ -2977,7 +2983,14 @@ export interface components {
     APIKeyScope: 'links:read' | 'links:write' | 'stats:read';
     /** @enum {string} */
     WebhookEvent:
-      'link.created' | 'link.updated' | 'link.deleted' | 'link.banned' | 'link.unbanned';
+      | 'link.created'
+      | 'link.updated'
+      | 'link.deleted'
+      | 'link.restored'
+      | 'link.banned'
+      | 'link.unbanned';
+    /** @enum {string} */
+    AuditActorKind: 'user' | 'api_key' | 'operator' | 'system';
     /** @enum {string} */
     AuditAction:
       | 'org.create'
@@ -3586,8 +3599,7 @@ export interface components {
     AuditLogResponse: {
       /** Format: int64 */
       id: number;
-      /** @enum {string} */
-      actor_kind: 'user' | 'api_key' | 'operator' | 'system';
+      actor_kind: components['schemas']['AuditActorKind'];
       /** Format: int64 */
       actor_id?: number;
       actor_email?: string;
@@ -3642,8 +3654,7 @@ export interface components {
       error_message?: string;
       /** Format: int64 */
       created_by?: number;
-      /** @enum {string} */
-      actor_kind: 'user' | 'api_key' | 'operator' | 'system';
+      actor_kind: components['schemas']['AuditActorKind'];
       /** Format: int64 */
       actor_id?: number;
       request_id?: string;

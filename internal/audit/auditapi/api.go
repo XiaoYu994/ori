@@ -227,6 +227,9 @@ func (h *auditHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 			if !hasMore || len(batch) == 0 || ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if exportedRows >= 1000 {
+				opts.SkipSearchProbe = true
+			}
 			last := batch[len(batch)-1]
 			opts.Cursor = &audit.ListCursor{
 				CreatedAt: last.CreatedAt.UTC(),
@@ -339,6 +342,25 @@ func parseAuditFilterOptions(r *http.Request, tenantID int64, now time.Time) (au
 		}
 	}
 
+	var actorKind audit.ActorKind
+	if raw := query.Get("actor_kind"); raw != "" {
+		actorKind = audit.ActorKind(raw)
+		if !actorKind.Valid() {
+			return audit.ListOptions{}, console.InvalidRequestError("invalid actor_kind")
+		}
+	}
+	var actorID *int64
+	if raw := query.Get("actor_id"); raw != "" {
+		if actorKind != audit.ActorUser && actorKind != audit.ActorAPIKey {
+			return audit.ListOptions{}, console.InvalidRequestError("actor_id requires actor_kind user or api_key")
+		}
+		parsedID, ok := console.ParsePositiveInt64(raw)
+		if !ok {
+			return audit.ListOptions{}, console.InvalidRequestError("invalid actor_id")
+		}
+		actorID = &parsedID
+	}
+
 	var (
 		fromTime *time.Time
 		toTime   *time.Time
@@ -421,6 +443,8 @@ func parseAuditFilterOptions(r *http.Request, tenantID int64, now time.Time) (au
 	return audit.ListOptions{
 		TenantID:   tenantID,
 		Action:     action,
+		ActorKind:  actorKind,
+		ActorID:    actorID,
 		From:       fromTime,
 		To:         toTime,
 		TargetType: targetType,

@@ -36,9 +36,16 @@ const webhookEventSchema = z.enum([
   'link.created',
   'link.updated',
   'link.deleted',
+  'link.restored',
   'link.banned',
   'link.unbanned',
 ]);
+
+function sameEventSet(a: readonly WebhookEvent[], b: readonly WebhookEvent[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  return b.every((ev) => setA.has(ev));
+}
 
 function validHTTPURL(raw: string): boolean {
   try {
@@ -130,12 +137,30 @@ export function WebhookFormDialog({
     setFormError(null);
     try {
       if (isEditing && editing) {
-        const updated = await updateWebhook.mutateAsync({
-          id: editing.id,
-          url: trimmedUrl,
-          description: trimmedDesc,
-          events: values.events,
-        });
+        const patch: {
+          id: number;
+          url?: string;
+          description?: string;
+          events?: WebhookEvent[];
+        } = { id: editing.id };
+        let hasChanges = false;
+        if (trimmedUrl !== editing.url) {
+          patch.url = trimmedUrl;
+          hasChanges = true;
+        }
+        if (trimmedDesc !== (editing.description ?? '')) {
+          patch.description = trimmedDesc;
+          hasChanges = true;
+        }
+        if (!sameEventSet(values.events, editing.events)) {
+          patch.events = values.events;
+          hasChanges = true;
+        }
+        if (!hasChanges) {
+          onOpenChange(false);
+          return;
+        }
+        const updated = await updateWebhook.mutateAsync(patch);
         toast.success(`已更新 Webhook「${formatWebhookLabel(updated)}」`);
         onOpenChange(false);
       } else {

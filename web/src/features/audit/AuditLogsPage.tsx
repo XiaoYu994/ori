@@ -34,6 +34,7 @@ import { utf8ByteLength } from '@/lib/form-helpers';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
   type AuditAction,
+  type AuditActorKind,
   type AuditLogsFilters,
   type AuditMetaFilterKey,
   type AuditTargetType,
@@ -46,7 +47,10 @@ import {
 import {
   ACTION_GROUPS,
   ACTION_META,
+  ACTOR_KIND_LABELS,
+  ACTOR_KINDS,
   isAuditAction,
+  isAuditActorKind,
   isAuditMetaFilterKey,
   isAuditTargetType,
   isAuditTimeRange,
@@ -144,6 +148,9 @@ export function AuditLogsPage() {
   const rawAction = searchParams.get('action');
   const actionFilter: AuditAction | '' = isAuditAction(rawAction) ? rawAction : '';
 
+  const rawActorKind = searchParams.get('actor_kind');
+  const actorKindFilter: AuditActorKind | '' = isAuditActorKind(rawActorKind) ? rawActorKind : '';
+
   const rawTargetType = searchParams.get('target_type');
   const targetTypeFilter: AuditTargetType | '' = isAuditTargetType(rawTargetType)
     ? rawTargetType
@@ -223,6 +230,7 @@ export function AuditLogsPage() {
       from: urlFrom || undefined,
       to: urlTo || undefined,
       action: actionFilter,
+      actorKind: actorKindFilter,
       targetType: targetTypeFilter,
       targetId: targetIdFilter || undefined,
       requestId: requestIdFilter || undefined,
@@ -234,6 +242,7 @@ export function AuditLogsPage() {
       urlFrom,
       urlTo,
       actionFilter,
+      actorKindFilter,
       targetTypeFilter,
       targetIdFilter,
       requestIdFilter,
@@ -266,6 +275,7 @@ export function AuditLogsPage() {
   const hasAnyFilter = Boolean(
     rangeFilter !== '30d' ||
     actionFilter ||
+    actorKindFilter ||
     targetTypeFilter ||
     targetIdFilter ||
     requestIdFilter ||
@@ -289,6 +299,13 @@ export function AuditLogsPage() {
     updateSearchParams((next) => {
       if (nextAction) next.set('action', nextAction);
       else next.delete('action');
+    });
+  }
+
+  function handleActorKindChange(nextKind: AuditActorKind | '') {
+    updateSearchParams((next) => {
+      if (nextKind) next.set('actor_kind', nextKind);
+      else next.delete('actor_kind');
     });
   }
 
@@ -504,6 +521,24 @@ export function AuditLogsPage() {
                       </SelectItem>
                     ))}
                   </SelectGroup>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select
+              name="actor_kind"
+              value={actorKindFilter}
+              onValueChange={(next) => handleActorKindChange(next as AuditActorKind | '')}
+            >
+              <SelectTrigger id="audit-actor-kind-filter" aria-label="执行者类型">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">全部执行者</SelectItem>
+                {ACTOR_KINDS.map((ak) => (
+                  <SelectItem key={ak} value={ak}>
+                    {ACTOR_KIND_LABELS[ak]}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>

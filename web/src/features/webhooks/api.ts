@@ -3,9 +3,9 @@ import { apiRequest } from '@/lib/api-client';
 import { DEFAULT_WEBHOOK_DELIVERIES_PAGE_SIZE } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { extractHost } from '@/lib/format';
+import type { components } from '@/lib/openapi.generated';
 
-export type WebhookEvent =
-  'link.created' | 'link.updated' | 'link.deleted' | 'link.banned' | 'link.unbanned';
+export type WebhookEvent = components['schemas']['WebhookEvent'];
 
 export type WebhookDeliveryEvent = WebhookEvent | 'webhook.ping';
 export type WebhookDeliveryStatus = 'success' | 'retry' | 'failed';
@@ -71,8 +71,13 @@ export const ALL_WEBHOOK_EVENTS: ReadonlyArray<{
   description: string;
 }> = [
   { value: 'link.created', label: 'link.created', description: '新建短链提交成功后触发' },
-  { value: 'link.updated', label: 'link.updated', description: '修改短链地址、过期时间或启停状态' },
+  {
+    value: 'link.updated',
+    label: 'link.updated',
+    description: '修改短链地址、标题、标签、过期时间或启停状态',
+  },
   { value: 'link.deleted', label: 'link.deleted', description: '删除非封禁短链时触发' },
+  { value: 'link.restored', label: 'link.restored', description: '从回收站恢复短链时触发' },
   { value: 'link.banned', label: 'link.banned', description: '短链首次被封禁（触发安全风控）' },
   { value: 'link.unbanned', label: 'link.unbanned', description: '已封禁短链被解封恢复' },
 ];

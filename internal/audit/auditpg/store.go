@@ -20,7 +20,7 @@ const (
 	searchCandidateLimit = 1000
 
 	auditLogColumns = `a.id, a.tenant_id, a.actor_kind, a.actor_id,
-       COALESCE(u.email, ''), COALESCE(u.name, ''),
+       COALESCE(u.email, ''), COALESCE(NULLIF(u.name, ''), NULLIF(ak.name, ''), ''),
        a.action, a.target_type, a.target_id, a.request_id, a.metadata, a.created_at`
 
 	probeSearchAuditLogIDsSQL = `SELECT id, created_at FROM ori_search_audit_log_ids($1, $2, $3::jsonb, $4)`
@@ -67,7 +67,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, opts audit.ListOptions) ([]au
 			candidateTimes []time.Time
 			useCandidates  bool
 		)
-		if len(metaJSON) > 0 {
+		if len(metaJSON) > 0 && !opts.SkipSearchProbe {
 			var pErr error
 			candidateIDs, candidateTimes, useCandidates, pErr = probeSearchAuditLogIDsTx(ctx, tx, opts.From, upperBound, metaJSON)
 			if pErr != nil {
@@ -100,6 +100,17 @@ func prepareAuditListQuery(opts audit.ListOptions) (metaJSON []byte, upperBound 
 	}
 	if opts.Action != "" && !opts.Action.Valid() {
 		return nil, nil, fmt.Errorf("list audit logs: invalid action %q", opts.Action)
+	}
+	if opts.ActorKind != "" && !opts.ActorKind.Valid() {
+		return nil, nil, fmt.Errorf("list audit logs: invalid actor_kind %q", opts.ActorKind)
+	}
+	if opts.ActorID != nil {
+		if opts.ActorKind != audit.ActorUser && opts.ActorKind != audit.ActorAPIKey {
+			return nil, nil, fmt.Errorf("list audit logs: actor_id requires actor_kind user or api_key")
+		}
+		if *opts.ActorID <= 0 {
+			return nil, nil, fmt.Errorf("list audit logs: actor_id must be positive")
+		}
 	}
 	if opts.TargetType != "" && !opts.TargetType.Valid() {
 		return nil, nil, fmt.Errorf("list audit logs: invalid target_type %q", opts.TargetType)
@@ -205,7 +216,7 @@ func buildListAuditLogsQuery(
 		args = append(args, candidateIDs, candidateTimes)
 		fmt.Fprintf(&b, "\nJOIN unnest($%d::bigint[], $%d::timestamptz[]) AS c(id, created_at) ON a.id = c.id AND a.created_at = c.created_at", len(args)-1, len(args))
 	}
-	b.WriteString("\nLEFT JOIN users u ON a.actor_kind = 'user' AND u.id = a.actor_id\nWHERE a.tenant_id = $1")
+	b.WriteString("\nLEFT JOIN users u ON a.actor_kind = 'user' AND u.id = a.actor_id\nLEFT JOIN api_keys ak ON a.actor_kind = 'api_key' AND ak.id = a.actor_id\nWHERE a.tenant_id = $1")
 
 	if opts.From != nil {
 		args = append(args, opts.From.UTC())
@@ -222,6 +233,14 @@ func buildListAuditLogsQuery(
 	if opts.Action != "" {
 		args = append(args, string(opts.Action))
 		fmt.Fprintf(&b, "\n  AND a.action = $%d", len(args))
+	}
+	if opts.ActorKind != "" {
+		args = append(args, string(opts.ActorKind))
+		fmt.Fprintf(&b, "\n  AND a.actor_kind = $%d", len(args))
+	}
+	if opts.ActorID != nil {
+		args = append(args, *opts.ActorID)
+		fmt.Fprintf(&b, "\n  AND a.actor_id = $%d", len(args))
 	}
 	if opts.TargetType != "" {
 		args = append(args, string(opts.TargetType))
