@@ -30,7 +30,7 @@ j.created_at, j.updated_at, j.started_at, j.finished_at`
 
 	importJobErrorColumns = `id, tenant_id, import_job_id, row_number, raw_url, raw_title, raw_expires, raw_tags, error_code, error_message, created_at`
 
-	lockTenantForImportCreateSQL = `SELECT id FROM tenants WHERE id = $1 FOR UPDATE`
+	lockTenantForImportCreateSQL = `SELECT id FROM tenants WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 
 	countActiveImportJobsSQL = `SELECT count(*)
 FROM import_jobs
@@ -83,7 +83,7 @@ FOR UPDATE`
 
 	lockTenantQuotaForBulkImportSQL = `SELECT link_quota, (` + pgtx.EffectiveLinkUsageSQL + `) AS effective_usage
 FROM tenants
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE`
 
 	lockTagsByLowerNameForBulkImportSQL = `SELECT id, name, color

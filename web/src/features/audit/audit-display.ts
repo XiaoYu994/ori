@@ -12,6 +12,8 @@ import type {
 
 export const ACTION_META: Record<AuditAction, { label: string; variant: BadgeProps['variant'] }> = {
   'org.create': { label: '创建组织', variant: 'success' },
+  'org.update': { label: '重命名组织', variant: 'outline' },
+  'org.delete': { label: '解散组织', variant: 'destructive' },
   'tenant.limits_update': { label: '调整配额限流', variant: 'secondary' },
   'link.create': { label: '创建短链', variant: 'success' },
   'link.update': { label: '修改短链', variant: 'outline' },
@@ -26,6 +28,7 @@ export const ACTION_META: Record<AuditAction, { label: string; variant: BadgePro
   'tag.delete': { label: '删除标签', variant: 'destructive' },
   'member.role_update': { label: '变更成员角色', variant: 'secondary' },
   'member.remove': { label: '移出成员', variant: 'destructive' },
+  'member.leave': { label: '成员退出组织', variant: 'outline' },
   'invitation.create': { label: '发起邀请', variant: 'outline' },
   'invitation.revoke': { label: '撤销邀请', variant: 'destructive' },
   'invitation.redeem': { label: '接受邀请', variant: 'success' },
@@ -82,7 +85,7 @@ export const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[
   },
   {
     label: '组织与配额',
-    actions: ['org.create', 'tenant.limits_update'],
+    actions: ['org.create', 'org.update', 'org.delete', 'member.leave', 'tenant.limits_update'],
   },
 ];
 
@@ -132,6 +135,7 @@ export const META_FILTER_KEYS: readonly AuditMetaFilterKey[] = [
 
 const METADATA_KEY_LABELS: Record<string, string> = {
   name: '名称',
+  previous_name: '原名称',
   color: '标签配色',
   tag_ids: '关联标签 ID',
   tag_id: '标签编号',

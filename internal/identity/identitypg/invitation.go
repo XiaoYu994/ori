@@ -19,7 +19,7 @@ const (
 	invitationPendingConstraint = "uq_invitations_pending_tenant_email"
 	invitationExpiresConstraint = "ck_invitations_expires_after_created"
 
-	tenantExistsSQL = `SELECT EXISTS (SELECT 1 FROM tenants WHERE id = $1)`
+	tenantExistsSQL = `SELECT EXISTS (SELECT 1 FROM tenants WHERE id = $1 AND deleted_at IS NULL)`
 
 	// 部分唯一索引不看 expires_at；重邀前把已过期旧邀请标记为 superseded_at，保留其 expired 历史语义，不再借写 revoked_at。
 	expireStaleInvitationsSQL = `UPDATE invitations
@@ -51,11 +51,11 @@ FOR UPDATE`
 SET revoked_at = now()
 WHERE id = $1 AND tenant_id = $2`
 
-	getInvitationEmailTargetSQL = `SELECT i.id, i.tenant_id, COALESCE(t.name, ''), COALESCE(i.email, ''), i.role,
+	getInvitationEmailTargetSQL = `SELECT i.id, i.tenant_id, t.name, COALESCE(i.email, ''), i.role,
        COALESCE(u.name, ''), COALESCE(u.email, ''),
        i.created_at, i.expires_at, i.accepted_at, i.revoked_at, i.superseded_at
 FROM invitations i
-LEFT JOIN tenants t ON t.id = i.tenant_id
+JOIN tenants t ON t.id = i.tenant_id AND t.deleted_at IS NULL
 LEFT JOIN users u ON u.id = i.invited_by
 WHERE i.id = $1`
 
@@ -64,7 +64,7 @@ WHERE i.id = $1`
        (i.expires_at IS NOT NULL AND i.expires_at <= now()) AS expired,
        m.role
 FROM invitations i
-JOIN tenants t ON t.id = i.tenant_id
+JOIN tenants t ON t.id = i.tenant_id AND t.deleted_at IS NULL
 LEFT JOIN memberships m ON m.user_id = NULLIF($2::bigint, 0) AND m.tenant_id = i.tenant_id
 WHERE i.token_hash = $1`
 
@@ -72,7 +72,7 @@ WHERE i.token_hash = $1`
        i.accepted_at, i.accepted_by, i.revoked_at, i.superseded_at,
        (i.expires_at IS NOT NULL AND i.expires_at <= now()) AS expired
 FROM invitations i
-JOIN tenants t ON t.id = i.tenant_id
+JOIN tenants t ON t.id = i.tenant_id AND t.deleted_at IS NULL
 WHERE i.token_hash = $1
 FOR UPDATE OF i`
 

@@ -189,9 +189,13 @@ func runServe(cliOpts serveCLIOptions) error {
 	if len(authMethods) > 0 {
 		sessions = identityStore
 		identityBinder = identityStore
+		var orgOpts []identityapi.OrgsOption
+		if cachedStore != nil {
+			orgOpts = append(orgOpts, identityapi.WithLinkCacheInvalidator(cachedStore))
+		}
 		modules = append(modules,
 			identityapi.NewAccountModule(identityStore, identityStore),
-			identityapi.NewOrgsModule(identityStore, identityStore),
+			identityapi.NewOrgsModule(identityStore, identityStore, orgOpts...),
 			identityapi.NewMembersModule(identityStore),
 			identityapi.NewInvitationsModule(identityStore, identityStore),
 			identityapi.NewAPIKeysModule(identityStore),

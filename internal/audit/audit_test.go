@@ -19,8 +19,8 @@ func TestEnumsValidAndAllActions(t *testing.T) {
 	}
 
 	actions := AllActions()
-	if len(actions) != 26 {
-		t.Fatalf("len(AllActions()) = %d, want 26", len(actions))
+	if len(actions) != 29 {
+		t.Fatalf("len(AllActions()) = %d, want 29", len(actions))
 	}
 	for _, act := range actions {
 		if !act.Valid() {

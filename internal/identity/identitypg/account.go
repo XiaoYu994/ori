@@ -13,6 +13,10 @@ import (
 const (
 	lockUserRowForAccountSQL = `SELECT id FROM users WHERE id = $1 FOR UPDATE`
 
+	lockUserRowWithEmailSQL = `SELECT email FROM users WHERE id = $1 FOR UPDATE`
+
+	updateUserEmailSQL = `UPDATE users SET email = $1 WHERE id = $2`
+
 	updateAccountUserNameSQL = `UPDATE users
 SET name = $1
 WHERE id = $2
@@ -201,8 +205,12 @@ func (s *Store) UnlinkUserIdentity(ctx context.Context, userID, identityID int64
 
 	var removed identity.UserIdentity
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
-		if err := lockUserRowTx(ctx, tx, userID, "unlink identity"); err != nil {
-			return err
+		var currentEmail string
+		if err := tx.QueryRowContext(ctx, lockUserRowWithEmailSQL, userID).Scan(&currentEmail); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return identity.ErrUserNotFound
+			}
+			return fmt.Errorf("unlink identity: lock user: %w", err)
 		}
 
 		items, err := pgdb.QueryAll(ctx, tx, scanUserIdentity, listUserIdentitiesSQL, userID)
@@ -211,12 +219,14 @@ func (s *Store) UnlinkUserIdentity(ctx context.Context, userID, identityID int64
 		}
 
 		var found bool
+		remaining := make([]identity.UserIdentity, 0, len(items))
 		for _, item := range items {
 			if item.ID == identityID {
 				removed = item
 				found = true
-				break
+				continue
 			}
+			remaining = append(remaining, item)
 		}
 		if !found {
 			return identity.ErrIdentityNotFound
@@ -227,6 +237,11 @@ func (s *Store) UnlinkUserIdentity(ctx context.Context, userID, identityID int64
 
 		if _, err := tx.ExecContext(ctx, deleteUserIdentityByIDSQL, identityID, userID); err != nil {
 			return fmt.Errorf("unlink identity: delete identity: %w", err)
+		}
+		if nextEmail, shouldSync := syncUserEmailAfterUnlink(currentEmail, removed, remaining); shouldSync {
+			if _, err := tx.ExecContext(ctx, updateUserEmailSQL, nextEmail, userID); err != nil {
+				return fmt.Errorf("unlink identity: sync user email: %w", err)
+			}
 		}
 		return nil
 	})
@@ -296,6 +311,37 @@ func (s *Store) RevokeOtherUserSessions(ctx context.Context, userID, currentSess
 		return 0, fmt.Errorf("revoke other user sessions: rows affected: %w", err)
 	}
 	return n, nil
+}
+
+func syncUserEmailAfterUnlink(currentEmail string, removed identity.UserIdentity, remaining []identity.UserIdentity) (string, bool) {
+	if currentEmail == "" {
+		return "", false
+	}
+	var (
+		hasVerifiedCurrent bool
+		hasAnyCurrent      bool
+		fallbackVerified   string
+	)
+	for _, item := range remaining {
+		if item.Email == currentEmail {
+			hasAnyCurrent = true
+			if item.EmailVerified {
+				hasVerifiedCurrent = true
+			}
+		}
+		if fallbackVerified == "" && item.EmailVerified && item.Email != "" {
+			fallbackVerified = item.Email
+		}
+	}
+	// 当主档邮箱来自刚解绑凭据且无其他已验证凭据覆盖该邮箱，或剩余凭据已完全不包含该邮箱时，
+	// 回退到最早保留的已验证邮箱或清空，防止 users.email 长期残留失效邮箱。
+	if (removed.Email == currentEmail && !hasVerifiedCurrent) || !hasAnyCurrent {
+		if fallbackVerified == currentEmail {
+			return "", false
+		}
+		return fallbackVerified, true
+	}
+	return "", false
 }
 
 func lockUserRowTx(ctx context.Context, tx *sql.Tx, userID int64, op string) error {

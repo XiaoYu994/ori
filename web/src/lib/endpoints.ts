@@ -25,6 +25,8 @@ export const ENDPOINTS = {
   },
   orgs: {
     listCreate: v1('/orgs'),
+    current: v1('/org'),
+    leave: v1('/org/leave'),
   },
   links: {
     listCreate: v1('/links'),

@@ -11,6 +11,7 @@ import {
   Plus,
   ScrollText,
   Settings,
+  SlidersHorizontal,
   Users,
   Webhook,
 } from 'lucide-react';
@@ -78,6 +79,7 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
   const isAPIKeysRoute = Boolean(useMatch(ROUTE_PATTERNS.orgAPIKeys));
   const isWebhooksRoute = Boolean(useMatch(ROUTE_PATTERNS.orgWebhooks));
   const isAuditLogsRoute = Boolean(useMatch(ROUTE_PATTERNS.orgAuditLogs));
+  const isOrgSettingsRoute = Boolean(useMatch(ROUTE_PATTERNS.orgSettings));
   const isAccountSettingsRoute = Boolean(useMatch(ROUTE_PATTERNS.accountSettings));
   const logout = useLogout();
   const [createOrgOpen, setCreateOrgOpen] = useState(false);
@@ -112,6 +114,7 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
         ]
       : []),
     { to: routes.orgAuditLogs(org.id), label: '审计日志', icon: ScrollText, locked: auditLocked },
+    { to: routes.orgSettings(org.id), label: '组织设置', icon: SlidersHorizontal, locked: false },
   ];
 
   const quotaDisabled = org.link_quota === 0;
@@ -142,7 +145,9 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
               ? 'webhooks'
               : isAuditLogsRoute
                 ? 'audit-logs'
-                : 'links';
+                : isOrgSettingsRoute
+                  ? 'settings'
+                  : 'links';
     void navigate(routes.orgSection(nextOrgId, section));
     setMobileMenuOpen(false);
   }

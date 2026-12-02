@@ -20,7 +20,7 @@ const (
 VALUES ($1, $2, $3, $4, $5::text[], $6)
 RETURNING id, created_at, expires_at`
 
-	selectTenantForIssueSQL = `SELECT id, external_id FROM tenants WHERE id = $1`
+	selectTenantForIssueSQL = `SELECT id, external_id FROM tenants WHERE id = $1 AND deleted_at IS NULL`
 
 	insertTenantForIssueSQL = `INSERT INTO tenants (name, external_id) VALUES ($1, $2) RETURNING id`
 
@@ -53,7 +53,8 @@ FROM api_keys k
 JOIN tenants t ON t.id = k.tenant_id
 WHERE k.key_hash = $1
   AND k.revoked_at IS NULL
-  AND (k.expires_at IS NULL OR k.expires_at > now())`
+  AND (k.expires_at IS NULL OR k.expires_at > now())
+  AND t.deleted_at IS NULL`
 
 	// 5 分钟节流窗口 + 无索引更新，保留 PostgreSQL HOT Update；WHERE 再次校验避免并发竞态重复写入。
 	touchAPIKeyLastUsedSQL = `UPDATE api_keys

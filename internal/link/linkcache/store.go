@@ -503,6 +503,13 @@ func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string
 	return nil
 }
 
+const maxInvalidatePipelineBatch = 500
+
+type pipelineCacheItem struct {
+	key string
+	val *link.Link
+}
+
 // BulkAction 先提交数据库批量操作，再在有界超时内通过单次 Pipeline 覆盖或写负缓存；纯标签调整不进入跳转缓存。
 func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
 	res, err := s.next.BulkAction(ctx, tenantID, req)
@@ -512,16 +519,8 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 	if res == nil || len(res.Succeeded) == 0 || req.Action.NeedsTags() {
 		return res, nil
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*committedWriteTimeout)
-	defer cancel()
 	now := time.Now()
-
-	type queuedWrite struct {
-		key string
-		cmd *redis.StatusCmd
-	}
-	pipe := s.rdb.Pipeline()
-	queued := make([]queuedWrite, 0, len(res.Succeeded))
+	items := make([]pipelineCacheItem, 0, len(res.Succeeded))
 	for i := range res.Succeeded {
 		item := res.Succeeded[i]
 		var val *link.Link
@@ -534,23 +533,63 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 		case link.BulkActionDisable, link.BulkActionDelete, link.BulkActionPermanentDelete:
 			val = nil
 		}
-		data, ttl, _, ok, prepErr := prepareWritePayload(val, writeOverwrite)
-		key := keyPrefix + item.Code
+		items = append(items, pipelineCacheItem{
+			key: keyPrefix + item.Code,
+			val: val,
+		})
+	}
+	s.writePipeline(ctx, items, "bulk")
+	return res, nil
+}
+
+// InvalidateCodes 在组织解散等批量下线场景后分批将受影响短码覆盖为负缓存，失败仅记节流告警，不阻塞主流程。
+func (r *Reader) InvalidateCodes(ctx context.Context, codes []string) {
+	if len(codes) == 0 {
+		return
+	}
+	for start := 0; start < len(codes); start += maxInvalidatePipelineBatch {
+		end := min(start+maxInvalidatePipelineBatch, len(codes))
+		items := make([]pipelineCacheItem, 0, end-start)
+		for _, code := range codes[start:end] {
+			if code == "" {
+				continue
+			}
+			items = append(items, pipelineCacheItem{key: keyPrefix + code, val: nil})
+		}
+		r.writePipeline(ctx, items, "invalidate")
+	}
+}
+
+func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, opLabel string) {
+	if len(items) == 0 {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*committedWriteTimeout)
+	defer cancel()
+
+	type queuedWrite struct {
+		key string
+		cmd *redis.StatusCmd
+	}
+	pipe := r.rdb.Pipeline()
+	queued := make([]queuedWrite, 0, len(items))
+	for _, item := range items {
+		data, ttl, _, ok, prepErr := prepareWritePayload(item.val, writeOverwrite)
 		if prepErr != nil {
-			s.writes.WithLabelValues(writeError).Inc()
-			s.warnWriteCache(writeCtx, "bulk prepare cache", key, prepErr)
+			r.writes.WithLabelValues(writeError).Inc()
+			r.warnWriteCache(writeCtx, opLabel+" prepare cache", item.key, prepErr)
 			continue
 		}
 		if !ok {
 			continue
 		}
 		queued = append(queued, queuedWrite{
-			key: key,
-			cmd: pipe.Set(writeCtx, key, data, jitteredTTL(ttl)),
+			key: item.key,
+			cmd: pipe.Set(writeCtx, item.key, data, jitteredTTL(ttl)),
 		})
 	}
 	if len(queued) == 0 {
-		return res, nil
+		return
 	}
 
 	start := time.Now()
@@ -564,7 +603,7 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 	)
 	for _, q := range queued {
 		if cmdErr := q.cmd.Err(); cmdErr != nil {
-			s.writes.WithLabelValues(writeError).Inc()
+			r.writes.WithLabelValues(writeError).Inc()
 			failedCount++
 			if firstErr == nil {
 				firstKey = q.key
@@ -572,21 +611,20 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 			}
 			continue
 		}
-		s.writes.WithLabelValues(writeSuccess).Inc()
+		r.writes.WithLabelValues(writeSuccess).Inc()
 	}
 
 	if failedCount > 0 {
-		s.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
-		s.warnWriteCache(writeCtx, fmt.Sprintf("bulk write cache (%d/%d failed)", failedCount, len(queued)), firstKey, firstErr)
-		return res, nil
+		r.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
+		r.warnWriteCache(writeCtx, fmt.Sprintf("%s write cache (%d/%d failed)", opLabel, failedCount, len(queued)), firstKey, firstErr)
+		return
 	}
 	if pipeErr != nil && !errors.Is(pipeErr, redis.Nil) {
-		s.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
-		s.warnWriteCache(writeCtx, "bulk write cache", queued[0].key, pipeErr)
-		return res, nil
+		r.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
+		r.warnWriteCache(writeCtx, opLabel+" write cache", queued[0].key, pipeErr)
+		return
 	}
-	s.duration.WithLabelValues(operationSet, writeSuccess).Observe(elapsed)
-	return res, nil
+	r.duration.WithLabelValues(operationSet, writeSuccess).Observe(elapsed)
 }
 
 /*
