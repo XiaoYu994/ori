@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-01 -->
+<!-- last-reviewed: 2026-12-02 -->
 
 # 点击采集、多维分析与分区治理域
 
@@ -13,8 +13,8 @@
   1. `link_clicks_daily`（`clicks`、`bot_clicks`）；
   2. `link_clicks_hourly`（`clicks`、`bot_clicks`，UTC 整点）；
   3. `link_dimension_daily`（`referrer`/`country`/`os`/`browser`/`device`/`trigger`）；
-  4. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`）；
-  5. `links.clicks` 累加与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）。
+  4. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`；通过 `ON CONFLICT DO NOTHING RETURNING link_id, day` 统计本次真正新增的非爬虫访客日记录，并在同一语句原子累加 `link_clicks_daily.unique_visitors`）；
+  5. `links.clicks` 累加、`links.unique_visitors` 原子累加（由迁移 [030_link_unique_visitors.up.sql](../../migrations/030_link_unique_visitors.up.sql) 初始化回填并建立 `idx_links_tenant_uv_id`）与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）。
   - **实测边界与演进路线**：升级至 `batch=1000` 后，真实 PG `BenchmarkRecordClicksBatchSizes`（`count=3`）实测单写入者吞吐达 50 热链 **`27,292 clicks/s`**（`36.64 ms/op`，较 `batch=100` 提速 **5.1x**）、80/20 混流 **`12,290 clicks/s`**（`81.37 ms/op`，**2.86x**）、500 条长尾 **`6,701 clicks/s`**（`149.23 ms/op`，**1.87x**）；生产 `16384` 缓冲（约 `2.6 MiB`）可兜住万级短时突发约 `1.6s`。刻意不做常驻 `2–5s` 内存时间窗 5-map 双缓冲（`visitor_hash` 与长尾 `link_id` 无法折叠，拉长窗口反放大 `FOR UPDATE` 持锁阻塞控制面并扩大崩溃丢数窗，仅极端单热链且禁 MQ 场景例外）；后续若真实非压测持续掉数或触及商业计费拐点，按 [ADR 0007](../adr/0007-async-click-recording.md) 直接演进至 OLTP/OLAP 彻底分离（本地顺序日志/Kafka + 流式聚合 + ClickHouse/Doris）。
 - **可裁剪边界**：配置 `FEATURE_ANALYTICS=false` 时，`redirector` 不要求 `VISITOR_SALT` 且传 `nil` `ClickRecorder`，`console` 不挂载单链统计与组织概览路由、列表忽略点击统计表、`sort=clicks*` 返回 `400 ANALYTICS_DISABLED`。
 

@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-01 -->
+<!-- last-reviewed: 2026-12-02 -->
 
 # 平台底座、API 契约、限流、配置与可观测性域
 
@@ -16,6 +16,8 @@
 - **独立运维监听与回环剖析**：配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 从业务端口物理剥离到独立监听（先起后停保证 `DRAIN_DELAY` 摘流窗口可见 503）；三进程均可通过各自回环 `pprof_addr`（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`）统一挂载 `/debug/pprof/` 与不重启动态日志调级 `GET/PUT /debug/log/level`（支持可选 `ttl` 到期自动回滚、强制审计调级变更，并通过 Prometheus `ori_log_level` 暴露当前生效级别）。
 - **边缘代理、连接池与 HTTP 安全基线**：`httpx.WriteJSON` 统一附带 `X-Content-Type-Options: nosniff`，`httpx.Serve` / `StartOpsServer` / `StartDebugServer` 统一限制 `MaxHeaderBytes`（`64 KiB`）；`deploy/nginx.conf` 与 `deploy/nginx.stack.conf` 启用上游 `keepalive 32` + HTTP/1.1 长连、剥离公网入站 `traceparent`/`tracestate` 防伪造采样放大，并为 `/api/v1/links/export`、`/api/v1/audit-logs/export` 与 `/api/v1/link-imports/.+/errors.csv` 关闭代理缓冲并将 `proxy_read_timeout` 放宽至 `5m`；生产网关 [Caddyfile](../../deploy/prod/Caddyfile) 通过 `dynamic a redirector 8080` 按单副本 IP 独立轮询与被动熔断（若前方套有 CDN/云 SLB 需改为透传可信头并配置 `trusted_proxies`），生产连接池遵循 PostgreSQL 小连接池原则与 HPA 预算（单实例 `max_open_conns=10`、`max_idle_conns=10`、`cache_miss_concurrency=8`，详见 [deploy/README.md](../../deploy/README.md)）；`docker-compose.yml` 中 `redirector` `stop_grace_period` 提升至 `45s` 覆盖摘流与点击排空窗口。
 - **迁移加固与镜像安全扫描**：[cmd/migrate](../../cmd/migrate) 通过 `go:embed` 内嵌 [migrations/](../../migrations) 摆脱工作目录依赖，按 `-database > MIGRATE_DATABASE_URL > DATABASE_URL` 支持 DDL/DML 账号隔离，统一在会话级注入 `lock_timeout`（默认 `3s`）与 `statement_timeout`（默认 `30s`），支持 `steps` 与 `force -v <N> -yes` 恢复，并对 `028+` 新增迁移实施增量 DDL 安全静态守门；CI 与每周安全巡检通过 SHA 锁定的 Trivy 扫描容器镜像 `HIGH,CRITICAL` 漏洞。
+- **演示环境与数据初始化（`console demo seed` + `make demo`）**：[internal/demo/](../../internal/demo) 与 `cmd/console/demo.go` 提供 `console demo seed [--reset]`，按 `tenants.external_id`（`demo:team`、`demo:personal`）与 `urn:ori:demo` 身份精准隔离演示数据；不传 `--reset` 时幂等跳过已存在演示环境，传 `--reset` 时只清理演示组织与演示账号及其关联数据（含 60 天统计、24h 小时统计、审计、API Key 与 Webhook）绝不误删非演示行。配合 `make demo`（`docker-compose.yml` `demo` profile）可一键构建并拉起完整前后端演示栈（自动执行迁移与种子初始化，并开启 `DEMO_MODE=true`）。
+- **零业务依赖网页元信息抓取（`internal/platform/webmeta`）**：[internal/platform/webmeta/](../../internal/platform/webmeta) 复用 `safehttp.NewClient`（`2500ms` 超时、最多 `3` 跳、`HostLimiter` 防 SSRF）与 `golang.org/x/net/html` + `charset` 流式解析 HTML（上限 `64 KiB` 或至 `</head>` 提前截断），按 `og:title > twitter:title > <title>` 提取并按 UTF-8 rune 边界安全截断供 `POST /api/v1/links/fetch-title` 消费。
 
 ## 2. HTTP 洋葱中间件链、错误模型与 OpenAPI 契约
 
@@ -25,7 +27,7 @@
 - **统一扁平错误模型（不做 2xx 包装信封）**：
   - 2xx 直出资源 JSON 或 `204`（状态码与 `Location`/`ETag`/`Retry-After`/`X-Request-ID`/`Cache-Control` 本身即外层信封）；
   - 非 2xx 一律返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}`，由 `console` 集中映射表 `WriteMappedError` + `httpx.HandleStoreError` 收口（领域包保持零 `net/http` 依赖；当请求挂载了 `RequestEvent` 时，5xx 根因 `op`/`err_code`/`err` 汇总进单条 Canonical Access Log 与入口 Span `RecordError`，消除双打 `ERROR` 日志）。
-- **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口与 **74 个 `ErrorCode`**；后端 `openapi_contract_test.go` 与 `openapi_routes_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
+- **OpenAPI 3.1 单一契约源**：[api/openapi.yaml](../../api/openapi.yaml) 覆盖全部运行时接口（含短链标题抓取 `POST /api/v1/links/fetch-title`、`unique_visitors` 字段与排序、组织重命名/退出/解散、Webhook `link.restored` 事件以及 `POST /api/v1/auth/demo/login` 与 `CapabilitiesResponse.auth`）与 `ErrorCode` 枚举；后端 `openapi_contract_test.go` 与 `openapi_routes_test.go` 校验注册路由集合、错误码全集与实测响应 Schema；前端通过 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts` 驱动编译期穷举映射。
 
 ## 3. `Idempotency-Key` 并发状态机与写幂等
 
@@ -52,5 +54,5 @@
 
 ## 6. 关键源码
 
-- HTTP 与底座：[internal/platform/httpx/](../../internal/platform/httpx)、[internal/platform/csvx/](../../internal/platform/csvx)、[internal/platform/logx/](../../internal/platform/logx)、[internal/platform/tracex/](../../internal/platform/tracex)、[internal/platform/config/](../../internal/platform/config)、[internal/platform/pgdb/](../../internal/platform/pgdb)、[internal/platform/redisdb/](../../internal/platform/redisdb)、[internal/platform/events/](../../internal/platform/events)
+- HTTP 与底座：[internal/platform/httpx/](../../internal/platform/httpx)、[internal/platform/csvx/](../../internal/platform/csvx)、[internal/platform/webmeta/](../../internal/platform/webmeta)、[internal/platform/logx/](../../internal/platform/logx)、[internal/platform/tracex/](../../internal/platform/tracex)、[internal/platform/config/](../../internal/platform/config)、[internal/platform/pgdb/](../../internal/platform/pgdb)、[internal/platform/redisdb/](../../internal/platform/redisdb)、[internal/platform/events/](../../internal/platform/events)
 - 限流、幂等、SSE 与契约：[internal/platform/ratelimit/](../../internal/platform/ratelimit)、[internal/console/idempotency.go](../../internal/console/idempotency.go)、[internal/console/consolepg/store.go](../../internal/console/consolepg/store.go)、[internal/sse/api.go](../../internal/sse/api.go)、[internal/console/errors.go](../../internal/console/errors.go)、[internal/console/openapi_contract_test.go](../../internal/console/openapi_contract_test.go)、[internal/console/openapi_routes_test.go](../../internal/console/openapi_routes_test.go)、[internal/platform/chaos/](../../internal/platform/chaos)

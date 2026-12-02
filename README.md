@@ -35,7 +35,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>粘贴即缩短，越用越顺手</h3>
-      <p>顶部快捷栏粘贴网址按回车秒生成；支持自定义短码、定时过期、随时停用与恢复、回收站防误删、多色标签分组，以及上千条短链的 CSV 批量导入导出。</p>
+      <p>顶部快捷栏粘贴网址按回车秒生成，弹窗建链自动抓取网页标题；支持定时过期、随时停用与恢复、回收站防误删、多色标签分组、按点击与访客数排序，以及上千条短链的 CSV 批量导入导出。</p>
     </td>
     <td width="50%" valign="top">
       <h3>一眼看懂每一次点击</h3>
@@ -105,7 +105,19 @@
 
 ## 快速上手
 
-### 方式一：本地完整体验（带 Web 控制台）
+### 方式一：一键启动完整演示环境（推荐，仅需 Docker）
+
+一条命令即可拉起包含预置组织、短链、60 天多维统计、审计日志、API Key 与 Webhook 的完整前后端演示环境，并启用免密一键角色切换登录：
+
+```bash
+make demo
+```
+
+启动后打开浏览器访问 `http://127.0.0.1:28088`，在登录页点击 **Owner / Admin / Member** 任一演示角色即可进入工作台（如需重置演示数据可执行 `docker compose --profile demo run --rm demo-seed console demo seed --reset`；在本地直连开发库时也可直接运行 `make console ARGS="demo seed --reset"`）。
+
+> 演示一键登录（`DEMO_MODE=true`）严格默认关闭，在 `ORI_ENV=production` 下默认拒绝启用；生产部署请配置 OIDC / GitHub / 邮箱或短信验证码登录。
+
+### 方式二：本地完整体验（带 Web 控制台）
 
 需要 Go 1.27+、Node.js（含 pnpm）与 Docker（用于启动本地 PostgreSQL、Redis 与模拟身份服务）。
 
@@ -127,7 +139,7 @@ make web-install && make web-dev   # Web 控制台界面 :5173
 
 打开浏览器访问 `http://127.0.0.1:5173` 即可登录工作台体验完整界面（若未安装热更新工具 `air`，可在 `make run-*` 后附加 `HOT_RELOAD=0`）。
 
-### 方式二：Docker Compose 一键拉起后端栈
+### 方式三：Docker Compose 一键拉起后端栈
 
 如果你只想快速体验短链 API 与高速跳转服务，只需安装 Docker：
 

@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-30 -->
+<!-- last-reviewed: 2026-12-02 -->
 
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
@@ -11,9 +11,10 @@
 - **事务内入队（`TxHook`）**：存储核心写操作提交主表与必选审计后，通过 `internal/pgtx/hook.go` 定义的 `TxHook` 接口分发事件（邀请发信钩子位于 `internal/identity/invitejob/hook.go`，风控与统计钩子分别位于 `internal/risk/hook.go` 与 `internal/analytics/hook.go`，Webhook 扇出位于 `internal/webhook/hook.go`），在**同一数据库事务**内原子插入 `jobs`（附带当前 `traceparent` 供 OTel Span Link 关联源请求）：
   - `link.risk_scan`：创建短链、修改 `url`、批量更新/导入或回收站 `Restore` 时入队（受 `FEATURE_RISK_SCAN` 控制）；
   - `link.bulk_import`：上传 CSV 创建 `import_jobs` 时入队；`worker` 按 `200` 行分块从 `last_processed_row` 断点恢复并用 `unnest` 批量落库与按批通过 `link.BulkCreatedEvent` 触发风控/统计，单次最多连续跑 10 块后走 `job.Defer` 主动让渡租约保多租户公平，失败明细写入 `import_job_errors`；定期 `import_jobs.cleanup` 回收超时僵死作业与过期终态记录及明细（复用 `worker.retention.long` 默认 `30d`），指标记入 `ori_bulk_import_jobs_total{status}` 与 `ori_bulk_import_rows_total{outcome}`；
-  - `webhook.deliver`：短链 5 类状态跃迁（`created`/`updated`/`deleted`/`banned`/`unbanned`）或测试 `webhook.ping` 时入队（受 `WEBHOOK_SECRET_KEY` 控制）；
+  - `webhook.deliver`：短链 6 类状态跃迁（`created`/`updated`/`deleted`/`restored`/`banned`/`unbanned`；其中 `link.restored` 由迁移 `032` 放行，`link.created`/`link.updated`/`link.restored` 载荷包含 `tag_ids`）或测试 `webhook.ping` 时入队（受 `WEBHOOK_SECRET_KEY` 控制）；
   - `invitation.email`：指定邮箱邀请创建时入队（按 `invitation:<id>` 去重，受 `smtp.host` 控制）；
-  - `link.purge_stats`：彻底删除或回收站过期清理时入队（受 `FEATURE_ANALYTICS` 控制）。
+  - `link.purge_stats`：彻底删除或回收站过期清理（`CleanupTrashedLinks` 同事务写入 `link.purge` 系统审计，`trigger: "retention"`）时入队（受 `FEATURE_ANALYTICS` 控制）；
+  - `tenant.purge`：组织解散软删（`DELETE /api/v1/org`）时入队，由 `coreWorkerModule` 驱动 `PurgeSoftDeletedTenantBatch` 分批回收已软删租户的外围控制面记录。
 - **并发抢占、隔离与 Fencing Token**：
   - **两段式短事务**：`FOR UPDATE SKIP LOCKED` 抢占后立即提交释放 DB 连接，外部 I/O 绝不持连接池锁。
   - **按已注册 `kind` 白名单抢占**：`Store.Claim` 沿 3 个 `kind` 前导部分索引只抢占当前 `Runner` 声明的 `Kinds`，彻底防止滚动发布期间旧 `worker` 把新任务误判为未知类型打入 `dead`；已关闭内置特性的存量任务由 `disabledSkipHandler` 注册 `job.Skip` 消化。
@@ -34,17 +35,17 @@
 
 ## 3. Webhook 订阅、投递熔断与异步邀请邮件
 
-- **订阅管理与密钥加密**：受 `WEBHOOK_SECRET_KEY`（64 位 hex）保护，仅 `owner`/`admin` 会话可管理（API Key 与 `member`/`viewer` 禁用），每租户最多 `5` 个订阅（创建前锁 `tenants` 行）。签名密钥 `whsec_` + 64 hex 经 AES-256-GCM 绑定 `ori:webhook-secret:v1:tenant:<id>` AAD 密文入库，明文仅创建/轮换当次返回。
+- **订阅管理与密钥加密**：受 `WEBHOOK_SECRET_KEY`（64 位 hex）保护，仅 `owner`/`admin` 会话可管理（API Key 与 `member`/`viewer` 禁用），每租户最多 `5` 个订阅（创建前锁 `tenants` 行）。签名密钥 `whsec_` + 64 hex 经 AES-256-GCM 绑定 `ori:webhook-secret:v1:tenant:<id>` AAD 密文入库，明文仅创建/轮换当次返回；已启用订阅修改目标 `url` 时在同事务清零 `consecutive_failures`（不改变已停用订阅的历史熔断记录）。
 - **出站投递（`webhook.deliver`）**：
-  - `jobs.payload` 不冗余目标 URL 与密文；worker 二次查库生效最新配置并按 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包；**强制 `DisableRedirects: true` 禁跟 3xx**；
-  - `2xx` 清零 `consecutive_failures`；`408`/`429`/`5xx`/网络超时按订阅独立退避（默认最多 `6` 次）；`3xx`/其余 `4xx`/SSRF 拦截立即终态失败；连续终态失败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 系统审计；
+  - `jobs.payload` 不冗余目标 URL 与密文；worker 二次查库生效最新配置并按 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包；**强制 `DisableRedirects: true` 禁跟 3xx**；密钥解密失败（`ErrDecryptSecret`）同样调用 `RecordWebhookDelivery` 记一条终态 `failed` 投递明细并推进连续失败计数；
+  - `2xx` 清零 `consecutive_failures`；`408`/`429`/`5xx`/网络超时按订阅独立退避（默认最多 `6` 次；遇 `429` 时解析 `Retry-After` 秒数或 HTTP-date 并钳位至 `[retry_base_delay, retry_max_delay]` 覆盖默认退避）；`3xx`/其余 `4xx`/SSRF 拦截立即终态失败；连续终态失败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 系统审计；
   - `webhook.ping` 仅异步触发 `max_attempts = 1` 测试，不影响失败计数与熔断；`webhook_deliveries` 明细默认保留 `7d`（`webhooks.cleanup_deliveries`）。
 - **异步邀请邮件（`internal/platform/mailer`）**：零第三方依赖标准库 SMTP（支持 `starttls`/`smtps`/`none` 与 `\r\n` 注入防护，驱动 `ctx` 超时）；5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
 
 ## 4. 不可变组织审计日志（`audit`）
 
-- **fail-closed 与全链路追溯**：全部 26 类租户写操作（组织、限额、短链含批量 8 态、标签 3 态、成员 2 态、邀请 3 态、API Key 2 态、Webhook 6 态）在同事务写入 `audit_logs`（批量导入在完成后追加 `link.bulk_import` 摘要审计），严禁写凭证明文或哈希；`requireAuditMeta` 缺有效主体直接返回 `audit.ErrMissingMeta` 拒绝提交；`audit_logs` 对 `ori_tenant` 仅授权 `SELECT, INSERT`（不可篡改）。
-- **月分区裁剪、受控检索与流式导出**：按 `created_at` 月分区（默认保留 `180d`），列表游标为 `<created_at_unix_nano>:<id>`（排序 `(created_at DESC, id DESC)`，默认 `30d` 窗口、上限 `366d`，SQL 显式加 `a.created_at <= $upper` 触发分区裁剪）。支持 `target_type`+`target_id`、`request_id`、`actor_kind`、`status` 与受控 8 键白名单（`url`/`previous_url`/`reason`/`source`/`email`/`role`/`delivery_id`/`disabled_reason`）JSONB `@>` 查询；针对 PG 17 RLS 下 `@>` 非 `LEAKPROOF` 阻断 `jsonb_path_ops` GIN，迁移 `027` 提供窄只读探针 `ori_search_audit_log_ids`（最多 `1000` 条候选键回表，超限回退）；`GET /api/v1/audit-logs/export` 复用 Keyset 游标与 [internal/platform/csvx/](../../internal/platform/csvx) 流式导出合规报表。
+- **fail-closed 与全链路追溯**：全部 29 类租户写操作（组织 3 态、限额、短链含批量与清理 8 态、标签 3 态、成员含退出 3 态、邀请 3 态、API Key 2 态、Webhook 6 态）在同事务写入 `audit_logs`（批量导入在完成后追加 `link.bulk_import` 摘要审计），严禁写凭证明文或哈希；`requireAuditMeta` 缺有效主体直接返回 `audit.ErrMissingMeta` 拒绝提交；`audit_logs` 对 `ori_tenant` 仅授权 `SELECT, INSERT`（不可篡改）。
+- **月分区裁剪、受控检索与流式导出**：按 `created_at` 月分区（默认保留 `180d`），列表游标为 `<created_at_unix_nano>:<id>`（排序 `(created_at DESC, id DESC)`，默认 `30d` 窗口、上限 `366d`，SQL 显式加 `a.created_at <= $upper` 触发分区裁剪）。支持 `action`、`actor_kind`、`actor_id`（仅当 `actor_kind` 为 `user` 或 `api_key` 时可指定，查询左连 `users` 与 `api_keys` 补全 `actor_email` / `actor_name`）、`target_type`+`target_id`、`request_id`、`from`/`to` 与受控 8 键白名单（`url`/`previous_url`/`reason`/`source`/`email`/`role`/`delivery_id`/`disabled_reason`）JSONB `@>` 查询；针对 PG 17 RLS 下 `@>` 非 `LEAKPROOF` 阻断 `jsonb_path_ops` GIN，迁移 `027` 提供窄只读探针 `ori_search_audit_log_ids`（最多 `1000` 条候选键回表，超限回退）；`GET /api/v1/audit-logs/export` 复用 Keyset 游标与 [internal/platform/csvx/](../../internal/platform/csvx) 流式导出合规报表，并在已导出 `>= 1000` 行后置位 `SkipSearchProbe: true` 跳过千行截断探针直接翻完剩余分页。
 
 - **实时通知（Notify-then-Fetch）**：`link.risk_scan` 放行/封禁确认提交后、`webhook.deliver` 成功/终态失败/自动熔断落库后，以及 `link.bulk_import` 分块推进（`link.bulk_import.progress`）、完成（`completed`）或失败（`failed`）提交后，分别通过 `events.PublishBestEffort`（`1s` 独立超时，`REDIS_URL` 为空时走 `NoopPublisher`）向 `tenant:<id>:events` 发布轻量事件供 `console serve` SSE 扇出；Redis 失败只记 `Warn` 绝不阻断任务状态，载荷绝不携带 Webhook 密钥、原始 CSV 或响应正文。
 

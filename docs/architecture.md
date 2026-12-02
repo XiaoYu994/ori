@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-01 -->
+<!-- last-reviewed: 2026-12-02 -->
 
 # 架构
 
@@ -56,12 +56,14 @@ ori/
 │   │   ├── redisdb/     # 统一超时与重试参数的 Redis 客户端构造与探活（零业务依赖）
 │   │   ├── safehttp/    # 防 SSRF 拨号校验、禁重定向客户端与按 host 限速
 │   │   ├── sms/         # 短信通道抽象（WebhookSender + LogSender）
-│   │   └── tracex/      # 全仓唯一持有 OpenTelemetry SDK 与 OTLP/HTTP 导出器
+│   │   ├── tracex/      # 全仓唯一持有 OpenTelemetry SDK 与 OTLP/HTTP 导出器
+│   │   └── webmeta/     # 零业务依赖网页元信息抓取（复用 safehttp 防 SSRF 与流式 HTML <title> 解析）
 │   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook 与月分区 DDL 辅助
 │   ├── redirector/      # 公开跳转 HTTP 层（/r/{code}、GeoIP 离线解析与只读接口）
 │   ├── console/         # 控制面 HTTP 壳层（路由、capabilities、AuthMethod/Module 底座、鉴权、CSRF、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
+│   ├── demo/            # 演示环境种子初始化与隔离清理（console demo seed [--reset]）
 │   ├── tenant/          # 租户（组织）领域模型
-│   ├── audit/           # 审计领域模型、26 类动作与 8 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块含流式导出）
+│   ├── audit/           # 审计领域模型、29 类动作与 8 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块含流式导出）
 │   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化；子包 oauth/、identitypg/、identityapi/、invitejob/ 与测试假提供方
 │   ├── link/            # 短链垂直域：模型/8 位 Base62 短码/状态机；子包 redirect/、linkpg/、linkapi/、linkcache/、linkmetrics/、linkmem/
 │   ├── bulkimport/      # CSV 批量导入垂直切片：上传受理、分块 unnest 落库、错误明细导出、清理任务与 HTTP/Worker 模块
@@ -79,7 +81,7 @@ ori/
 ```txt
 platform/*            -> 仅允许标准库、第三方库与 platform/* 内部单向依赖（严格零业务包依赖）
 cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,redisdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/click
-cmd/console           -> console(/consolepg), platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/linkcache,/linkmetrics), bulkimport, analytics, risk, webhook, sse
+cmd/console           -> console(/consolepg), demo, platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/linkcache,/linkmetrics), bulkimport, analytics, risk, webhook, sse
 platform/buildinfo    -> 标准库
 platform/csvx         -> 标准库（零 internal/* 与存储/OTel 依赖）
 audit/link/tenant     -> 标准库（零 OTel）
@@ -96,6 +98,7 @@ platform/ratelimit/redisrl -> platform/ratelimit, go-redis（零 PG/Prometheus/O
 platform/safehttp     -> platform/ratelimit, 标准库（零业务/存储/config/OTel）
 platform/mailer       -> 标准库（零 internal/* 与第三方）
 platform/sms          -> platform/(safehttp,ratelimit,logx)（零 PG/Redis/OAuth 与直接 OTel）
+platform/webmeta      -> platform/safehttp, golang.org/x/net/html（零业务/存储/config/OTel）
 platform/pgdb         -> 标准库, pgx, OTel API
 platform/redisdb      -> 标准库, go-redis（零 internal/* 与 OTel）
 pgtx                  -> platform/pgdb, audit, OTel API

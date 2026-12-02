@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-30 -->
+<!-- last-reviewed: 2026-12-02 -->
 
 # 短链、标签、检索与跳转缓存域
 
@@ -21,9 +21,10 @@
 - **四态优先级与互斥边界**：
   - 派生状态优先级严格为 **`banned > disabled > expired > active`**；停用（`disabled_at`）与过期（`expires_at`）互不覆盖，解封（`unban`）后仍保留停用/过期事实。
   - **封禁与回收站严格互斥**：数据库 `ck_links_not_both_banned_and_deleted` 禁止同时非空；已封禁链接对租户只读（`PATCH` / `DELETE` / `POST /restore` / `DELETE /permanent` 一律返回 `403 LINK_BANNED`）；若 `Ban` / `BanIfURL`（含异步风控）命中已软删行，会清零 `deleted_at = NULL`、递增 `version` 并拉回主列表只读封禁态留证。
-- **短链协作、乐观锁与软删回收站**：
-  - `links` 含可选 `title`（`<= 200` 字节，无控制字符）、可空 `created_by`（仅浏览器会话创建记录 `users.id`，API Key 为 `NULL`）与 `version`（`Create` 为 `1`，`Update`/`Restore`/`Ban`/`Unban` 原子 `+1`）。
-  - `GET /api/v1/links/{code}` 返回 `ETag: "v<N>"`；`PATCH` 使用 `json.RawMessage` 区分未传与显式 `null`，支持可选 `expected_version`（缺失时为外部 API Key 保留最后写入生效；不匹配返回 `409 LINK_VERSION_CONFLICT`）；仅当 `url` 真实变化时入队 `link.risk_scan` 并在审计写 `previous_url`。
+- **短链协作、标题自动抓取、乐观锁与软删回收站**：
+  - `links` 含可选 `title`（`<= 200` 字节，无控制字符）、可空 `created_by`（仅浏览器会话创建记录 `users.id`，API Key 为 `NULL`）、`unique_visitors`（由点击写入链路原子累加的非爬虫去重访客之和）与 `version`（`Create` 为 `1`，`Update`/`Restore`/`Ban`/`Unban` 原子 `+1`）。
+  - `POST /api/v1/links/fetch-title`（`PermLinksWrite`，限流保护）经纯技术底座 [internal/platform/webmeta/](../../internal/platform/webmeta)（复用 `safehttp` 防 SSRF，超时 `2500ms`、最多 `3` 跳、流式读取上限 `64 KiB` 或至 `</head>`）提取 `og:title > twitter:title > <title>`；URL 语法非法返回 `400`，目标站不可达、超时、非 HTML 或被 SSRF 拦截时温和降级返回 `200 {"title": ""}` 确保创链不被阻断。前端 `LinkFormDialog` 在输入合法 URL 时防抖自动抓取（使用 `AbortController` 取消过时请求，不覆盖用户手动输入，并提供手动重新抓取按钮）；`QuickShortenBar` 保留 `Idempotency-Key` 防重提交保护（`useDraftIdempotencyKey`）且不触发自动抓取保持零额外延迟。
+  - `GET /api/v1/links/{code}` 返回 `ETag: "v<N>"`；`PATCH` 使用 `json.RawMessage` 区分未传与显式 `null`，支持可选 `expected_version`（缺失时为外部 API Key 保留最后写入生效；不匹配返回 `409 LINK_VERSION_CONFLICT`）；仅当 `url` 真实变化时入队 `link.risk_scan` 并在审计写 `previous_url`。前端 `LinkCard` 在开启统计或具备 `audit:read` 权限时均提供详情入口（关闭统计且有 `audit:read` 时自动直达 `/links/{code}?tab=history`）。
   - **保留全库 `UNIQUE (code)`**：软删不释放短码，防止恢复冲突或旧地址串链。`DELETE /api/v1/links/{code}` 写 `deleted_at = now()`（保留 `link_tags` 与统计、写负缓存、触发 `link.deleted` Webhook）；`POST /restore` 清空 `deleted_at`、回填缓存并重入队 `link.risk_scan`；`DELETE /permanent` 与 `worker` `links.cleanup_trashed`（复用 `worker.retention.long` 默认 `30d`）物理删除主行、同事务清理 `link_tags` 并经 `TxHook` 入队 `link.purge_stats` 异步清理统计表。
 
 ## 3. 多对多标签（`tags` + `link_tags`）
@@ -34,7 +35,7 @@
 
 ## 4. 列表排序、回收站分页与双路检索
 
-- **主列表 vs 回收站**：`trashed=true` 仅按 `deleted_at DESC, id DESC` 游标翻页（不支持 `status` 与点击排序，命中 `idx_links_tenant_deleted`）；活跃列表支持 `sort=id|clicks|clicks_today`（`clicks_today` 在 `FEATURE_ANALYTICS=false` 时返回 `400 ANALYTICS_DISABLED`；开启时以两段式有序索引扫描替代全表 `LEFT JOIN`）。
+- **主列表 vs 回收站**：`trashed=true` 仅按 `deleted_at DESC, id DESC` 游标翻页（不支持 `status` 与点击排序，命中 `idx_links_tenant_deleted`）；活跃列表支持 `sort=id|clicks|clicks_today|unique_visitors`（`clicks_today` 与 `unique_visitors` 在 `FEATURE_ANALYTICS=false` 时均返回 `400 ANALYTICS_DISABLED`；`clicks_today` 以两段式有序索引扫描替代全表 `LEFT JOIN`，`unique_visitors` 命中部分索引 `idx_links_tenant_uv_id` 做 Keyset 分页；开启统计时 CSV 导出同步包含 `unique_visitors` 列）。
 - **双路搜索（精确短码 + `pg_trgm` GIN）**：
   - 首屏（`cursor == nil`）且 `q` 符合 8 位 Base62（`link.ValidCode`）时，优先在同一事务内精确查 `l.code = $2` 直击 `links_code_key`；命中 1 条直接返回，未命中则回落模糊查询（避免漏召回 8 字母英文词）。
   - 模糊检索使用单表达式 GIN 索引 `idx_links_search_trgm`（`code || ' ' || url || ' ' || title`）并叠加精确三列 `ILIKE` 复核防跨列误匹配；因 PG 17 `ori_tenant` RLS 下 `||` / `~~*` 非 `LEAKPROOF` 阻止直推 GIN，迁移 `027` 提供窄只读、无 `tenant_id` 入参、默认拒绝的 `SECURITY DEFINER` 探针 `ori_search_link_ids`（最多返回 `1000` 条候选 ID，超限回退外层租户索引截断）。
@@ -48,7 +49,7 @@
 ## 6. 关键源码与不可踩的坑
 
 - 领域校验、短码与状态机：[internal/link/link.go](../../internal/link/link.go)、[internal/link/code.go](../../internal/link/code.go)、[internal/link/tag.go](../../internal/link/tag.go)
-- 存储、缓存、HTTP 模块与批量导入：[internal/link/linkpg/store.go](../../internal/link/linkpg/store.go)、[internal/link/linkpg/admin.go](../../internal/link/linkpg/admin.go)、[internal/link/linkpg/tags.go](../../internal/link/linkpg/tags.go)、[internal/link/linkcache/store.go](../../internal/link/linkcache/store.go)、[internal/link/linkapi/module.go](../../internal/link/linkapi/module.go)、[internal/link/linkapi/bulk.go](../../internal/link/linkapi/bulk.go)、[internal/link/linkapi/export.go](../../internal/link/linkapi/export.go)、[internal/bulkimport/](../../internal/bulkimport)
+- 存储、缓存、HTTP 模块与批量导入：[internal/link/linkpg/store.go](../../internal/link/linkpg/store.go)、[internal/link/linkpg/admin.go](../../internal/link/linkpg/admin.go)、[internal/link/linkpg/tags.go](../../internal/link/linkpg/tags.go)、[internal/link/linkcache/store.go](../../internal/link/linkcache/store.go)、[internal/link/linkapi/module.go](../../internal/link/linkapi/module.go)、[internal/link/linkapi/fetch_title.go](../../internal/link/linkapi/fetch_title.go)、[internal/link/linkapi/bulk.go](../../internal/link/linkapi/bulk.go)、[internal/link/linkapi/export.go](../../internal/link/linkapi/export.go)、[internal/platform/webmeta/](../../internal/platform/webmeta)、[internal/bulkimport/](../../internal/bulkimport)
 - 常见雷区：
   - 不要把 `tags` 或点击计数放进公开跳转缓存，否则改标签/高频点击会制造大量 Redis 失效风暴；
   - `links.clicks` 与 `links.last_clicked_at` 不要对 `last_clicked_at` 建索引，`tenants.link_usage` 严禁建索引（保护 HOT Update）；

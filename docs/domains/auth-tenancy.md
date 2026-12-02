@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-11-30 -->
+<!-- last-reviewed: 2026-12-02 -->
 
 # 认证、多身份、组织 RBAC 与租户隔离域
 
@@ -20,7 +20,11 @@
 
 ## 2. 组织模型、RBAC 与自助闭环
 
-- **组织即租户**：用户与组织（`tenants`）通过 `memberships(user_id, tenant_id, role)` 建立多对多关系；用户自助通过 `POST /api/v1/orgs` 建组织时在事务内对 `users` 加 `FOR UPDATE` 行锁，限制单用户最多作为 `owner` 创建 `10` 个组织（`DefaultMaxOwnedOrgs`）。
+- **组织即租户与完整生命周期**：
+  - 用户与组织（`tenants`）通过 `memberships(user_id, tenant_id, role)` 建立多对多关系；用户自助通过 `POST /api/v1/orgs` 建组织时在事务内对 `users` 加 `FOR UPDATE` 行锁，限制单用户最多作为 `owner` 创建 `10` 个活跃组织（`identity.DefaultMaxOwnedOrgs`，由 `identityapi` 与 `identitypg` 共用，统计时自动忽略已软删组织 `tenants.deleted_at IS NOT NULL`）。
+  - **组织重命名（`PATCH /api/v1/org`）**：仅 `owner` 可重命名活跃组织并写入 `org.update` 审计；名称未变时幂等返回。
+  - **成员主动退出（`POST /api/v1/org/leave`）**：按 `tenants FOR SHARE → memberships ORDER BY user_id FOR UPDATE` 加锁校验；若调用者是组织唯一 `owner` 则拒绝并返回 `409 LAST_OWNER_REQUIRED`，否则移出成员并记录 `member.leave` 审计。
+  - **组织解散软删（`DELETE /api/v1/org`）**：仅 `owner` 可触发且需在请求体精确输入 `confirm_name` 匹配当前组织名（不匹配返回 `400`）；在单事务内设置 `tenants.deleted_at = now()`（[031_org_lifecycle_soft_delete.up.sql](../../migrations/031_org_lifecycle_soft_delete.up.sql)）、软删未封禁的活跃短链（保持 `banned_at IS NULL` 互斥约束）并尽力将受影响短码写入跳转负缓存、吊销有效 API Key、停用已启用 Webhook、撤销待兑现邀请、记录 `org.delete` 审计，并入队 `tenant.purge` 异步任务由 `worker` 分批清理外围控制面关联行（`PurgeSoftDeletedTenantBatch`，保留审计日志与软删短链待保留期清理）；已软删组织禁止鉴权、邀请与一切新写入。
 - **固定角色权限矩阵（`identity.MapAuthorizer`）**：
   - `viewer`：`links:read`、`stats:read`、`members:read`
   - `member`：`viewer` 全部 + `links:write`
@@ -31,7 +35,7 @@
 ## 3. 可插拔登录与统一 OTP 挑战（`AuthMethod` + `IdentityBinder`）
 
 - **两层插件接口**（`internal/console`）：
-  - `AuthMethod` + `SessionIssuer` + `IdentityBinder`：覆盖跳转型（`OAuthAuthMethod`，承接 OIDC PKCE 与 GitHub OAuth 2.0，路由 `/api/v1/auth/{id}/login`·`callback`·`link`）和交互校验型（`PhoneOTPAuthMethod` 与 `EmailOTPAuthMethod`，路由 `/api/v1/auth/{id}/send-code`·`verify`·`bind`）。
+  - `AuthMethod` + `SessionIssuer` + `IdentityBinder`：覆盖跳转型（`OAuthAuthMethod`，承接 OIDC PKCE 与 GitHub OAuth 2.0，路由 `/api/v1/auth/{id}/login`·`callback`·`link`）、交互校验型（`PhoneOTPAuthMethod` 与 `EmailOTPAuthMethod`，路由 `/api/v1/auth/{id}/send-code`·`verify`·`bind`）以及显式受控演示插件 `DemoAuthMethod`（`console.auth.demo.enabled` / `DEMO_MODE=true`，严格默认关闭且在 `ORI_ENV=production` 下除非显式设置 `ALLOW_DEMO_IN_PRODUCTION=true` 否则启动直接拒绝；开启时在 `/api/v1/capabilities` 暴露 `auth.demo: true` 与角色摘要，并挂载 `POST /api/v1/auth/demo/login` 为预设演示账号签发标准 `ori_session` 会话 Cookie）。
   - 所有已启用插件与特性由 `GET /api/v1/capabilities` 单一事实来源暴露，前端零硬编码登录按钮。
 - **账号合并边界（安全红线）**：
   - 外部身份默认严格按 `(issuer, subject)` 隔离，**OIDC 与 GitHub 即使同邮箱也绝不自动合并**；
@@ -44,7 +48,7 @@
 
 - **多身份绑定 / 解绑防锁死**：
   - `BindIdentityToUser` 与 `UnlinkUserIdentity` 都在事务内先锁 `users WHERE id = $1 FOR UPDATE`；
-  - 已占用归属他人 `(issuer, subject)` 一律返回 `409 IDENTITY_ALREADY_BOUND`（**绝不跨 `user_id` 静默并户**）；解绑强制校验剩余身份数 `>= 2`（否则返回 `409 LAST_IDENTITY_REQUIRED`）；新绑定已验证邮箱仅在 `users.email == ''` 时回填主档空邮箱，不覆写用户自定昵称/已有邮箱，也不在绑定时静默兑现邀请。
+  - 已占用归属他人 `(issuer, subject)` 一律返回 `409 IDENTITY_ALREADY_BOUND`（**绝不跨 `user_id` 静默并户**）；解绑强制校验剩余身份数 `>= 2`（否则返回 `409 LAST_IDENTITY_REQUIRED`）；新绑定已验证邮箱仅在 `users.email == ''` 时回填主档空邮箱，不覆写用户自定昵称/已有邮箱，也不在绑定时静默兑现邀请；解绑时会通过 `syncUserEmailAfterUnlink` 检查主档邮箱：若被解绑身份正是当前 `users.email` 来源且无其他已验证同邮箱身份，或剩余身份已完全不包含该邮箱，则自动回退到最早保留的已验证邮箱或清空，避免 `users.email` 长期残留失效邮箱。
   - **OAuth Link CSRF 防护**：`/api/v1/auth/{id}/link` 将 `BindUserID` 签入 HMAC 流程 Cookie，`/callback` 在向外部 IdP 兑换授权码前必重新核验当前 `ori_session` 与 `BindUserID` 一致，否则中止并跳回错误提示。
 - **多设备会话（`/api/v1/account/sessions*`）**：
   - `sessions` 记录无索引的 `user_agent`、`last_ip`、`last_seen_at`（鉴权读取仅在距上次超过 `5m` 时 best-effort 刷新，**严禁建索引以保 HOT Update**）；设备摘要直接复用 `click.SummarizeUserAgent`；拒绝踢出当前设备（`400 CANNOT_REVOKE_CURRENT_SESSION`，引导走 `/logout`）。
