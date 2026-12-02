@@ -28,7 +28,7 @@ BUILD_LDFLAGS := -X ori/internal/platform/buildinfo.Version=$(VERSION) -X ori/in
 export PATH := $(shell go env GOPATH)/bin:$(PATH)
 
 .PHONY: help install-air check-air install-lint install-hooks run-redirector run-console run-worker build clean console migrate test test-unit cover vet lint fmt fmt-check mod-check docker-version-check shellcheck doc-check vulncheck check arch-check verify selfcheck deploy-check \
-	test-db test-integration smoke deps-up up stack tracing prometheus prometheus-config grafana down psql redis-cli \
+	test-db test-integration smoke deps-up up stack demo tracing prometheus prometheus-config grafana down psql redis-cli \
 	web-install web-gen-api web-dev web-build web-fmt web-fmt-check web-lint web-test web-check
 
 help: ## 列出所有命令
@@ -514,6 +514,19 @@ selfcheck: ## agent 自测：完整检查、集成测试和冒烟
 stack: ## 构建并启动可选应用栈（profile app，不随 up 启动）
 	docker compose up -d --wait postgres redis
 	docker compose --profile app up -d --build --wait redirector console worker gateway
+
+demo: ## 一键构建并启动完整演示环境（含预置演示数据与一键登录，访问 http://127.0.0.1:28088）
+	docker compose up -d --wait postgres redis
+	DEMO_WEBHOOK_SECRET_KEY="$${DEMO_WEBHOOK_SECRET_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}" \
+		docker compose --profile demo up -d --build --wait migrate demo-seed redirector demo-console worker demo-gateway
+	@echo ""
+	@echo "Ori 演示环境已就绪："
+	@echo "  控制台与短链入口: http://127.0.0.1:$${STACK_GATEWAY_PORT:-28088}"
+	@echo "  演示登录账号 (一键免密体验):"
+	@echo "    - Owner : demo-owner@ori.local"
+	@echo "    - Admin : demo-admin@ori.local"
+	@echo "    - Member: demo-member@ori.local"
+	@echo "  重置演示数据: docker compose --profile demo run --rm demo-seed console demo seed --reset"
 
 up: prometheus-config ## 启动 PostgreSQL、Redis、Dex 和 Prometheus
 	docker compose up -d --wait postgres redis dex

@@ -63,7 +63,7 @@ services:
   # 连接串写死在 compose 网络里，不读宿主机的 .env，避免连到开发库。
   # VISITOR_SALT 是开发占位值，生产和密钥管理注入的值不是这一个。
   migrate:
-    profiles: ["app"]
+    profiles: ["app", "demo"]
     image: ori:local
     build:
       context: .
@@ -79,7 +79,7 @@ services:
     restart: "no"
 
   redirector:
-    profiles: ["app"]
+    profiles: ["app", "demo"]
     image: ori:local
     build:
       context: .
@@ -150,7 +150,7 @@ services:
       start_period: 5s
 
   worker:
-    profiles: ["app"]
+    profiles: ["app", "demo"]
     image: ori:local
     build:
       context: .
@@ -162,6 +162,7 @@ services:
       WORKER_ADDR: ":8082"
       DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
       REDIS_URL: redis://redis:6379/0
+      WEBHOOK_SECRET_KEY: "${DEMO_WEBHOOK_SECRET_KEY:-}"
       LOG_FORMAT: json
       LOG_LEVEL: info
     ports:
@@ -194,6 +195,82 @@ services:
       redirector:
         condition: service_healthy
       console:
+        condition: service_healthy
+
+  # 一键体验演示环境（profile demo）：自动执行 console demo seed、开启 DEMO_MODE=true 并托管完整前后端。
+  demo-seed:
+    profiles: ["demo"]
+    image: ori:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    labels:
+      ori.logs: "true"
+    command: ["console", "demo", "seed"]
+    environment:
+      DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      WEBHOOK_SECRET_KEY: "${DEMO_WEBHOOK_SECRET_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  demo-console:
+    profiles: ["demo"]
+    image: ori:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    labels:
+      ori.logs: "true"
+    command: ["console", "serve"]
+    environment:
+      ORI_CONFIG: /etc/ori/config.demo.yaml
+      CONSOLE_ADDR: ":8081"
+      CONSOLE_OPS_ADDR: ":9091"
+      DATABASE_URL: postgres://ori:ori@postgres:5432/ori?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      DEMO_MODE: "true"
+      WEBHOOK_SECRET_KEY: "${DEMO_WEBHOOK_SECRET_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      LOG_FORMAT: json
+      LOG_LEVEL: info
+    volumes:
+      - ./deploy/demo:/etc/ori:ro
+    ports:
+      - "127.0.0.1:${STACK_CONSOLE_PORT:-28081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      demo-seed:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9091/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  demo-gateway:
+    profiles: ["demo"]
+    image: nginx:1.27-alpine
+    labels:
+      ori.logs: "true"
+    ports:
+      - "127.0.0.1:${STACK_GATEWAY_PORT:-28088}:80"
+    volumes:
+      - ./deploy/demo:/etc/nginx/conf.d:ro
+    depends_on:
+      redirector:
+        condition: service_healthy
+      demo-console:
         condition: service_healthy
 
   prometheus:

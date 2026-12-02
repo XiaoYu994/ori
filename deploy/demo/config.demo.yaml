@@ -1,0 +1,23 @@
+# 演示环境容器栈配置（由 docker-compose.yml --profile demo 挂载使用）。
+# 仅用于本地与受控演示体验；生产环境严禁开启 demo 登录。
+
+features:
+  analytics: true
+  risk_scan: true
+
+trusted_proxies:
+  - "*"
+
+log:
+  level: "info"
+  format: "json"
+
+console:
+  addr: ":8081"
+  ops_addr: ":9091"
+  public_url: "http://127.0.0.1:28088"
+  public_base_url: "http://127.0.0.1:28088"
+  web_dist_dir: "/srv/web"
+  auth:
+    demo:
+      enabled: true
