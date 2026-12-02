@@ -65,7 +65,7 @@ interface OrgMemberSummary {
 
 export function useOrgOwnerCount(orgId: number, enabled: boolean) {
   return useQuery({
-    queryKey: ['orgs', orgId, 'members'] as const,
+    queryKey: ['orgs', orgId, 'owner-count'] as const,
     queryFn: async ({ signal }) => {
       const res = await apiRequest<{ items: OrgMemberSummary[] }>(ENDPOINTS.members.list, {
         orgId,
@@ -74,6 +74,7 @@ export function useOrgOwnerCount(orgId: number, enabled: boolean) {
       return res.items.filter((item) => item.role === 'owner').length;
     },
     enabled,
+    staleTime: 0,
   });
 }
 
