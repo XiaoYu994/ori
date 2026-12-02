@@ -10,7 +10,7 @@
 | --- | --- |
 | [deploy/prod/docker-compose.prod.yml](prod/docker-compose.prod.yml) | 单机/小集群生产 Compose（Caddy 2 自动 TLS、2 副本 `redirector`、非 root 只读容器、优雅摘流、可选 `local-db` / `observability` Profile） |
 | [deploy/prod/Caddyfile](prod/Caddyfile) | 自动 HTTPS + HTTP/3 边缘网关（分离公开短链域名与控制台域名，使用 `dynamic a` 动态发现多副本 `redirector`，关闭 SSE/CSV 代理缓冲，剥离入站追踪头，屏蔽运维端点） |
-| [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（小连接池 `10/10`、`cache_miss_concurrency: 8`、`clicks: 16384/1000/4分片/异步提交`、JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
+| [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（小连接池 `10/10`、`cache_miss_concurrency: 8`、`local_cache: 32768/30s/10s`、`clicks: 16384/1000/4分片/异步提交`、JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
 | [deploy/prod/.env.prod.example](prod/.env.prod.example) | 生产密钥与连接串环境变量模板（切勿提交填写真实密钥的 `.env.prod`） |
 | [deploy/prod/prometheus.prod.yml](prod/prometheus.prod.yml) | 生产内网 Prometheus 配置（`dns_sd_configs` 自动发现水平扩容的全部副本，复用 `deploy/alerts.yml`，附 Alertmanager 接入示例） |
 | [deploy/loki.yml](loki.yml) | 单体 Loki 3.x 配置（TSDB v13、structured metadata 与 `360h` 15 天自动清理） |

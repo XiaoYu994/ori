@@ -26,7 +26,7 @@
 ## 不做什么
 
 1. **不引入共用 Redis（Streams / List）充当点击消息队列**：瓶颈在下游 PG 落库而非内存缓冲；共用 Redis 队列积压会撑爆内存拖死跳转读缓存，且 PEL 崩溃重放在增量累加 SQL 下会导致计数翻倍。
-2. **不做常驻 `2–5s` 内存时间窗双缓冲，不在单 PG 建原始点击明细表或小时维度/访客表，也不用 Redis HLL 替代 `link_visitors_daily`**；未来若进入计费零丢失或数十万级稳态写拐点，保持 `ClickRecorder` 接口一步演进至 OLTP/OLAP 分离（本地顺序日志/Kafka + ClickHouse/Doris）。
+2. **不做常驻 `2–5s` 内存时间窗双缓冲，不在单 PG 建原始点击明细表或小时维度/访客表，也不用 Redis HLL 或 PG `BYTEA` HLL 替代 `link_visitors_daily`**（PG 无扩展下每次批写读写 16KB TOAST 写放大严重、破坏跨天不可关联隐私口径且删链无法扣减）；未来若进入计费零丢失或十亿级跨天去重 UV 拐点，保持 `ClickRecorder` 接口一步演进至 OLTP/OLAP 分离（本地顺序日志/Kafka + ClickHouse `uniqCombined`/Doris）。
 
 ## 后果
 

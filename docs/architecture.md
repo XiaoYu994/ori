@@ -104,7 +104,7 @@ platform/redisdb      -> 标准库, go-redis（零 internal/* 与 OTel）
 pgtx                  -> platform/pgdb, audit, OTel API
 analytics/click       -> link, prometheus, OTel API, 标准库
 link/redirect         -> platform/pgdb, link, analytics/click
-link/linkcache        -> link, platform/logx, go-redis, prometheus, OTel API
+link/linkcache        -> link, platform/logx, go-redis, otter/v2, prometheus, OTel API
 link/linkmetrics      -> link, prometheus, OTel API
 link/linkpg           -> platform/pgdb, pgtx, link/redirect, audit, link, tenant, OTel API
 link/linkapi          -> console, platform/(httpx,csvx), identity, link
