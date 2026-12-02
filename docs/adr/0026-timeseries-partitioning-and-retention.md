@@ -1,14 +1,14 @@
 # 0026. 时序统计表与审计日志的按月范围分区及保留期治理
 
 - 状态：Accepted
-- 日期：2026-11-24（2026-11-27 纳入 `link_clicks_hourly`）
+- 日期：2026-11-24（2026-11-27 纳入 `link_clicks_hourly`；2026-12-02 纳入 `tenant_dimension_daily`）
 - 相关：`0007`, `0010`, `0020`, `0028`, `0038`；使用与维护见 [analytics.md](../domains/analytics.md) 与 [jobs-integrations.md](../domains/jobs-integrations.md)
 
 ## 决策总览
 
 | 决策点 | 结论 |
 | --- | --- |
-| 原生按月声明式分区 | 对 4 张点击统计表（`link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily`、`link_clicks_hourly`）及 `audit_logs` 采用 PostgreSQL 原生 `PARTITION BY RANGE` 按月分区，并均设 `*_default` 兜底分区 |
+| 原生按月声明式分区 | 对 5 张点击统计表（`link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily`、`tenant_dimension_daily`、`link_clicks_hourly`）及 `audit_logs` 采用 PostgreSQL 原生 `PARTITION BY RANGE` 按月分区，并均设 `*_default` 兜底分区 |
 | 自动维护与整月淘汰 | 由 `console worker` 预建未来 2 个月分区，按保留期整月 `DROP TABLE` 淘汰超期历史分区（日统计 `90d`、小时统计 `30d`、审计日志 `180d`），**永不删除 `*_default`** |
 | DDL 与清理护栏 | 所有分区 DDL 在独立事务设置 `SET LOCAL lock_timeout = '3s'`；跨分区表按行分批清理（如 `link.purge_stats`）**必须依据完整主键元组**，严禁使用跨分区不唯一的 `ctid` |
 

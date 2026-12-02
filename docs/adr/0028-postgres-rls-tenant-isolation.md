@@ -22,7 +22,7 @@
 ## 不做什么
 
 1. **不在 `DATABASE_URL` 上强拆双连接池**：仍保留生产进一步收敛静态连接账号为非表属主 + `BYPASSRLS` + `GRANT ori_tenant` 的选项（见 [runbook.md](../runbook.md)）。
-2. **不对无 `tenant_id` 的高基数统计子表（`link_dimension_daily`、`link_visitors_daily`、`link_clicks_hourly`）冗余 `tenant_id` 列**：查询先在同一事务查受 RLS 保护的 `links` 校验归属后再按 `link_id` 查子表。
+2. **不对无 `tenant_id` 的高基数单链统计子表（`link_dimension_daily`、`link_visitors_daily`、`link_clicks_hourly`）冗余 `tenant_id` 列**：单链查询先在同一事务查受 RLS 保护的 `links` 校验归属后再按 `link_id` 查子表；组织级维度概览则查询独立低基数预聚合表 `tenant_dimension_daily`（带 `tenant_id` 并开启 RLS）。
 3. **绝不暴露带 `tenant_id` 入参或直接返回业务整行的 `SECURITY DEFINER` 函数**。
 
 ## 后果

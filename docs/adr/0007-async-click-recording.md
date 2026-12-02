@@ -1,36 +1,33 @@
-# 0007. 异步批量记录点击与保留单写入者
+# 0007. 异步批量记录点击与按链分片并行落库
 
 - 状态：Accepted
-- 日期：2026-11-12（2026-11-19 剖析复核；2026-12-01 落地可配置大缓冲与千条批聚合实测）
-- 相关：`0006`, `0010`, `0026`, `0038`；功能与剖析实证见 [analytics.md](../domains/analytics.md)、[早期压测剖析复盘](../postmortems/2026-11-23-early-benchmarks-and-profiling.md) 与 [v1.0 标杆压测报告](../postmortems/2026-11-30-v1-release-boundary-and-load-benchmark.md)
+- 日期：2026-11-12（2026-11-19 剖析复核；2026-12-01 落地千条批聚合；2026-12-02 升级按 `LinkID` 分片并行与事务级异步提交）
+- 相关：`0006`, `0010`, `0026`, `0038`；功能与剖析实证见 [analytics.md](../domains/analytics.md)、[早期压测剖析复盘](../postmortems/2026-11-23-early-benchmarks-and-profiling.md)、[v1.0 标杆压测报告](../postmortems/2026-11-30-v1-release-boundary-and-load-benchmark.md) 与 [分片落库与预聚合调优实证](../postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)
 
 ## 决策总览
 
 | 决策点 | 结论 |
 | --- | --- |
-| 采集方式 | `click.Recorder`（`internal/analytics/click`）使用有界内存 channel（默认 `8192`，生产模板 `16384`，可经 `redirector.clicks.buffer` 配置）接收点击事件，缓冲满直接丢弃并累加 `ori_clicks_dropped_total`，绝不阻塞 302 |
-| 写入模型 | **保留单一后台写入协程（单写入者）**：默认按 `1000` 条或 `1s`（`redirector.clicks.batch_size` / `flush_interval`）聚合成批，运行期单批写超时 `5s`，复用 `RecordClicks` 既有 Go 侧 5-map 内存去重与单次 `UNNEST`，在单 PostgreSQL 事务内先按 `link_id ASC` 锁 `links` 行再写汇总表与 `links.clicks` |
-| 失败语义 | 运行期写库失败整批丢弃并记 `ori_clicks_written_total{result="error"}`，不做队列重试；`HEAD`、404 与客户端已断开不计点击 |
-| 关停排空 | 收到 `SIGINT`/`SIGTERM` 后，待 `DRAIN_DELAY` 与 `http.Server.Shutdown` 结束再 `Recorder.Close`（独占 `SHUTDOWN_TIMEOUT`），写完缓冲后关 DB |
+| 采集与分片缓冲 | `click.Recorder`（`internal/analytics/click`）将有界总缓冲（默认 `8192`，生产模板 `16384`，可经 `redirector.clicks.buffer` 配置）按 `Shards`（默认 `4`，`redirector.clicks.shards`）均分为独立通道，按 `uint64(LinkID) % Shards` 路由；分片满直接丢弃并累加 `ori_clicks_dropped_total`，绝不阻塞 302 |
+| 写入与事务持久性 | 每个分片独立运行 1 个后台写入协程，按 `1000` 条或 `1s`（`batch_size` / `flush_interval`）聚合成批（运行期写超时 `5s`）；`redirect.Store` 默认在点击事务内执行 `SET LOCAL synchronous_commit = off`（`redirector.clicks.async_commit`），在单事务内先按 `link_id ASC` 锁 `links` 取活跃 `tenant_id`，写单链汇总/主表后在事务末尾按升序写 `tenant_dimension_daily` |
+| 失败语义与关停排空 | 运行期写库失败整批丢弃并记 `ori_clicks_written_total{result="error"}`，不做队列重试；收到 `SIGINT`/`SIGTERM` 待 `DRAIN_DELAY` 与 `http.Server.Shutdown` 结束后，`Recorder.Close` 并发排空全部分片后再关闭 DB |
 
 ## 背景与实证权衡
 
-1. **为什么复用 `RecordClicks` 既有聚合 + 放大批量，而不在 `Recorder` 重写 5-map 状态机**：`RecordClicks` 本就在 Go 侧完成了日/小时/6 维/访客 5-map 去重聚合再单次 `UNNEST` 写 5 张表（Go 聚合占 `< 1%`），真正锁死旧基线（`batch=100`）的是每 100 条就开启 1 次含 9 往返与 fsync 的多表 PG 事务。真实 PostgreSQL `BenchmarkRecordClicksBatchSizes`（`count=3`）实测证明，`batch=100 → 1000` 后：50 条热链由 `18.71 ms/op`（`5,345 clicks/s`）升至 **`27,292 clicks/s`**（`36.64 ms/op`，**5.1x**）；80/20 混流（50 热链 + 450 长尾）由 `23.24 ms/op`（`4,303 clicks/s`）升至 **`12,290 clicks/s`**（`81.37 ms/op`，**2.86x**）；500 条纯长尾由 `27.95 ms/op`（`3,578 clicks/s`）升至 **`6,701 clicks/s`**（`149.23 ms/op`，**1.87x**）。
-2. **为什么选 `batch=1000` + `buffer=8192`（生产 `16384`）而不设更大**：`batch=2000` 在混流仅再微升至 `14.4k clicks/s` 但单次持锁拉长到 `139–187ms`；`1000` 条配合 `16384` 缓冲（约 `2.6 MiB`）可兜住万级短时脉冲约 `1.6s` 且单批持锁保持在 `37–149ms`（远低于 `5s` 写超时）。同时显式保留边界：若发生商业级持续 `> 20,000 clicks/s` 洪峰或按点击计费，内存缓冲仍不防 `SIGKILL` 丢失。
+1. **为什么按 `LinkID % Shards` 分片并行优于单写入者与无序多消费者**：单一协程在 PG 更新多表 B-Tree 的 `40~150ms` 内完全串行，而无序多消费者抢同一 channel 会撞上同链 `links FOR UPDATE` 行锁并稀释单批折叠率。按 `LinkID` 哈希分片让**同一短链恒进同一分片**，各分片在单链统计表与 `links` 主表上主键严格正交、零行锁等待，且单分片 `1000` 条仅覆盖 `1/K` 短链空间，长尾维度碰撞折叠率显著提升。真实 PG 17 `BenchmarkRecordClicksShardsAndAsyncCommit`（80/20 混流含新增 `tenant_dimension_daily`）实测由单分片同步 `15,601 clicks/s` 升至 4 分片异步提交 **`59,744 clicks/s`**（**`3.83x`**，单轮堆分配下降 `-32.5%`）；30% 新访客压测下 50 热链达 **`86,836 clicks/s`**（`3.71x`）、500 长尾达 **`45,898 clicks/s`**（`8.29x`）。
+2. **为什么用事务级 `SET LOCAL synchronous_commit = off`**：PG 原生支持事务作用域关闭同步刷盘等待（控制面建链/配额/审计仍保持 100% 强同步刷盘），省去每批提交等待磁盘 `fsync` 的开销，且即使整机断电也绝不损坏数据库页（最多损失 `~0.5s` 后台 WAL 刷盘窗统计）。
 
 ## 关键不变量
 
-- **锁序防死锁**：`RecordClicks` 按 `link_id ASC` 执行 `SELECT ... FOR UPDATE`，与删链清理保持严格同一锁序；批次失败整批回滚。
-- **停机可观测**：写入协程内部 `defer recover()` 捕获 panic 后将 `ori_clicks_recorder_stopped` 置 `1` 触发紧急告警，防止后续点击静默全丢。
-- **不给高频统计列加索引降写放大**：由于 `idx_links_tenant_clicks` 索引了 `links.clicks`，故意保持 `links` 默认 `fillfactor` 不作无益调整；`links.last_clicked_at` 严禁建索引。
+- **锁序防死锁**：`RecordClicks` 先按 `link_id ASC` 执行 `SELECT id, tenant_id FROM links ... FOR UPDATE`；跨短链共享租户键的 `tenant_dimension_daily` 排在事务最后一步，并严格按 `(tenant_id, day, dimension, value)` 升序写入，将跨分片同租户锁窗口压至提交前亚毫秒且杜绝死锁。
+- **停机可观测**：任一分片协程 `defer recover()` 捕获 panic 后立即关闭全部分片通道并将 `ori_clicks_recorder_stopped` 置 `1` 触发紧急告警。
+- **保留 `links` 排序部分索引换取管理面单表分页**：因 `idx_links_tenant_clicks` 与 `idx_links_tenant_uv_id` 索引了计数列，`links` 点击更新不走 HOT Update（实测 `0%`）；保留现状以维持管理列表 `0.3ms` 单表 Keyset 分页，同时禁止再给 `last_clicked_at` 建额外索引。
 
 ## 不做什么
 
-1. **当前（阶段 1.5 · 可配置大缓冲 + 千条聚合批写）不做失败重试、消息队列或落原始单次点击流水表**。
-2. **明确不做常驻 `2–5s` 5-map 双缓冲时间窗（原纸面“阶段 2”），常规超限直接跨越至阶段 3**：
-   - **否决依据**：`batch=1000` 复用 `RecordClicks` 既有 5-map 聚合后，写库吞吐（混流 `12.3k` / 热链 `27.3k clicks/s`）已超生产 1 vCPU 单容器（`3k–5k req/s`）及 8 vCPU 混流上限（`11.7k req/s`）；而唯一 `visitor_hash` 与长尾 `link_id` 无法靠拉长窗口折叠，`batch=1000 → 2000` 混流仅增 `+17%` 却将持锁拉长近一倍（`81ms → 139ms`），强攒 `2–5s` 万级长尾反会放大 `FOR UPDATE` 锁冲突阻塞控制面编辑/删链、打穿 `analytics/click` 与 `link/redirect` 边界（破坏事务内 `SELECT now()` 时钟收敛）并将崩溃丢数窗放大至 `2–5s`。仅当出现“持续 `50k+ req/s` 打向极少数单热链且严禁引入 MQ”的极窄场景时，才例外重评估前置热链窗口聚合。
-   - **阶段 3 拐点 · OLTP/OLAP 彻底分离**：当真实非压测流量持续出现 `ori_clicks_dropped_total > 0`、长期逼近单库写上限，或涉及自由多维下钻 / CPC 计费零丢失时，保持 `redirector.ClickRecorder` 接口不变，一步替换旁路实现（写本地高速顺序磁盘日志 + Alloy/Vector 采集，或批量发 Kafka 削峰）→ 流式窗口聚合回写看板 + 原始点击明细批量落 ClickHouse/Doris；计费场景追加唯一 `click_id` 幂等去重与 T+1 离线对账。
+1. **不引入共用 Redis（Streams / List）充当点击消息队列**：实测瓶颈在下游 PG B-Tree 更新而非内存缓冲；共用 Redis 队列无法提升稳态落库上限，反会在下游抖动积压时撑爆内存拖死 `/r/{code}` 读缓存、破坏“无 Redis 可跑 / Redis 宕机零影响”边界，且 PEL 崩溃重放在增量累加 SQL 下会导致计数翻倍。
+2. **不做常驻 `2–5s` 内存时间窗双缓冲，也不在单 PG 落原始点击明细表**：4 分片 + 千条批写单机已承载日均数十亿点击；若未来真实商业流量持续触发 `ori_clicks_dropped_total > 0` 或进入 CPC 计费零丢失场景，保持 `redirector.ClickRecorder` 接口不变，一步演进至 OLTP/OLAP 彻底分离（本地顺序日志/Kafka + ClickHouse/Doris）。
 
 ## 后果
 
-- 跳转 P99 与可用性完全解耦于 PostgreSQL 写延迟；进程崩溃、`SIGKILL` 或极端突发溢出会损失统计（通过 `OriClicksLost` / `OriClickRecorderStopped` 告警暴露）。
+- 零新增中间件下点击落库吞吐提升 `3.7x ~ 8.3x`，跳转 P99 与可用性完全解耦于 PostgreSQL 写延迟；进程崩溃、`SIGKILL`、极端突发溢出或整机断电会损失亚秒级统计（通过 `OriClicksLost` / `OriClickRecorderStopped` 告警暴露）。

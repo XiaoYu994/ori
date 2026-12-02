@@ -61,9 +61,9 @@
   - 无邮箱邀请：不限登录方式（专通 Phone OTP），只能经直兑链接加入；已是成员时返回幂等 `already_member: true` 且**不消耗该一次性链接**。
 - **防枚举与锁序**：`POST /api/v1/invitations/preview` 与 `/accept` 用 JSON 请求体传令牌（避免进访问日志与 `Referer`）；不存在/非法/撤销/重邀取代（`superseded_at`）/他人已兑现统一返回 `404 INVITATION_INVALID`；已过期在接受时返回 `410 INVITATION_EXPIRED`。`AcceptInvitation` 统一按 `users FOR UPDATE → invitations FOR UPDATE` 加锁，与登录建会话、建组织偏序一致零死锁。
 
-## 6. 多租户 RLS 边界（15 张受保护表）
+## 6. 多租户 RLS 边界（16 张受保护表）
 
-所有租户作用域读写必须走 `withTenantTx` / `withTenantReadTx`（事务内 `SET LOCAL ROLE ori_tenant` + `set_config('app.tenant_id', $1, true)`），目前已覆盖全部 **15 张业务与计费外围表**：`tenants`、`links`、`link_clicks_daily`、`tags`、`link_tags`、`api_keys`、`memberships`、`invitations`、`audit_logs`、`webhooks`、`webhook_deliveries`、`idempotency_keys`、`import_jobs`、`import_job_errors`、`jobs`（另登录前/跨租户白名单路径见 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）。
+所有租户作用域读写必须走 `withTenantTx` / `withTenantReadTx`（事务内 `SET LOCAL ROLE ori_tenant` + `set_config('app.tenant_id', $1, true)`），目前已覆盖全部 **16 张业务与计费外围表**：`tenants`、`links`、`link_clicks_daily`、`tenant_dimension_daily`、`tags`、`link_tags`、`api_keys`、`memberships`、`invitations`、`audit_logs`、`webhooks`、`webhook_deliveries`、`idempotency_keys`、`import_jobs`、`import_job_errors`、`jobs`（另登录前/跨租户白名单路径见 [ADR 0028](../adr/0028-postgres-rls-tenant-isolation.md)）。
 
 ## 7. 关键源码
 

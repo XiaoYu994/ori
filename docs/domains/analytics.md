@@ -4,18 +4,20 @@
 
 本域覆盖 `redirector` 异步点击采集、Bot 去噪、6 维分类与零 I/O 地域解析、按天盐访客 UV、日/小时月分区表与保留期治理、单链统计与组织级宏观数据看板。API 契约以 [api/openapi.yaml](../../api/openapi.yaml) 为准，表与分区定义以 [migrations/](../../migrations) 为准。
 
-- 关联核心 ADR：[ADR 0007](../adr/0007-async-click-recording.md)（异步单写入者）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（按月分区与保留期）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`FEATURE_ANALYTICS` 裁剪）、[ADR 0038](../adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)（UV 持久边界与 Bot/GeoIP 决策）
+- 关联核心 ADR：[ADR 0007](../adr/0007-async-click-recording.md)（按链分片异步写入）、[ADR 0026](../adr/0026-timeseries-partitioning-and-retention.md)（按月分区与保留期）、[ADR 0029](../adr/0029-modular-feature-plugins.md)（`FEATURE_ANALYTICS` 裁剪）、[ADR 0038](../adr/0038-click-analytics-v2-dimensions-hourly-and-bot-filtering.md)（UV 持久边界与 Bot/GeoIP 决策）
 
-## 1. 异步采集与单写入者写入链（`analytics/click` + `link/redirect`）
+## 1. 异步采集与按链分片并行写入链（`analytics/click` + `link/redirect`）
 
-- **非阻塞热路径**：仅 `GET /r/{code}` 在返回 `302` 前且客户端未断开时调用 `click.NewClick` 并将事件投入有界缓冲（默认 `8192`，生产模板 `16384`，可通过 `redirector.clicks.buffer` 配置）；`HEAD`、404/失效链接不计点击；缓冲满立即返回并递增 `ori_clicks_dropped_total`（不重试、不阻塞跳转）。
-- **单写入者批量落库与容量边界**：后台单协程按 `1000` 条或 `1s`（`redirector.clicks.batch_size` / `flush_interval`）聚合成批（运行期写库超时 `5s`），复用 `RecordClicks` Go 侧 5-map 去重后在单个 PostgreSQL 事务内按 **`link_id ASC` 先锁 `links FOR UPDATE`**（与删链清理保持同一锁序防死锁），依次写入：
-  1. `link_clicks_daily`（`clicks`、`bot_clicks`）；
-  2. `link_clicks_hourly`（`clicks`、`bot_clicks`，UTC 整点）；
-  3. `link_dimension_daily`（`referrer`/`country`/`os`/`browser`/`device`/`trigger`）；
-  4. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`；通过 `ON CONFLICT DO NOTHING RETURNING link_id, day` 统计本次真正新增的非爬虫访客日记录，并在同一语句原子累加 `link_clicks_daily.unique_visitors`）；
-  5. `links.clicks` 累加、`links.unique_visitors` 原子累加（由迁移 [030_link_unique_visitors.up.sql](../../migrations/030_link_unique_visitors.up.sql) 初始化回填并建立 `idx_links_tenant_uv_id`）与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）。
-  - **实测边界与演进路线**：升级至 `batch=1000` 后，真实 PG `BenchmarkRecordClicksBatchSizes`（`count=3`）实测单写入者吞吐达 50 热链 **`27,292 clicks/s`**（`36.64 ms/op`，较 `batch=100` 提速 **5.1x**）、80/20 混流 **`12,290 clicks/s`**（`81.37 ms/op`，**2.86x**）、500 条长尾 **`6,701 clicks/s`**（`149.23 ms/op`，**1.87x**）；生产 `16384` 缓冲（约 `2.6 MiB`）可兜住万级短时突发约 `1.6s`。刻意不做常驻 `2–5s` 内存时间窗 5-map 双缓冲（`visitor_hash` 与长尾 `link_id` 无法折叠，拉长窗口反放大 `FOR UPDATE` 持锁阻塞控制面并扩大崩溃丢数窗，仅极端单热链且禁 MQ 场景例外）；后续若真实非压测持续掉数或触及商业计费拐点，按 [ADR 0007](../adr/0007-async-click-recording.md) 直接演进至 OLTP/OLAP 彻底分离（本地顺序日志/Kafka + 流式聚合 + ClickHouse/Doris）。
+- **非阻塞热路径与按链分片路由**：仅 `GET /r/{code}` 在返回 `302` 前且客户端未断开时调用 `click.NewClick` 并将事件投入有界缓冲（默认总容量 `8192`，生产模板 `16384`，可通过 `redirector.clicks.buffer` 配置）；缓冲按 `redirector.clicks.shards`（默认 `4`）均分为独立通道与后台协程，按 `uint64(LinkID) % Shards` 确定性路由（同一短链恒落入同一分片，兼得**多核零行锁冲突并行落库**与**单批键空间收敛带来的 ~4x 内存折叠率**）；`HEAD`、404/失效链接不计点击；任一分片缓冲满立即返回并递增 `ori_clicks_dropped_total`（不重试、不阻塞跳转）。
+- **分片批量落库、事务级异步提交与锁序**：各分片协程按 `1000` 条或 `1s`（`redirector.clicks.batch_size` / `flush_interval`）聚合成批（运行期写库超时 `5s`），复用 `RecordClicks` Go 侧 5-map 去重后在单个 PostgreSQL 事务内执行（当 `redirector.clicks.async_commit = true` 默认开启时，仅在本事务内设置 `SET LOCAL synchronous_commit = off` 免除等待磁盘 `fsync` 延迟，绝不波及控制面强持久性事务）：
+  1. 按 **`link_id ASC` 先锁 `links FOR UPDATE`** 并一次性读取活跃 `link_id -> tenant_id` 映射（与删链清理保持同一锁序防死锁，并消除后续 4 张子表冗余 `JOIN links`）；
+  2. `link_clicks_daily`（`clicks`、`bot_clicks`）；
+  3. `link_clicks_hourly`（`clicks`、`bot_clicks`，UTC 整点）；
+  4. `link_dimension_daily`（`referrer`/`country`/`os`/`browser`/`device`/`trigger`）；
+  5. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`；通过 `ON CONFLICT DO NOTHING RETURNING link_id, day` 统计本次真正新增的非爬虫访客日记录，并在同一语句原子累加 `link_clicks_daily.unique_visitors`）；
+  6. `links.clicks` 累加、`links.unique_visitors` 原子累加（由迁移 [030_link_unique_visitors.up.sql](../../migrations/030_link_unique_visitors.up.sql) 初始化回填并建立 `idx_links_tenant_uv_id`）与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）；
+  7. `tenant_dimension_daily`（按 `(tenant_id, day, dimension, value)` 升序排在事务最末尾写入，紧邻 `COMMIT` 持锁 `< 0.5ms`，实测吞吐优于 16 路条带化表 `16%` 且跨分片零死锁）。
+  - **实测边界与演进路线**：升级至 4 分片 + 事务级异步提交后，真实 PG 17（含 30% 新增独立访客）实测吞吐达 50 热链 **`86,836 clicks/s`**（较单协程提速 **`3.71x`**，8 分片达 `113,160`）、80/20 混流 **`40,414 clicks/s`**（**`4.06x`**）、500 条均匀长尾 **`45,898 clicks/s`**（**`8.29x`**）；仓库内置 `BenchmarkRecordClicksShardsAndAsyncCommit` 实测 `15,601 -> 59,744 clicks/s`（**`3.83x`**，单批堆分配字节降 **`-32.5%`**），详见 [分片并行与预聚合调优复盘](../postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)。刻意不引入共用 Redis 消息队列（瓶颈在 PG 落库而非上游入队，积压会挤占 `/r/{code}` 读缓存且 PEL 崩溃重放会导致非幂等累加翻倍），也不做常驻 `2–5s` 时间窗双缓冲；后续若触及商业计费或数十万级稳态写拐点，按 [ADR 0007](../adr/0007-async-click-recording.md) 直接演进至 OLTP/OLAP 彻底分离（Kafka + 流式聚合 + ClickHouse/Doris）。
 - **可裁剪边界**：配置 `FEATURE_ANALYTICS=false` 时，`redirector` 不要求 `VISITOR_SALT` 且传 `nil` `ClickRecorder`，`console` 不挂载单链统计与组织概览路由、列表忽略点击统计表、`sort=clicks*` 返回 `400 ANALYTICS_DISABLED`。
 
 ## 2. Bot 去噪、6 维解析、地域与 UV 隐私口径
@@ -34,19 +36,19 @@
 
 ## 3. 分区治理与保留期
 
-- **4 张按月范围分区统计表**（均含 `*_default` 兜底分区）：
-  - 日表 `link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily`：按 UTC `day` 分区，默认保留 `worker.retention.stats_days = 90`。
+- **5 张按月范围分区统计表**（均含 `*_default` 兜底分区）：
+  - 日表 `link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily`、`tenant_dimension_daily`（迁移 [033_tenant_dimension_daily_and_index_tuning.up.sql](../../migrations/033_tenant_dimension_daily_and_index_tuning.up.sql)，开启零 `OR` fail-closed RLS）：按 UTC `day` 分区，默认保留 `worker.retention.stats_days = 90`。
   - 小时表 `link_clicks_hourly`：只记 UTC 整点汇总（不拆维度和访客，避免 24 倍体积放大），默认保留 `worker.retention.hourly_stats_days = 30`。
-- **维护与删除清理**：`analyticsWorkerModule` 负责 `EnsureStatsPartitions`（预建未来 2 个月分区）、按整月边界 `DROP TABLE` 淘汰超期分区（DDL 强制 `SET LOCAL lock_timeout = '3s'`，**永不删除 `*_default`**），以及响应 `link.purge_stats` 任务基于各表**完整主键元组**分批清理由彻底删链残留的统计行（禁止跨分区不唯一的 `ctid`）。
+- **维护与删除清理**：`analyticsWorkerModule` 负责 `EnsureStatsPartitions`（预建未来 2 个月分区）、按整月边界 `DROP TABLE` 淘汰超期分区（DDL 强制 `SET LOCAL lock_timeout = '3s'`，**永不删除 `*_default`**），以及响应 `link.purge_stats` 任务基于各表**完整主键元组**分批清理由彻底删链残留的统计行（禁止跨分区不唯一的 `ctid`；`PurgeLinkStatsBatch` 将 `link_clicks_daily` 留到最后清理，以便在分批删除 `link_dimension_daily` 时同事务按 `(tenant_id, day, dimension, value)` 升序锁原子扣减并清理归零的 `tenant_dimension_daily` 行）。
 
 ## 4. 单链统计与组织级宏观数据看板
 
-- **单链详情（`GET /api/v1/links/{code}/stats`）**：在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内读取；支持 `granularity=day`（默认 8 个 UTC 日、支持任意 `from <= to` 闭区间含单日、最大跨度 90 天）与 `granularity=hour`（默认 24 小时、支持 `from <= to` 含单小时、最大 168 小时；小时模式下维度与 UV 按覆盖的 UTC 自然日返回）；前端提供快捷窗口（`24h`/`7d`/`30d`/`90d`）、自定义 UTC 日期区间选择（URL 同步 `?range=custom&from=...&to=...`）与「隐藏机器人流量」实时减法切换。
+- **单链详情（`GET /api/v1/links/{code}/stats`）**：在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内读取；支持 `granularity=day`（默认 8 个 UTC 日、支持任意 `from <= to` 闭区间含单日、最大跨度 90 天）与 `granularity=hour`（默认 24 小时、支持 `from <= to` 含单小时、最大 168 小时；小时模式下维度与 UV 按覆盖的 UTC 自然日返回）；每日 UV 直接读取 `link_clicks_daily.unique_visitors`（零 `link_visitors_daily` 表扫描），6 个维度分布通过单条 `ROW_NUMBER() OVER (PARTITION BY dimension ...)` 窗口 SQL 单遍扫描 `link_dimension_daily` 产出；前端提供快捷窗口（`24h`/`7d`/`30d`/`90d`）、自定义 UTC 日期区间选择（URL 同步 `?range=custom&from=...&to=...`）与「隐藏机器人流量」实时减法切换。
 - **组织级宏观看板（`GET /api/v1/analytics/overview?days=7|30|90`）**：
   - 由 `analytics.NewOverviewModule` 挂载（鉴权 `stats:read`，支持会话与 API Key），在 `console serve` 入口经 `analytics.NewCachedOverviewReader` 包装；
   - **短 TTL Redis 缓存 + 进程内 `singleflight`**：按 `ori:analytics:overview:v1:<tenant_id>:<days>:<utc_day>` 缓存 `30s`（显式编入 UTC 自然日防跨零点脏读），fail-open 降级（Redis 不可达时不回写，指标记入 `ori_overview_cache_lookups_total{result}`），无 Redis 模式下仍保留进程内 `singleflight` 合并并发回源；
-  - **零预聚合表实时聚合**：回源时在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、`generate_series` 日历补零 + `LAG` 环比 + `MA7` 7 日移动平均、`GROUPING SETS + FILTER` 单次扫描产出维度明细与真实分母、Top 10 热门短链 + 批量回填标签、多对多标签聚合与 `untagged` 汇总，标签点击允许自然重叠不做拆半）；
-  - **已知升级门槛**：10 万链 / 184 万点击实测加短 TTL 缓存后 `c=16` 稳态达 `2,142 QPS`（P50 `5.8ms` / 零 `504`），冷 16 并发击穿 `690ms` 合并回源；仅当单租户单次回源 P95 持续超过数秒或单季 `link_clicks_daily` 超 `100 万` 行时，再另立 ADR 与迁移引入增量汇总表 `tenant_clicks_daily`。
+  - **租户维度预聚合 + 覆盖索引实时汇总**：回源时在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、命中 `INCLUDE (bot_clicks, unique_visitors)` 覆盖索引的 `generate_series` 日历补零 + `LAG` 环比 + `MA7` 7 日移动平均、直查 `tenant_dimension_daily` 的 `GROUPING SETS + FILTER` 零 Join 单遍维度汇总［36 万维度行下从 `199.61ms` 降至 `1.11ms`，提速 **`180.5x`**］、Top 10 热门短链 + 批量回填标签、多对多标签聚合与 `untagged` 汇总）；口径上 `Summary`/`Daily`/`Dimensions` 反映保留期内租户真实历史流量（含已进回收站的短链），`TopLinks`/`Tags` 聚焦当前未软删短链；
+  - **已知升级门槛**：10 万链 / 184 万点击实测加短 TTL 缓存后 `c=16` 稳态达 `2,142 QPS`（P50 `5.8ms` / 零 `504`）；仅当单租户单次回源 `OV_2` 日序列聚合 P95 持续超过数秒或单季 `link_clicks_daily` 超 `100 万` 行时，再另立 ADR 与迁移引入增量汇总表 `tenant_clicks_daily`。
 
 ## 5. 关键源码
 

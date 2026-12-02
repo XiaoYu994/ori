@@ -12,7 +12,7 @@
 - **不可跳转态统一 404**：不存在、已过期（`expires_at <= now()`）、已停用（`disabled_at IS NOT NULL`）、已封禁（`banned_at IS NOT NULL`）或已软删（`deleted_at IS NOT NULL`）在公开跳转一律返回 `404`，不透漏具体状态差异；对显式偏好 `Accept: text/html` 的浏览器导航返回自包含纸墨 404 页面（`Vary: Accept`、`Cache-Control: no-store`、严格零脚本 CSP），其他客户端继续返回 `LINK_NOT_FOUND` JSON。
 - **Redis 读缓存协议**（`ori:link:<code>`，存储精简 `link.Link` JSON；计数与 `tags` 经 `json:"-"` 隔离在缓存外）：
   - **TTL 与兜底**：正缓存 TTL 为 `min(5m, 剩余寿命)`（10% 随机抖动）；负缓存写 JSON `null`，TTL `1m`（10% 抖动）。缓存命中正缓存时仍会二次校验 `Servable(now)`。
-  - **并发写防覆盖**：查找回源写缓存使用 `SET NX`；管理写（`Create` / `Update` / `Delete` / `Restore` / `Ban` / `Unban`）在数据库提交后使用 `context.WithoutCancel` + `1s` 超时执行无条件 `SET` 按 `Servable` 写正/负缓存，防止在途旧回源覆盖新态。
+  - **并发写防覆盖与键规则收口**：查找回源写缓存使用 `SET NX`；管理写（`Create` / `Update` / `Delete` / `Restore` / `Ban` / `Unban`）在数据库提交后使用 `context.WithoutCancel` + `1s` 超时执行无条件 `SET` 按 `Servable` 写正/负缓存，防止在途旧回源覆盖新态；演示重置等批量清缓存场景统一调用 `linkcache.DeleteCodes` 清理键而不写负缓存，严禁跨包硬编码 `ori:link:` 前缀。
   - **读路径舱壁、热路径指标与 fail-open**：回源使用 `singleflight` 合并（独立 `context.WithoutCancel` + `cache.fetch_timeout` 默认 `1s`）；普通未命中与 Redis 故障 `fallback` 各受独立并发舱壁保护（`redirector.cache_miss_concurrency` 默认 `8`，`fallbackConcurrency = 8`），满载直接返回 `503`。热命中路径按 `noop.TracerProvider` / `span.IsRecording()` 零分配跳过空 OTel Span，并在首次命中时通过 `sync.Once` 懒绑定 Prometheus Counter/Observer（避免提前创建零值时间序列）。Redis 读/写失败不阻断 `Update`/`Delete`/`Create`（最长陈旧窗受 `5m` 正缓存兜底），但 `Ban`/`Unban` 遇写缓存失败返回 `cache.ErrNotUpdated` 提醒重跑。
 
 ## 2. 创建配额、状态机与生命周期
@@ -35,7 +35,7 @@
 
 ## 4. 列表排序、回收站分页与双路检索
 
-- **主列表 vs 回收站**：`trashed=true` 仅按 `deleted_at DESC, id DESC` 游标翻页（不支持 `status` 与点击排序，命中 `idx_links_tenant_deleted`）；活跃列表支持 `sort=id|clicks|clicks_today|unique_visitors`（`clicks_today` 与 `unique_visitors` 在 `FEATURE_ANALYTICS=false` 时均返回 `400 ANALYTICS_DISABLED`；`clicks_today` 以两段式有序索引扫描替代全表 `LEFT JOIN`，`unique_visitors` 命中部分索引 `idx_links_tenant_uv_id` 做 Keyset 分页；开启统计时 CSV 导出同步包含 `unique_visitors` 列）。
+- **主列表 vs 回收站**：`trashed=true` 仅按 `deleted_at DESC, id DESC` 游标翻页（不支持 `status` 与点击排序，命中 `idx_links_tenant_deleted`）；活跃列表支持 `status=active|expired|disabled|banned` 筛选（其中 `status=expired` 命中覆盖 `expires_at` 的部分索引 `idx_links_tenant_expiring (tenant_id, id DESC, expires_at)`，防止租户存在大量未来到期活跃链时退化全表扫描）与 `sort=id|clicks|clicks_today|unique_visitors`（`clicks_today` 与 `unique_visitors` 在 `FEATURE_ANALYTICS=false` 时均返回 `400 ANALYTICS_DISABLED`；`clicks_today` 以两段式有序索引扫描替代全表 `LEFT JOIN`，`unique_visitors` 命中部分索引 `idx_links_tenant_uv_id` 做 Keyset 分页；开启统计时 CSV 导出同步包含 `unique_visitors` 列）。
 - **双路搜索（精确短码 + `pg_trgm` GIN）**：
   - 首屏（`cursor == nil`）且 `q` 符合 8 位 Base62（`link.ValidCode`）时，优先在同一事务内精确查 `l.code = $2` 直击 `links_code_key`；命中 1 条直接返回，未命中则回落模糊查询（避免漏召回 8 字母英文词）。
   - 模糊检索使用单表达式 GIN 索引 `idx_links_search_trgm`（`code || ' ' || url || ' ' || title`）并叠加精确三列 `ILIKE` 复核防跨列误匹配；因 PG 17 `ori_tenant` RLS 下 `||` / `~~*` 非 `LEAKPROOF` 阻止直推 GIN，迁移 `027` 提供窄只读、无 `tenant_id` 入参、默认拒绝的 `SECURITY DEFINER` 探针 `ori_search_link_ids`（最多返回 `1000` 条候选 ID，超限回退外层租户索引截断）。
@@ -52,5 +52,5 @@
 - 存储、缓存、HTTP 模块与批量导入：[internal/link/linkpg/store.go](../../internal/link/linkpg/store.go)、[internal/link/linkpg/admin.go](../../internal/link/linkpg/admin.go)、[internal/link/linkpg/tags.go](../../internal/link/linkpg/tags.go)、[internal/link/linkcache/store.go](../../internal/link/linkcache/store.go)、[internal/link/linkapi/module.go](../../internal/link/linkapi/module.go)、[internal/link/linkapi/fetch_title.go](../../internal/link/linkapi/fetch_title.go)、[internal/link/linkapi/bulk.go](../../internal/link/linkapi/bulk.go)、[internal/link/linkapi/export.go](../../internal/link/linkapi/export.go)、[internal/platform/webmeta/](../../internal/platform/webmeta)、[internal/bulkimport/](../../internal/bulkimport)
 - 常见雷区：
   - 不要把 `tags` 或点击计数放进公开跳转缓存，否则改标签/高频点击会制造大量 Redis 失效风暴；
-  - `links.clicks` 与 `links.last_clicked_at` 不要对 `last_clicked_at` 建索引，`tenants.link_usage` 严禁建索引（保护 HOT Update）；
+  - `links.clicks` 与 `links.unique_visitors` 因承载管理列表单表 Keyset 排序部分索引（`idx_links_tenant_clicks`、`idx_links_tenant_uv_id`），点击更新在 `links` 上并不走 HOT Update（实测 `0%`，为换取管理端 `0.3ms` 单表游标翻页的有意取舍）；`links.last_clicked_at` 仍严禁建索引避免额外写放大，`tenants.link_usage` 严禁建索引以保护创链配额更新的真实 HOT Update；
   - 绑标签改锁序或删 `FOR SHARE` 会立即制造 `link_tags` 孤儿行或并发死锁。

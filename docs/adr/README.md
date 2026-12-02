@@ -40,7 +40,7 @@ ADR（Architecture Decision Record）只记录**跨模块、高逆转成本的�
 | 编号 | 标题 | 状态 |
 | --- | --- | --- |
 | [0006](0006-redis-cache-design.md) | Redis 读缓存设计、冷缓存保护与短 TTL 减法 | Accepted |
-| [0007](0007-async-click-recording.md) | 异步批量记录点击与保留单写入者 | Accepted |
+| [0007](0007-async-click-recording.md) | 异步批量记录点击与按链分片并行落库 | Accepted |
 | [0020](0020-background-jobs-and-async-risk-scan.md) | PostgreSQL Outbox 可靠后台任务与按 Kind 隔离抢占 | Accepted |
 | [0034](0034-layered-risk-scan-and-ai-judge.md) | 分层 URL 风控漏斗（规则 + 威胁情报 + 净文本 + AI 研判）与死信治理 | Accepted |
 
