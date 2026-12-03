@@ -22,14 +22,14 @@
 
 ## 2. 创建配额、状态机与生命周期
 
-- **UTC 自然月配额**：`tenants.link_quota`（默认 `1000`）计每个 UTC 自然月内的**创建成功动作**；在 `Create` 事务内原子锁 `tenants` 行并按 `link_usage_month < date_trunc('month', now() AT TIME ZONE 'UTC')::date` 懒重置后加 1。过期、停用、封禁、软删或彻底删除均**不返还本月配额**。配额满返回 `403 LINK_QUOTA_EXCEEDED`。
+- **UTC 自然月配额与统一分配器**：`tenants.link_quota`（默认 `1000`，与 `tenant.DefaultEntitlements().MonthlyLinkQuota` 对齐）计每个 UTC 自然月内的**创建成功动作**；事务内单条创建（`linkpg.Store.Create` 调 `ReserveOne`）与批量 CSV 导入（`bulkimport.Store.ProcessChunk` 调 `LockSnapshot` + `ConsumeBatch`）统一复用 `pgtx.LinkQuotaAllocator`（默认 `pgtx.MonthlyColumnQuotaAllocator`），按 `link_usage_month < date_trunc('month', now() AT TIME ZONE 'UTC')::date` 懒重置并校验 `tenants.deleted_at IS NULL`。过期、停用、封禁、软删或彻底删除均**不返还本月配额**。配额满返回 `403 LINK_QUOTA_EXCEEDED`。
 - **四态优先级与互斥边界**：
   - 派生状态优先级严格为 **`banned > disabled > expired > active`**；停用（`disabled_at`）与过期（`expires_at`）互不覆盖，解封（`unban`）后仍保留停用/过期事实。
   - **封禁与回收站严格互斥**：数据库 `ck_links_not_both_banned_and_deleted` 禁止同时非空；已封禁链接对租户只读（`PATCH` / `DELETE` / `POST /restore` / `DELETE /permanent` 一律返回 `403 LINK_BANNED`）；若 `Ban` / `BanIfURL`（含异步风控）命中已软删行，会清零 `deleted_at = NULL`、递增 `version` 并拉回主列表只读封禁态留证。
 - **短链协作、标题自动抓取、乐观锁与软删回收站**：
   - `links` 含可选 `title`（`<= 200` 字节，无控制字符）、可空 `created_by`（仅浏览器会话创建记录 `users.id`，API Key 为 `NULL`）、`unique_visitors`（由点击写入链路原子累加的非爬虫去重访客之和）与 `version`（`Create` 为 `1`，`Update`/`Restore`/`Ban`/`Unban` 原子 `+1`）。
   - `POST /api/v1/links/fetch-title`（`PermLinksWrite`，限流保护）经纯技术底座 [internal/platform/webmeta/](../../internal/platform/webmeta)（复用 `safehttp` 防 SSRF，超时 `2500ms`、最多 `3` 跳、流式读取上限 `64 KiB` 或至 `</head>`）提取 `og:title > twitter:title > <title>`；URL 语法非法返回 `400`，目标站不可达、超时、非 HTML 或被 SSRF 拦截时温和降级返回 `200 {"title": ""}` 确保创链不被阻断。前端 `LinkFormDialog` 在输入合法 URL 时防抖自动抓取（使用 `AbortController` 取消过时请求，不覆盖用户手动输入，并提供手动重新抓取按钮）；`QuickShortenBar` 保留 `Idempotency-Key` 防重提交保护（`useDraftIdempotencyKey`）且不触发自动抓取保持零额外延迟。
-  - `GET /api/v1/links/{code}` 返回 `ETag: "v<N>"`；`PATCH` 使用 `json.RawMessage` 区分未传与显式 `null`，支持可选 `expected_version`（缺失时为外部 API Key 保留最后写入生效；不匹配返回 `409 LINK_VERSION_CONFLICT`）；仅当 `url` 真实变化时入队 `link.risk_scan` 并在审计写 `previous_url`。前端 `LinkCard` 在开启统计或具备 `audit:read` 权限时均提供详情入口（关闭统计且有 `audit:read` 时自动直达 `/links/{code}?tab=history`）。
+  - `GET /api/v1/links/{code}` 返回 `ETag: "v<N>"`；`PATCH` 经 `httpx.PatchField[T]` 区分未传、显式 `null` 与新值，支持可选 `expected_version`（缺失时为外部 API Key 保留最后写入生效；不匹配返回 `409 LINK_VERSION_CONFLICT`）；仅当 `url` 真实变化时入队 `link.risk_scan` 并在审计写 `previous_url`。前端 `LinkCard` 在开启统计或具备 `audit:read` 权限时均提供详情入口（关闭统计且有 `audit:read` 时自动直达 `/links/{code}?tab=history`）。
   - **按域名作用域唯一与 Expand-Contract 零停机演进**：通过迁移 `034..037` 完成 Expand-Contract（先加可空 `links.domain_id` 与 `NOT VALID` 检查约束、事务外 `CONCURRENTLY` 创建 `uq_links_domain_code` 与 `idx_links_tenant_domain_id`，最后 `VALIDATE CONSTRAINT` 并删除旧全局 `links_code_key` 收缩）；全库保留 `(COALESCE(domain_id, 0), code)` 全局唯一约束，软删不释放短码，防止恢复冲突或旧地址串链；当同一组织在不同域名存在同名 `code` 且请求未传 `?domain_id=`（`0` 代表默认域名、`>0` 代表自定义域名）时返回 `409 LINK_CODE_AMBIGUOUS`。`DELETE /api/v1/links/{code}` 写 `deleted_at = now()`（保留 `link_tags` 与统计、写负缓存、触发 `link.deleted` Webhook）；`POST /restore` 清空 `deleted_at`、回填缓存并重入队 `link.risk_scan`；`DELETE /permanent` 与 `worker` `links.cleanup_trashed`（复用 `worker.retention.long` 默认 `30d`）物理删除主行、同事务清理 `link_tags` 并经 `TxHook` 入队 `link.purge_stats` 异步清理统计表。
 
 ## 3. 自定义品牌域名管理与 DNS 验证（`domains`）

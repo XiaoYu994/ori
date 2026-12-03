@@ -8,14 +8,14 @@
 
 ## 1. PostgreSQL Outbox 与 `job` 调度底座
 
-- **事务内入队（`TxHook`）**：存储核心写操作提交主表与必选审计后，通过 `internal/pgtx/hook.go` 定义的 `TxHook` 接口分发事件（邀请发信钩子位于 `internal/identity/invitejob/hook.go`，风控与统计钩子分别位于 `internal/risk/hook.go` 与 `internal/analytics/hook.go`，Webhook 扇出位于 `internal/webhook/hook.go`），在**同一数据库事务**内原子插入 `jobs`（附带当前 `traceparent` 供 OTel Span Link 关联源请求）：
+- **事务内入队（`TxHook`）**：存储核心写操作提交主表与必选审计后，通过 `internal/pgtx/hook.go` 定义的 `TxHook` 接口分发事件（邀请发信钩子位于 `internal/identity/invitejob/hook.go`，风控与统计钩子分别位于 `internal/risk/hook.go` 与 `internal/analytics/hook.go`，Webhook 扇出及租户解散停用钩子位于 `internal/webhook/hook.go`，短链/域名组织解散级联钩子位于 `internal/link/linkpg/tenant_lifecycle.go`），在**同一数据库事务**内原子插入 `jobs`（附带当前 `traceparent` 供 OTel Span Link 关联源请求）：
   - `link.risk_scan`：创建短链、修改 `url`、批量更新/导入或回收站 `Restore` 时入队（受 `FEATURE_RISK_SCAN` 控制）；
   - `link.bulk_import`：上传 CSV 创建 `import_jobs` 时入队；`worker` 按 `200` 行分块从 `last_processed_row` 断点恢复并用 `unnest` 批量落库与按批通过 `link.BulkCreatedEvent` 触发风控/统计，单次最多连续跑 10 块后走 `job.Defer` 主动让渡租约保多租户公平，失败明细写入 `import_job_errors`；定期 `import_jobs.cleanup` 回收超时僵死作业与过期终态记录及明细（复用 `worker.retention.long` 默认 `30d`），指标记入 `ori_bulk_import_jobs_total{status}` 与 `ori_bulk_import_rows_total{outcome}`；
   - `webhook.deliver`：短链 6 类状态跃迁（`created`/`updated`/`deleted`/`restored`/`banned`/`unbanned`；其中 `link.restored` 由迁移 `032` 放行，`link.created`/`link.updated`/`link.restored` 载荷包含 `tag_ids`）或测试 `webhook.ping` 时入队（受 `WEBHOOK_SECRET_KEY` 控制）；
   - `invitation.email`：指定邮箱邀请创建时入队（按 `invitation:<id>` 去重，受 `smtp.host` 控制）；
   - `link.purge_stats`：彻底删除或回收站过期清理（`CleanupTrashedLinks` 同事务写入 `link.purge` 系统审计，`trigger: "retention"`）时入队（受 `FEATURE_ANALYTICS` 控制）；
   - `domain.verify`：创建自定义域名或手动发起验证时通过 [internal/link/domainjob/](../../internal/link/domainjob) `VerifyHook()` 同事务入队，由 `worker` 带独立 `5s` 超时查询 `_ori-verify.<host>` TXT 记录核验所有权、失效域缓存并写 `domain.verify` 审计；
-  - `tenant.purge`：组织解散软删（`DELETE /api/v1/org`）时入队，由 `coreWorkerModule` 驱动 `PurgeSoftDeletedTenantBatch` 分批回收已软删租户的外围控制面记录。
+  - `tenant.purge`：组织解散软删（`DELETE /api/v1/org`）时入队，由 `coreWorkerModule` 驱动 `cmd/console/worker.go` 按子表到父表顺序装配的 `TenantPurgeStep` 注册表（`identity` → `webhooks` → `bulk_import` → `links` → `idempotency`）分批物理回收已软删租户的外围控制面记录。
 - **并发抢占、隔离与 Fencing Token**：
   - **两段式短事务**：`FOR UPDATE SKIP LOCKED` 抢占后立即提交释放 DB 连接，外部 I/O 绝不持连接池锁。
   - **按已注册 `kind` 白名单抢占**：`Store.Claim` 沿 3 个 `kind` 前导部分索引只抢占当前 `Runner` 声明的 `Kinds`，彻底防止滚动发布期间旧 `worker` 把新任务误判为未知类型打入 `dead`；已关闭内置特性的存量任务由 `disabledSkipHandler` 注册 `job.Skip` 消化。
@@ -42,7 +42,7 @@
   - `jobs.payload` 不冗余目标 URL 与密文；worker 二次查库生效最新配置并按 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包；**强制 `DisableRedirects: true` 禁跟 3xx**；密钥解密失败（`ErrDecryptSecret`）同样调用 `RecordWebhookDelivery` 记一条终态 `failed` 投递明细并推进连续失败计数；
   - `2xx` 清零 `consecutive_failures`；`408`/`429`/`5xx`/网络超时按订阅独立退避（默认最多 `6` 次；遇 `429` 时解析 `Retry-After` 秒数或 HTTP-date 并钳位至 `[retry_base_delay, retry_max_delay]` 覆盖默认退避）；`3xx`/其余 `4xx`/SSRF 拦截立即终态失败；连续终态失败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 系统审计；
   - `webhook.ping` 仅异步触发 `max_attempts = 1` 测试，不影响失败计数与熔断；`webhook_deliveries` 明细默认保留 `7d`（`webhooks.cleanup_deliveries`）。
-- **异步邀请邮件（`internal/platform/mailer`）**：零第三方依赖标准库 SMTP（支持 `starttls`/`smtps`/`none` 与 `\r\n` 注入防护，驱动 `ctx` 超时）；5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
+- **异步邀请邮件（`internal/identity/invitejob` + `internal/platform/mailer`）**：`internal/platform/mailer` 保持纯净零第三方/零业务依赖 SMTP 出站端口（支持 `starttls`/`smtps`/`none` 与 `\r\n` 注入防护，驱动 `ctx` 超时）；邀请领域模型（`InvitationEmailTarget`）与邮件模板渲染分别收口于 `internal/identity/invitation.go` 与 `internal/identity/invitejob/message.go`。5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
 
 ## 4. 不可变组织审计日志（`audit`）
 
@@ -54,4 +54,4 @@
 ## 5. 关键源码
 
 - 任务与风控：[internal/platform/job/](../../internal/platform/job)、[internal/platform/job/jobpg/](../../internal/platform/job/jobpg)、[internal/platform/safehttp/](../../internal/platform/safehttp)、[internal/risk/](../../internal/risk)（`worker.go` / `hook.go`）、[internal/link/domainjob/](../../internal/link/domainjob)、[internal/platform/events/](../../internal/platform/events)、[internal/bulkimport/](../../internal/bulkimport)
-- Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/platform/mailer/](../../internal/platform/mailer)、[internal/identity/invitejob/](../../internal/identity/invitejob)（`hook.go` / `worker.go`）、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/audit/auditpg/store.go](../../internal/audit/auditpg/store.go)、[internal/audit/auditapi/api.go](../../internal/audit/auditapi/api.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)
+- Webhook、统计钩子、邮件与审计：[internal/webhook/](../../internal/webhook)（`store.go` / `api.go` / `hook.go` / `worker.go`）、[internal/analytics/hook.go](../../internal/analytics/hook.go)、[internal/platform/mailer/](../../internal/platform/mailer)、[internal/identity/invitation.go](../../internal/identity/invitation.go)、[internal/identity/invitejob/](../../internal/identity/invitejob)（`hook.go` / `message.go` / `worker.go`）、[internal/link/linkpg/tenant_lifecycle.go](../../internal/link/linkpg/tenant_lifecycle.go)、[internal/audit/audit.go](../../internal/audit/audit.go)、[internal/audit/auditpg/store.go](../../internal/audit/auditpg/store.go)、[internal/audit/auditapi/api.go](../../internal/audit/auditapi/api.go)、[internal/pgtx/hook.go](../../internal/pgtx/hook.go)

@@ -47,10 +47,10 @@ ori/
 │   │   ├── config/      # 共用 YAML/Env 分层配置、ProxyConfig 与内置特性开关
 │   │   ├── csvx/        # 零存储依赖流式 CSV（io.Pipe、公式注入转义与取消传递）
 │   │   ├── events/      # 跨副本事件总线接口、有界 tenantHub 与单连接复用 Redis Pub/Sub
-│   │   ├── httpx/       # HTTP 底座：中间件链、requestID、observe、recoverer、timeout、探针、ClientIP、APIError
+│   │   ├── httpx/       # HTTP 底座：中间件链、requestID、observe、recoverer、timeout、探针、ClientIP、APIError 与泛型三态 PatchField[T]
 │   │   ├── job/         # 数据库 Outbox 通用 Worker Pool、退避、Lease Reaper 与周期调度；子包 jobpg/（PG 仓储）
 │   │   ├── logx/        # 结构化日志底座：tint/json 根 slog、context 顶层字段、RequestEvent 宽日志、脱敏
-│   │   ├── mailer/      # 零第三方依赖标准库 SMTP 与开发 LogSender
+│   │   ├── mailer/      # 纯净 SMTP 出站端口与开发 LogSender（零第三方与业务域依赖）
 │   │   ├── pgdb/        # 连接池打开、pgx.QueryTracer 追踪、事务辅助与批量留存清理
 │   │   ├── ratelimit/   # 零外部依赖进程内 LRU 令牌桶；子包 redisrl/ 实现 Redis Lua GCRA 与自动降级
 │   │   ├── redisdb/     # 统一超时与重试参数的 Redis 客户端构造与探活（零业务依赖）
@@ -58,11 +58,11 @@ ori/
 │   │   ├── sms/         # 短信通道抽象（WebhookSender + LogSender）
 │   │   ├── tracex/      # 全仓唯一持有 OpenTelemetry SDK 与 OTLP/HTTP 导出器
 │   │   └── webmeta/     # 零业务依赖网页元信息抓取（复用 safehttp 防 SSRF 与流式 HTML <title> 解析）
-│   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook 与月分区 DDL 辅助
+│   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook、LinkQuotaAllocator、PurgeTenantBatchSQL 与月分区 DDL 辅助
 │   ├── redirector/      # 公开跳转 HTTP 层（/r/{code}、GeoIP 离线解析与只读接口）
-│   ├── console/         # 控制面 HTTP 壳层（路由、capabilities、AuthMethod/Module 底座、鉴权、CSRF、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
+│   ├── console/         # 控制面 HTTP 壳层（路由、capabilities、AuthMethod/Module/ErrorMapper 扩展点、鉴权、CSRF、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
 │   ├── demo/            # 演示环境种子初始化与隔离清理（console demo seed [--reset]）
-│   ├── tenant/          # 租户（组织）领域模型
+│   ├── tenant/          # 租户（组织）领域模型、Entitlements 权益快照与 DeletedEvent/OnAfterCommit 生命周期事件
 │   ├── audit/           # 审计领域模型、32 类动作与 9 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块含流式导出）
 │   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化；子包 oauth/、identitypg/、identityapi/、invitejob/ 与测试假提供方
 │   ├── link/            # 短链垂直域：模型/短码与域名校验/状态机；子包 redirect/、linkpg/、linkapi/、domainjob/、linkcache/、linkmetrics/、linkmem/
@@ -87,10 +87,10 @@ platform/csvx         -> 标准库（零 internal/* 与存储/OTel 依赖）
 audit/link/tenant     -> 标准库（零 OTel）
 platform/job          -> platform/logx, prometheus, OTel API（零 PG/HTTP/业务依赖）
 platform/job/jobpg    -> platform/(pgdb,job,logx), OTel API
-audit/auditpg         -> platform/pgdb, pgtx, audit
+audit/auditpg         -> platform/pgdb, pgtx, audit, tenant
 audit/auditapi        -> console, platform/(httpx,csvx), audit, identity
-identity/identitypg   -> platform/(pgdb,logx,mailer), pgtx, audit, identity, tenant
-identity/identityapi  -> console, platform/(httpx,mailer,sms), audit, identity, analytics/click
+identity/identitypg   -> platform/(pgdb,logx), pgtx, audit, identity, tenant
+identity/identityapi  -> console, platform/(httpx,mailer,sms), audit, identity, analytics/click（零 internal/link 依赖）
 identity/invitejob    -> platform/(pgdb,job,logx,mailer), pgtx, audit, identity, tenant
 platform/events       -> 标准库, go-redis, prometheus（零 internal/* 与 OTel）
 platform/ratelimit    -> 标准库, x/time/rate（零 internal/* 与 OTel）
@@ -101,7 +101,7 @@ platform/sms          -> platform/(safehttp,ratelimit,logx)（零 PG/Redis/OAuth
 platform/webmeta      -> platform/safehttp, golang.org/x/net/html（零业务/存储/config/OTel）
 platform/pgdb         -> 标准库, pgx, OTel API
 platform/redisdb      -> 标准库, go-redis（零 internal/* 与 OTel）
-pgtx                  -> platform/pgdb, audit, OTel API
+pgtx                  -> platform/pgdb, audit, tenant, OTel API
 analytics/click       -> link, prometheus, OTel API, 标准库
 link/redirect         -> platform/pgdb, link, analytics/click
 link/linkcache        -> link, platform/logx, go-redis, otter/v2, prometheus, OTel API
@@ -110,7 +110,7 @@ link/linkpg           -> platform/pgdb, pgtx, link/redirect, audit, link, tenant
 link/linkapi          -> console, platform/(httpx,csvx), identity, link
 link/domainjob        -> link, platform/(events,job,logx)
 bulkimport            -> console, platform/(pgdb,httpx,csvx,events,job), pgtx, audit, identity, link, tenant, prometheus
-console               -> 标准库, platform/(httpx,logx,ratelimit/redisrl), audit, identity, link（零 PG/job/mailer/sms/safehttp/bulkimport/analytics/webhook/risk/events/sse 与 link 子包依赖）
+console               -> 标准库, platform/(httpx,logx,ratelimit/redisrl), audit, identity（零 PG/job/mailer/sms/safehttp/bulkimport/analytics/webhook/risk/events/sse/link 依赖）
 console/consolepg     -> platform/pgdb, pgtx, console
 webhook               -> platform/(pgdb,httpx,safehttp,events,job), pgtx, console, audit, identity, link
 analytics             -> platform/(pgdb,httpx,job), pgtx, console, analytics/click, identity, link
