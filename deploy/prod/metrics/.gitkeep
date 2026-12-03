@@ -1,0 +1,1 @@
+# Keep directory for node-exporter textfile collector; *.prom files are generated on host and gitignored.

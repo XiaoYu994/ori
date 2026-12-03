@@ -31,3 +31,12 @@ deploy/prometheus.local.yml
 # 前端依赖与构建产物
 web/node_modules/
 web/dist/
+
+# 生产备份产物与宿主机生成的 textfile 指标
+deploy/prod/backups/
+deploy/prod/metrics/*.prom
+deploy/prod/metrics/*.prom.tmp*
+
+# Python 单元测试缓存
+__pycache__/
+*.pyc

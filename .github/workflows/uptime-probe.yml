@@ -1,0 +1,44 @@
+name: Uptime Probe
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: external-uptime-probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run external black-box probe
+        env:
+          PROBE_CONSOLE_URL: ${{ vars.PROBE_CONSOLE_URL }}
+          PROBE_PUBLIC_URL: ${{ vars.PROBE_PUBLIC_URL }}
+          PROBE_SHORT_CODE: ${{ vars.PROBE_SHORT_CODE }}
+          PROBE_CERT_MIN_DAYS: ${{ vars.PROBE_CERT_MIN_DAYS }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          ALERT_SMTP_SMARTHOST: ${{ secrets.ALERT_SMTP_SMARTHOST }}
+          ALERT_SMTP_FROM: ${{ secrets.ALERT_SMTP_FROM }}
+          ALERT_SMTP_TO: ${{ secrets.ALERT_SMTP_TO }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_SMTP_REQUIRE_TLS: ${{ secrets.ALERT_SMTP_REQUIRE_TLS }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "${PROBE_CONSOLE_URL}" ] && [ -z "${PROBE_PUBLIC_URL}" ]; then
+            echo "::notice::External uptime probe skipped: configure PROBE_CONSOLE_URL / PROBE_PUBLIC_URL in the 'production' GitHub Environment variables to enable 15m black-box checks."
+            exit 0
+          fi
+          python3 scripts/uptime-probe.py

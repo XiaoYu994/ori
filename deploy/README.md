@@ -12,12 +12,15 @@
 | [deploy/prod/Caddyfile](prod/Caddyfile) | 自动 HTTPS + HTTP/3 边缘网关（分离公开短链域名与控制台域名，使用 `dynamic a` 动态发现多副本 `redirector`，关闭 SSE/CSV 代理缓冲，剥离入站追踪头，屏蔽运维端点） |
 | [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（小连接池 `10/10`、`cache_miss_concurrency: 8`、`local_cache: 32768/30s/10s`、`clicks: 16384/1000/4分片/异步提交`、JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
 | [deploy/prod/.env.prod.example](prod/.env.prod.example) | 生产密钥与连接串环境变量模板（切勿提交填写真实密钥的 `.env.prod`） |
-| [deploy/prod/prometheus.prod.yml](prod/prometheus.prod.yml) | 生产内网 Prometheus 配置（`dns_sd_configs` 自动发现水平扩容的全部副本，复用 `deploy/alerts.yml`，附 Alertmanager 接入示例） |
+| [deploy/prod/prometheus.prod.yml](prod/prometheus.prod.yml) | 生产内网 Prometheus 配置（`dns_sd_configs` 自动发现水平扩容的全部副本，复用 `deploy/alerts.yml`，已默认对接 `alertmanager:9093`） |
+| [deploy/alertmanager/](alertmanager/render-config.sh) | Alertmanager 环境变量动态渲染脚本（`auth_password_file` 隔离 SMTP 密码）与零依赖飞书交互卡片转发器（`feishu-relay.py`） |
 | [deploy/loki.yml](loki.yml) | 单体 Loki 3.x 配置（TSDB v13、structured metadata 与 `360h` 15 天自动清理） |
 | [deploy/config.alloy](config.alloy) | Grafana Alloy 容器日志采集配置（按 `ori.logs=true` 过滤容器，解析 JSON `level`/`env` 与 `request_id`/`trace_id`/`tenant_id`） |
 | [deploy/k8s/](k8s/kustomization.yaml) | 轻量原生 Kustomize 清单（`Namespace` 受限 Pod 安全策略、`ConfigMap`、`Deployment`/`Service`/`PDB`/`HPA`、`Ingress` + `cert-manager` 自动 TLS、独立迁移 `Job` 与可选 `ServiceMonitor`） |
-| [deploy/alerts.yml](alerts.yml) | 25 条 Prometheus 告警规则（含 `OriDBPoolSaturated` 连接池饱和/排队与 2 条宿主机磁盘/内存水位告警，唯一事实来源，本地/Compose/K8s 共用） |
-| [deploy/grafana/](grafana/dashboards/ori-overview.json) | 开箱即用 Grafana Provisioning（Prometheus + Loki 数据源）、**Ori Production Overview** 与 [Ori Logs Explorer](grafana/dashboards/ori-logs.json) 日志看板 |
+| [deploy/alerts.yml](alerts.yml) | 28 条 Prometheus 告警规则（含 `OriDBPoolSaturated`、`OriLowTraffic5xxSpike`、`OriPGBackupFailed`/`Stale` 与宿主机磁盘/内存告警，唯一事实来源，本地/Compose/K8s 共用） |
+| [deploy/grafana/](grafana/dashboards/ori-overview.json) | 开箱即用 Grafana Provisioning（Prometheus + Loki + Alertmanager 只读数据源）、**Ori Production Overview** 与 [Ori Logs Explorer](grafana/dashboards/ori-logs.json) 日志看板 |
+| [deploy/prod/systemd/](prod/systemd/ori-pg-backup.timer) | 单机 `--profile local-db` 每日自动备份定时器与配套脚本（[scripts/backup-pg.sh](../scripts/backup-pg.sh)、[scripts/restore-pg.sh](../scripts/restore-pg.sh)） |
+| [scripts/uptime-probe.py](../scripts/uptime-probe.py) | 外部黑盒拨测与 TLS 证书到期检测脚本（由 [.github/workflows/uptime-probe.yml](../.github/workflows/uptime-probe.yml) 每 15 分钟异地调度） |
 
 ---
 
@@ -42,8 +45,8 @@
 
 ### 上线前必核对清单
 
-1. **接通告警推送渠道**：`deploy/alerts.yml` 已覆盖 25 条核心规则（含 `OriDBPoolSaturated`），但需在 `deploy/prod/prometheus.prod.yml` 对接 Alertmanager 或在 Grafana 配置 Contact Point（飞书/钉钉/邮件/Slack），避免告警“只评估不触达”。
-2. **数据库自动备份与恢复演练**：生产优先使用托管 PostgreSQL 自动快照；若使用 `--profile local-db` 单机卷 `pgdata`，上线前必须配置定时 `pg_dump` / WAL 归档至异地对象存储并实测恢复。
+1. **填写告警推送凭据并开启外部拨测**：`deploy/alerts.yml`（28 条规则）与 `alertmanager` / `alertmanager-feishu` 已默认接入 `observability` Profile（`critical` 双推飞书 + 邮件，`warning` 推飞书，`info` 静默）；上线前在 `.env.prod` 填入 `FEISHU_WEBHOOK_URL`（可选加签 `FEISHU_WEBHOOK_SECRET` 与 `ALERT_SMTP_*`），并在 GitHub `production` Environment 配置 `PROBE_CONSOLE_URL` / `PROBE_PUBLIC_URL` 激活外部异地拨测。
+2. **启用数据库自动备份与无损恢复演练**：生产优先使用托管 PostgreSQL 自动快照；若使用 `--profile local-db` 单机卷 `pgdata`，上线前务必启用 `ori-pg-backup.timer`（调用 `scripts/backup-pg.sh`，建议同时配置 `BACKUP_RCLONE_REMOTE` 异地同步）并跑通一次 `scripts/restore-pg.sh --drill`。
 3. **域名、认证方式与 GeoIP**：替换 `deploy/prod/config.prod.yaml` / `deploy/k8s/configmap.yaml` / `deploy/k8s/ingress.yaml` 中的 `example.com` 域名，至少配置一种 `console.auth` 登录方式（OIDC / GitHub / Email OTP / Phone OTP），并按需挂载 MaxMind MMDB 或可信代理国家头。
 4. **最小权限账号与 TLS 匹配**：托管库按 `docs/runbook.md` 创建非属主且带 `BYPASSRLS` + `GRANT ori_tenant` 的 `ori_app` 账号与 `ori_migrate` 账号，保证 `sslmode=require`；若测试 `--profile local-db` 内置 PG（默认无 TLS），注意连接串对应调整。
 5. **前置 CDN/SLB 与 Compose 摘流边界**：若 `Caddy` 前方还套有 Cloudflare / 云 SLB，勿直接覆盖 `X-Forwarded-For {remote_host}`（会丢失真实客户端 IP），应改写 `Caddyfile` 透传可信代理头并在 `trusted_proxies` 填入 CDN/SLB 网段；另注意 Compose 模式下 `caddy` 仅接入 `edge` 网络、无法主动探测 `:9090/readyz`，Compose 滚动升级存在短暂摘流窗口（K8s 走 Pod Terminating + EndpointSlice 零丢包）。
@@ -78,9 +81,75 @@
    docker compose -f deploy/prod/docker-compose.prod.yml --env-file deploy/prod/.env.prod \
      up -d --scale redirector=4 --no-recreate
 
-   # 通过 SSH 端口转发安全访问仅绑在 127.0.0.1 的 Grafana 与 Prometheus
-   ssh -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 ops@your-server
+   # 通过 SSH 端口转发安全访问仅绑在 127.0.0.1 的 Grafana、Prometheus 与 Alertmanager
+   ssh -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 9093:127.0.0.1:9093 ops@your-server
    ```
+
+---
+
+## 告警推送配置（飞书 + 邮件）
+
+告警路由与凭据全部留在监控基础设施层（不污染业务进程与镜像）：
+
+1. **创建飞书群自定义机器人**：在飞书运维群添加「自定义机器人」，建议勾选「签名校验」，将 Webhook 地址与密钥分别填入 `deploy/prod/.env.prod` 的 `FEISHU_WEBHOOK_URL` 与 `FEISHU_WEBHOOK_SECRET`。
+2. **（可选）配置 `critical` 邮件双通道**：在 `.env.prod` 填写 `ALERT_SMTP_SMARTHOST`（如 `smtp.qq.com:465` 或 `smtp.feishu.cn:465`）、`ALERT_SMTP_FROM`、`ALERT_SMTP_TO`、`ALERT_SMTP_USERNAME`、`ALERT_SMTP_PASSWORD`（`465` 端口自动走隐式 TLS）。未填全 SMTP 时自动安全降级为仅飞书，不阻塞 Alertmanager 启动。
+3. **分级路由与抑制防风暴**：
+   - `critical` → `critical-dual`（飞书红卡 + 邮件，`group_wait: 15s`，恢复时自动发绿卡与 `[RESOLVED]` 邮件）；
+   - `warning` → `feishu-only`（飞书橙卡，`group_wait: 30s`，恢复自动发绿卡）；
+   - `info` → `null`（静默，可在 Grafana Alerting / Prometheus 查看）；
+   - 已内置 4 条抑制规则：`Ori*Down` 抑制同 `job` 的 `warning`、`OriRedirectorDown` 抑制 `OriRedirectHighLatency`、`OriHigh5xxRate` 抑制 `OriLowTraffic5xxSpike`、`OriClickRecorderStopped` 抑制 `OriClicksLost`。
+4. **维护静默与测试**：通过 SSH 隧道打开 `http://127.0.0.1:9093`（或 Grafana → Alerting → Alertmanager 数据源）可随时创建 Silence；验证推送链路可直接往本地回环 Alertmanager 注入一条临时测试告警（演练步骤见下文）。
+
+---
+
+## PostgreSQL 自动备份与无损恢复演练（`--profile local-db`）
+
+1. **安装每日定时备份（03:15 自动执行）**：
+   ```bash
+   sudo cp deploy/prod/systemd/ori-pg-backup.{service,timer} /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now ori-pg-backup.timer
+   sudo systemctl start ori-pg-backup.service   # 立即手工跑一次验证
+   ```
+   - 默认保留 `14` 天且至少保留最新 `3` 份归档（`BACKUP_RETENTION_DAYS` / `BACKUP_MIN_KEEP`）；强烈建议在 `.env.prod` 配置 `BACKUP_RCLONE_REMOTE`（如 Cloudflare R2 / 阿里云 OSS / S3）防止单机磁盘损坏丢库。
+   - 脚本每次运行都会向 `deploy/prod/metrics/ori_pg_backup.prom` 原子写出备份状态指标（`chmod 644` 供 `node-exporter` textfile collector 抓取），失败时触发 `OriPGBackupFailed`（`critical`），超过 28 小时未成功触发 `OriPGBackupStale`（`warning`）。
+2. **定期无损恢复演练（推荐每月或大迁移前执行）**：
+   ```bash
+   ./scripts/restore-pg.sh --file deploy/prod/backups/pg/ori-YYYYMMDDTHHMMSSZ.dump --drill
+   ```
+   - `--drill` 会在隔离临时库 `ori_restore_drill_<pid>` 恢复并校验 SHA-256、`schema_migrations`、核心表行数以及 `SET LOCAL ROLE ori_tenant` RLS 权限，完成后自动删除临时库，零影响线上业务。
+3. **生产全量恢复（需显式 `--yes`）**：
+   ```bash
+   ./scripts/restore-pg.sh --file deploy/prod/backups/pg/ori-YYYYMMDDTHHMMSSZ.dump --yes
+   ```
+   - 自动按顺序停写 `redirector`/`console`/`worker` → 生成恢复前安全快照 → 幂等重建 `ori_tenant` 角色 → 重建目标库并 `pg_restore --no-owner --exit-on-error`（保留 `ori_tenant` 授权）→ 校验 RLS → 拉起并等待应用健康。
+
+---
+
+## 外部异地拨测（防整机宕机与 TLS 过期）
+
+- **GitHub Actions 每 15 分钟自动拨测**：工作流 [.github/workflows/uptime-probe.yml](../.github/workflows/uptime-probe.yml) 运行 [scripts/uptime-probe.py](../scripts/uptime-probe.py)，在 `production` GitHub Environment 配置即可生效：
+  - **Variables**：`PROBE_CONSOLE_URL`（如 `https://console.example.com`）、`PROBE_PUBLIC_URL`（如 `https://s.example.com`）、可选 `PROBE_SHORT_CODE`（用于真 `302` 探测；不填则探测 `/r/00000000` 期望 `404`）、可选 `PROBE_CERT_MIN_DAYS`（默认 `14` 天）；
+  - **Secrets**：`FEISHU_WEBHOOK_URL`、`FEISHU_WEBHOOK_SECRET`，以及可选 `ALERT_SMTP_*`（与 `.env.prod` 同名）。
+- **高频第三方补充（推荐免费组合）**：GitHub Actions `cron` 最低调度间隔约 15 分钟且存在几分钟队列漂移；若需要 **1~5 分钟级** 实时探测，推荐同时在 **UptimeRobot**（免费 50 个 5 分钟监控）或 **Better Stack** 添加两条 HTTPS 监控：
+  - `https://<console域名>/api/v1/capabilities`（期望 HTTP `200` 且响应关键字包含 `"features"`）
+  - `https://<public域名>/r/<固定探针短码>`（关闭跟随重定向期望 `302`，或探 `/r/00000000` 期望 `404`）并勾选 SSL 证书到期提醒。
+
+---
+
+## 15 分钟上线前 GameDay 演练 SOP
+
+正式导流前建议按以下 4 步实测整条应急闭环（总耗时约 15 分钟）：
+
+1. **验证飞书 + 邮件双通道送达**：通过 SSH 隧道映射 `9093` 后向 Alertmanager 注入一条临时 `critical` 测试告警（`endsAt` 设为 2 分钟后），确认飞书群收到红卡、邮箱收到 `[Ori FIRING] CRITICAL`，2 分钟后均收到恢复通知：
+   ```bash
+   curl -s -XPOST http://127.0.0.1:9093/api/v2/alerts \
+     -H 'Content-Type: application/json' \
+     -d '[{"labels":{"alertname":"OriGameDayTest","severity":"critical","job":"gameday"},"annotations":{"summary":"GameDay 告警链路演练","description":"测试飞书与邮件双通道触达及自动恢复"},"endsAt":"'"$(date -u -d '+2 minutes' +%Y-%m-%dT%H:%M:%SZ)"'"}]'
+   ```
+2. **模拟进程挂起**：临时执行 `docker compose ... stop worker`，等待 ~90 秒确认收到 `OriWorkerDown`（`critical`）且 Grafana **Production Overview** 标红，再 `start worker` 确认收到 `✅ [已恢复]`。
+3. **验证外部拨测**：在 GitHub Actions 手动运行一次 **Uptime Probe**（`workflow_dispatch`），确认全部探测项 `[PASS]` 与 TLS 剩余天数正常。
+4. **实测备份与无损恢复演练**：执行一次 `scripts/backup-pg.sh` 后紧接执行 `scripts/restore-pg.sh --file ... --drill`，确认 Grafana/Prometheus 中 `ori_pg_backup_last_success == 1` 且演练库 RLS 校验通过。
 
 ---
 

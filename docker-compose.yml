@@ -300,8 +300,51 @@ services:
       - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
       - "127.0.0.1:${JAEGER_OTLP_PORT:-4318}:4318"
 
-  # 可选本地日志汇聚与 Grafana 看板（仅绑定回环 :3000，自动加载 Prometheus + Loki 数据源与总览/日志看板）。
+  # 可选本地日志汇聚与 Grafana 看板（仅绑定回环 :3000，自动加载 Prometheus + Loki + Alertmanager 数据源与总览/日志看板）。
   # 需要时执行 make grafana，直接打开 http://127.0.0.1:3000 即可查看。
+  alertmanager-feishu:
+    image: python:3.13-alpine
+    profiles: ["observability"]
+    user: "65534:65534"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      ori.logs: "true"
+    command: ["python3", "-u", "/etc/alertmanager/feishu-relay.py"]
+    environment:
+      ORI_ENV: ${ORI_ENV:-local}
+      FEISHU_WEBHOOK_URL: ${FEISHU_WEBHOOK_URL:-}
+      FEISHU_WEBHOOK_SECRET: ${FEISHU_WEBHOOK_SECRET:-}
+    volumes:
+      - ./deploy/alertmanager:/etc/alertmanager:ro
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles: ["observability"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      ori.logs: "true"
+    entrypoint: ["/bin/sh", "/etc/alertmanager/render-config.sh"]
+    environment:
+      ALERT_SMTP_SMARTHOST: ${ALERT_SMTP_SMARTHOST:-}
+      ALERT_SMTP_FROM: ${ALERT_SMTP_FROM:-}
+      ALERT_SMTP_TO: ${ALERT_SMTP_TO:-}
+      ALERT_SMTP_USERNAME: ${ALERT_SMTP_USERNAME:-}
+      ALERT_SMTP_PASSWORD: ${ALERT_SMTP_PASSWORD:-}
+      ALERT_SMTP_REQUIRE_TLS: ${ALERT_SMTP_REQUIRE_TLS:-true}
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ./deploy/alertmanager:/etc/alertmanager:ro
+      - alertmanager_data:/alertmanager
+    depends_on:
+      - alertmanager-feishu
+
   loki:
     image: grafana/loki:3.4.2
     profiles: ["observability"]
@@ -344,8 +387,10 @@ services:
     depends_on:
       - prometheus
       - loki
+      - alertmanager
 
 volumes:
   pgdata:
   loki_data:
   alloy_data:
+  alertmanager_data:

@@ -32,6 +32,7 @@ jobs:
           install-only: true
       - run: make verify
       - run: make shellcheck
+      - run: python3 -m unittest discover -s deploy/alertmanager -p 'test_*.py' && python3 -m unittest discover -s scripts -p 'test_*.py'
 
   integration:
     name: integration

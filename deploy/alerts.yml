@@ -250,3 +250,31 @@ groups:
         annotations:
           summary: PostgreSQL 连接池持续饱和或出现等待排队
           description: "{{ $labels.job }} 最近 2 分钟连接池利用率超过 85% 或等待速率大于 1/s，排查慢查询、长事务或按副本数核算连接池预算。"
+
+      - alert: OriLowTraffic5xxSpike
+        expr: |
+          sum by (job) (increase(ori_http_requests_total{status=~"5..",route!~"GET /(healthz|readyz)"}[5m])) >= 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: 低流量下出现连续 HTTP 5xx 错误
+          description: "{{ $labels.job }} 最近 5 分钟内出现至少 3 次 HTTP 5xx 响应（兜底低流量时比例门限未触发场景），请结合 Loki error 日志与 request_id 排查。"
+
+      - alert: OriPGBackupFailed
+        expr: ori_pg_backup_last_success == 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: PostgreSQL 自动备份失败
+          description: 最近一次 scripts/backup-pg.sh 备份或校验失败，请立即检查宿主机备份日志、磁盘空间与容器状态。
+
+      - alert: OriPGBackupStale
+        expr: ori_pg_backup_last_success_timestamp_seconds > 0 and (time() - ori_pg_backup_last_success_timestamp_seconds) > 100800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: PostgreSQL 备份长时间未成功更新
+          description: 距离最近一次成功的 PostgreSQL 备份已超过 28 小时，请检查 systemd timer / cron 调度是否正常运行。

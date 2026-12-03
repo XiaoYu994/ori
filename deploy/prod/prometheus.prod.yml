@@ -8,12 +8,12 @@ global:
 rule_files:
   - /etc/prometheus/alerts.yml
 
-# 真实上线必须接入至少一条告警推送渠道（Alertmanager 或 Grafana Contact Point），避免规则只评估不触达：
-# alerting:
-#   alertmanagers:
-#     - static_configs:
-#         - targets:
-#             - alertmanager:9093
+# 已默认对接内网 Alertmanager（通过 render-config.sh 按环境变量激活飞书与邮件双通道）：
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
 
 scrape_configs:
   - job_name: redirector
@@ -41,3 +41,8 @@ scrape_configs:
     static_configs:
       - targets:
           - node-exporter:9100
+
+  - job_name: alertmanager
+    static_configs:
+      - targets:
+          - alertmanager:9093

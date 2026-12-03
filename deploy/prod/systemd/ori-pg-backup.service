@@ -1,0 +1,16 @@
+# 安装到单机宿主机定时执行每日 PostgreSQL 备份：
+#   sudo cp deploy/prod/systemd/ori-pg-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ori-pg-backup.timer
+# 若仓库部署路径不是 /opt/ori，请同步调整 WorkingDirectory 与 ExecStart 中的 --deploy-dir。
+
+[Unit]
+Description=Ori PostgreSQL Automated Backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ori
+ExecStart=/opt/ori/scripts/backup-pg.sh --deploy-dir /opt/ori/deploy/prod
+StandardOutput=journal
+StandardError=journal

@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-02 -->
+<!-- last-reviewed: 2026-12-03 -->
 
 # 运行与排障手册（Runbook）
 
@@ -83,12 +83,13 @@ console:
 
 ### Prometheus、Grafana & Jaeger 链路追踪
 
-- **Prometheus（http://localhost:9090）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（25 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriDBPoolSaturated`、`OriWorkerStartupDegraded`、`OriPeriodicTaskFailed`、`OriRateLimitFallback`、`OriHostDiskHigh`、`OriHostMemoryHigh` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
+- **Prometheus（http://localhost:9090）与 Alertmanager（http://localhost:9093）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（28 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriDBPoolSaturated`、`OriLowTraffic5xxSpike`、`OriPGBackupFailed`/`Stale`、`OriWorkerStartupDegraded`、`OriPeriodicTaskFailed`、`OriRateLimitFallback`、`OriHostDiskHigh`、`OriHostMemoryHigh` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
   ```bash
   curl -s localhost:8080/metrics | grep -E '^(ori_http_|ori_cache_|ori_clicks_|go_sql_)'
   curl -s localhost:8081/metrics | grep -E '^(ori_http_|ori_rate_|ori_ratelimit_|ori_sse_|ori_store_|go_sql_)'
   ```
-- **Grafana 看板与集中日志（http://localhost:3000）**：运行 `make grafana` 一键拉起预置 Prometheus + Loki 数据源、**Alloy** 容器日志采集器（采集带 `ori.logs=true` 标签的容器 `stdout` 日志，配合 `make stack` 或生产 Compose 使用）、**Ori Production Overview**（[deploy/grafana/dashboards/ori-overview.json](../deploy/grafana/dashboards/ori-overview.json)）与 **Ori Logs Explorer**（[deploy/grafana/dashboards/ori-logs.json](../deploy/grafana/dashboards/ori-logs.json)），在浏览器即可联动指标曲线与 `request_id`/`trace_id`/`tenant_id` 结构化日志排障。
+- **Grafana 看板、Alertmanager 推送与集中日志（http://localhost:3000）**：运行 `make grafana` 一键拉起预置 Prometheus + Loki + Alertmanager 数据源、**Alertmanager**（含 `feishu-relay.py` 飞书交互卡片与 `critical` 邮件双通道路由）、**Alloy** 容器日志采集器（采集带 `ori.logs=true` 标签的容器 `stdout` 日志，配合 `make stack` 或生产 Compose 使用）、**Ori Production Overview**（[deploy/grafana/dashboards/ori-overview.json](../deploy/grafana/dashboards/ori-overview.json)）与 **Ori Logs Explorer**（[deploy/grafana/dashboards/ori-logs.json](../deploy/grafana/dashboards/ori-logs.json)），在浏览器即可联动指标曲线、`request_id`/`trace_id`/`tenant_id` 结构化日志与活跃告警/静默排障。
+- **备份、无损恢复演练与外部拨测**：单机 `--profile local-db` 备份与恢复使用 `scripts/backup-pg.sh` 与 `scripts/restore-pg.sh --drill`（含 `ori_tenant` RLS 校验）；外部公网与 TLS 证书拨测见 `scripts/uptime-probe.py` 与 `.github/workflows/uptime-probe.yml`，详细上线与 GameDay 演练步骤见 [生产部署与云原生运维指南](../deploy/README.md)。
 - **Nginx SSE 代理**：[deploy/nginx.conf](../deploy/nginx.conf) 与 [deploy/nginx.stack.conf](../deploy/nginx.stack.conf) 已为 `location = /api/v1/events` 关闭 `proxy_buffering`/`proxy_cache` 并将 `proxy_read_timeout` 设为 `1h`；若自建上游反代，必须保留 `proxy_buffering off` 与 `X-Accel-Buffering: no`。
 - **Jaeger（http://localhost:16686）**：执行 `make tracing` 启动本地 OTLP/HTTP 接收器，配置 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` 与 `LOG_FORMAT=json` 后重启三进程，可凭请求响应头 `X-Request-ID`、`trace_id` 与 `audit_logs.request_id` 联动排查。
 

@@ -294,6 +294,91 @@ services:
       - ./prometheus.prod.yml:/etc/prometheus/prometheus.prod.yml:ro
       - ../alerts.yml:/etc/prometheus/alerts.yml:ro
       - prom_data:/prometheus
+    depends_on:
+      - alertmanager
+    networks:
+      - internal
+
+  # Alertmanager（动态按环境变量渲染飞书与 critical 邮件双通道；仅绑定回环 :9093）。
+  alertmanager-feishu:
+    profiles: ["observability"]
+    image: python:3.13-alpine
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    labels:
+      ori.logs: "true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: ["python3", "-u", "/app/feishu-relay.py"]
+    environment:
+      ORI_ENV: ${ORI_ENV:-production}
+      ORI_PUBLIC_HOST: ${ORI_PUBLIC_HOST:-}
+      ORI_CONSOLE_HOST: ${ORI_CONSOLE_HOST:-}
+      FEISHU_WEBHOOK_URL: ${FEISHU_WEBHOOK_URL:-}
+      FEISHU_WEBHOOK_SECRET: ${FEISHU_WEBHOOK_SECRET:-}
+      GRAFANA_EXTERNAL_URL: ${GRAFANA_EXTERNAL_URL:-}
+      RUNBOOK_URL: ${RUNBOOK_URL:-}
+      ALERT_TZ_OFFSET_HOURS: ${ALERT_TZ_OFFSET_HOURS:-8}
+    volumes:
+      - ../alertmanager/feishu-relay.py:/app/feishu-relay.py:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).read()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    networks:
+      - internal
+
+  alertmanager:
+    profiles: ["observability"]
+    image: prom/alertmanager:v0.28.1
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    labels:
+      ori.logs: "true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    entrypoint: ["/bin/sh", "/etc/alertmanager/render-config.sh"]
+    environment:
+      ALERT_SMTP_SMARTHOST: ${ALERT_SMTP_SMARTHOST:-}
+      ALERT_SMTP_FROM: ${ALERT_SMTP_FROM:-}
+      ALERT_SMTP_TO: ${ALERT_SMTP_TO:-}
+      ALERT_SMTP_USERNAME: ${ALERT_SMTP_USERNAME:-}
+      ALERT_SMTP_PASSWORD: ${ALERT_SMTP_PASSWORD:-}
+      ALERT_SMTP_REQUIRE_TLS: ${ALERT_SMTP_REQUIRE_TLS:-true}
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ../alertmanager/render-config.sh:/etc/alertmanager/render-config.sh:ro
+      - alertmanager_data:/alertmanager
+    depends_on:
+      - alertmanager-feishu
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/healthy"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
     networks:
       - internal
 
@@ -313,10 +398,12 @@ services:
       - --path.sysfs=/host/sys
       - --path.rootfs=/rootfs
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker|rootfs/(var/lib/docker|run|sys|proc|dev))($$|/)
+      - --collector.textfile.directory=/var/lib/node_exporter/textfile_collector
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /:/rootfs:ro
+      - ./metrics:/var/lib/node_exporter/textfile_collector:ro
     networks:
       - internal
 
@@ -370,6 +457,7 @@ services:
     depends_on:
       - prometheus
       - loki
+      - alertmanager
     networks:
       - internal
 
@@ -387,3 +475,4 @@ volumes:
   loki_data:
   alloy_data:
   grafana_data:
+  alertmanager_data:

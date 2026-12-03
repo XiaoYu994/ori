@@ -1,0 +1,14 @@
+# 每日 03:15（UTC+8 宿主机本地时间或系统时区）自动触发 PostgreSQL 备份。
+# 无 systemd 环境可使用 crontab 替代：
+#   15 3 * * * /opt/ori/scripts/backup-pg.sh --deploy-dir /opt/ori/deploy/prod >> /var/log/ori-pg-backup.log 2>&1
+
+[Unit]
+Description=Daily Ori PostgreSQL Backup Timer
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

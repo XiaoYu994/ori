@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-02 -->
+<!-- last-reviewed: 2026-12-03 -->
 
 # 架构
 
@@ -156,6 +156,6 @@ GET /r/{code} (同配 HEAD)
 
 - **优雅退出**：收到 `SIGINT`/`SIGTERM` 后，`/readyz` 先返回 `503`（`/healthz` 保持 `200`）等待 `drain_delay`（默认 `5s`），随后进入 `http.Server.Shutdown`（上限 `shutdown_timeout` `10s`）；`redirector` 在 `Shutdown` 后另用 `shutdown_timeout` 排空点击缓冲，`worker` 等待在途任务回写，最后由最外层 LIFO `defer` 刷盘 OTel Span。再次信号立即强制退出。
 - **监控三支柱**：
-  - **Metrics**：各进程通过自建 Registry 暴露 `/metrics`（`deploy/alerts.yml` 配置 25 条告警，指标清单见 [api.md](api.md)）；
+  - **Metrics & Alerting**：各进程通过自建 Registry 暴露 `/metrics`（`deploy/alerts.yml` 配置 28 条告警，经 Alertmanager `deploy/alertmanager/` 分级推送飞书与邮件，指标清单见 [api.md](api.md)）；外部黑盒与单机 PG 备份闭环见 [deploy/README.md](../deploy/README.md)；
   - **Logs**：`internal/platform/logx` 输出彩色 `text` 或严格 `json`，自动注入顶层关联 ID 并脱敏凭据；支持在三进程各自的回环 `pprof_addr`（`redirector`/`console`/`worker`）上动态调整 `/debug/log/level`；
   - **Traces**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 后经 `internal/platform/tracex` 上报 OTLP/HTTP（未配置零开销 Noop），本地可用 `make tracing` 起 Jaeger。
