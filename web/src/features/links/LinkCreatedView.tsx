@@ -21,7 +21,7 @@ export function LinkCreatedView({
   onCreateAnother,
   onClose,
 }: LinkCreatedViewProps) {
-  const shortUrl = buildShortUrl(createdLink.code, publicBaseUrl);
+  const shortUrl = buildShortUrl(createdLink.code, publicBaseUrl, createdLink.domain_host);
 
   return (
     <>

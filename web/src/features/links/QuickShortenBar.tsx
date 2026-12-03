@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { copyToClipboard } from '@/lib/format';
-import { buildShortUrl } from '@/lib/short-url';
+import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import { type AdminLink, useCreateLink } from './api';
 
@@ -83,9 +83,10 @@ export function QuickShortenBar({
       quickIdem.reset();
       setQuickUrl('');
       setQuickCreated(created);
-      const shortUrl = buildShortUrl(created.code, publicBaseUrl);
+      const shortUrl = buildShortUrl(created.code, publicBaseUrl, created.domain_host);
+      const shortLabel = formatShortLabel(created.code, undefined, created.domain_host);
       const copied = await copyToClipboard(shortUrl);
-      toast.success(copied ? `已生成并复制 /r/${created.code}` : `已生成 /r/${created.code}`, {
+      toast.success(copied ? `已生成并复制 ${shortLabel}` : `已生成 ${shortLabel}`, {
         action: {
           label: '二维码',
           onClick: () => onShowQRCode(created),
@@ -96,7 +97,9 @@ export function QuickShortenBar({
     }
   }
 
-  const quickShortUrl = quickCreated ? buildShortUrl(quickCreated.code, publicBaseUrl) : '';
+  const quickShortUrl = quickCreated
+    ? buildShortUrl(quickCreated.code, publicBaseUrl, quickCreated.domain_host)
+    : '';
   const showQuickHttpsHint =
     Boolean(quickUrl.trim()) &&
     !/^https?:\/\//i.test(quickUrl.trim()) &&

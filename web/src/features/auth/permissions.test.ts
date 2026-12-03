@@ -3,6 +3,7 @@ import {
   assignableRolesFor,
   canAssignRole,
   canManageAPIKeys,
+  canManageDomains,
   canManageMembers,
   canManageWebhooks,
   canReadAuditLogs,
@@ -37,6 +38,11 @@ describe('permissions matrix (mirrors Go identity.MapAuthorizer)', () => {
     expect(canManageWebhooks('admin')).toBe(true);
     expect(canManageWebhooks('member')).toBe(false);
     expect(canManageWebhooks('viewer')).toBe(false);
+
+    expect(canManageDomains('owner')).toBe(true);
+    expect(canManageDomains('admin')).toBe(true);
+    expect(canManageDomains('member')).toBe(false);
+    expect(canManageDomains('viewer')).toBe(false);
   });
 
   it('prevents admin from assigning or modifying owner role', () => {

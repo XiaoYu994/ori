@@ -4,6 +4,7 @@ import { splitShortLabel } from '@/lib/short-url';
 interface ShortLinkLabelProps {
   code: string;
   publicBaseUrl?: string;
+  domainHost?: string;
   className?: string;
   prefixClassName?: string;
   codeClassName?: string;
@@ -16,11 +17,12 @@ interface ShortLinkLabelProps {
 export function ShortLinkLabel({
   code,
   publicBaseUrl,
+  domainHost,
   className,
   prefixClassName,
   codeClassName,
 }: ShortLinkLabelProps) {
-  const parts = splitShortLabel(code, publicBaseUrl);
+  const parts = splitShortLabel(code, publicBaseUrl, domainHost);
   const full = `${parts.prefix}${parts.code}`;
 
   return (

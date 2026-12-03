@@ -10,7 +10,7 @@ import {
   Sparkles,
   Tag as TagIcon,
 } from 'lucide-react';
-import { useForm } from 'react-hook-form';
+import { useForm, type UseFormSetError } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -31,7 +31,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input, Label } from '@/components/ui/input';
-import { usePublicBaseUrl } from '@/features/auth/api';
+import { useDomainsEnabled, usePublicBaseUrl } from '@/features/auth/api';
+import { useDomains } from '@/features/domains/api';
 import { APIError } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_LINK_TITLE_BYTES, MAX_TAG_NAME_BYTES, MAX_TAGS_PER_LINK } from '@/lib/constants';
@@ -42,10 +43,12 @@ import {
   hasControlChars,
   utf8ByteLength,
 } from '@/lib/form-helpers';
+import { formatShortLabel, isValidCustomSlug } from '@/lib/short-url';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import {
   type AdminLink,
   fetchLinkDetail,
+  linkCompositeKey,
   linkKeys,
   type TagColor,
   type UpdateLinkInput,
@@ -55,6 +58,7 @@ import {
   useUpdateLink,
 } from './api';
 import { LinkCreatedView } from './LinkCreatedView';
+import { LinkDomainSlugFields } from './LinkDomainSlugFields';
 import { TAG_COLOR_META, TAG_COLOR_OPTIONS } from './tag-colors';
 import { useLinkTitleFetch } from './useLinkTitleFetch';
 
@@ -75,6 +79,12 @@ const linkFormSchema = z.object({
     .refine(
       (v) => v.trim().length > 0 && validLinkHTTPURL(v.trim()),
       '请输入有效的 http 或 https 目标地址',
+    ),
+  code: z
+    .string()
+    .refine(
+      (v) => !v.trim() || isValidCustomSlug(v.trim()),
+      '自定义短码须为 3～64 位字母/数字，首尾不能为连字符或下划线，且不能使用保留词',
     ),
   title: z
     .string()
@@ -156,7 +166,11 @@ export function LinkFormDialog({
         <DialogContent>
           {open && (
             <LinkFormInner
-              key={editingLink ? `edit-${editingLink.code}` : `create-${initialUrl ?? ''}`}
+              key={
+                editingLink
+                  ? `edit-${linkCompositeKey(editingLink.code, editingLink.domain_id)}`
+                  : `create-${initialUrl ?? ''}`
+              }
               orgId={orgId}
               editingLink={editingLink ?? null}
               initialUrl={initialUrl}
@@ -211,6 +225,68 @@ interface ConflictDraft {
   tagIds: number[];
 }
 
+type BuiltEditPayload =
+  { ok: true; payload: UpdateLinkInput } | { ok: false; reason: 'invalid' | 'unchanged' };
+
+function buildValidatedEditPayload(
+  draft: ConflictDraft,
+  referenceLink: AdminLink,
+  setError: UseFormSetError<LinkFormValues>,
+  setExpiresAtError: (msg: string | null) => void,
+): BuiltEditPayload {
+  const trimmedUrl = draft.url.trim();
+  if (!trimmedUrl || !validLinkHTTPURL(trimmedUrl)) {
+    setError('url', { type: 'manual', message: '请输入有效的 http 或 https 目标地址' });
+    return { ok: false, reason: 'invalid' };
+  }
+  const trimmedTitle = draft.title.trim();
+  if (hasControlChars(trimmedTitle)) {
+    setError('title', { type: 'manual', message: '标题不能包含控制字符' });
+    return { ok: false, reason: 'invalid' };
+  }
+  if (utf8ByteLength(trimmedTitle) > MAX_LINK_TITLE_BYTES) {
+    setError('title', {
+      type: 'manual',
+      message: `标题长度不能超过 ${MAX_LINK_TITLE_BYTES} 字节`,
+    });
+    return { ok: false, reason: 'invalid' };
+  }
+  const expResult = resolveExpiration(draft.expiration, referenceLink.expires_at);
+  if (expResult.action === 'error') {
+    setExpiresAtError(expResult.message);
+    return { ok: false, reason: 'invalid' };
+  }
+  setExpiresAtError(null);
+  const payload: UpdateLinkInput = {};
+  if (trimmedUrl !== referenceLink.url) {
+    payload.url = trimmedUrl;
+  }
+  if (trimmedTitle !== (referenceLink.title ?? '')) {
+    payload.title = trimmedTitle;
+  }
+  if (expResult.action === 'clear') {
+    payload.expires_at = null;
+  } else if (expResult.action === 'set') {
+    payload.expires_at = expResult.iso;
+  }
+  const referenceTagIds = (referenceLink.tags ?? []).map((t) => t.id);
+  if (!sameTagSelection(draft.tagIds, referenceTagIds)) {
+    payload.tag_ids = draft.tagIds;
+  }
+  if (
+    payload.url === undefined &&
+    payload.title === undefined &&
+    payload.expires_at === undefined &&
+    payload.tag_ids === undefined
+  ) {
+    return { ok: false, reason: 'unchanged' };
+  }
+  if (typeof referenceLink.version === 'number' && referenceLink.version > 0) {
+    payload.expected_version = referenceLink.version;
+  }
+  return { ok: true, payload };
+}
+
 function LinkFormInner({
   orgId,
   editingLink,
@@ -224,11 +300,15 @@ function LinkFormInner({
 }: LinkFormInnerProps) {
   const isEdit = editingLink !== null;
   const publicBaseUrl = usePublicBaseUrl();
+  const domainsEnabled = useDomainsEnabled();
   const queryClient = useQueryClient();
   const tagsQuery = useTags(orgId);
+  const domainsQuery = useDomains(orgId, !isEdit && domainsEnabled);
+  const verifiedDomains = (domainsQuery.data ?? []).filter((d) => d.status === 'verified');
   const createTag = useCreateTag(orgId);
   const availableTags = tagsQuery.data ?? [];
 
+  const [selectedDomainId, setSelectedDomainId] = useState<number | undefined>(undefined);
   const linkIdem = useDraftIdempotencyKey();
   const quickTagIdem = useDraftIdempotencyKey();
 
@@ -264,6 +344,7 @@ function LinkFormInner({
     resolver: zodResolver(linkFormSchema),
     defaultValues: {
       url: editingLink?.url ?? initialUrl ?? '',
+      code: '',
       title: editingLink?.title ?? '',
       tag_ids: (editingLink?.tags ?? []).map((t) => t.id),
     },
@@ -370,71 +451,16 @@ function LinkFormInner({
     }
   }
 
-  type BuiltEditPayload =
-    { ok: true; payload: UpdateLinkInput } | { ok: false; reason: 'invalid' | 'unchanged' };
-
-  function buildValidatedEditPayload(
+  async function submitUpdate(
+    code: string,
+    domainId: number | undefined,
+    payload: UpdateLinkInput,
     draft: ConflictDraft,
-    referenceLink: AdminLink,
-  ): BuiltEditPayload {
-    const trimmedUrl = draft.url.trim();
-    if (!trimmedUrl || !validLinkHTTPURL(trimmedUrl)) {
-      setError('url', { type: 'manual', message: '请输入有效的 http 或 https 目标地址' });
-      return { ok: false, reason: 'invalid' };
-    }
-    const trimmedTitle = draft.title.trim();
-    if (hasControlChars(trimmedTitle)) {
-      setError('title', { type: 'manual', message: '标题不能包含控制字符' });
-      return { ok: false, reason: 'invalid' };
-    }
-    if (utf8ByteLength(trimmedTitle) > MAX_LINK_TITLE_BYTES) {
-      setError('title', {
-        type: 'manual',
-        message: `标题长度不能超过 ${MAX_LINK_TITLE_BYTES} 字节`,
-      });
-      return { ok: false, reason: 'invalid' };
-    }
-    const expResult = resolveExpiration(draft.expiration, referenceLink.expires_at);
-    if (expResult.action === 'error') {
-      setExpiresAtError(expResult.message);
-      return { ok: false, reason: 'invalid' };
-    }
-    setExpiresAtError(null);
-    const payload: UpdateLinkInput = {};
-    if (trimmedUrl !== referenceLink.url) {
-      payload.url = trimmedUrl;
-    }
-    if (trimmedTitle !== (referenceLink.title ?? '')) {
-      payload.title = trimmedTitle;
-    }
-    if (expResult.action === 'clear') {
-      payload.expires_at = null;
-    } else if (expResult.action === 'set') {
-      payload.expires_at = expResult.iso;
-    }
-    const referenceTagIds = (referenceLink.tags ?? []).map((t) => t.id);
-    if (!sameTagSelection(draft.tagIds, referenceTagIds)) {
-      payload.tag_ids = draft.tagIds;
-    }
-    if (
-      payload.url === undefined &&
-      payload.title === undefined &&
-      payload.expires_at === undefined &&
-      payload.tag_ids === undefined
-    ) {
-      return { ok: false, reason: 'unchanged' };
-    }
-    if (typeof referenceLink.version === 'number' && referenceLink.version > 0) {
-      payload.expected_version = referenceLink.version;
-    }
-    return { ok: true, payload };
-  }
-
-  async function submitUpdate(code: string, payload: UpdateLinkInput, draft: ConflictDraft) {
+  ) {
     setFormError(null);
     try {
-      await updateLink.mutateAsync({ code, payload });
-      toast.success(`已更新短链 /r/${code}`);
+      await updateLink.mutateAsync({ code, domainId, payload });
+      toast.success(`已更新短链 ${formatShortLabel(code, undefined, baseLink?.domain_host)}`);
       onClose();
     } catch (err) {
       if (
@@ -457,6 +483,7 @@ function LinkFormInner({
   async function onValidSubmit(values: LinkFormValues) {
     cancelPendingTitleFetch();
     const trimmedUrl = values.url.trim();
+    const trimmedCode = values.code.trim();
     const trimmedTitle = values.title.trim();
 
     if (isEdit && baseLink) {
@@ -466,14 +493,14 @@ function LinkFormInner({
         expiration,
         tagIds: values.tag_ids,
       };
-      const built = buildValidatedEditPayload(draft, baseLink);
+      const built = buildValidatedEditPayload(draft, baseLink, setError, setExpiresAtError);
       if (!built.ok) {
         if (built.reason === 'unchanged') {
           setFormError({ message: '当前表单内容未发生变更，无需保存' });
         }
         return;
       }
-      await submitUpdate(baseLink.code, built.payload, draft);
+      await submitUpdate(baseLink.code, baseLink.domain_id, built.payload, draft);
       return;
     }
 
@@ -487,6 +514,8 @@ function LinkFormInner({
 
     const reqBody = {
       url: trimmedUrl,
+      ...(trimmedCode ? { code: trimmedCode } : {}),
+      ...(selectedDomainId !== undefined ? { domain_id: selectedDomainId } : {}),
       ...(trimmedTitle ? { title: trimmedTitle } : {}),
       ...(expResult.action === 'set' ? { expires_at: expResult.iso } : {}),
       ...(values.tag_ids.length > 0 ? { tag_ids: values.tag_ids } : {}),
@@ -498,7 +527,7 @@ function LinkFormInner({
         idempotencyKey: linkIdem.getKey(JSON.stringify(reqBody)),
       });
       linkIdem.reset();
-      toast.success(`已生成短链 /r/${created.code}`);
+      toast.success(`已生成短链 ${formatShortLabel(created.code, undefined, created.domain_host)}`);
       setCreatedLink(created);
       onDirtyChange(false);
     } catch (err) {
@@ -506,7 +535,7 @@ function LinkFormInner({
         setExpiresAtError(err.message);
         return;
       }
-      setFormError(applyServerFieldError(err, setError, ['url', 'title', 'tag_ids']));
+      setFormError(applyServerFieldError(err, setError, ['url', 'title', 'tag_ids', 'code']));
     }
   }
 
@@ -516,11 +545,12 @@ function LinkFormInner({
     setFormError(null);
     setExpiresAtError(null);
     try {
-      const latest = await fetchLinkDetail(orgId, baseLink.code);
-      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code), latest);
+      const latest = await fetchLinkDetail(orgId, baseLink.code, undefined, baseLink.domain_id);
+      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code, baseLink.domain_id), latest);
       setBaseLink(latest);
       reset({
         url: latest.url,
+        code: '',
         title: latest.title ?? '',
         tag_ids: (latest.tags ?? []).map((t) => t.id),
       });
@@ -540,10 +570,12 @@ function LinkFormInner({
     if (!baseLink || !conflictDraft) return;
     setPullingLatest(true);
     try {
-      const latest = conflictRefreshed ? baseLink : await fetchLinkDetail(orgId, baseLink.code);
-      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code), latest);
+      const latest = conflictRefreshed
+        ? baseLink
+        : await fetchLinkDetail(orgId, baseLink.code, undefined, baseLink.domain_id);
+      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code, baseLink.domain_id), latest);
       setBaseLink(latest);
-      const built = buildValidatedEditPayload(conflictDraft, latest);
+      const built = buildValidatedEditPayload(conflictDraft, latest, setError, setExpiresAtError);
       if (!built.ok) {
         if (built.reason === 'unchanged') {
           toast.info('内容已与服务端最新版本一致');
@@ -551,7 +583,7 @@ function LinkFormInner({
         }
         return;
       }
-      await submitUpdate(latest.code, built.payload, conflictDraft);
+      await submitUpdate(latest.code, latest.domain_id, built.payload, conflictDraft);
     } catch (err) {
       setFormError(formErrorFrom(err));
     } finally {
@@ -562,8 +594,9 @@ function LinkFormInner({
   function handleCreateAnother() {
     resetTitleFetchState();
     setCreatedLink(null);
+    setSelectedDomainId(undefined);
     linkIdem.reset();
-    reset({ url: '', title: '', tag_ids: [] });
+    reset({ url: '', code: '', title: '', tag_ids: [] });
     const resetExp = createInitialExpiration('create');
     setInitialExpiration(resetExp);
     setExpiration(resetExp);
@@ -590,7 +623,9 @@ function LinkFormInner({
     <>
       <DialogHeader>
         <DialogTitle>
-          {isEdit && baseLink ? `编辑短链 /r/${baseLink.code}` : '创建短链'}
+          {isEdit && baseLink
+            ? `编辑短链 ${formatShortLabel(baseLink.code, undefined, baseLink.domain_host)}`
+            : '创建短链'}
         </DialogTitle>
         <DialogDescription className={isEdit ? undefined : 'sr-only'}>
           {isEdit && baseLink
@@ -644,6 +679,26 @@ function LinkFormInner({
             </div>
           )}
         </div>
+
+        {!isEdit && (
+          <LinkDomainSlugFields
+            verifiedDomains={verifiedDomains}
+            selectedDomainId={selectedDomainId}
+            onDomainChange={(nextId) => {
+              setSelectedDomainId(nextId);
+              setFormError(null);
+            }}
+            publicBaseUrl={publicBaseUrl}
+            slugInputProps={register('code', {
+              onChange: () => {
+                setFormError(null);
+                updateDirtyFlag(true, expiration);
+              },
+            })}
+            slugError={errors.code?.message}
+            disabled={busy}
+          />
+        )}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">

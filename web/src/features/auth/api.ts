@@ -48,6 +48,7 @@ export interface FeatureCapabilities {
   risk_scan: boolean;
   email: boolean;
   events: boolean;
+  domains?: boolean;
 }
 
 export interface Capabilities {
@@ -140,6 +141,12 @@ export function useEmailEnabled(enabled = true): boolean {
 export function useEventsEnabled(enabled = true): boolean {
   const { data } = useCapabilities(enabled);
   return Boolean(data?.features.events);
+}
+
+// 报告后端是否启用了自定义品牌域名管理模块。
+export function useDomainsEnabled(enabled = true): boolean {
+  const { data } = useCapabilities(enabled);
+  return Boolean(data?.features.domains);
 }
 
 // 报告后端是否开启了公开演示模式（DEMO_MODE=true）。

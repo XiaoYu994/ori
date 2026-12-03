@@ -1877,4 +1877,103 @@ describe('LinksPage C3 features', () => {
     expect(await screen.findByRole('menuitem', { name: /查看二维码/ })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /查看操作历史/ })).not.toBeInTheDocument();
   });
+
+  it('displays brand domain links, supports domain_id filter, and disambiguates duplicate codes on navigation', async () => {
+    const user = userEvent.setup();
+    const linkFetchUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          ...capabilitiesPayload(),
+          features: {
+            analytics: true,
+            webhooks: true,
+            risk_scan: true,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/domains') {
+        return jsonResponse({
+          items: [
+            {
+              id: 5,
+              host: 'go.acme.com',
+              status: 'verified',
+              txt_record_host: '_ori-verify.go.acme.com',
+              verification_token: 'tok-5',
+              active_link_count: 1,
+              created_at: '2026-12-03T08:00:00Z',
+              updated_at: '2026-12-03T08:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        linkFetchUrls.push(url);
+        return jsonResponse({
+          items: [
+            {
+              code: 'promo',
+              domain_id: 5,
+              domain_host: 'go.acme.com',
+              short_path: '/promo',
+              url: 'https://acme.example/promo-custom',
+              status: 'active',
+              created_at: '2026-12-03T09:00:00Z',
+              clicks: 12,
+              clicks_today: 2,
+            },
+            {
+              code: 'promo',
+              short_path: '/r/promo',
+              url: 'https://acme.example/promo-default',
+              status: 'active',
+              created_at: '2026-12-03T08:00:00Z',
+              clicks: 3,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    function DetailProbe() {
+      const loc = useLocation();
+      return <div data-testid="detail-route">{loc.pathname + loc.search}</div>;
+    }
+
+    renderWithOrg(
+      <Routes>
+        <Route path="/orgs/:orgId/links" element={<LinksPage />} />
+        <Route path="/orgs/:orgId/links/:code" element={<DetailProbe />} />
+      </Routes>,
+      { orgId: 1, role: 'owner', route: '/orgs/1/links' },
+    );
+
+    const customAnchor = await screen.findByRole('link', { name: /go\.acme\.com\/promo/ });
+    expect(customAnchor).toHaveAttribute('href', 'https://go.acme.com/promo');
+    expect(screen.getByRole('link', { name: /\/r\/promo/ })).toBeInTheDocument();
+
+    // Filter by custom domain via Select
+    await user.click(await screen.findByRole('combobox', { name: '按域名筛选' }));
+    await user.click(await screen.findByRole('option', { name: 'go.acme.com' }));
+    await waitFor(() => {
+      expect(linkFetchUrls.some((u) => u.includes('domain_id=5'))).toBe(true);
+    });
+
+    // Clicking duplicate code stats disambiguates with domain_id
+    const clickBadges = screen.getAllByRole('link', { name: /次点击/ });
+    await user.click(clickBadges[1]!);
+    expect(await screen.findByTestId('detail-route')).toHaveTextContent(
+      '/orgs/1/links/promo?domain_id=0',
+    );
+  });
 });

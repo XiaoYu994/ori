@@ -35,15 +35,17 @@ import {
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useAnalyticsEnabled, usePublicBaseUrl } from '@/features/auth/api';
+import { useAnalyticsEnabled, useDomainsEnabled, usePublicBaseUrl } from '@/features/auth/api';
 import { canReadAuditLogs, canWriteLinks } from '@/features/auth/permissions';
+import { useDomains } from '@/features/domains/api';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { buildShortUrl } from '@/lib/short-url';
+import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
   type AdminLink,
   exportLinksCSV,
+  linkCompositeKey,
   useDeleteLink,
   useInfiniteLinks,
   usePermanentDeleteLink,
@@ -72,6 +74,7 @@ export function LinksPage() {
 
   const publicBaseUrl = usePublicBaseUrl();
   const analyticsEnabled = useAnalyticsEnabled();
+  const domainsEnabled = useDomainsEnabled();
   const writable = canWriteLinks(org.role);
   const auditAllowed = canReadAuditLogs(org.role);
   const quotaUnavailable = org.link_quota === 0 || org.link_usage >= org.link_quota;
@@ -90,10 +93,12 @@ export function LinksPage() {
   const [editingLink, setEditingLink] = useState<AdminLink | null>(null);
   const [qrLink, setQrLink] = useState<AdminLink | null>(null);
   const [purgingLink, setPurgingLink] = useState<AdminLink | null>(null);
-  const [mutatingCode, setMutatingCode] = useState<string | null>(null);
+  const [mutatingKey, setMutatingKey] = useState<string | null>(null);
 
   const tagsQuery = useTags(org.id);
+  const domainsQuery = useDomains(org.id, domainsEnabled);
   const orgTags = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data]);
+  const orgDomains = useMemo(() => domainsQuery.data ?? [], [domainsQuery.data]);
   const linksQuery = useInfiniteLinks(
     org.id,
     query.effectiveSort,
@@ -102,6 +107,7 @@ export function LinksPage() {
     query.trashed,
     query.selectedTagIds,
     query.tagMode,
+    query.domainId,
   );
   const prefetchDetail = usePrefetchLinkDetail(org.id);
   const updateLink = useUpdateLink(org.id);
@@ -116,19 +122,38 @@ export function LinksPage() {
     const deduped: AdminLink[] = [];
     for (const page of pages) {
       for (const item of page.items) {
-        if (seen.has(item.code)) continue;
-        seen.add(item.code);
+        const key = linkCompositeKey(item.code, item.domain_id);
+        if (seen.has(key)) continue;
+        seen.add(key);
         deduped.push(item);
       }
     }
     return deduped;
   }, [linksQuery.data]);
 
-  const selectionScopeKey = `${org.id}|${query.trashed ? '1' : '0'}|${query.statusFilter}|${query.urlQuery}|${query.selectedTagIdsParam}|${query.tagMode}`;
+  const duplicateCodeSet = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of allLinks) {
+      counts.set(item.code, (counts.get(item.code) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [code, cnt] of counts) {
+      if (cnt > 1) dups.add(code);
+    }
+    return dups;
+  }, [allLinks]);
+
+  function effectiveDomainIdFor(item: AdminLink): number | undefined {
+    if (item.domain_id !== undefined) return item.domain_id;
+    return duplicateCodeSet.has(item.code) ? 0 : undefined;
+  }
+
+  const selectionScopeKey = `${org.id}|${query.trashed ? '1' : '0'}|${query.statusFilter}|${query.urlQuery}|${query.selectedTagIdsParam}|${query.tagMode}|${query.domainId ?? 'all'}`;
   const bulk = useLinksBulkSelection({
     orgId: org.id,
     scopeKey: selectionScopeKey,
     writable,
+    domainId: query.domainId,
     allLinks,
   });
 
@@ -148,10 +173,12 @@ export function LinksPage() {
     overscan: 6,
     scrollMargin: listScrollMargin,
     initialRect: { width: 1024, height: 800 },
-    // 键中包含活跃/回收站与卡片/行视图态，避免同一短码在切换视图时复用旧卡片高度缓存导致间距异常。
+    // 键中包含活跃/回收站、卡片/行视图态与域名区分键，避免多域名同短码或视图切换时复用旧高度缓存。
     getItemKey: (index) => {
       const item = allLinks[index];
-      return item ? `${query.trashed ? 't' : 'a'}:${query.view}:${item.code}` : index;
+      return item
+        ? `${query.trashed ? 't' : 'a'}:${query.view}:${linkCompositeKey(item.code, item.domain_id)}`
+        : index;
     },
     measureElement: (el, _entry, instance) => {
       const height = el.getBoundingClientRect().height;
@@ -199,10 +226,13 @@ export function LinksPage() {
 
   async function handleToggleDisable(link: AdminLink) {
     const nextDisabled = link.status !== 'disabled';
-    setMutatingCode(link.code);
+    const domainId = effectiveDomainIdFor(link);
+    const label = formatShortLabel(link.code, undefined, link.domain_host);
+    setMutatingKey(linkCompositeKey(link.code, link.domain_id));
     try {
       await updateLink.mutateAsync({
         code: link.code,
+        domainId,
         payload: {
           disabled: nextDisabled,
           ...(typeof link.version === 'number' && link.version > 0
@@ -210,19 +240,21 @@ export function LinksPage() {
             : {}),
         },
       });
-      toast.success(nextDisabled ? `已停用 /r/${link.code}` : `已启用 /r/${link.code}`);
+      toast.success(nextDisabled ? `已停用 ${label}` : `已启用 ${label}`);
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
-      setMutatingCode(null);
+      setMutatingKey(null);
     }
   }
 
   async function handleSoftDelete(link: AdminLink) {
-    setMutatingCode(link.code);
+    const domainId = effectiveDomainIdFor(link);
+    const label = formatShortLabel(link.code, undefined, link.domain_host);
+    setMutatingKey(linkCompositeKey(link.code, link.domain_id));
     try {
-      await deleteLink.mutateAsync(link.code);
-      toast.success(`已移入回收站 /r/${link.code}`, {
+      await deleteLink.mutateAsync({ code: link.code, domainId });
+      toast.success(`已移入回收站 ${label}`, {
         action: {
           label: '撤销',
           onClick: () => void handleRestore(link),
@@ -231,27 +263,31 @@ export function LinksPage() {
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
-      setMutatingCode(null);
+      setMutatingKey(null);
     }
   }
 
   async function handleRestore(link: AdminLink) {
-    setMutatingCode(link.code);
+    const domainId = effectiveDomainIdFor(link);
+    const label = formatShortLabel(link.code, undefined, link.domain_host);
+    setMutatingKey(linkCompositeKey(link.code, link.domain_id));
     try {
-      await restoreLink.mutateAsync(link.code);
-      toast.success(`已恢复短链 /r/${link.code}`);
+      await restoreLink.mutateAsync({ code: link.code, domainId });
+      toast.success(`已恢复短链 ${label}`);
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
-      setMutatingCode(null);
+      setMutatingKey(null);
     }
   }
 
   async function handleConfirmPermanentDelete() {
     if (!purgingLink) return;
+    const domainId = effectiveDomainIdFor(purgingLink);
+    const label = formatShortLabel(purgingLink.code, undefined, purgingLink.domain_host);
     try {
-      await permanentDeleteLink.mutateAsync(purgingLink.code);
-      toast.success(`已彻底删除 /r/${purgingLink.code}`);
+      await permanentDeleteLink.mutateAsync({ code: purgingLink.code, domainId });
+      toast.success(`已彻底删除 ${label}`);
       setPurgingLink(null);
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -267,6 +303,7 @@ export function LinksPage() {
         trashed: query.trashed,
         tagIds: query.selectedTagIds,
         tagMode: query.tagMode,
+        domainId: query.domainId,
       });
       toast.success('短链 CSV 导出已开始下载');
     } catch (err) {
@@ -461,6 +498,8 @@ export function LinksPage() {
         writable={writable}
         analyticsEnabled={analyticsEnabled}
         orgTags={orgTags}
+        orgDomains={orgDomains}
+        domainId={query.domainId}
         statusFilter={query.statusFilter}
         effectiveSort={query.effectiveSort}
         search={query.search}
@@ -567,10 +606,12 @@ export function LinksPage() {
             {rowVirtualizer.getVirtualItems().map((virtualRow) => {
               const link = allLinks[virtualRow.index];
               if (!link) return null;
+              const compositeKey = linkCompositeKey(link.code, link.domain_id);
+              const effDomainId = effectiveDomainIdFor(link);
               const isSelected = bulk.selectedCodeSet.has(link.code);
               return (
                 <div
-                  key={`${query.trashed ? 't' : 'a'}:${query.view}:${link.code}`}
+                  key={`${query.trashed ? 't' : 'a'}:${query.view}:${compositeKey}`}
                   data-index={virtualRow.index}
                   ref={rowVirtualizer.measureElement}
                   className={query.view === 'cards' ? 'pb-2.5' : undefined}
@@ -585,6 +626,7 @@ export function LinksPage() {
                   <LinkCard
                     orgId={org.id}
                     link={link}
+                    effectiveDomainId={effDomainId}
                     publicBaseUrl={publicBaseUrl}
                     analyticsEnabled={analyticsEnabled}
                     auditAllowed={auditAllowed}
@@ -598,7 +640,7 @@ export function LinksPage() {
                       !isSelected && bulk.effectiveSelectedCodes.length >= MAX_BULK_SELECTED
                     }
                     onToggleSelect={bulk.handleToggleSelectCode}
-                    mutating={mutatingCode === link.code}
+                    mutating={mutatingKey === compositeKey}
                     selectedTagIds={query.selectedTagIds}
                     onTagClick={query.handleToggleTagFilter}
                     onEdit={(item) => {
@@ -680,7 +722,7 @@ export function LinksPage() {
             if (!open) setQrLink(null);
           }}
           code={qrLink.code}
-          shortUrl={buildShortUrl(qrLink.code, publicBaseUrl)}
+          shortUrl={buildShortUrl(qrLink.code, publicBaseUrl, qrLink.domain_host)}
           targetUrl={qrLink.url}
         />
       )}
@@ -690,7 +732,7 @@ export function LinksPage() {
         onOpenChange={(open) => {
           if (!open) setPurgingLink(null);
         }}
-        title={`彻底删除短链 /r/${purgingLink?.code ?? ''}？`}
+        title={`彻底删除短链 ${purgingLink ? formatShortLabel(purgingLink.code, undefined, purgingLink.domain_host) : ''}？`}
         description="彻底删除后将永久销毁主记录并异步清除历史统计数据，无法恢复。"
         confirmLabel="确认彻底删除"
         pending={permanentDeleteLink.isPending}

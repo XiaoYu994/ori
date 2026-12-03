@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  Globe,
   LayoutList,
   RotateCcw,
   Rows3,
@@ -39,6 +40,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import type { CustomDomain } from '@/features/domains/api';
 import { cn } from '@/lib/cn';
 import { MAX_TAG_FILTER_IDS } from '@/lib/constants';
 import type { LinkSort, LinkStatusFilter, Tag, TagMatchMode } from './api';
@@ -53,6 +55,8 @@ interface LinksFilterToolbarProps {
   writable: boolean;
   analyticsEnabled: boolean;
   orgTags: Tag[];
+  orgDomains?: CustomDomain[];
+  domainId?: number;
   statusFilter: LinkStatusFilter;
   effectiveSort: LinkSort;
   search: string;
@@ -88,6 +92,20 @@ function renderSortOptions(analyticsEnabled: boolean) {
   );
 }
 
+function renderDomainFilterOptions(orgDomains: CustomDomain[]) {
+  return (
+    <>
+      <SelectItem value="all">全部域名</SelectItem>
+      <SelectItem value="0">平台默认域名</SelectItem>
+      {orgDomains.map((dom) => (
+        <SelectItem key={dom.id} value={String(dom.id)}>
+          {dom.host}
+        </SelectItem>
+      ))}
+    </>
+  );
+}
+
 export function LinksFilterToolbar({
   orgId,
   searchInputRef,
@@ -95,6 +113,8 @@ export function LinksFilterToolbar({
   writable,
   analyticsEnabled,
   orgTags,
+  orgDomains = [],
+  domainId,
   statusFilter,
   effectiveSort,
   search,
@@ -121,10 +141,12 @@ export function LinksFilterToolbar({
   const navigate = useNavigate();
 
   const tagMap = useMemo(() => new Map(orgTags.map((t) => [t.id, t])), [orgTags]);
+  const domainSelectValue = domainId === undefined ? 'all' : String(domainId);
   const mobileFilterCount =
     (!trashed && statusFilter !== '' ? 1 : 0) +
     (!trashed ? selectedTagIds.length : 0) +
-    (!trashed && effectiveSort !== 'id' ? 1 : 0);
+    (!trashed && effectiveSort !== 'id' ? 1 : 0) +
+    (domainId !== undefined ? 1 : 0);
 
   return (
     <>
@@ -274,6 +296,24 @@ export function LinksFilterToolbar({
             </div>
           )}
 
+          {orgDomains.length > 0 && (
+            <div className="hidden sm:block">
+              <Select
+                name="domain_id"
+                value={domainSelectValue}
+                onValueChange={(next) =>
+                  onUpdateQueryParams({ domainId: next === 'all' ? null : Number(next) })
+                }
+              >
+                <SelectTrigger id="links-domain-filter" aria-label="按域名筛选">
+                  <Globe className="size-3.5 text-ink-secondary" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>{renderDomainFilterOptions(orgDomains)}</SelectContent>
+              </Select>
+            </div>
+          )}
+
           {!trashed && (
             <div className="hidden sm:block">
               <Select
@@ -407,6 +447,23 @@ export function LinksFilterToolbar({
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {orgDomains.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-ink-secondary">短链域名</p>
+                <Select
+                  value={domainSelectValue}
+                  onValueChange={(next) =>
+                    onUpdateQueryParams({ domainId: next === 'all' ? null : Number(next) })
+                  }
+                >
+                  <SelectTrigger className="w-full" aria-label="移动端按域名筛选">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>{renderDomainFilterOptions(orgDomains)}</SelectContent>
+                </Select>
               </div>
             )}
 

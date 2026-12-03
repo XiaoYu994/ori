@@ -255,4 +255,49 @@ describe('ConsoleLayout', () => {
     await user.click(screen.getByRole('button', { name: '收起演示提示' }));
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
+
+  it('shows custom domains navigation item only when features.domains is true', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            events: false,
+            domains: true,
+          },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { unmount } = renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+    expect(await screen.findByRole('link', { name: '自定义域名' })).toHaveAttribute(
+      'href',
+      '/orgs/4/domains',
+    );
+    unmount();
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({
+        auth_methods: [],
+        features: {
+          analytics: true,
+          webhooks: false,
+          risk_scan: false,
+          email: false,
+          events: false,
+          domains: false,
+        },
+      }),
+    );
+    renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: '自定义域名' })).not.toBeInTheDocument();
+    });
+  });
 });

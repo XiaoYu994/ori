@@ -51,6 +51,7 @@ export type LinksViewMode = 'cards' | 'rows';
 interface LinkCardProps {
   orgId: number;
   link: AdminLink;
+  effectiveDomainId?: number;
   publicBaseUrl?: string;
   analyticsEnabled?: boolean;
   auditAllowed?: boolean;
@@ -71,12 +72,13 @@ interface LinkCardProps {
   onDelete: (link: AdminLink) => void;
   onRestore?: (link: AdminLink) => void;
   onPermanentDelete?: (link: AdminLink) => void;
-  onPrefetch?: (code: string) => void;
+  onPrefetch?: (code: string, domainId?: number) => void;
 }
 
 export function LinkCard({
   orgId,
   link,
+  effectiveDomainId = link.domain_id,
   publicBaseUrl,
   analyticsEnabled = true,
   auditAllowed = false,
@@ -101,15 +103,17 @@ export function LinkCard({
 }: LinkCardProps) {
   const navigate = useNavigate();
   const location = useLocation();
-  const fullShortUrl = buildShortUrl(link.code, publicBaseUrl);
-  const statsPath = routes.linkStats(orgId, link.code);
+  const fullShortUrl = buildShortUrl(link.code, publicBaseUrl, link.domain_host);
   const fromPath = location.pathname + location.search;
   const host = extractHost(link.url);
   const isBanned = link.status === 'banned';
   const isDisabled = link.status === 'disabled';
   const compact = view === 'rows';
   const canOpenDetail = !trashed && (analyticsEnabled || auditAllowed);
-  const detailPath = analyticsEnabled ? statsPath : `${statsPath}?tab=history`;
+  const detailPath = routes.linkStats(orgId, link.code, {
+    domainId: effectiveDomainId,
+    tab: analyticsEnabled ? undefined : 'history',
+  });
   const creatorLabel = link.created_by
     ? link.created_by.name || link.created_by.email || `#${link.created_by.id}`
     : null;
@@ -209,6 +213,7 @@ export function LinkCard({
         <ShortLinkLabel
           code={link.code}
           publicBaseUrl={publicBaseUrl}
+          domainHost={link.domain_host}
           codeClassName="text-ink-secondary"
         />
       </span>
@@ -220,7 +225,11 @@ export function LinkCard({
         title={fullShortUrl}
         className="inline-flex min-w-0 items-baseline text-sm whitespace-nowrap text-ink transition-colors hover:underline hover:decoration-hl-yellow hover:decoration-[3px] hover:underline-offset-4"
       >
-        <ShortLinkLabel code={link.code} publicBaseUrl={publicBaseUrl} />
+        <ShortLinkLabel
+          code={link.code}
+          publicBaseUrl={publicBaseUrl}
+          domainHost={link.domain_host}
+        />
         <ExternalLink className="ml-1 size-3 shrink-0 self-center text-ink-secondary opacity-0 transition-opacity group-hover:opacity-100" />
       </a>
     );
@@ -311,10 +320,10 @@ export function LinkCard({
           <Tooltip>
             <TooltipTrigger asChild>
               <Link
-                to={statsPath}
+                to={detailPath}
                 state={{ from: fromPath }}
-                onMouseEnter={() => onPrefetch?.(link.code)}
-                onFocus={() => onPrefetch?.(link.code)}
+                onMouseEnter={() => onPrefetch?.(link.code, effectiveDomainId)}
+                onFocus={() => onPrefetch?.(link.code, effectiveDomainId)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border-[1.25px] border-ink/75 bg-hl-mint/55 px-2.5 text-xs font-semibold text-ink transition-all hover:border-ink hover:bg-hl-mint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
               >
                 <TrendingUp className="size-3.5 shrink-0 text-ink" />
@@ -383,8 +392,8 @@ export function LinkCard({
             <button
               type="button"
               aria-label={`操作 ${link.code}`}
-              onMouseEnter={() => onPrefetch?.(link.code)}
-              onFocus={() => onPrefetch?.(link.code)}
+              onMouseEnter={() => onPrefetch?.(link.code, effectiveDomainId)}
+              onFocus={() => onPrefetch?.(link.code, effectiveDomainId)}
               className="inline-flex size-8 items-center justify-center rounded-lg border-[1.25px] border-transparent text-ink-secondary transition-colors hover:border-ink/60 hover:bg-paper-warm hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
             >
               <MoreHorizontal className="size-4" />
@@ -393,7 +402,7 @@ export function LinkCard({
           <DropdownMenuContent align="end" className="w-44">
             {analyticsEnabled ? (
               <DropdownMenuItem
-                onSelect={() => void navigate(statsPath, { state: { from: fromPath } })}
+                onSelect={() => void navigate(detailPath, { state: { from: fromPath } })}
               >
                 <BarChart3 className="size-4 text-ink-secondary" />
                 查看点击统计
@@ -458,7 +467,7 @@ export function LinkCard({
     return (
       <div
         onClick={canOpenDetail || (selectable && selectionMode) ? handleCardClick : undefined}
-        onMouseEnter={canOpenDetail ? () => onPrefetch?.(link.code) : undefined}
+        onMouseEnter={canOpenDetail ? () => onPrefetch?.(link.code, effectiveDomainId) : undefined}
         className={cn(
           'group relative flex flex-col gap-2 border-b border-border-soft px-3.5 py-2.5 last:border-b-0 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-3',
           trashed
@@ -571,7 +580,7 @@ export function LinkCard({
   return (
     <div
       onClick={canOpenDetail || (selectable && selectionMode) ? handleCardClick : undefined}
-      onMouseEnter={canOpenDetail ? () => onPrefetch?.(link.code) : undefined}
+      onMouseEnter={canOpenDetail ? () => onPrefetch?.(link.code, effectiveDomainId) : undefined}
       className={cn(
         'group relative flex flex-col gap-2.5 rounded-2xl border-[1.25px] px-4 py-3.5 transition-[background-color,border-color,box-shadow] sm:flex-row sm:items-center sm:justify-between sm:gap-3',
         trashed

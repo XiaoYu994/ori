@@ -8,6 +8,9 @@ export const API_V1_PREFIX = '/api/v1' as const;
 
 const v1 = (path: string) => `${API_V1_PREFIX}${path}`;
 
+const withDomainQuery = (path: string, domainId?: number) =>
+  domainId !== undefined ? `${path}?domain_id=${domainId}` : path;
+
 export const ENDPOINTS = {
   capabilities: v1('/capabilities'),
   auth: {
@@ -34,10 +37,19 @@ export const ENDPOINTS = {
     fetchTitle: v1('/links/fetch-title'),
     bulk: v1('/links/bulk'),
     export: v1('/links/export'),
-    detail: (code: string) => v1(`/links/${encodeURIComponent(code)}`),
-    restore: (code: string) => v1(`/links/${encodeURIComponent(code)}/restore`),
-    permanentDelete: (code: string) => v1(`/links/${encodeURIComponent(code)}/permanent`),
+    detail: (code: string, domainId?: number) =>
+      withDomainQuery(v1(`/links/${encodeURIComponent(code)}`), domainId),
+    restore: (code: string, domainId?: number) =>
+      withDomainQuery(v1(`/links/${encodeURIComponent(code)}/restore`), domainId),
+    permanentDelete: (code: string, domainId?: number) =>
+      withDomainQuery(v1(`/links/${encodeURIComponent(code)}/permanent`), domainId),
     stats: (code: string) => v1(`/links/${encodeURIComponent(code)}/stats`),
+  },
+  domains: {
+    listCreate: v1('/domains'),
+    verify: (id: number) => v1(`/domains/${id}/verify`),
+    detail: (id: number, force?: boolean) =>
+      force ? v1(`/domains/${id}?force=true`) : v1(`/domains/${id}`),
   },
   linkImports: {
     listCreate: v1('/link-imports'),

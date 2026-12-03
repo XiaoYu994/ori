@@ -36,7 +36,7 @@ import { canReadAuditLogs, canWriteLinks } from '@/features/auth/permissions';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { extractHost, formatDateTime } from '@/lib/format';
-import { buildShortUrl } from '@/lib/short-url';
+import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
   defaultCustomStatsWindow,
@@ -70,6 +70,15 @@ function parseRangeParam(raw: string | null): StatsRange {
   return '7d';
 }
 
+function parseDomainIDParam(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === '') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '0') return 0;
+  if (!/^[1-9]\d*$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) ? n : undefined;
+}
+
 function readReturnFromState(state: unknown): string | null {
   if (
     state &&
@@ -98,6 +107,7 @@ export function LinkStatsPage() {
   const writable = canWriteLinks(org.role);
   const auditAllowed = canReadAuditLogs(org.role);
 
+  const domainId = parseDomainIDParam(searchParams.get('domain_id'));
   const activeTab: DetailTab = searchParams.get('tab') === 'history' ? 'history' : 'stats';
   const range = parseRangeParam(searchParams.get('range'));
   const customWindow: StatsCustomWindow = {
@@ -110,20 +120,25 @@ export function LinkStatsPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
-  useDocumentTitle(`/r/${code} ${activeTab === 'history' ? '操作历史' : '统计'} · ${org.name}`);
-
-  const detailQuery = useLinkDetail(org.id, code);
+  const detailQuery = useLinkDetail(org.id, code, domainId);
   const detailNotFound =
     detailQuery.isError &&
     detailQuery.error instanceof APIError &&
     detailQuery.error.status === 404;
   const detailFailed = detailQuery.isError && !detailQuery.data;
+  const link = detailQuery.data;
+
+  useDocumentTitle(
+    `${formatShortLabel(code, undefined, link?.domain_host)} ${activeTab === 'history' ? '操作历史' : '统计'} · ${org.name}`,
+  );
+
   const statsQuery = useLinkStats(
     org.id,
     code,
     range,
     range === 'custom' ? customWindow : undefined,
     analyticsEnabled && !detailNotFound && activeTab === 'stats' && !customRangeError,
+    domainId,
   );
   const updateLink = useUpdateLink(org.id);
   const deleteLink = useDeleteLink(org.id);
@@ -144,8 +159,8 @@ export function LinkStatsPage() {
 
   const backTarget = readReturnFromState(location.state) ?? routes.orgLinks(org.id);
   const backLabel = backLabelFor(backTarget);
-  const fullShortUrl = buildShortUrl(code, publicBaseUrl);
-  const link = detailQuery.data;
+  const fullShortUrl = buildShortUrl(code, publicBaseUrl, link?.domain_host);
+  const effectiveDomainId = domainId ?? link?.domain_id;
   const lastClickedAt = link?.last_clicked_at ?? statsQuery.data?.last_clicked_at;
   const host = link ? extractHost(link.url) : code;
   const isBanned = link?.status === 'banned';
@@ -188,9 +203,11 @@ export function LinkStatsPage() {
   async function handleToggleDisable() {
     if (!link) return;
     const nextDisabled = link.status !== 'disabled';
+    const label = formatShortLabel(link.code, undefined, link.domain_host);
     try {
       await updateLink.mutateAsync({
         code: link.code,
+        domainId: effectiveDomainId,
         payload: {
           disabled: nextDisabled,
           ...(typeof link.version === 'number' && link.version > 0
@@ -198,7 +215,7 @@ export function LinkStatsPage() {
             : {}),
         },
       });
-      toast.success(nextDisabled ? `已停用 /r/${link.code}` : `已启用 /r/${link.code}`);
+      toast.success(nextDisabled ? `已停用 ${label}` : `已启用 ${label}`);
     } catch (err) {
       toast.error(getErrorMessage(err));
     }
@@ -207,16 +224,17 @@ export function LinkStatsPage() {
   async function handleConfirmDelete() {
     if (!link) return;
     const deletedCode = link.code;
+    const label = formatShortLabel(deletedCode, undefined, link.domain_host);
     try {
-      await deleteLink.mutateAsync(deletedCode);
-      toast.success(`已将 /r/${deletedCode} 移入回收站`, {
+      await deleteLink.mutateAsync({ code: deletedCode, domainId: effectiveDomainId });
+      toast.success(`已将 ${label} 移入回收站`, {
         action: {
           label: '撤销',
           onClick: () => {
             void restoreLink
-              .mutateAsync(deletedCode)
+              .mutateAsync({ code: deletedCode, domainId: effectiveDomainId })
               .then(() => {
-                toast.success(`已撤销删除，/r/${deletedCode} 已恢复`);
+                toast.success(`已撤销删除，${label} 已恢复`);
               })
               .catch((err) => {
                 toast.error(getErrorMessage(err));
@@ -286,7 +304,11 @@ export function LinkStatsPage() {
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <h1 className="max-w-full min-w-0 text-lg tracking-tight sm:text-xl">
-                      <ShortLinkLabel code={code} publicBaseUrl={publicBaseUrl} />
+                      <ShortLinkLabel
+                        code={code}
+                        publicBaseUrl={publicBaseUrl}
+                        domainHost={link?.domain_host}
+                      />
                     </h1>
                     {link && <LinkStatusBadge status={link.status} banReason={link.ban_reason} />}
                   </div>
@@ -557,7 +579,7 @@ export function LinkStatsPage() {
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        title={`移入回收站 /r/${code}？`}
+        title={`移入回收站 ${formatShortLabel(code, undefined, link?.domain_host)}？`}
         description="移入回收站后该短链将立即停止跳转并保留 30 天，期间可随时恢复且历史统计不会丢失（不返还本月创建配额）。"
         confirmLabel="移入回收站"
         pending={deleteLink.isPending}

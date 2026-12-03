@@ -3,6 +3,7 @@ import {
   BarChart3,
   Check,
   ChevronsUpDown,
+  Globe,
   KeyRound,
   Link2,
   Lock,
@@ -38,6 +39,7 @@ import {
   type OrgMembership,
   useAnalyticsEnabled,
   useDemoModeEnabled,
+  useDomainsEnabled,
   useEventsEnabled,
   useLogout,
   type UserSummary,
@@ -77,6 +79,7 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
   const location = useLocation();
   const navigate = useNavigate();
   const isOverviewRoute = Boolean(useMatch(ROUTE_PATTERNS.orgOverview));
+  const isDomainsRoute = Boolean(useMatch(ROUTE_PATTERNS.orgDomains));
   const isMembersRoute = Boolean(useMatch(ROUTE_PATTERNS.orgMembers));
   const isAPIKeysRoute = Boolean(useMatch(ROUTE_PATTERNS.orgAPIKeys));
   const isWebhooksRoute = Boolean(useMatch(ROUTE_PATTERNS.orgWebhooks));
@@ -88,6 +91,7 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const analyticsEnabled = useAnalyticsEnabled();
+  const domainsEnabled = useDomainsEnabled();
   const webhooksEnabled = useWebhooksEnabled();
   const eventsEnabled = useEventsEnabled();
   const demoModeEnabled = useDemoModeEnabled();
@@ -104,6 +108,9 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
   ];
 
   const governanceNav: NavEntry[] = [
+    ...(domainsEnabled
+      ? [{ to: routes.orgDomains(org.id), label: '自定义域名', icon: Globe, locked: false }]
+      : []),
     { to: routes.orgMembers(org.id), label: '成员与邀请', icon: Users, locked: false },
     { to: routes.orgAPIKeys(org.id), label: 'API Keys', icon: KeyRound, locked: keysLocked },
     ...(webhooksEnabled
@@ -140,17 +147,19 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
     const section: OrgSection =
       isOverviewRoute && analyticsEnabled
         ? 'overview'
-        : isMembersRoute
-          ? 'members'
-          : isAPIKeysRoute
-            ? 'api-keys'
-            : isWebhooksRoute
-              ? 'webhooks'
-              : isAuditLogsRoute
-                ? 'audit-logs'
-                : isOrgSettingsRoute
-                  ? 'settings'
-                  : 'links';
+        : isDomainsRoute && domainsEnabled
+          ? 'domains'
+          : isMembersRoute
+            ? 'members'
+            : isAPIKeysRoute
+              ? 'api-keys'
+              : isWebhooksRoute
+                ? 'webhooks'
+                : isAuditLogsRoute
+                  ? 'audit-logs'
+                  : isOrgSettingsRoute
+                    ? 'settings'
+                    : 'links';
     void navigate(routes.orgSection(nextOrgId, section));
     setMobileMenuOpen(false);
   }

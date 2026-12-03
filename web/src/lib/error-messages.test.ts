@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { ERROR_CODE_MESSAGES, translateAPIError } from './error-messages';
 import { isoToLocalDatetime } from './format';
-import { buildShortUrl, formatShortLabel, isExactShortCode } from './short-url';
+import {
+  buildShortUrl,
+  formatShortLabel,
+  isExactShortCode,
+  isValidCustomSlug,
+  splitShortLabel,
+} from './short-url';
 
 describe('error-messages & short-url helpers', () => {
   it('translates structured ErrorCode accurately without same-status misrouting', () => {
@@ -62,10 +68,26 @@ describe('error-messages & short-url helpers', () => {
     expect(buildShortUrl('AbC123xy', 'https://s.example.com/')).toBe(
       'https://s.example.com/r/AbC123xy',
     );
+    expect(buildShortUrl('launch', 'https://s.example.com/', 'go.acme.com')).toBe(
+      'https://go.acme.com/launch',
+    );
+    expect(splitShortLabel('launch', 'https://s.example.com', 'go.acme.com')).toEqual({
+      prefix: 'go.acme.com/',
+      code: 'launch',
+    });
     expect(formatShortLabel('AbC123xy', 'https://s.example.com')).toBe('s.example.com/r/AbC123xy');
+    expect(formatShortLabel('launch', 'https://s.example.com', 'go.acme.com')).toBe(
+      'go.acme.com/launch',
+    );
     expect(formatShortLabel('AbC123xy')).toBe('/r/AbC123xy');
     expect(isExactShortCode('AbC123xy')).toBe(true);
     expect(isExactShortCode('too-short')).toBe(false);
+    expect(isValidCustomSlug('launch-2026_v1')).toBe(true);
+    expect(isValidCustomSlug('ab')).toBe(false);
+    expect(isValidCustomSlug('-bad-slug')).toBe(false);
+    expect(isValidCustomSlug('bad-slug_')).toBe(false);
+    expect(isValidCustomSlug('api')).toBe(false);
+    expect(isValidCustomSlug('Login')).toBe(false);
   });
 
   it('converts ISO timestamps to datetime-local input values', () => {

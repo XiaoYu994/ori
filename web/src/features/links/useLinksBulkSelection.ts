@@ -31,6 +31,7 @@ interface UseLinksBulkSelectionOptions {
   orgId: number;
   scopeKey: string;
   writable: boolean;
+  domainId?: number;
   allLinks: AdminLink[];
 }
 
@@ -38,6 +39,7 @@ export function useLinksBulkSelection({
   orgId,
   scopeKey,
   writable,
+  domainId,
   allLinks,
 }: UseLinksBulkSelectionOptions) {
   const bulkLinkAction = useBulkLinkAction(orgId);
@@ -154,6 +156,7 @@ export function useLinksBulkSelection({
         const res = await bulkLinkAction.mutateAsync({
           action,
           codes,
+          ...(domainId !== undefined ? { domain_id: domainId } : {}),
           ...(tagIds && tagIds.length > 0 ? { tag_ids: tagIds } : {}),
         });
         if (res.failed_count > 0) {
@@ -191,7 +194,7 @@ export function useLinksBulkSelection({
         toast.error(`批量操作失败：${getErrorMessage(err)}`);
       }
     },
-    [bulkLinkAction, handleExitSelectionMode],
+    [bulkLinkAction, domainId, handleExitSelectionMode],
   );
 
   const dismissBulkResult = useCallback(() => {

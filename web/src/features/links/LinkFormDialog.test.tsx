@@ -268,4 +268,102 @@ describe('LinkFormDialog (Zod + RHF + server field + dirty confirm + Idempotency
       expect(titleInput).toHaveValue('第二页标题');
     });
   });
+
+  it('supports verified custom domain selection and custom slug validation on create', async () => {
+    const user = userEvent.setup();
+    const postBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (url === ENDPOINTS.tags.listCreate) {
+        return jsonResponse({ items: [] });
+      }
+      if (url === ENDPOINTS.domains.listCreate) {
+        return jsonResponse({
+          items: [
+            {
+              id: 8,
+              host: 'go.acme.com',
+              status: 'verified',
+              txt_record_host: '_ori-verify.go.acme.com',
+              verification_token: 'tok-8',
+              active_link_count: 0,
+              created_at: '2026-12-03T08:00:00Z',
+              updated_at: '2026-12-03T08:00:00Z',
+            },
+            {
+              id: 9,
+              host: 'pending.acme.com',
+              status: 'pending',
+              txt_record_host: '_ori-verify.pending.acme.com',
+              verification_token: 'tok-9',
+              active_link_count: 0,
+              created_at: '2026-12-03T08:00:00Z',
+              updated_at: '2026-12-03T08:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url === ENDPOINTS.links.listCreate && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        postBodies.push(body);
+        return jsonResponse(
+          {
+            code: 'launch',
+            domain_id: 8,
+            domain_host: 'go.acme.com',
+            short_path: '/launch',
+            url: 'https://example.com/product',
+            version: 1,
+            status: 'active',
+            created_at: '2026-12-03T10:00:00Z',
+          },
+          201,
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderLinkDialog();
+
+    const urlInput = await screen.findByLabelText('目标网址');
+    await user.type(urlInput, 'https://example.com/product');
+
+    // Only verified custom domain is selectable
+    await user.click(await screen.findByRole('combobox', { name: '短链域名' }));
+    expect(screen.queryByRole('option', { name: 'pending.acme.com' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('option', { name: 'go.acme.com' }));
+
+    // Invalid custom slug rejected locally
+    const slugInput = screen.getByLabelText('自定义短码（可选）');
+    await user.type(slugInput, 'api');
+    await user.click(screen.getByRole('button', { name: '生成短链' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('不能使用保留词');
+
+    await user.clear(slugInput);
+    await user.type(slugInput, 'launch');
+    await user.click(screen.getByRole('button', { name: '生成短链' }));
+
+    expect(await screen.findByText('短链已生成')).toBeInTheDocument();
+    expect(screen.getByTestId('created-short-url')).toHaveTextContent('https://go.acme.com/launch');
+    expect(postBodies).toEqual([
+      {
+        url: 'https://example.com/product',
+        code: 'launch',
+        domain_id: 8,
+      },
+    ]);
+  });
 });

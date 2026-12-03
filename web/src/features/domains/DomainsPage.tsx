@@ -1,0 +1,396 @@
+import { useState } from 'react';
+import { CheckCircle2, Globe, Loader2, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { useCurrentOrg } from '@/app/org-context';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { CopyButton } from '@/components/CopyButton';
+import { CourierCat } from '@/components/CourierCat';
+import { EmptyState } from '@/components/EmptyState';
+import { ErrorAlert } from '@/components/ErrorAlert';
+import { PageHeader } from '@/components/PageHeader';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useCapabilities } from '@/features/auth/api';
+import { canManageDomains } from '@/features/auth/permissions';
+import { APIError, getErrorMessage } from '@/lib/api-client';
+import { cn } from '@/lib/cn';
+import { MAX_DOMAINS_PER_TENANT } from '@/lib/constants';
+import { formatDateTime, formatNumber, formatRelativeTime } from '@/lib/format';
+import { useDocumentTitle } from '@/lib/use-document-title';
+import {
+  type CustomDomain,
+  type DomainStatus,
+  useDeleteDomain,
+  useDomains,
+  useVerifyDomain,
+} from './api';
+import { DomainFormDialog } from './DomainFormDialog';
+
+const STATUS_META: Record<
+  DomainStatus,
+  { label: string; variant: 'success' | 'secondary' | 'destructive' }
+> = {
+  verified: { label: '已验证', variant: 'success' },
+  pending: { label: '待验证', variant: 'secondary' },
+  failed: { label: '验证失败', variant: 'destructive' },
+};
+
+export function DomainsPage() {
+  const { org } = useCurrentOrg();
+  const canManage = canManageDomains(org.role);
+  const capabilitiesQuery = useCapabilities();
+  const domainsEnabled =
+    capabilitiesQuery.isSuccess && Boolean(capabilitiesQuery.data.features.domains);
+  const domainsDisabledByServer =
+    capabilitiesQuery.isSuccess && !capabilitiesQuery.data.features.domains;
+
+  useDocumentTitle(`自定义域名 · ${org.name}`);
+
+  const [formOpenOrgId, setFormOpenOrgId] = useState<number | null>(null);
+  const [verifyingId, setVerifyingId] = useState<number | null>(null);
+  const [deleteState, setDeleteState] = useState<{
+    orgId: number;
+    domain: CustomDomain;
+    force: boolean;
+  } | null>(null);
+
+  const formOpen = formOpenOrgId === org.id;
+  const activeDelete = deleteState && deleteState.orgId === org.id ? deleteState : null;
+
+  const domainsQuery = useDomains(org.id, domainsEnabled);
+  const verifyDomain = useVerifyDomain(org.id);
+  const deleteDomain = useDeleteDomain(org.id);
+
+  async function handleVerify(domain: CustomDomain) {
+    setVerifyingId(domain.id);
+    try {
+      await verifyDomain.mutateAsync(domain.id);
+      toast.success('已提交 DNS TXT 校验任务，结果将通过实时通知更新');
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setVerifyingId(null);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!activeDelete) return;
+    const { domain, force } = activeDelete;
+    try {
+      await deleteDomain.mutateAsync({ id: domain.id, force });
+      toast.success(`已删除自定义域名 ${domain.host}`);
+      setDeleteState(null);
+    } catch (err) {
+      if (err instanceof APIError && err.code === 'DOMAIN_IN_USE' && !force) {
+        setDeleteState({ orgId: org.id, domain, force: true });
+        toast.warning(`域名 ${domain.host} 下仍有活跃短链，请确认是否强制删除`);
+        return;
+      }
+      toast.error(getErrorMessage(err));
+    }
+  }
+
+  if (capabilitiesQuery.isError) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="自定义域名" />
+        <ErrorAlert
+          message={`功能状态加载失败：${getErrorMessage(capabilitiesQuery.error)}`}
+          error={capabilitiesQuery.error}
+          onRetry={() => void capabilitiesQuery.refetch()}
+        />
+      </div>
+    );
+  }
+
+  if (domainsDisabledByServer) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="自定义域名" />
+        <EmptyState
+          icon={Globe}
+          illustration={<CourierCat pose="shield" />}
+          title="自定义域名功能暂未开启"
+          description="当前部署实例尚未启用自定义品牌域名模块，请联系管理员开启。"
+        />
+      </div>
+    );
+  }
+
+  const domains = domainsQuery.data ?? [];
+  const count = domains.length;
+  const reachedLimit = count >= MAX_DOMAINS_PER_TENANT;
+
+  const addButton = !canManage ? null : reachedLimit ? (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex">
+          <Button size="sm" variant="highlight" disabled>
+            <Plus className="size-4" />
+            添加域名
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>
+        已达当前组织上限（{count} / {MAX_DOMAINS_PER_TENANT}），如需新增请先移除闲置域名
+      </TooltipContent>
+    </Tooltip>
+  ) : (
+    <Button
+      size="sm"
+      variant="highlight"
+      disabled={!domainsEnabled}
+      onClick={() => setFormOpenOrgId(org.id)}
+    >
+      <Plus className="size-4" />
+      添加域名
+    </Button>
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="自定义域名"
+        actions={
+          <>
+            {domainsQuery.data && (
+              <Badge variant="outline" className="font-mono text-xs tabular-nums">
+                {count} / {MAX_DOMAINS_PER_TENANT}
+              </Badge>
+            )}
+            {addButton}
+          </>
+        }
+      />
+
+      {domainsQuery.isError && (
+        <ErrorAlert
+          message={`加载域名列表失败：${getErrorMessage(domainsQuery.error)}`}
+          error={domainsQuery.error}
+          onRetry={() => void domainsQuery.refetch()}
+        />
+      )}
+
+      {domainsQuery.isPending ? (
+        <Skeleton className="h-28 w-full rounded-2xl" />
+      ) : domainsQuery.data && domains.length === 0 ? (
+        <EmptyState
+          icon={Globe}
+          illustration={<CourierCat pose="empty" />}
+          title="还没有绑定自定义域名"
+          description="绑定品牌域名并完成 DNS TXT 所有权校验后，即可为组织创建如 go.acme.com/launch 的品牌短链。"
+          action={
+            canManage ? (
+              <Button size="sm" variant="highlight" onClick={() => setFormOpenOrgId(org.id)}>
+                <Plus className="size-4" />
+                绑定第一个域名
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : domainsQuery.data && domains.length > 0 ? (
+        <div className="ink-box divide-y divide-border-soft overflow-hidden bg-card">
+          {domains.map((dom) => {
+            const meta = STATUS_META[dom.status];
+            const verifying = verifyDomain.isPending && verifyingId === dom.id;
+            const showVerifyGuide = dom.status !== 'verified';
+            return (
+              <div
+                key={dom.id}
+                className={cn(
+                  'space-y-3 px-4 py-4 transition-colors hover:bg-paper-warm/45',
+                  dom.status === 'failed' && 'bg-red-50/30',
+                )}
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Globe className="size-4 shrink-0 text-ink-secondary" />
+                    <span
+                      className="truncate font-mono text-sm font-bold text-ink"
+                      title={dom.host}
+                    >
+                      {dom.host}
+                    </span>
+                    <Badge variant={meta.variant} className="text-xs">
+                      {meta.label}
+                    </Badge>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {formatNumber(dom.active_link_count)} 条活跃短链
+                    </span>
+                  </div>
+
+                  {canManage && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={dom.status === 'verified' ? 'outline' : 'highlight'}
+                        disabled={verifying}
+                        onClick={() => void handleVerify(dom)}
+                      >
+                        {verifying ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="size-3.5" />
+                        )}
+                        {dom.status === 'verified' ? '重新验证' : '验证 DNS'}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="destructiveOutline"
+                        onClick={() =>
+                          setDeleteState({
+                            orgId: org.id,
+                            domain: dom,
+                            force: dom.active_link_count > 0,
+                          })
+                        }
+                      >
+                        <Trash2 className="size-3.5" />
+                        删除
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {showVerifyGuide ? (
+                  <div className="space-y-2 rounded-xl border border-ink/25 bg-paper-warm/65 p-3 text-xs">
+                    <div className="font-medium text-ink">
+                      请在 DNS 服务商添加以下 TXT 记录以证明域名所有权，随后点击「验证 DNS」：
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                      <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
+                        <div className="min-w-0">
+                          <div className="text-muted-foreground">TXT 主机记录</div>
+                          <div
+                            className="truncate font-mono font-semibold text-ink"
+                            title={dom.txt_record_host}
+                          >
+                            {dom.txt_record_host}
+                          </div>
+                        </div>
+                        <CopyButton
+                          value={dom.txt_record_host}
+                          label="复制主机记录"
+                          toastMessage="已复制 TXT 主机记录"
+                        />
+                      </div>
+
+                      <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
+                        <div className="min-w-0">
+                          <div className="text-muted-foreground">TXT 记录值</div>
+                          <div
+                            className="truncate font-mono font-semibold text-ink"
+                            title={dom.verification_token}
+                          >
+                            {dom.verification_token}
+                          </div>
+                        </div>
+                        <CopyButton
+                          value={dom.verification_token}
+                          label="复制验证值"
+                          toastMessage="已复制 TXT 记录值"
+                        />
+                      </div>
+                    </div>
+
+                    {dom.cname_target && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
+                        <div className="min-w-0 flex-1">
+                          <span className="text-muted-foreground">流量接入 CNAME 指向：</span>
+                          <span className="font-mono font-semibold text-ink">
+                            {dom.cname_target}
+                          </span>
+                        </div>
+                        <CopyButton
+                          value={dom.cname_target}
+                          label="复制 CNAME 目标"
+                          toastMessage={`已复制 ${dom.cname_target}`}
+                        />
+                      </div>
+                    )}
+
+                    {dom.status === 'failed' && dom.last_error && (
+                      <div className="flex items-start gap-2 rounded-lg border border-stamp-red/40 bg-red-50/75 px-2.5 py-2 text-[#991b1b]">
+                        <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="break-all font-medium">
+                            最近校验失败：{dom.last_error}
+                          </div>
+                          {dom.last_checked_at && (
+                            <div className="text-[#991b1b]/80">
+                              检查于 {formatDateTime(dom.last_checked_at)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+                    {dom.verified_at && (
+                      <span className="inline-flex items-center gap-1 text-ink-secondary">
+                        <CheckCircle2 className="size-3.5 text-stamp-green" />
+                        验证通过于 {formatRelativeTime(dom.verified_at)}
+                      </span>
+                    )}
+                    {dom.cname_target && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>CNAME →</span>
+                        <code className="font-mono font-semibold text-ink">{dom.cname_target}</code>
+                        <CopyButton
+                          value={dom.cname_target}
+                          label="复制 CNAME 目标"
+                          toastMessage={`已复制 ${dom.cname_target}`}
+                        />
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {formOpen && (
+        <DomainFormDialog
+          key={`create-domain-${org.id}`}
+          orgId={org.id}
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setFormOpenOrgId(null);
+          }}
+          onCreated={() => {
+            // 列表将通过 mutation invalidation 自动刷新
+          }}
+        />
+      )}
+
+      <ConfirmDialog
+        open={activeDelete !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDeleteState(null);
+        }}
+        title={
+          activeDelete
+            ? activeDelete.force
+              ? `强制删除自定义域名 ${activeDelete.domain.host}？`
+              : `删除自定义域名 ${activeDelete.domain.host}？`
+            : ''
+        }
+        description={
+          activeDelete?.force
+            ? `该域名下仍有 ${formatNumber(activeDelete.domain.active_link_count)} 条活跃短链。强制删除将解绑域名、同步把这些短链移入 30 天回收站，并立即失效公网跳转缓存。`
+            : '删除后该域名将从当前组织解绑，其按需 TLS 签发资格也会同步撤销。'
+        }
+        confirmLabel={activeDelete?.force ? '强制删除域名' : '确认删除'}
+        pending={deleteDomain.isPending}
+        onConfirm={handleConfirmDelete}
+      />
+    </div>
+  );
+}

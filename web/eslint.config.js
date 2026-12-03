@@ -9,6 +9,7 @@ const FEATURE_DOMAINS = [
   'orgs',
   'overview',
   'links',
+  'domains',
   'members',
   'api-keys',
   'webhooks',
@@ -39,6 +40,13 @@ function buildFeatureImportRestrictions(domain) {
           '^(@/features/|(\\.\\./)+(?:features/)?)audit(?!/api$|/audit-display$|/AuditTimeline$)(/.*)?$',
         message:
           'links 仅允许只读复用 audit/{api,audit-display,AuditTimeline}，禁止引入 audit 其他模块。',
+      });
+      continue;
+    }
+    if (domain === 'links' && other === 'domains') {
+      patterns.push({
+        regex: '^(@/features/|(\\.\\./)+(?:features/)?)domains(?!/api$)(/.*)?$',
+        message: 'links 仅允许只读复用 domains/api，禁止引入 domains 其他模块。',
       });
       continue;
     }

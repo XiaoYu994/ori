@@ -17,6 +17,7 @@ export const ROUTE_PATTERNS = {
   orgOverview: '/orgs/:orgId/overview',
   orgLinks: '/orgs/:orgId/links',
   orgLinkStats: '/orgs/:orgId/links/:code',
+  orgDomains: '/orgs/:orgId/domains',
   orgMembers: '/orgs/:orgId/members',
   orgAPIKeys: '/orgs/:orgId/api-keys',
   orgWebhooks: '/orgs/:orgId/webhooks',
@@ -25,7 +26,14 @@ export const ROUTE_PATTERNS = {
 } as const;
 
 export type OrgSection =
-  'overview' | 'links' | 'members' | 'api-keys' | 'webhooks' | 'audit-logs' | 'settings';
+  | 'overview'
+  | 'links'
+  | 'domains'
+  | 'members'
+  | 'api-keys'
+  | 'webhooks'
+  | 'audit-logs'
+  | 'settings';
 
 export const routes = {
   root: () => ROUTE_PATTERNS.root,
@@ -52,7 +60,14 @@ export const routes = {
   orgSection: (orgId: number, section: OrgSection = 'links') => `/orgs/${orgId}/${section}`,
   orgOverview: (orgId: number) => `/orgs/${orgId}/overview`,
   orgLinks: (orgId: number) => `/orgs/${orgId}/links`,
-  linkStats: (orgId: number, code: string) => `/orgs/${orgId}/links/${encodeURIComponent(code)}`,
+  linkStats: (orgId: number, code: string, opts?: { domainId?: number; tab?: 'history' }) => {
+    const params = new URLSearchParams();
+    if (opts?.domainId !== undefined) params.set('domain_id', String(opts.domainId));
+    if (opts?.tab === 'history') params.set('tab', 'history');
+    const qs = params.toString();
+    return `/orgs/${orgId}/links/${encodeURIComponent(code)}${qs ? `?${qs}` : ''}`;
+  },
+  orgDomains: (orgId: number) => `/orgs/${orgId}/domains`,
   orgMembers: (orgId: number) => `/orgs/${orgId}/members`,
   orgAPIKeys: (orgId: number) => `/orgs/${orgId}/api-keys`,
   orgWebhooks: (orgId: number) => `/orgs/${orgId}/webhooks`,

@@ -71,6 +71,10 @@ const WebhooksPage = lazyPage(
   () => import('@/features/webhooks/WebhooksPage'),
   (m) => m.WebhooksPage,
 );
+const DomainsPage = lazyPage(
+  () => import('@/features/domains/DomainsPage'),
+  (m) => m.DomainsPage,
+);
 const OrgSettingsPage = lazyPage(
   () => import('@/features/orgs/OrgSettingsPage'),
   (m) => m.OrgSettingsPage,
@@ -104,6 +108,7 @@ export function AppRouter() {
           <Route path="overview" element={<OverviewPage />} />
           <Route path="links" element={<LinksPage />} />
           <Route path="links/:code" element={<LinkStatsPage />} />
+          <Route path="domains" element={<DomainsPage />} />
           <Route path="members" element={<MembersPage />} />
           <Route path="api-keys" element={<APIKeysPage />} />
           <Route path="webhooks" element={<WebhooksPage />} />

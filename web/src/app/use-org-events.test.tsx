@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { auditKeys } from '@/features/audit/api';
 import { authKeys } from '@/features/auth/api';
+import { domainKeys } from '@/features/domains/api';
 import { type ListLinksResponse, linkImportKeys, linkKeys } from '@/features/links/api';
 import { overviewKeys } from '@/features/overview/api';
 import { webhookKeys } from '@/features/webhooks/api';
@@ -259,5 +260,49 @@ describe('useOrgEvents', () => {
       ([arg]) => JSON.stringify(arg?.queryKey) === JSON.stringify(linkKeys.all(11)),
     );
     expect(linkAllCalls).toHaveLength(1);
+  });
+
+  it('invalidates domain list and audit logs on domain.verified and domain.verify_failed events', async () => {
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const successToastSpy = vi.spyOn(toast, 'success').mockImplementation(() => '');
+    const errToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+
+    const okEvt = {
+      id: 'dom-401',
+      type: 'domain.verified',
+      resource_type: 'domain',
+      resource_id: '11',
+      summary: 'domain verified: go.acme.com',
+      occurred_at: '2026-12-03T10:00:00Z',
+    };
+    const failEvt = {
+      id: 'dom-402',
+      type: 'domain.verify_failed',
+      resource_type: 'domain',
+      resource_id: '12',
+      summary: 'domain verification failed: bad.acme.com',
+      occurred_at: '2026-12-03T10:01:00Z',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      streamFromEvents([
+        `id: dom-401\nevent: domain.verified\ndata: ${JSON.stringify(okEvt)}\n\n`,
+        `id: dom-402\nevent: domain.verify_failed\ndata: ${JSON.stringify(failEvt)}\n\n`,
+      ]),
+    );
+
+    renderHook(() => useOrgEvents(15, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(successToastSpy).toHaveBeenCalledWith(okEvt.summary);
+      expect(errToastSpy).toHaveBeenCalledWith(failEvt.summary);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: domainKeys.list(15) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(15) });
   });
 });

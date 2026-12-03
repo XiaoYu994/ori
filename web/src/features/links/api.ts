@@ -60,6 +60,9 @@ export interface Tag {
 
 export interface AdminLink {
   code: string;
+  domain_id?: number;
+  domain_host?: string;
+  short_path?: string;
   url: string;
   title?: string;
   version?: number;
@@ -85,10 +88,27 @@ export interface ListLinksResponse {
 
 export interface CreateLinkInput {
   url: string;
+  code?: string;
+  domain_id?: number;
   title?: string;
   expires_at?: string | null;
   tag_ids?: number[];
   idempotencyKey?: string;
+}
+
+export function linkCompositeKey(code: string, domainId?: number): string {
+  return `${domainId ?? 0}:${code}`;
+}
+
+export type LinkRefInput = string | { code: string; domainId?: number };
+
+function normalizeLinkRef(input: LinkRefInput): { code: string; domainId?: number } {
+  return typeof input === 'string' ? { code: input } : input;
+}
+
+function sameLinkTarget(item: AdminLink, code: string, domainId?: number): boolean {
+  if (item.code !== code) return false;
+  return domainId === undefined || (item.domain_id ?? 0) === domainId;
 }
 
 export interface UpdateLinkInput {
@@ -141,6 +161,7 @@ export const linkKeys = {
     trashed = false,
     tagIds: number[] = [],
     tagMode: TagMatchMode = 'all',
+    domainId?: number,
   ) =>
     [
       'orgs',
@@ -153,21 +174,42 @@ export const linkKeys = {
       q,
       tagIds.join(','),
       tagMode,
+      domainId ?? 'all',
     ] as const,
-  detail: (orgId: number, code: string) => ['orgs', orgId, 'links', 'detail', code] as const,
-  stats: (orgId: number, code: string, range: StatsRange, custom?: StatsCustomWindow) =>
-    range === 'custom'
+  detail: (orgId: number, code: string, domainId?: number) =>
+    domainId !== undefined
+      ? (['orgs', orgId, 'links', 'detail', code, domainId] as const)
+      : (['orgs', orgId, 'links', 'detail', code] as const),
+  stats: (
+    orgId: number,
+    code: string,
+    range: StatsRange,
+    custom?: StatsCustomWindow,
+    domainId?: number,
+  ) =>
+    domainId !== undefined
       ? ([
           'orgs',
           orgId,
           'links',
           'stats',
           code,
-          'custom',
-          custom?.from ?? '',
-          custom?.to ?? '',
+          range === 'custom' ? 'custom' : range,
+          ...(range === 'custom' ? [custom?.from ?? '', custom?.to ?? ''] : []),
+          domainId,
         ] as const)
-      : (['orgs', orgId, 'links', 'stats', code, range] as const),
+      : range === 'custom'
+        ? ([
+            'orgs',
+            orgId,
+            'links',
+            'stats',
+            code,
+            'custom',
+            custom?.from ?? '',
+            custom?.to ?? '',
+          ] as const)
+        : (['orgs', orgId, 'links', 'stats', code, range] as const),
 };
 
 export const linkImportKeys = {
@@ -257,6 +299,7 @@ export function buildLinksFilterParams(params: {
   trashed?: boolean;
   tagIds?: number[];
   tagMode?: TagMatchMode;
+  domainId?: number;
 }): URLSearchParams {
   const q = new URLSearchParams();
   if (params.trashed) {
@@ -264,6 +307,9 @@ export function buildLinksFilterParams(params: {
   } else {
     if (params.sort) q.set('sort', params.sort);
     if (params.status) q.set('status', params.status);
+  }
+  if (params.domainId !== undefined) {
+    q.set('domain_id', String(params.domainId));
   }
   if (params.tagIds && params.tagIds.length > 0) {
     q.set('tag_id', params.tagIds.join(','));
@@ -286,6 +332,7 @@ export function fetchLinks(
     trashed?: boolean;
     tagIds?: number[];
     tagMode?: TagMatchMode;
+    domainId?: number;
   },
   signal?: AbortSignal,
 ): Promise<ListLinksResponse> {
@@ -307,6 +354,7 @@ export function exportLinksCSV(
     trashed?: boolean;
     tagIds?: number[];
     tagMode?: TagMatchMode;
+    domainId?: number;
   },
   signal?: AbortSignal,
 ): Promise<string> {
@@ -316,6 +364,7 @@ export function exportLinksCSV(
     trashed: params.trashed,
     tagIds: params.tagIds,
     tagMode: params.tagMode,
+    domainId: params.domainId,
   });
   const suffix = q.toString() ? `?${q.toString()}` : '';
   return apiDownloadFile(`${ENDPOINTS.links.export}${suffix}`, 'links.csv', { orgId, signal });
@@ -325,8 +374,9 @@ export function fetchLinkDetail(
   orgId: number,
   code: string,
   signal?: AbortSignal,
+  domainId?: number,
 ): Promise<AdminLink> {
-  return apiRequest<AdminLink>(ENDPOINTS.links.detail(code), { orgId, signal });
+  return apiRequest<AdminLink>(ENDPOINTS.links.detail(code, domainId), { orgId, signal });
 }
 
 export function fetchLinkTitle(
@@ -342,15 +392,19 @@ export function fetchLinkTitle(
   });
 }
 
-export function restoreLink(orgId: number, code: string): Promise<AdminLink | undefined> {
-  return apiRequest<AdminLink | undefined>(ENDPOINTS.links.restore(code), {
+export function restoreLink(
+  orgId: number,
+  code: string,
+  domainId?: number,
+): Promise<AdminLink | undefined> {
+  return apiRequest<AdminLink | undefined>(ENDPOINTS.links.restore(code, domainId), {
     method: 'POST',
     orgId,
   });
 }
 
-export function permanentDeleteLink(orgId: number, code: string): Promise<void> {
-  return apiRequest<void>(ENDPOINTS.links.permanentDelete(code), {
+export function permanentDeleteLink(orgId: number, code: string, domainId?: number): Promise<void> {
+  return apiRequest<void>(ENDPOINTS.links.permanentDelete(code, domainId), {
     method: 'DELETE',
     orgId,
   });
@@ -413,9 +467,11 @@ export function fetchLinkStats(
   range: StatsRange,
   custom?: StatsCustomWindow,
   signal?: AbortSignal,
+  domainId?: number,
 ): Promise<LinkStats> {
   if (range === '24h') {
     const q = new URLSearchParams({ granularity: 'hour' });
+    if (domainId !== undefined) q.set('domain_id', String(domainId));
     return apiRequest<LinkStats>(`${ENDPOINTS.links.stats(code)}?${q.toString()}`, {
       orgId,
       signal,
@@ -427,6 +483,7 @@ export function fetchLinkStats(
       from: `${custom?.from ?? ''}T00:00:00Z`,
       to: `${custom?.to ?? ''}T00:00:00Z`,
     });
+    if (domainId !== undefined) q.set('domain_id', String(domainId));
     return apiRequest<LinkStats>(`${ENDPOINTS.links.stats(code)}?${q.toString()}`, {
       orgId,
       signal,
@@ -440,6 +497,7 @@ export function fetchLinkStats(
     from: from.toISOString(),
     to: to.toISOString(),
   });
+  if (domainId !== undefined) q.set('domain_id', String(domainId));
   return apiRequest<LinkStats>(`${ENDPOINTS.links.stats(code)}?${q.toString()}`, {
     orgId,
     signal,
@@ -458,6 +516,7 @@ export function useInfiniteLinks(
   trashed = false,
   tagIds: number[] = [],
   tagMode: TagMatchMode = 'all',
+  domainId?: number,
 ) {
   return useInfiniteQuery({
     queryKey: linkKeys.list(
@@ -468,6 +527,7 @@ export function useInfiniteLinks(
       trashed,
       tagIds,
       tagMode,
+      domainId,
     ),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
@@ -482,6 +542,7 @@ export function useInfiniteLinks(
           trashed,
           tagIds,
           tagMode,
+          domainId,
         },
         signal,
       ),
@@ -489,10 +550,10 @@ export function useInfiniteLinks(
   });
 }
 
-export function useLinkDetail(orgId: number, code: string) {
+export function useLinkDetail(orgId: number, code: string, domainId?: number) {
   return useQuery({
-    queryKey: linkKeys.detail(orgId, code),
-    queryFn: ({ signal }) => fetchLinkDetail(orgId, code, signal),
+    queryKey: linkKeys.detail(orgId, code, domainId),
+    queryFn: ({ signal }) => fetchLinkDetail(orgId, code, signal, domainId),
     enabled: Boolean(code),
   });
 }
@@ -501,11 +562,11 @@ export function useLinkDetail(orgId: number, code: string) {
 export function usePrefetchLinkDetail(orgId: number) {
   const queryClient = useQueryClient();
   return useCallback(
-    (code: string) => {
+    (code: string, domainId?: number) => {
       if (!code) return;
       void queryClient.prefetchQuery({
-        queryKey: linkKeys.detail(orgId, code),
-        queryFn: ({ signal }) => fetchLinkDetail(orgId, code, signal),
+        queryKey: linkKeys.detail(orgId, code, domainId),
+        queryFn: ({ signal }) => fetchLinkDetail(orgId, code, signal, domainId),
         staleTime: 30_000,
       });
     },
@@ -519,10 +580,11 @@ export function useLinkStats(
   range: StatsRange,
   custom?: StatsCustomWindow,
   enabled = true,
+  domainId?: number,
 ) {
   return useQuery({
-    queryKey: linkKeys.stats(orgId, code, range, custom),
-    queryFn: ({ signal }) => fetchLinkStats(orgId, code, range, custom, signal),
+    queryKey: linkKeys.stats(orgId, code, range, custom, domainId),
+    queryFn: ({ signal }) => fetchLinkStats(orgId, code, range, custom, signal, domainId),
     enabled: Boolean(code) && enabled,
   });
 }
@@ -558,9 +620,10 @@ async function snapshotLinkCaches(
   orgId: number,
   code: string,
   scope?: 'active' | 'trashed',
+  domainId?: number,
 ): Promise<LinkMutationSnapshot> {
   await queryClient.cancelQueries({ queryKey: linkKeys.listRoot(orgId, scope) });
-  const detailKey = linkKeys.detail(orgId, code);
+  const detailKey = linkKeys.detail(orgId, code, domainId);
   await queryClient.cancelQueries({ queryKey: detailKey });
   return {
     lists: queryClient.getQueriesData<InfiniteLinksData>({
@@ -625,16 +688,26 @@ function applyOptimisticUpdate(item: AdminLink, payload: UpdateLinkInput): Admin
 export function useUpdateLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ code, payload }: { code: string; payload: UpdateLinkInput }) =>
-      apiRequest<AdminLink | undefined>(ENDPOINTS.links.detail(code), {
+    mutationFn: ({
+      code,
+      domainId,
+      payload,
+    }: {
+      code: string;
+      domainId?: number;
+      payload: UpdateLinkInput;
+    }) =>
+      apiRequest<AdminLink | undefined>(ENDPOINTS.links.detail(code, domainId), {
         method: 'PATCH',
         orgId,
         body: payload,
       }),
-    onMutate: async ({ code, payload }) => {
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active');
+    onMutate: async ({ code, domainId, payload }) => {
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active', domainId);
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
-        items.map((item) => (item.code === code ? applyOptimisticUpdate(item, payload) : item)),
+        items.map((item) =>
+          sameLinkTarget(item, code, domainId) ? applyOptimisticUpdate(item, payload) : item,
+        ),
       );
       queryClient.setQueryData<AdminLink>(snapshot.detailKey, (old) =>
         old ? applyOptimisticUpdate(old, payload) : old,
@@ -644,11 +717,11 @@ export function useUpdateLink(orgId: number) {
     onError: (_err, _vars, snapshot) => {
       rollbackLinkCaches(queryClient, snapshot);
     },
-    onSuccess: (updated, { code }) => {
+    onSuccess: (updated, { code, domainId }) => {
       if (updated) {
-        queryClient.setQueryData(linkKeys.detail(orgId, code), updated);
+        queryClient.setQueryData(linkKeys.detail(orgId, code, domainId), updated);
         mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
-          items.map((item) => (item.code === code ? updated : item)),
+          items.map((item) => (sameLinkTarget(item, code, domainId) ? updated : item)),
         );
       }
     },
@@ -755,19 +828,22 @@ export function downloadBulkImportErrorsCSV(
 export function useDeleteLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (code: string) =>
-      apiRequest<void>(ENDPOINTS.links.detail(code), {
+    mutationFn: (input: LinkRefInput) => {
+      const { code, domainId } = normalizeLinkRef(input);
+      return apiRequest<void>(ENDPOINTS.links.detail(code, domainId), {
         method: 'DELETE',
         orgId,
-      }),
-    onMutate: async (code) => {
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active');
+      });
+    },
+    onMutate: async (input) => {
+      const { code, domainId } = normalizeLinkRef(input);
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active', domainId);
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
-        items.filter((item) => item.code !== code),
+        items.filter((item) => !sameLinkTarget(item, code, domainId)),
       );
       return snapshot;
     },
-    onError: (_err, _code, snapshot) => {
+    onError: (_err, _input, snapshot) => {
       rollbackLinkCaches(queryClient, snapshot);
     },
     onSettled: () => {
@@ -781,15 +857,19 @@ export function useDeleteLink(orgId: number) {
 export function useRestoreLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (code: string) => restoreLink(orgId, code),
-    onMutate: async (code) => {
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed');
+    mutationFn: (input: LinkRefInput) => {
+      const { code, domainId } = normalizeLinkRef(input);
+      return restoreLink(orgId, code, domainId);
+    },
+    onMutate: async (input) => {
+      const { code, domainId } = normalizeLinkRef(input);
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed', domainId);
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'trashed'), (items) =>
-        items.filter((item) => item.code !== code),
+        items.filter((item) => !sameLinkTarget(item, code, domainId)),
       );
       return snapshot;
     },
-    onError: (_err, _code, snapshot) => {
+    onError: (_err, _input, snapshot) => {
       rollbackLinkCaches(queryClient, snapshot);
     },
     onSettled: () => {
@@ -803,15 +883,19 @@ export function useRestoreLink(orgId: number) {
 export function usePermanentDeleteLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (code: string) => permanentDeleteLink(orgId, code),
-    onMutate: async (code) => {
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed');
+    mutationFn: (input: LinkRefInput) => {
+      const { code, domainId } = normalizeLinkRef(input);
+      return permanentDeleteLink(orgId, code, domainId);
+    },
+    onMutate: async (input) => {
+      const { code, domainId } = normalizeLinkRef(input);
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed', domainId);
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'trashed'), (items) =>
-        items.filter((item) => item.code !== code),
+        items.filter((item) => !sameLinkTarget(item, code, domainId)),
       );
       return snapshot;
     },
-    onError: (_err, _code, snapshot) => {
+    onError: (_err, _input, snapshot) => {
       rollbackLinkCaches(queryClient, snapshot);
     },
     onSettled: () => {

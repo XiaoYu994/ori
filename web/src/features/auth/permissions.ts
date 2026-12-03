@@ -38,6 +38,10 @@ export function canManageWebhooks(role: Role): boolean {
   return role === 'owner' || role === 'admin';
 }
 
+export function canManageDomains(role: Role): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
 export const ROLE_LABELS: Record<Role, string> = {
   owner: '所有者',
   admin: '管理员',

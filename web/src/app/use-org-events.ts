@@ -3,6 +3,7 @@ import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { auditKeys } from '@/features/audit/api';
 import { authKeys } from '@/features/auth/api';
+import { domainKeys } from '@/features/domains/api';
 import {
   type AdminLink,
   type ListLinksResponse,
@@ -133,6 +134,7 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
   function invalidateWorkspaceCaches(): void {
     void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
     void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
+    void queryClient.invalidateQueries({ queryKey: domainKeys.all(orgId) });
     void queryClient.invalidateQueries({ queryKey: webhookKeys.list(orgId) });
     void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     void queryClient.invalidateQueries({ queryKey: overviewKeys.all(orgId) });
@@ -231,11 +233,13 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
         break;
 
       case 'domain.verified':
+        void queryClient.invalidateQueries({ queryKey: domainKeys.list(orgId) });
         void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
         toast.success(ev.summary);
         break;
 
       case 'domain.verify_failed':
+        void queryClient.invalidateQueries({ queryKey: domainKeys.list(orgId) });
         void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
         toast.error(ev.summary);
         break;

@@ -24,6 +24,16 @@ export interface LinksQueryUpdates {
   q?: string;
   tags?: number[];
   tagMode?: TagMatchMode;
+  domainId?: number | null;
+}
+
+function parseDomainIDParam(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === '') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '0') return 0;
+  if (!/^[1-9]\d*$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) ? n : undefined;
 }
 
 function parseStatusParam(raw: string | null): LinkStatusFilter {
@@ -89,6 +99,7 @@ export function useLinksQueryParams(analyticsEnabled: boolean) {
     [selectedTagIdsParam],
   );
   const tagMode = parseTagModeParam(searchParams.get('tag_mode'));
+  const domainId = parseDomainIDParam(searchParams.get('domain_id'));
 
   const [prevUrlQuery, setPrevUrlQuery] = useState(urlQuery);
   const [search, setSearch] = useState(urlQuery);
@@ -147,6 +158,10 @@ export function useLinksQueryParams(analyticsEnabled: boolean) {
             if (updates.tagMode === 'any') next.set('tag_mode', 'any');
             else next.delete('tag_mode');
           }
+          if (updates.domainId !== undefined) {
+            if (updates.domainId === null) next.delete('domain_id');
+            else next.set('domain_id', String(updates.domainId));
+          }
           return next;
         },
         { replace: true },
@@ -192,7 +207,7 @@ export function useLinksQueryParams(analyticsEnabled: boolean) {
   const handleClearFilters = useCallback(() => {
     clearDebounceTimer();
     setSearch('');
-    updateQueryParams({ status: '', q: '', tags: [], tagMode: 'all' });
+    updateQueryParams({ status: '', q: '', tags: [], tagMode: 'all', domainId: null });
   }, [clearDebounceTimer, updateQueryParams]);
 
   const handleToggleTagFilter = useCallback(
@@ -219,7 +234,8 @@ export function useLinksQueryParams(analyticsEnabled: boolean) {
   const activeFilterCount =
     (!trashed && statusFilter !== '' ? 1 : 0) +
     (urlQuery !== '' ? 1 : 0) +
-    (!trashed && selectedTagIds.length > 0 ? 1 : 0);
+    (!trashed && selectedTagIds.length > 0 ? 1 : 0) +
+    (domainId !== undefined ? 1 : 0);
   const hasActiveFilters = activeFilterCount > 0;
   const canDirectLookup = isExactShortCode(trimmedSearch);
 
@@ -232,6 +248,7 @@ export function useLinksQueryParams(analyticsEnabled: boolean) {
     selectedTagIdsParam,
     selectedTagIds,
     tagMode,
+    domainId,
     search,
     trimmedSearch,
     searchTooLong,
