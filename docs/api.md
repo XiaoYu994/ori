@@ -1,12 +1,12 @@
 # HTTP API 协议指南
 
-> **契约单一事实源**：全部路由、请求/响应字段 Schema 与 74 个 `ErrorCode` 枚举均以 [api/openapi.yaml](../api/openapi.yaml) 为准（后端由 `internal/console/openapi_contract_test.go` 双向校验，前端由 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts`）。本文档只说明 OpenAPI 之外的横向协议、鉴权规则、运维端点与 Prometheus 指标目录。
+> **契约单一事实源**：全部路由、请求/响应字段 Schema 与 85 个 `ErrorCode` 枚举均以 [api/openapi.yaml](../api/openapi.yaml) 为准（后端由 `internal/console/openapi_contract_test.go` 双向校验，前端由 `make web-gen-api` 生成 `web/src/lib/openapi.generated.ts`）。本文档只说明 OpenAPI 之外的横向协议、鉴权规则、运维端点与 Prometheus 指标目录。
 
 ## 1. 进程监听与端口隔离
 
-- `redirector` 默认监听 `:8080`（`GET /r/{code}`）；`console` 默认监听 `:8081`（`/api/v1/*` 及可选 `console.web_dist_dir` 前端静态页面）。
-- 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 时，`/healthz`、`/readyz`、`/metrics` 物理隔离到独立运维端口；未设时共端口（由 `deploy/nginx.conf` / `deploy/nginx.stack.conf` 屏蔽运维路径）。
-- 能力发现端点 `GET /api/v1/capabilities`（免鉴权）按服务端实际注册插件与开关自动返回 `auth_methods`、`features`（`analytics`/`webhooks`/`risk_scan`/`email`/`events`）及 `public_base_url`。
+- `redirector` 默认监听 `:8080`（默认域名 `GET /r/{code}` 与已验证自定义品牌域名 `GET /{slug}`/`/r/{slug}`）；`console` 默认监听 `:8081`（`/api/v1/*` 及可选 `console.web_dist_dir` 前端静态页面）。
+- 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 时，`/healthz`、`/readyz`、`/metrics` 及内部按需 TLS 校验端点 `/internal/tls-ask` 物理隔离到独立运维端口；未设时业务口仅按默认设置隔离（`deploy/nginx.conf` / `deploy/nginx.stack.conf` 与 `deploy/prod/Caddyfile` 屏蔽公网运维路径）。
+- 能力发现端点 `GET /api/v1/capabilities`（免鉴权）按服务端实际注册插件与开关自动返回 `auth_methods`、`features`（`analytics`/`webhooks`/`risk_scan`/`email`/`events`/`domains`）及 `public_base_url`。
 
 ## 2. 双轨鉴权、安全头与租户隔离
 
@@ -35,11 +35,11 @@
 }
 ```
 
-- `code`：稳定的 `UPPER_SNAKE_CASE` 语义码（完整 74 个枚举见 [api/openapi.yaml](../api/openapi.yaml)）；`details` 按需附带 `field`、`retry_after` 等上下文。
+- `code`：稳定的 `UPPER_SNAKE_CASE` 语义码（完整 85 个枚举见 [api/openapi.yaml](../api/openapi.yaml)）；`details` 按需附带 `field`、`retry_after` 等上下文。
 
 ### 写接口幂等性（`Idempotency-Key`，[ADR 0003](adr/0003-http-api-contract-error-model-and-idempotency.md)）
 
-- **支持端点**：`POST /api/v1/links`、`POST /api/v1/tags`、`POST /api/v1/link-imports`（租户作用域）与 `POST /api/v1/orgs`（用户作用域）；返回一次性明文凭据的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`）有意排除。
+- **支持端点**：`POST /api/v1/links`、`POST /api/v1/domains`、`POST /api/v1/tags`、`POST /api/v1/link-imports`（租户作用域）与 `POST /api/v1/orgs`（用户作用域）；返回一次性明文凭据的接口（`api-keys`、`webhooks`、`rotate-secret`、`invitations`）有意排除。
 - **格式与语义**：可选头，要求 `1..128` 字节可见 ASCII（`0x21..0x7e`，否则 `400 INVALID_IDEMPOTENCY_KEY`）。进行中并发请求返回 `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`；同键不同载荷返回 `422 IDEMPOTENCY_KEY_REUSED`；`24h` 内同键同载荷命中已完成的 `2xx` 直接重放状态码、白名单响应头（`Content-Type`/`Location`/`ETag`）与响应体，并附带 `Idempotency-Replayed: true`；非 `2xx` 与 panic 自动释放占用。
 
 ### 游标分页与乐观锁

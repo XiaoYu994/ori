@@ -14,7 +14,7 @@
 
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
-| `redirector` | `GET /r/{code}`（同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem)` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
+| `redirector` | `GET /r/{code}`（平台默认域）与 `GET /{slug}`（已验证自定义品牌域名，均同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem|domainjob)` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
 | `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)） |
 | `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0010](adr/0010-postgres-outbox-jobs-and-worker-isolation.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
 
@@ -24,8 +24,8 @@
 
 | 业务域 | 覆盖能力与不变量 | 权威文档 |
 | --- | --- | --- |
-| 短链、标签与缓存 | 随机短码、CRUD/批量操作/排序、月创建配额、4 态优先级、乐观锁、30 天回收站、多对多标签（`FOR SHARE`）、`pg_trgm` 双路搜索、CSV 流式导出/异步导入、Redis 读缓存 | [domains/links.md](domains/links.md) |
-| 认证、多身份与多租户 | 双轨鉴权（API Key vs 会话+CSRF）、RBAC、OIDC/GitHub/Phone&Email OTP、多身份防锁死、多设备会话、直兑邀请、16 表 RLS 隔离 | [domains/auth-tenancy.md](domains/auth-tenancy.md) |
+| 短链、标签与缓存 | 随机短码与自定义短码、自定义品牌域名与 DNS TXT 验证、CRUD/批量操作/排序、月创建配额、4 态优先级、乐观锁、30 天回收站、多对多标签（`FOR SHARE`）、`pg_trgm` 双路搜索、CSV 流式导出/异步导入、多域名 L1+L2 读缓存 | [domains/links.md](domains/links.md) |
+| 认证、多身份与多租户 | 双轨鉴权（API Key vs 会话+CSRF）、RBAC、OIDC/GitHub/Phone&Email OTP、多身份防锁死、多设备会话、直兑邀请、17 表 RLS 隔离 | [domains/auth-tenancy.md](domains/auth-tenancy.md) |
 | 点击分析与分区治理 | 按链分片异步并行写入、Bot 去噪、6 维体系、零 I/O GeoIP、按天盐 UV、`tenant_dimension_daily` 租户维度预聚合、日/小时表月分区淘汰、单链统计与组织宏观看板 | [domains/analytics.md](domains/analytics.md) |
 | 后台任务与集成 | `jobs` Outbox（`SKIP LOCKED`/`kind` 白名单/Fencing Token）、`link.bulk_import`（`unnest` 分块）、4 层 URL 风控漏斗（`safehttp`+GSB+LLM）、Webhook 签名熔断、邀请邮件、审计分区检索/导出 | [domains/jobs-integrations.md](domains/jobs-integrations.md) |
 | 平台底座与契约 | 运维端口、HTTP 两段洋葱链、扁平错误模型、`csvx` 流式 CSV 导出、OpenAPI 3.1、`Idempotency-Key`、分布式 Redis 限流、分层配置与 Logs/Metrics/Traces | [domains/platform.md](domains/platform.md) |
@@ -37,7 +37,7 @@ ori/
 ├── cmd/redirector/      # 公开跳转进程
 ├── cmd/console/         # 管理进程：serve / worker（按 feature_*.go 垂直装配）与运维 CLI
 ├── cmd/migrate/         # 数据库迁移（HTTP 进程启动时不执行迁移）
-├── api/openapi.yaml     # 【唯一契约源】全量 HTTP 路由、Schema 与 74 个 ErrorCode
+├── api/openapi.yaml     # 【唯一契约源】全量 HTTP 路由、Schema 与 85 个 ErrorCode
 ├── config.example.yaml  # 【唯一默认配置模板】结构化 YAML 参数与内置默认值
 ├── migrations/          # 【唯一 DDL 源】golang-migrate up/down SQL 与 RLS/分区定义
 ├── internal/
@@ -63,9 +63,9 @@ ori/
 │   ├── console/         # 控制面 HTTP 壳层（路由、capabilities、AuthMethod/Module 底座、鉴权、CSRF、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
 │   ├── demo/            # 演示环境种子初始化与隔离清理（console demo seed [--reset]）
 │   ├── tenant/          # 租户（组织）领域模型
-│   ├── audit/           # 审计领域模型、29 类动作与 8 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块含流式导出）
+│   ├── audit/           # 审计领域模型、32 类动作与 9 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块含流式导出）
 │   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化；子包 oauth/、identitypg/、identityapi/、invitejob/ 与测试假提供方
-│   ├── link/            # 短链垂直域：模型/8 位 Base62 短码/状态机；子包 redirect/、linkpg/、linkapi/、linkcache/、linkmetrics/、linkmem/
+│   ├── link/            # 短链垂直域：模型/短码与域名校验/状态机；子包 redirect/、linkpg/、linkapi/、domainjob/、linkcache/、linkmetrics/、linkmem/
 │   ├── bulkimport/      # CSV 批量导入垂直切片：上传受理、分块 unnest 落库、错误明细导出、清理任务与 HTTP/Worker 模块
 │   ├── analytics/       # 点击分析垂直切片：单链统计、组织看板、StatsPartitions、PurgeHook；子包 analytics/click/ 为 Bot 过滤/6 维分类/异步 ClickRecorder
 │   ├── risk/            # 分层 URL 风控漏斗（L0 规则 + L1 GSB + L2 HTML 净文本 + L3 LLM）、scan 作业与 TxHook
@@ -81,7 +81,7 @@ ori/
 ```txt
 platform/*            -> 仅允许标准库、第三方库与 platform/* 内部单向依赖（严格零业务包依赖）
 cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,redisdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/click
-cmd/console           -> console(/consolepg), demo, platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/linkcache,/linkmetrics), bulkimport, analytics, risk, webhook, sse
+cmd/console           -> console(/consolepg), demo, platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/domainjob,/linkcache,/linkmetrics), bulkimport, analytics, risk, webhook, sse
 platform/buildinfo    -> 标准库
 platform/csvx         -> 标准库（零 internal/* 与存储/OTel 依赖）
 audit/link/tenant     -> 标准库（零 OTel）
@@ -108,6 +108,7 @@ link/linkcache        -> link, platform/logx, go-redis, otter/v2, prometheus, OT
 link/linkmetrics      -> link, prometheus, OTel API
 link/linkpg           -> platform/pgdb, pgtx, link/redirect, audit, link, tenant, OTel API
 link/linkapi          -> console, platform/(httpx,csvx), identity, link
+link/domainjob        -> link, platform/(events,job,logx)
 bulkimport            -> console, platform/(pgdb,httpx,csvx,events,job), pgtx, audit, identity, link, tenant, prometheus
 console               -> 标准库, platform/(httpx,logx,ratelimit/redisrl), audit, identity, link（零 PG/job/mailer/sms/safehttp/bulkimport/analytics/webhook/risk/events/sse 与 link 子包依赖）
 console/consolepg     -> platform/pgdb, pgtx, console
@@ -124,10 +125,10 @@ risk                  -> platform/(safehttp,events,job), pgtx, link/linkcache, a
 ### 跳转（`redirector`）
 
 ```txt
-GET /r/{code} (同配 HEAD)
+GET /r/{code} 或 <custom-host>/{slug} (同配 HEAD)
   -> observe (X-Request-Id / ClientIP / 访问日志 / HTTP 指标 / OTel Span) -> recoverer -> timeout
-  -> 校验 8 位 Base62 短码（非法直接 404）
-  -> store.GetByCode (linkcache.Reader -> linkmetrics.Reader -> redirect.Store)
+  -> Host 分流与格式校验（默认域走 /r/{code} 8 位/Slug 路由；自定义域核验 verified 且校验 Slug 与保留路径，非法直接 404）
+  -> store.GetByCode / GetByHostAndCode (L1 otter + L2 linkcache.Reader -> linkmetrics.Reader -> redirect.Store)
   -> 若客户端未断开且为 GET 且开启统计: click.NewClick (6 维/Bot/GeoIP/UV) -> clicks.Record (非阻塞)
   -> 302 Location: l.URL (内部 ?qr=1 不透传)
 ```

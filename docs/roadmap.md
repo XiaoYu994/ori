@@ -8,13 +8,6 @@
 
 每个需求开工前必须打通：**UI 入口（含能力降级） → `api/openapi.yaml` 契约 → 事务与 RLS/审计/缓存 → 异步清理 → 并发/异常/实证测试**，收尾运行 `make selfcheck` 与 `make web-check` 并 Upsert 对应域文档。
 
-### 闭环 D1：自定义品牌域名与自定义短码（Expand-Contract 零停机演进）
-
-- **目标**：支撑租户品牌域名短链（如 `go.acme.com/launch`）与自定义后缀。
-- **核心设计**：
-  - `domains` 表（开 RLS，`UNIQUE (host) WHERE deleted_at IS NULL`）+ `domain.verify_dns` 后台 TXT 验证；自定义 `slug` 保留路径黑名单与 `409` 冲突；域名下线校验活跃短链与缓存批量驱逐；`redirector` 严格白名单校验 `Host` 防 Host Header 注入；
-  - **在线零停机迁移三步（Expand-Contract）**：① Expand：`links` 加可空 `domain_id`、`CREATE UNIQUE INDEX CONCURRENTLY (COALESCE(domain_id, 0), code) WHERE deleted_at IS NULL` 与 `NOT VALID` + `VALIDATE CONSTRAINT`；② Dual-Read/Write：`(Host, code)` 查库与多域名缓存键 `ori:v2:link:<host>:<code>`；③ Contract：确认无旧流量后删全局 `links_code_key`。
-
 ### 闭环 D2：套餐订阅、额度包账本与平台级租户治理
 
 - **目标**：由套餐与不可变账本动态驱动配额/限流/保留期，补齐平台冻结与动态风控规则。
@@ -39,7 +32,7 @@
 | --- | --- |
 | 窗口函数、7 日均线、`GROUPING SETS` + `FILTER`、`generate_series` | 闭环 C1（已实现，见 [analytics.md](domains/analytics.md)） |
 | 批量写入吞吐（`unnest` vs `COPY`）与 Keyset 流式分页 | 闭环 C3（已实现，见 [links.md](domains/links.md) 与 [C3 复盘](postmortems/2026-11-29-c3-bulk-import-unnest-vs-copy-and-streaming-export.md)） |
-| Expand-Contract 零停机迁移、`CONCURRENTLY`、`NOT VALID` / `VALIDATE` | 闭环 D1（多域名短码） |
+| Expand-Contract 零停机迁移、`CONCURRENTLY`、`NOT VALID` / `VALIDATE` | 闭环 D1（已实现，见 [links.md](domains/links.md)） |
 | `EXCLUDE USING gist` 时间区间排他约束与 Append-Only 账本流水 | 闭环 D2（订阅与额度账本） |
 
 ---
@@ -73,3 +66,4 @@
 - [x] **体验与治理完善 + 一键演示环境**：短链自动抓取标题（`internal/platform/webmeta` + `POST /api/v1/links/fetch-title`）与 `unique_visitors` 原子维护及排序（迁移 `030`）、组织重命名/退出/软删解散与 `tenant.purge` 异步回收（迁移 `031`）、`audit_logs` `actor_kind`/`actor_id` 过滤与 Webhook `link.restored` / `429 Retry-After` 完善（迁移 `032`），以及 `console demo seed [--reset]` + `DemoAuthMethod`（`DEMO_MODE`）+ `make demo` 一键演示栈（[links.md](domains/links.md)、[analytics.md](domains/analytics.md)、[auth-tenancy.md](domains/auth-tenancy.md)、[jobs-integrations.md](domains/jobs-integrations.md)、[platform.md](domains/platform.md)）
 - [x] **点击分片并行落库与分析表结构深度调优**：`click.Recorder` 按 `LinkID` 分片并行写入 + 点击事务级 `synchronous_commit = off`（实测写吞吐提升 `3.7x ~ 8.3x`）、迁移 `033` 引入按月分区与 RLS 保护的 `tenant_dimension_daily` 租户维度预聚合表（16 表 RLS，组织看板维度聚合提速 `180.5x`）、重建 `idx_links_tenant_expiring` 覆盖 `expires_at` 消除 `status=expired` 全表扫描、单链统计单遍窗口查询与零访客表扫描，以及 `linkcache.DeleteCodes` 缓存键事实源收口（[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)、[analytics.md](domains/analytics.md)、[links.md](domains/links.md)、[分片与预聚合调优复盘](postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)）
 - [x] **跳转读路径 L1 近端缓存与跨副本 Pub/Sub 失效**：基于 `otter/v2` 在 `redirector` 落地有界进程内 L1 缓存（默认 `32768` 条、正 `30s`/负 `10s`）+ Pipeline 零额外 RTT 广播失效（`ori:link:inv`）+ 64 分片无锁 `invSeq` 双检防脏回填 + 断连清空自动旁路；真实 Redis 7 对拍缓存并发提速 `663x`（`0 allocs/op`）、全栈 64 并发 HTTP 302 提速 `2.42x+`（`72.0k req/s`）且 Redis 读命令直降 `-99.999%`（[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)、[links.md](domains/links.md)、[L1 近端缓存实证](postmortems/2026-12-02-l1-local-cache-and-pubsub-invalidation.md)）
+- [x] **闭环 D1：自定义品牌域名与自定义短码（Expand-Contract 零停机演进）**：通过迁移 `034..037` 完成零停机 Expand-Contract（第 17 张 RLS 表 `domains`、`links.domain_id`、`CONCURRENTLY` 组合唯一索引 `(COALESCE(domain_id, 0), code)`、`VALIDATE CONSTRAINT` 与旧约束收缩）；`redirector` 支持默认域 `/r/*` 与已验证品牌域 `/{slug}`（`/internal/tls-ask` 对接生产 `Caddyfile` 按需 ACME TLS）、`ori:v2:link:<host>:<code>` 升维两级缓存及 `InvalidateDomain` 驱逐；`console` 与 `worker` 落地 `/api/v1/domains*`、自定义短码 `3..64` 位与保留路径黑名单、`?domain_id=` 歧义消除、`domain.verify` DNS TXT 异步核验与 SSE 推送，以及前端品牌域名管理页与多域名交互（[links.md](domains/links.md)、[auth-tenancy.md](domains/auth-tenancy.md)、[jobs-integrations.md](domains/jobs-integrations.md)、[platform.md](domains/platform.md)）
