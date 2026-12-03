@@ -10,20 +10,21 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ori/internal/demo"
+	"ori/internal/link"
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/job"
 )
 
 const demoRedisDeleteTimeout = 2 * time.Second
 
-// invalidateDemoCodesInRedis 删除被重置的演示短链缓存键，使旧状态立即可重新生效而不写入负缓存。
-func invalidateDemoCodesInRedis(ctx context.Context, rdb *redis.Client, codes []string) {
-	if rdb == nil || len(codes) == 0 {
+// invalidateDemoTargetsInRedis 删除被重置的演示短链缓存键，使旧状态立即可重新生效而不写入负缓存。
+func invalidateDemoTargetsInRedis(ctx context.Context, rdb *redis.Client, targets []link.CacheTarget) {
+	if rdb == nil || len(targets) == 0 {
 		return
 	}
 	delCtx, cancel := context.WithTimeout(ctx, demoRedisDeleteTimeout)
 	defer cancel()
-	_ = linkcache.DeleteCodes(delCtx, rdb, codes)
+	_ = linkcache.DeleteTargets(delCtx, rdb, targets)
 }
 
 /*
@@ -31,13 +32,13 @@ demoWorkerModule 在显式配置 DEMO_RESET_INTERVAL（worker.demo.reset_interva
 周期执行 demo.Seed(Reset: true) 并清理对应短码缓存，防止公网演示站数据长期被破坏。
 */
 type demoWorkerModule struct {
-	db               *sql.DB
-	rdb              *redis.Client
-	resetInterval    time.Duration
-	webhookSecretKey string
-	seed             func(context.Context, *sql.DB, demo.SeedOptions) (demo.SeedResult, error)
-	invalidateCodes  func(context.Context, []string)
-	logger           *slog.Logger
+	db                *sql.DB
+	rdb               *redis.Client
+	resetInterval     time.Duration
+	webhookSecretKey  string
+	seed              func(context.Context, *sql.DB, demo.SeedOptions) (demo.SeedResult, error)
+	invalidateTargets func(context.Context, []link.CacheTarget)
+	logger            *slog.Logger
 }
 
 func (m demoWorkerModule) Name() string { return "demo" }
@@ -53,10 +54,10 @@ func (m demoWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		}
 		seedFn = demo.Seed
 	}
-	invalidate := m.invalidateCodes
+	invalidate := m.invalidateTargets
 	if invalidate == nil {
-		invalidate = func(ctx context.Context, codes []string) {
-			invalidateDemoCodesInRedis(ctx, m.rdb, codes)
+		invalidate = func(ctx context.Context, targets []link.CacheTarget) {
+			invalidateDemoTargetsInRedis(ctx, m.rdb, targets)
 		}
 	}
 
@@ -71,11 +72,11 @@ func (m demoWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 			if err != nil {
 				return 0, err
 			}
-			invalidate(ctx, res.DeletedCodes)
+			invalidate(ctx, res.DeletedTargets)
 			if m.logger != nil {
 				m.logger.InfoContext(ctx, "demo periodic reset completed",
 					"links", res.LinksSeeded,
-					"deleted_codes", len(res.DeletedCodes),
+					"deleted_targets", len(res.DeletedTargets),
 					"reset_interval", m.resetInterval,
 				)
 			}

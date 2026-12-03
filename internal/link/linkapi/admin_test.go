@@ -103,7 +103,7 @@ func TestListLinksBadQuery(t *testing.T) {
 
 func TestGetLink(t *testing.T) {
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	admin := &stubAdmin{getFn: func(_ context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+	admin := &stubAdmin{getFn: func(_ context.Context, tenantID int64, code string, _ *int64) (*link.AdminLink, error) {
 		if tenantID != 1 {
 			t.Errorf("tenant = %d, want 1", tenantID)
 		}
@@ -140,11 +140,11 @@ func TestGetLink(t *testing.T) {
 }
 
 func TestGetLinkRejectsInvalidCode(t *testing.T) {
-	admin := &stubAdmin{getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
+	admin := &stubAdmin{getFn: func(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 		t.Fatal("store was called for an invalid code")
 		return nil, nil
 	}}
-	rec := doAdminRequest(t, newAdminTestServer(admin).Routes(), http.MethodGet, "/api/v1/links/short", "")
+	rec := doAdminRequest(t, newAdminTestServer(admin).Routes(), http.MethodGet, "/api/v1/links/x", "")
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
@@ -154,7 +154,7 @@ func TestUpdateLink(t *testing.T) {
 	future := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	var gotCode string
 	var gotUpdate link.Update
-	admin := &stubAdmin{updFn: func(_ context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
+	admin := &stubAdmin{updFn: func(_ context.Context, tenantID int64, code string, _ *int64, u link.Update) (*link.AdminLink, error) {
 		if tenantID != 1 {
 			t.Errorf("tenant = %d, want 1", tenantID)
 		}
@@ -200,7 +200,7 @@ func TestUpdateLink(t *testing.T) {
 
 func TestUpdateLinkClearExpiresAt(t *testing.T) {
 	var got link.Update
-	admin := &stubAdmin{updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+	admin := &stubAdmin{updFn: func(_ context.Context, _ int64, code string, _ *int64, u link.Update) (*link.AdminLink, error) {
 		got = u
 		return &link.AdminLink{Link: link.Link{ID: 7, Code: code, URL: "https://example.com"}}, nil
 	}}
@@ -215,7 +215,7 @@ func TestUpdateLinkClearExpiresAt(t *testing.T) {
 }
 
 func TestUpdateLinkBadRequest(t *testing.T) {
-	admin := &stubAdmin{updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+	admin := &stubAdmin{updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 		t.Fatal("store was called for an invalid update")
 		return nil, nil
 	}}
@@ -267,7 +267,7 @@ func TestUpdateLinkBadRequest(t *testing.T) {
 }
 
 func TestUpdateLinkNotFound(t *testing.T) {
-	admin := &stubAdmin{updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+	admin := &stubAdmin{updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 		return nil, link.ErrNotFound
 	}}
 	rec := doAdminRequest(t, newAdminTestServer(admin).Routes(), http.MethodPatch,
@@ -292,7 +292,7 @@ func TestUpdateLinkDisabled(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got link.Update
-			admin := &stubAdmin{updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+			admin := &stubAdmin{updFn: func(_ context.Context, _ int64, code string, _ *int64, u link.Update) (*link.AdminLink, error) {
 				got = u
 				result := link.AdminLink{Link: link.Link{ID: 7, Code: code, URL: "https://example.com"}}
 				if tt.disabled {
@@ -325,7 +325,7 @@ func TestUpdateLinkDisabled(t *testing.T) {
 
 func TestUpdateLinkDisabledWithOtherFields(t *testing.T) {
 	var got link.Update
-	admin := &stubAdmin{updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+	admin := &stubAdmin{updFn: func(_ context.Context, _ int64, code string, _ *int64, u link.Update) (*link.AdminLink, error) {
 		got = u
 		return &link.AdminLink{Link: link.Link{ID: 7, Code: code, URL: *u.URL}}, nil
 	}}
@@ -344,10 +344,10 @@ func TestUpdateLinkDisabledWithOtherFields(t *testing.T) {
 
 func TestBannedLinkForbidden(t *testing.T) {
 	admin := &stubAdmin{
-		updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+		updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 			return nil, link.ErrBanned
 		},
-		delFn: func(context.Context, int64, string) error { return link.ErrBanned },
+		delFn: func(context.Context, int64, string, *int64) (string, error) { return "", link.ErrBanned },
 	}
 	handler := newAdminTestServer(admin).Routes()
 
@@ -410,7 +410,7 @@ func TestLinkResponseStates(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			admin := &stubAdmin{getFn: func(_ context.Context, _ int64, code string) (*link.AdminLink, error) {
+			admin := &stubAdmin{getFn: func(_ context.Context, _ int64, code string, _ *int64) (*link.AdminLink, error) {
 				l := tt.link
 				l.ID = 7
 				l.Code = code
@@ -451,12 +451,12 @@ func TestLinkResponseStates(t *testing.T) {
 
 func TestDeleteLink(t *testing.T) {
 	var gotCode string
-	admin := &stubAdmin{delFn: func(_ context.Context, tenantID int64, code string) error {
+	admin := &stubAdmin{delFn: func(_ context.Context, tenantID int64, code string, _ *int64) (string, error) {
 		if tenantID != 1 {
 			t.Errorf("tenant = %d, want 1", tenantID)
 		}
 		gotCode = code
-		return nil
+		return "", nil
 	}}
 	handler := newAdminTestServer(admin).Routes()
 
@@ -473,7 +473,7 @@ func TestDeleteLink(t *testing.T) {
 }
 
 func TestDeleteLinkNotFound(t *testing.T) {
-	admin := &stubAdmin{delFn: func(context.Context, int64, string) error { return link.ErrNotFound }}
+	admin := &stubAdmin{delFn: func(context.Context, int64, string, *int64) (string, error) { return "", link.ErrNotFound }}
 	rec := doAdminRequest(t, newAdminTestServer(admin).Routes(), http.MethodDelete, "/api/v1/links/AbC123xy", "")
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -504,7 +504,7 @@ func TestAdminRoutesRequireAPIKey(t *testing.T) {
 }
 
 func TestAdminStoreErrorIs500(t *testing.T) {
-	admin := &stubAdmin{getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
+	admin := &stubAdmin{getFn: func(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 		return nil, errors.New("db down")
 	}}
 	rec := doAdminRequest(t, newAdminTestServer(admin).Routes(), http.MethodGet, "/api/v1/links/AbC123xy", "")
@@ -581,7 +581,7 @@ func TestAdminCollaborationETagAndConflict(t *testing.T) {
 	t.Run("GET ETag, PATCH title/expected_version and 409 Conflict", func(t *testing.T) {
 		uid := int64(42)
 		admin := &stubAdmin{
-			getFn: func(_ context.Context, _ int64, code string) (*link.AdminLink, error) {
+			getFn: func(_ context.Context, _ int64, code string, _ *int64) (*link.AdminLink, error) {
 				return &link.AdminLink{
 					Link: link.Link{
 						ID:        9,
@@ -594,7 +594,7 @@ func TestAdminCollaborationETagAndConflict(t *testing.T) {
 					Creator: &link.Creator{ID: 42, Name: "Alice", Email: "alice@example.com"},
 				}, nil
 			},
-			updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+			updFn: func(_ context.Context, _ int64, code string, _ *int64, u link.Update) (*link.AdminLink, error) {
 				if u.ExpectedVersion == nil || *u.ExpectedVersion != 2 {
 					return nil, link.ErrVersionConflict
 				}
@@ -686,7 +686,7 @@ func TestAdminTrashListRestoreAndPermanentDelete(t *testing.T) {
 
 	t.Run("restore and permanent delete permissions and statuses", func(t *testing.T) {
 		admin := &stubAdmin{
-			restoreFn: func(_ context.Context, _ int64, code string) (*link.AdminLink, error) {
+			restoreFn: func(_ context.Context, _ int64, code string, _ *int64) (*link.AdminLink, error) {
 				switch code {
 				case "Ban11111":
 					return nil, link.ErrBanned
@@ -696,14 +696,14 @@ func TestAdminTrashListRestoreAndPermanentDelete(t *testing.T) {
 					return &link.AdminLink{Link: link.Link{ID: 7, Code: code, URL: "https://example.com/r", Version: 3}}, nil
 				}
 			},
-			purgeFn: func(_ context.Context, _ int64, code string) error {
+			purgeFn: func(_ context.Context, _ int64, code string, _ *int64) (string, error) {
 				switch code {
 				case "Ban11111":
-					return link.ErrBanned
+					return "", link.ErrBanned
 				case "Miss1111":
-					return link.ErrNotFound
+					return "", link.ErrNotFound
 				default:
-					return nil
+					return "", nil
 				}
 			},
 		}
@@ -813,7 +813,7 @@ func TestAdminLinkTagsCreateUpdateAndList(t *testing.T) {
 	t.Run("PATCH tag_ids replace, clear and invalid mapping", func(t *testing.T) {
 		var captured link.Update
 		admin := &stubAdmin{
-			updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+			updFn: func(_ context.Context, _ int64, code string, _ *int64, u link.Update) (*link.AdminLink, error) {
 				captured = u
 				if u.TagIDs != nil && len(*u.TagIDs) == 1 && (*u.TagIDs)[0] == 404 {
 					return nil, link.ErrInvalidTagIDs

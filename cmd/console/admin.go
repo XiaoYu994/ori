@@ -32,8 +32,8 @@ const usageText = `用法:
   console tenant show --tenant ID
   console tenant set --tenant ID [--link-quota N] [--rate-limit N]
   console member invite --tenant ID [--email EMAIL] --role ROLE [--expires RFC3339]
-  console link ban --code CODE --reason REASON
-  console link unban --code CODE
+  console link ban --code CODE [--domain HOST] --reason REASON
+  console link unban --code CODE [--domain HOST]
   console demo seed [--reset]
 
 --config FILE 指定共享 YAML 配置文件路径（优先级高于 ORI_CONFIG）。
@@ -76,8 +76,8 @@ linkStore 是 link 命令用到的下架能力。它背后是 linkcache.Store：
 先写 PostgreSQL，再维护 Redis，缓存写失败会返回 linkcache.ErrNotUpdated。
 */
 type linkStore interface {
-	Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	Unban(ctx context.Context, code string) (*link.Link, error)
+	Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	Unban(ctx context.Context, host, code string) (*link.Link, error)
 }
 
 type command func(ctx context.Context, store adminStore, stdout io.Writer) error
@@ -172,10 +172,23 @@ func parseLinkCommand(args []string, stderr io.Writer) (linkCommand, error) {
 	return nil, errUsage
 }
 
+func parseLinkDomain(raw string, stderr io.Writer) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	host, err := link.NormalizeHost(raw)
+	if err != nil {
+		writeUsage(stderr)
+		return "", false
+	}
+	return host, true
+}
+
 // parseLinkBan 要求短码和合法的封禁原因；来源固定是平台运维。
 func parseLinkBan(args []string, stderr io.Writer) (linkCommand, error) {
 	fs := newFlagSet("link ban", stderr)
 	code := fs.String("code", "", "短码")
+	domain := fs.String("domain", "", "自定义域名，省略时定位默认域名短码")
 	reason := fs.String("reason", "", "封禁原因")
 	if ok, err := parseFlags(fs, args, stderr); !ok {
 		return nil, err
@@ -185,9 +198,13 @@ func parseLinkBan(args []string, stderr io.Writer) (linkCommand, error) {
 		writeUsage(stderr)
 		return nil, errUsage
 	}
+	domainValue, ok := parseLinkDomain(*domain, stderr)
+	if !ok {
+		return nil, errUsage
+	}
 	codeValue := *code
 	return func(ctx context.Context, links linkStore, stdout io.Writer) error {
-		banned, err := links.Ban(ctx, codeValue, banReason, link.BanSourceOperator)
+		banned, err := links.Ban(ctx, domainValue, codeValue, banReason, link.BanSourceOperator)
 		if err != nil {
 			return explainTakedownError("封禁", codeValue, err)
 		}
@@ -198,6 +215,7 @@ func parseLinkBan(args []string, stderr io.Writer) (linkCommand, error) {
 func parseLinkUnban(args []string, stderr io.Writer) (linkCommand, error) {
 	fs := newFlagSet("link unban", stderr)
 	code := fs.String("code", "", "短码")
+	domain := fs.String("domain", "", "自定义域名，省略时定位默认域名短码")
 	if ok, err := parseFlags(fs, args, stderr); !ok {
 		return nil, err
 	}
@@ -205,9 +223,13 @@ func parseLinkUnban(args []string, stderr io.Writer) (linkCommand, error) {
 		writeUsage(stderr)
 		return nil, errUsage
 	}
+	domainValue, ok := parseLinkDomain(*domain, stderr)
+	if !ok {
+		return nil, errUsage
+	}
 	codeValue := *code
 	return func(ctx context.Context, links linkStore, stdout io.Writer) error {
-		unbanned, err := links.Unban(ctx, codeValue)
+		unbanned, err := links.Unban(ctx, domainValue, codeValue)
 		if err != nil {
 			return explainTakedownError("解封", codeValue, err)
 		}

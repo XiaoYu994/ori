@@ -65,7 +65,7 @@ func (h *linkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		logx.AddAttrs(r.Context(), slog.Bool("disabled", *update.Disabled))
 	}
 
-	updated, err := h.admin.Update(r.Context(), p.Tenant.ID, code, update)
+	updated, err := h.admin.Update(r.Context(), p.Tenant.ID, code, nil, update)
 	if err != nil {
 		h.handleAdminStoreError(w, r, "update link", err, code)
 		return

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"ori/internal/audit"
@@ -12,36 +13,46 @@ import (
 )
 
 const (
-	lockLinksByCodesForBulkSQL = `SELECT ` + linkColumns + `
-FROM links
-WHERE tenant_id = $1 AND code = ANY($2::text[])
-ORDER BY id ASC
-FOR UPDATE`
+	lockLinksByCodesForBulkBaseSQL = `SELECT ` + aliasedLinkColumns + `
+FROM links l` + domainJoin + `
+WHERE l.tenant_id = $1 AND l.code = ANY($2::text[])`
 
 	loadExistingLinkTagIDsSQL = `SELECT link_id, tag_id
 FROM link_tags
 WHERE tenant_id = $1 AND link_id = ANY($2::bigint[])
 ORDER BY link_id ASC, tag_id ASC`
 
-	bulkToggleDisabledSQL = `UPDATE links
-SET disabled_at = CASE WHEN $1 THEN COALESCE(disabled_at, now()) ELSE NULL END,
-    version = version + 1,
-    updated_at = now()
-WHERE id = $2 AND deleted_at IS NULL AND banned_at IS NULL
-RETURNING ` + linkColumns + `, updated_at`
+	bulkToggleDisabledSQL = `WITH upd AS (
+    UPDATE links
+    SET disabled_at = CASE WHEN $1 THEN COALESCE(disabled_at, now()) ELSE NULL END,
+        version = version + 1,
+        updated_at = now()
+    WHERE id = $2 AND deleted_at IS NULL AND banned_at IS NULL
+    RETURNING ` + linkColumns + `, updated_at
+)
+SELECT ` + aliasedLinkColumns + `, l.updated_at
+FROM upd l` + domainJoin
 
-	bulkBumpLinkVersionSQL = `UPDATE links
-SET version = version + 1,
-    updated_at = now()
-WHERE id = $1 AND deleted_at IS NULL AND banned_at IS NULL
-RETURNING ` + linkColumns + `, updated_at`
+	bulkBumpLinkVersionSQL = `WITH upd AS (
+    UPDATE links
+    SET version = version + 1,
+        updated_at = now()
+    WHERE id = $1 AND deleted_at IS NULL AND banned_at IS NULL
+    RETURNING ` + linkColumns + `, updated_at
+)
+SELECT ` + aliasedLinkColumns + `, l.updated_at
+FROM upd l` + domainJoin
 
-	bulkRestoreLinkSQL = `UPDATE links
-SET deleted_at = NULL,
-    version = version + 1,
-    updated_at = now()
-WHERE id = $1 AND deleted_at IS NOT NULL AND banned_at IS NULL
-RETURNING ` + linkColumns + `, updated_at`
+	bulkRestoreLinkSQL = `WITH upd AS (
+    UPDATE links
+    SET deleted_at = NULL,
+        version = version + 1,
+        updated_at = now()
+    WHERE id = $1 AND deleted_at IS NOT NULL AND banned_at IS NULL
+    RETURNING ` + linkColumns + `, updated_at
+)
+SELECT ` + aliasedLinkColumns + `, l.updated_at
+FROM upd l` + domainJoin
 
 	deleteSpecificLinkTagsSQL = `DELETE FROM link_tags
 WHERE tenant_id = $1 AND link_id = $2 AND tag_id = ANY($3::bigint[])`
@@ -50,6 +61,7 @@ WHERE tenant_id = $1 AND link_id = $2 AND tag_id = ANY($3::bigint[])`
 /*
 BulkAction 在单个租户 RLS 事务内按 id ASC 全局锁序对最多 100 条短链执行批量状态切换、回收站清理或标签调整：
   - tag_ids 不合法或存在越权标签时整笔事务回滚并返回 link.ErrInvalidTagIDs；
+  - 支持可选 req.DomainID 作用域过滤；未传 domain_id 且跨域名同名时将对应短码记入 Failed（link.ErrAmbiguousCode）；
   - 单条短链遇不存在、已封禁、状态不匹配或合并标签超限时记入 Failed 并继续处理其余合规短链，返回部分成功结果。
 */
 func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
@@ -63,7 +75,7 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 	if err != nil {
 		return nil, err
 	}
-	if tenantID <= 0 {
+	if tenantID <= 0 || (req.DomainID != nil && *req.DomainID < 0) {
 		res := &link.BulkActionResult{
 			Action:    req.Action,
 			Requested: len(codes),
@@ -81,7 +93,7 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 	}
 
 	err = s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
-		lockedByCode, lockedIDs, lockErr := lockLinksForBulkTx(ctx, tx, tenantID, codes)
+		lockedByCode, ambiguousCodes, lockedIDs, lockErr := lockLinksForBulkTx(ctx, tx, tenantID, codes, req.DomainID)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -106,6 +118,10 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 
 		var purgedLinkIDs []int64
 		for _, code := range codes {
+			if _, isAmbiguous := ambiguousCodes[code]; isAmbiguous {
+				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrAmbiguousCode})
+				continue
+			}
 			cur, ok := lockedByCode[code]
 			if !ok {
 				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrNotFound})
@@ -155,27 +171,53 @@ func isTrashedBulkAction(action link.BulkAction) bool {
 	return action == link.BulkActionRestore || action == link.BulkActionPermanentDelete
 }
 
-func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string) (map[string]link.Link, []int64, error) {
-	rows, err := tx.QueryContext(ctx, lockLinksByCodesForBulkSQL, tenantID, codes)
+func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64) (map[string]link.Link, map[string]struct{}, []int64, error) {
+	var b strings.Builder
+	b.WriteString(lockLinksByCodesForBulkBaseSQL)
+	args := []any{tenantID, codes}
+	if err := appendDomainIDFilter(&b, &args, domainID); err != nil {
+		return nil, nil, nil, fmt.Errorf("bulk link action: %w", err)
+	}
+	b.WriteString("\nORDER BY l.id ASC\nFOR UPDATE OF l")
+
+	rows, err := tx.QueryContext(ctx, b.String(), args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bulk link action: lock links: %w", err)
+		return nil, nil, nil, fmt.Errorf("bulk link action: lock links: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	byCode := make(map[string]link.Link, len(codes))
-	ids := make([]int64, 0, len(codes))
+	var ambiguous map[string]struct{}
 	for rows.Next() {
 		l, scanErr := scanLink(rows)
 		if scanErr != nil {
-			return nil, nil, fmt.Errorf("bulk link action: scan link: %w", scanErr)
+			return nil, nil, nil, fmt.Errorf("bulk link action: scan link: %w", scanErr)
+		}
+		if domainID == nil {
+			if _, dup := ambiguous[l.Code]; dup {
+				continue
+			}
+			if _, exists := byCode[l.Code]; exists {
+				if ambiguous == nil {
+					ambiguous = make(map[string]struct{})
+				}
+				ambiguous[l.Code] = struct{}{}
+				delete(byCode, l.Code)
+				continue
+			}
 		}
 		byCode[l.Code] = *l
-		ids = append(ids, l.ID)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("bulk link action: iterate locked links: %w", err)
+		return nil, nil, nil, fmt.Errorf("bulk link action: iterate locked links: %w", err)
 	}
-	return byCode, ids, nil
+	ids := make([]int64, 0, len(byCode))
+	for _, code := range codes {
+		if l, ok := byCode[code]; ok {
+			ids = append(ids, l.ID)
+		}
+	}
+	return byCode, ambiguous, ids, nil
 }
 
 func loadExistingLinkTagSetsTx(ctx context.Context, tx *sql.Tx, tenantID int64, linkIDs []int64) (map[int64]map[int64]struct{}, error) {
@@ -229,13 +271,18 @@ func (s *Store) applyBulkItemTx(
 		if err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
 		}
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, map[string]any{
+		auditMeta := map[string]any{
 			"link_id":  rowLink.ID,
 			"fields":   []string{"disabled"},
 			"disabled": disable,
 			"version":  rowLink.Version,
 			"bulk":     true,
-		}); err != nil {
+		}
+		if rowLink.DomainID != nil {
+			auditMeta["domain_id"] = *rowLink.DomainID
+			auditMeta["host"] = rowLink.DomainHost
+		}
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.UpdatedEvent{
@@ -254,20 +301,27 @@ func (s *Store) applyBulkItemTx(
 			return link.Link{}, nil, fmt.Errorf("bulk link action (delete %s): %w", cur.Code, err)
 		}
 		deletedAt = deletedAt.UTC()
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkDelete, audit.TargetLink, cur.Code, map[string]any{
+		auditMeta := map[string]any{
 			"link_id": cur.ID,
 			"url":     cur.URL,
 			"soft":    true,
 			"bulk":    true,
-		}); err != nil {
+		}
+		if cur.DomainID != nil {
+			auditMeta["domain_id"] = *cur.DomainID
+			auditMeta["host"] = cur.DomainHost
+		}
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkDelete, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (delete %s): %w", cur.Code, err)
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.DeletedEvent{
-			TenantID:  tenantID,
-			LinkID:    cur.ID,
-			Code:      cur.Code,
-			URL:       cur.URL,
-			DeletedAt: deletedAt,
+			TenantID:   tenantID,
+			LinkID:     cur.ID,
+			DomainID:   cur.DomainID,
+			DomainHost: cur.DomainHost,
+			Code:       cur.Code,
+			URL:        cur.URL,
+			DeletedAt:  deletedAt,
 		}); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (delete %s): %w", cur.Code, err)
 		}
@@ -279,12 +333,17 @@ func (s *Store) applyBulkItemTx(
 		if err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (restore %s): %w", cur.Code, err)
 		}
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkRestore, audit.TargetLink, cur.Code, map[string]any{
+		auditMeta := map[string]any{
 			"link_id": rowLink.ID,
 			"url":     rowLink.URL,
 			"version": rowLink.Version,
 			"bulk":    true,
-		}); err != nil {
+		}
+		if rowLink.DomainID != nil {
+			auditMeta["domain_id"] = *rowLink.DomainID
+			auditMeta["host"] = rowLink.DomainHost
+		}
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkRestore, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (restore %s): %w", cur.Code, err)
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.RestoredEvent{
@@ -301,20 +360,27 @@ func (s *Store) applyBulkItemTx(
 			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)
 		}
 		purgedAt = purgedAt.UTC()
-		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, cur.Code, map[string]any{
+		auditMeta := map[string]any{
 			"link_id": cur.ID,
 			"url":     cur.URL,
 			"trigger": "manual",
 			"bulk":    true,
-		}); err != nil {
+		}
+		if cur.DomainID != nil {
+			auditMeta["domain_id"] = *cur.DomainID
+			auditMeta["host"] = cur.DomainHost
+		}
+		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.PurgedEvent{
-			TenantID: tenantID,
-			LinkID:   cur.ID,
-			Code:     cur.Code,
-			URL:      cur.URL,
-			PurgedAt: purgedAt,
+			TenantID:   tenantID,
+			LinkID:     cur.ID,
+			DomainID:   cur.DomainID,
+			DomainHost: cur.DomainHost,
+			Code:       cur.Code,
+			URL:        cur.URL,
+			PurgedAt:   purgedAt,
 		}); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)
 		}
@@ -370,13 +436,18 @@ func (s *Store) finishBulkTagUpdateTx(
 		return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
 	}
 	rowLink.TagIDs = finalTagIDs
-	if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, map[string]any{
+	auditMeta := map[string]any{
 		"link_id": rowLink.ID,
 		"fields":  []string{"tags"},
 		"tag_ids": finalTagIDs,
 		"version": rowLink.Version,
 		"bulk":    true,
-	}); err != nil {
+	}
+	if rowLink.DomainID != nil {
+		auditMeta["domain_id"] = *rowLink.DomainID
+		auditMeta["host"] = rowLink.DomainHost
+	}
+	if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, auditMeta); err != nil {
 		return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
 	}
 	if err := s.dispatchTxHooks(ctx, tx, link.UpdatedEvent{

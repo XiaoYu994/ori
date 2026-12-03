@@ -138,7 +138,7 @@ WHERE link_id = $1 AND day = '2026-11-11' AND dimension <> 'device'`, first.ID).
 	assertLinkLastClickedAt(t, store, first.ID, day2)
 
 	// 删除链接后，新批次由 JOIN links 过滤，不再写统计。
-	if err := store.Delete(ctx, tenantID, second.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, second.Code, nil); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if err := store.RecordClicks(ctx, []click.Click{{
@@ -260,7 +260,7 @@ func TestRecordClicksAndDeleteDoNotDeadlock(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			err := store.Delete(ctx, tenantID, created.Code)
+			_, err := store.Delete(ctx, tenantID, created.Code, nil)
 			if errors.Is(err, link.ErrNotFound) {
 				err = nil
 			}

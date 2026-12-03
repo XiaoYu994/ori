@@ -93,7 +93,7 @@ func newTestStoreWithOptions(t testing.TB, opts ...StoreOption) (*Store, int64) 
 		没有外键之后，TRUNCATE tenants CASCADE 不会再带上子表和关联表。
 		所有表写在同一条语句里，有没有外键都能清空。
 	*/
-	if _, err := db.ExecContext(ctx, `TRUNCATE links, tags, link_tags, api_keys, tenants,
+	if _, err := db.ExecContext(ctx, `TRUNCATE domains, links, tags, link_tags, api_keys, tenants,
     link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily, tenant_dimension_daily,
     users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
     webhooks, webhook_deliveries, otp_challenges, idempotency_keys,
@@ -138,12 +138,12 @@ func TestStoreCreateAndGetByCode(t *testing.T) {
 		t.Errorf("CreatedAt location = %v, want UTC", l.CreatedAt.Location())
 	}
 
-	got, err := store.GetByCode(ctx, l.Code)
+	got, err := store.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if got.ID != l.ID || got.Code != l.Code || got.URL != l.URL || got.TenantID != l.TenantID || !got.CreatedAt.Equal(l.CreatedAt) || got.ExpiresAt != nil {
-		t.Errorf("GetByCode = %+v, want %+v", got, l)
+		t.Errorf("GetByHostCode = %+v, want %+v", got, l)
 	}
 }
 
@@ -162,9 +162,9 @@ func TestGetByCodeHonorsExpiresAt(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	got, err := store.GetByCode(ctx, l.Code)
+	got, err := store.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(future) {
 		t.Fatalf("ExpiresAt = %v, want %v", got.ExpiresAt, future)
@@ -174,17 +174,17 @@ func TestGetByCodeHonorsExpiresAt(t *testing.T) {
 		"UPDATE "+linksTable+" SET expires_at = now() - interval '1 minute' WHERE id = $1", l.ID); err != nil {
 		t.Fatalf("expire link: %v", err)
 	}
-	if _, err := store.GetByCode(ctx, l.Code); !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetByCode expired error = %v, want link.ErrNotFound", err)
+	if _, err := store.GetByHostCode(ctx, "", l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("GetByHostCode expired error = %v, want link.ErrNotFound", err)
 	}
 }
 
 func TestStoreGetByCodeNotFound(t *testing.T) {
 	store, _ := newTestStore(t)
 
-	_, err := store.GetByCode(context.Background(), "missing")
+	_, err := store.GetByHostCode(context.Background(), "", "missing")
 	if !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetByCode error = %v, want link.ErrNotFound", err)
+		t.Errorf("GetByHostCode error = %v, want link.ErrNotFound", err)
 	}
 }
 
@@ -286,8 +286,8 @@ func TestStoreContextCanceled(t *testing.T) {
 	if err := store.Create(ctx, l); !errors.Is(err, context.Canceled) {
 		t.Errorf("Create error = %v, want context.Canceled", err)
 	}
-	if _, err := store.GetByCode(ctx, "missing"); !errors.Is(err, context.Canceled) {
-		t.Errorf("GetByCode error = %v, want context.Canceled", err)
+	if _, err := store.GetByHostCode(ctx, "", "missing"); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetByHostCode error = %v, want context.Canceled", err)
 	}
 	if _, err := identitypg.NewStore(store.db).Authenticate(ctx, "orik_"+strings.Repeat("ab", 32)); !errors.Is(err, context.Canceled) {
 		t.Errorf("Authenticate error = %v, want context.Canceled", err)

@@ -67,7 +67,7 @@ func (m *Metrics) Record(stage, outcome string) {
 
 // LinkBanner 是风控处理器需要的最小封禁能力，由 linkcache.Store 实现。
 type LinkBanner interface {
-	BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 }
 
 // ScanPayload 是 link.risk_scan 任务的 JSON 载荷，和 ScanHook 入队载荷字段一致。
@@ -108,8 +108,8 @@ func NewHandler(opts HandlerOptions) job.Handler {
 	}
 
 	return job.JSONHandler(func(ctx context.Context, j job.Job, p ScanPayload) error {
-		if p.Code == "" || p.URL == "" {
-			return job.Permanent(errors.New("risk payload missing code or url"))
+		if p.LinkID <= 0 || p.Code == "" || p.URL == "" {
+			return job.Permanent(errors.New("risk payload missing link_id, code, or url"))
 		}
 		logx.AddJobAttrs(ctx,
 			slog.String("code", p.Code),
@@ -277,7 +277,7 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		}
 
 		banCtx := audit.EnsureMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
-		banned, err := opts.Banner.BanIfURL(banCtx, p.Code, p.URL, verdict.Reason, link.BanSourceRisk)
+		banned, err := opts.Banner.BanIfURL(banCtx, p.LinkID, p.URL, verdict.Reason, link.BanSourceRisk)
 		if err == nil || errors.Is(err, linkcache.ErrNotUpdated) {
 			if errors.Is(err, linkcache.ErrNotUpdated) {
 				logger.WarnContext(ctx, "risk ban committed; cache write failed and will expire within ttl",

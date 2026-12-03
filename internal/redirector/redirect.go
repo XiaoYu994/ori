@@ -14,32 +14,74 @@ import (
 )
 
 /*
-handleRedirect 把 /r/{code} 302 跳转到原始 URL。
-短码不存在或已过期映射成 404，存储故障映射成 500，处理超时映射成 504。
+handlePrefixedRedirect 与 handleRootRedirect 分别处理 /r/{code} 与自定义品牌域名根路径 /{code}。
+短码不存在、未命中当前域名或已过期映射成 404，存储故障映射成 500，处理超时映射成 504。
 客户端断开时直接返回，不写响应，也不记点击。
 ServeMux 的 GET 模式同时匹配 HEAD。点击只统计 GET：探针、预览和扫描器的 HEAD 仍返回 302。
 */
-func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePrefixedRedirect(w http.ResponseWriter, r *http.Request) {
+	s.handleRedirect(w, r, false)
+}
+
+func (s *Server) handleRootRedirect(w http.ResponseWriter, r *http.Request) {
+	s.handleRedirect(w, r, true)
+}
+
+/*
+resolveLookupHost 按请求 Host 与路径形态决定跳转查询域：
+  - 未配置 DefaultHosts 时（单机/开发默认态）全流量视为默认域，仅放行 /r/{code}；
+  - 配置 DefaultHosts 后，命中默认域、IP、单标签（localhost/svc）或保留后缀（.local 等）视为默认域，仅放行 /r/{code}；
+  - 其余合法公开域名视为租户自定义品牌域名，同时放行 /{slug} 与 /r/{slug}；
+  - 畸形 Host 直接返回 false（404，不触发缓存/数据库查询）。
+*/
+func (s *Server) resolveLookupHost(rawHost string, rootPath bool) (lookupHost string, ok bool) {
+	if len(s.defaultHosts) == 0 {
+		return "", !rootPath
+	}
+	reqHost := link.NormalizeRequestHost(rawHost)
+	if reqHost == "" {
+		return "", false
+	}
+	if _, isDefault := s.defaultHosts[reqHost]; isDefault || !link.IsCustomDomainHost(reqHost) {
+		return "", !rootPath
+	}
+	return reqHost, true
+}
+
+func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request, rootPath bool) {
 	if httpx.IsClientGone(s.logger, r) {
 		return
 	}
 
 	logx.SetAction(r.Context(), "link.redirect")
+	lookupHost, ok := s.resolveLookupHost(r.Host, rootPath)
+	if !ok {
+		s.writeNotFound(r, w)
+		return
+	}
+
 	code := r.PathValue("code")
-	// 非法短码不可能存在。先 404，避免超长 code 变成超长缓存 key 或污染日志资源字段。
-	if !link.ValidCode(code) {
+	// 非法短码或自定义域名根路径下的保留词不可能存在；先 404，避免无效字符串污染缓存与日志。
+	if !link.ValidLookupCode(code) || (rootPath && link.IsReservedSlug(code)) {
 		s.writeNotFound(r, w)
 		return
 	}
 	logx.SetResource(r.Context(), "link", code)
+	if lookupHost != "" {
+		logx.AddAttrs(r.Context(), slog.String("domain_host", lookupHost))
+	}
 
-	l, err := s.store.GetByCode(r.Context(), code)
+	l, err := s.store.GetByHostCode(r.Context(), lookupHost, code)
 	if err != nil {
 		if errors.Is(err, link.ErrNotFound) {
 			s.writeNotFound(r, w)
 			return
 		}
-		httpx.HandleStoreError(s.logger, w, r, "get link", err, "code", code)
+		if lookupHost != "" {
+			httpx.HandleStoreError(s.logger, w, r, "get link", err, "code", code, "domain_host", lookupHost)
+		} else {
+			httpx.HandleStoreError(s.logger, w, r, "get link", err, "code", code)
+		}
 		return
 	}
 

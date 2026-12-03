@@ -36,8 +36,8 @@ func BenchmarkReadCacheHit(b *testing.B) {
 
 	hook := &memoryRedisHook{
 		data: map[string]string{
-			keyPrefix + "AbC123xy": string(rawPos),
-			keyPrefix + "Neg00001": string(rawNeg),
+			linkRedisKey("", "AbC123xy"): string(rawPos),
+			linkRedisKey("", "Neg00001"): string(rawNeg),
 		},
 	}
 	rdb := newMemoryRedisClient(hook)
@@ -49,9 +49,9 @@ func BenchmarkReadCacheHit(b *testing.B) {
 	b.Run("Positive_DefaultGlobal", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			l, err := reader.GetByCode(ctx, "AbC123xy")
+			l, err := reader.GetByHostCode(ctx, "", "AbC123xy")
 			if err != nil || l == nil {
-				b.Fatalf("GetByCode = (%v, %v)", l, err)
+				b.Fatalf("GetByHostCode = (%v, %v)", l, err)
 			}
 		}
 	})
@@ -59,9 +59,9 @@ func BenchmarkReadCacheHit(b *testing.B) {
 		otel.SetTracerProvider(noop.NewTracerProvider())
 		b.ReportAllocs()
 		for b.Loop() {
-			l, err := reader.GetByCode(ctx, "AbC123xy")
+			l, err := reader.GetByHostCode(ctx, "", "AbC123xy")
 			if err != nil || l == nil {
-				b.Fatalf("GetByCode = (%v, %v)", l, err)
+				b.Fatalf("GetByHostCode = (%v, %v)", l, err)
 			}
 		}
 	})
@@ -69,9 +69,9 @@ func BenchmarkReadCacheHit(b *testing.B) {
 		otel.SetTracerProvider(noop.NewTracerProvider())
 		b.ReportAllocs()
 		for b.Loop() {
-			_, err := reader.GetByCode(ctx, "Neg00001")
+			_, err := reader.GetByHostCode(ctx, "", "Neg00001")
 			if !errors.Is(err, link.ErrNotFound) {
-				b.Fatalf("GetByCode neg err = %v", err)
+				b.Fatalf("GetByHostCode neg err = %v", err)
 			}
 		}
 	})

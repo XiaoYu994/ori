@@ -214,6 +214,9 @@ components:
         - webhook.rotate_secret
         - webhook.test
         - webhook.auto_disable
+        - domain.create
+        - domain.verify
+        - domain.delete
     AuditTargetType:
       type: string
       enum:
@@ -225,6 +228,7 @@ components:
         - invitation
         - api_key
         - webhook
+        - domain
     AuditMetaFilterKey:
       type: string
       enum:
@@ -236,6 +240,7 @@ components:
         - role
         - delivery_id
         - disabled_reason
+        - host
     AuthFlowKind:
       type: string
       enum: [redirect, phone_otp, email_otp, demo]

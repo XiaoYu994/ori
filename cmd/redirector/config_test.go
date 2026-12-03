@@ -29,6 +29,7 @@ func baseRedirectorTestEnv() map[string]string {
 		"REDIS_URL":                   "redis://localhost:6379/0",
 		"VISITOR_SALT":                "test-salt",
 		"TRUSTED_PROXIES":             "",
+		"PUBLIC_HOSTS":                "",
 		"LOG_LEVEL":                   "",
 		"LOG_FORMAT":                  "",
 		"DRAIN_DELAY":                 "",
@@ -264,6 +265,28 @@ console:
 		{name: "clicks shards not positive", yaml: "redirector:\n  clicks:\n    shards: 0\n", wantErr: "redirector.clicks.shards must be between 1 and 64"},
 		{name: "clicks shards above 64", yaml: "redirector:\n  clicks:\n    shards: 65\n", wantErr: "redirector.clicks.shards must be between 1 and 64"},
 		{name: "clicks flush_interval not positive", yaml: "redirector:\n  clicks:\n    flush_interval: 0s\n", wantErr: "redirector.clicks.flush_interval must be positive"},
+		{
+			name: "public_hosts normalized and deduplicated from yaml",
+			yaml: "redirector:\n  public_hosts:\n    - \"S.Example.COM.\"\n    - \"s.example.com\"\n    - \"short.example.com\"\n",
+			want: func() RedirectorConfig {
+				c := defaultRedirectorConfig()
+				c.PublicHosts = []string{"s.example.com", "short.example.com"}
+				return c
+			}(),
+		},
+		{
+			name: "PUBLIC_HOSTS env overrides yaml",
+			yaml: "redirector:\n  public_hosts:\n    - \"yaml.example.com\"\n",
+			env:  map[string]string{"PUBLIC_HOSTS": "Env1.Example.com., env2.example.com, env1.example.com"},
+			want: func() RedirectorConfig {
+				c := defaultRedirectorConfig()
+				c.PublicHosts = []string{"env1.example.com", "env2.example.com"}
+				return c
+			}(),
+		},
+		{name: "invalid public_hosts ip in yaml", yaml: "redirector:\n  public_hosts: [\"127.0.0.1\"]\n", wantErr: "redirector.public_hosts"},
+		{name: "invalid PUBLIC_HOSTS localhost in env", env: map[string]string{"PUBLIC_HOSTS": "localhost"}, wantErr: "PUBLIC_HOSTS"},
+		{name: "empty PUBLIC_HOSTS csv", env: map[string]string{"PUBLIC_HOSTS": " , "}, wantErr: "PUBLIC_HOSTS must contain at least one valid domain"},
 	}
 
 	for _, tt := range tests {
@@ -343,6 +366,7 @@ func redirectorConfigEqual(a, b RedirectorConfig) bool {
 		a.VisitorSalt == b.VisitorSalt &&
 		a.Proxy.TrustHeaders == b.Proxy.TrustHeaders &&
 		slices.Equal(a.Proxy.TrustedCIDRs, b.Proxy.TrustedCIDRs) &&
+		slices.Equal(a.PublicHosts, b.PublicHosts) &&
 		a.PprofAddr == b.PprofAddr &&
 		a.CacheMissConcurrency == b.CacheMissConcurrency &&
 		a.AccessLogSampleRate == b.AccessLogSampleRate &&

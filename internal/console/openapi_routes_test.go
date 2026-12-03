@@ -202,7 +202,7 @@ func (a contractAPIKeyAuth) Authenticate(_ context.Context, tok string) (identit
 type contractLinkStore struct {
 	mem    *linkmem.Store
 	listFn func(context.Context, link.ListOptions) ([]link.AdminLink, error)
-	updFn  func(context.Context, int64, string, link.Update) (*link.AdminLink, error)
+	updFn  func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error)
 }
 
 func (c *contractLinkStore) Create(ctx context.Context, l *link.Link) error {
@@ -217,21 +217,23 @@ func (c *contractLinkStore) List(ctx context.Context, opts link.ListOptions) ([]
 	}
 	return nil, nil
 }
-func (c *contractLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+func (c *contractLinkStore) GetForTenant(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (c *contractLinkStore) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
+func (c *contractLinkStore) Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error) {
 	if c.updFn != nil {
-		return c.updFn(ctx, tenantID, code, u)
+		return c.updFn(ctx, tenantID, code, domainID, u)
 	}
 	return nil, link.ErrNotFound
 }
-func (c *contractLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (c *contractLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+func (c *contractLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
+	return "", link.ErrNotFound
+}
+func (c *contractLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (c *contractLinkStore) PermanentDelete(context.Context, int64, string) error {
-	return link.ErrNotFound
+func (c *contractLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
+	return "", link.ErrNotFound
 }
 func (c *contractLinkStore) BulkAction(_ context.Context, _ int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
 	return &link.BulkActionResult{
@@ -813,7 +815,7 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 				},
 			}}, nil
 		},
-		updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+		updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 			return nil, fmt.Errorf("update link: %w", link.ErrVersionConflict)
 		},
 	}

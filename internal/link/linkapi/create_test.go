@@ -49,9 +49,9 @@ func TestCreateLink(t *testing.T) {
 		t.Errorf("Location = %q, want %q", got, want)
 	}
 
-	saved, err := mem.GetByCode(context.Background(), resp.Code)
+	saved, err := mem.GetByHostCode(context.Background(), "", resp.Code)
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if saved.URL != "https://example.com/path?q=1" {
 		t.Errorf("stored url = %q, want %q", saved.URL, "https://example.com/path?q=1")
@@ -80,9 +80,9 @@ func TestCreateWithExpiresAt(t *testing.T) {
 		t.Fatalf("expires_at = %v, want %v", resp.ExpiresAt, expires)
 	}
 
-	saved, err := mem.GetByCode(context.Background(), resp.Code)
+	saved, err := mem.GetByHostCode(context.Background(), "", resp.Code)
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if saved.ExpiresAt == nil || !saved.ExpiresAt.Equal(expires) {
 		t.Fatalf("stored expires_at = %v, want %v", saved.ExpiresAt, expires)
@@ -182,9 +182,9 @@ func TestCreateAssignsTenantFromAPIKey(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	got, err := mem.GetByCode(context.Background(), resp.Code)
+	got, err := mem.GetByHostCode(context.Background(), "", resp.Code)
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if got.TenantID != 1 {
 		t.Errorf("TenantID = %d, want 1", got.TenantID)
@@ -249,15 +249,15 @@ func TestLinkRoutePermissions(t *testing.T) {
 			adminCalls := 0
 			admin := &stubAdmin{
 				listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) { adminCalls++; return nil, nil },
-				getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
+				getFn: func(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 					adminCalls++
 					return &link.AdminLink{Link: link.Link{ID: 1, Code: "AbC123xy", URL: "https://example.com"}}, nil
 				},
-				updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+				updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 					adminCalls++
 					return &link.AdminLink{Link: link.Link{ID: 1, Code: "AbC123xy", URL: "https://example.com"}}, nil
 				},
-				delFn: func(context.Context, int64, string) error { adminCalls++; return nil },
+				delFn: func(context.Context, int64, string, *int64) (string, error) { adminCalls++; return "", nil },
 			}
 			statsMod := stubStatsPermModule{onCall: func() { adminCalls++ }}
 
@@ -339,13 +339,13 @@ func TestLinkRouteAPIKeyScopes(t *testing.T) {
 				store := &countingStore{}
 				admin := &stubAdmin{
 					listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) { return nil, nil },
-					getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
+					getFn: func(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
-					updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+					updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
-					delFn: func(context.Context, int64, string) error { return nil },
+					delFn: func(context.Context, int64, string, *int64) (string, error) { return "", nil },
 				}
 				srv := console.New(discardLogger(), 5*time.Second, newTestRegistry(), console.Options{
 					Keys: principalKey{testAPIKey: {
@@ -419,13 +419,13 @@ func TestLinkRouteUserRolePermissions(t *testing.T) {
 				store := &countingStore{}
 				admin := &stubAdmin{
 					listFn: func(context.Context, link.ListOptions) ([]link.AdminLink, error) { return nil, nil },
-					getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
+					getFn: func(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
-					updFn: func(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+					updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
-					delFn: func(context.Context, int64, string) error { return nil },
+					delFn: func(context.Context, int64, string, *int64) (string, error) { return "", nil },
 				}
 				sessions := &stubSessionAuth{
 					fn: func(context.Context, string, int64) (identity.Principal, error) {
@@ -532,14 +532,14 @@ func TestAnalyticsDisabledOmitsClickFieldsAndRejectsClickSort(t *testing.T) {
 				ClicksToday: 12,
 			}}, nil
 		},
-		getFn: func(context.Context, int64, string) (*link.AdminLink, error) {
+		getFn: func(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 			return &link.AdminLink{
 				Link:        link.Link{ID: 1, Code: "AbC123xy", URL: "https://example.com", CreatedAt: now},
 				Clicks:      99,
 				ClicksToday: 12,
 			}, nil
 		},
-		updFn: func(_ context.Context, _ int64, code string, u link.Update) (*link.AdminLink, error) {
+		updFn: func(_ context.Context, _ int64, code string, _ *int64, u link.Update) (*link.AdminLink, error) {
 			return &link.AdminLink{
 				Link:        link.Link{ID: 1, Code: code, URL: *u.URL, CreatedAt: now},
 				Clicks:      99,

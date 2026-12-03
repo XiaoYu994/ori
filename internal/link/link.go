@@ -178,10 +178,12 @@ CreatedAt 和 Version 也由存储层设置，因为数据库和内存实现的�
 TenantID 和 CreatedBy 由鉴权中间件写入，不从创建请求的 JSON 读取。
 */
 type Link struct {
-	ID    int64
-	Code  string
-	URL   string
-	Title string
+	ID         int64
+	Code       string
+	DomainID   *int64 `json:"domain_id,omitempty"`
+	DomainHost string `json:"domain_host,omitempty"`
+	URL        string
+	Title      string
 	// ExpiresAt 为 nil 表示永不过期。time.Time 的零值是公元 1 年，不能拿来表示「没有」。
 	ExpiresAt *time.Time
 	CreatedAt time.Time
@@ -246,6 +248,7 @@ Cursor 为 nil 表示第一页；Trashed 为 true 时仅查询回收站列表。
 */
 type ListOptions struct {
 	TenantID        int64
+	DomainID        *int64
 	Limit           int
 	Sort            Sort
 	Cursor          *ListCursor
@@ -323,12 +326,18 @@ func (l *Link) Status(now time.Time) Status {
 	}
 }
 
-/*
-Servable 报告链接在 now 是否可以跳转。只有未被移入回收站且状态为 active 才可以。
-SQL 跳转查询的过滤条件是它的等价写法，两者要对同一组用例保持一致。
-*/
+// Servable 报告链接在 now 是否可以跳转。只有未被移入回收站且状态为 active 才可以。
+// SQL 跳转查询的过滤条件是它的等价写法，两者要对同一组用例保持一致。
 func (l *Link) Servable(now time.Time) bool {
 	return l.DeletedAt == nil && l.Status(now) == StatusActive
+}
+
+// ShortPath 返回短链对外跳转路径：绑定自定义域名时走根路径 /{code}，平台默认域走 /r/{code}。
+func (l *Link) ShortPath() string {
+	if l != nil && l.DomainHost != "" {
+		return "/" + l.Code
+	}
+	return "/r/" + l.Code
 }
 
 // ValidateTitle 规范化并校验可选的团队协作标题（允许空串，非空禁止控制字符且 UTF-8 <= 200 字节）。

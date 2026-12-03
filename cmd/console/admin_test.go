@@ -73,8 +73,10 @@ func TestConsoleUsageDoesNotOpenStore(t *testing.T) {
 		{name: "ban missing code", args: []string{"link", "ban", "--reason", "phishing"}, want: errUsage},
 		{name: "ban missing reason", args: []string{"link", "ban", "--code", "abc12345"}, want: errUsage},
 		{name: "ban invalid reason", args: []string{"link", "ban", "--code", "abc12345", "--reason", "copyright"}, want: errUsage},
+		{name: "ban invalid domain", args: []string{"link", "ban", "--code", "abc12345", "--domain", "bad host!", "--reason", "phishing"}, want: errUsage},
 		{name: "ban extra arg", args: []string{"link", "ban", "--code", "abc12345", "--reason", "phishing", "extra"}, want: errUsage},
 		{name: "unban missing code", args: []string{"link", "unban"}, want: errUsage},
+		{name: "unban invalid domain", args: []string{"link", "unban", "--code", "abc12345", "--domain", "localhost"}, want: errUsage},
 		{name: "unban extra arg", args: []string{"link", "unban", "--code", "abc12345", "extra"}, want: errUsage},
 		{name: "help", args: []string{"help"}},
 		{name: "issue help", args: []string{"key", "issue", "-h"}},
@@ -366,23 +368,25 @@ type fakeLink struct {
 	hasMeta  bool
 
 	banCalls   int
+	bannedHost string
 	bannedCode string
 	banReason  link.BanReason
 	banSource  link.BanSource
 	unbanCalls int
+	unbanHost  string
 	unbanCode  string
 }
 
-func (f *fakeLink) Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+func (f *fakeLink) Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	f.banCalls++
-	f.bannedCode, f.banReason, f.banSource = code, reason, source
+	f.bannedHost, f.bannedCode, f.banReason, f.banSource = host, code, reason, source
 	f.lastMeta, f.hasMeta = audit.MetaFrom(ctx)
 	return f.link, f.err
 }
 
-func (f *fakeLink) Unban(ctx context.Context, code string) (*link.Link, error) {
+func (f *fakeLink) Unban(ctx context.Context, host, code string) (*link.Link, error) {
 	f.unbanCalls++
-	f.unbanCode = code
+	f.unbanHost, f.unbanCode = host, code
 	f.lastMeta, f.hasMeta = audit.MetaFrom(ctx)
 	return f.link, f.err
 }
@@ -423,13 +427,31 @@ func TestConsoleLinkBanAndUnban(t *testing.T) {
 		&stdout, &stderr, failAdminOpen(t), openLink); err != nil {
 		t.Fatalf("unban: %v", err)
 	}
-	if store.unbanCode != "abc12345" {
-		t.Fatalf("Unban(%q), want abc12345", store.unbanCode)
+	if store.unbanHost != "" || store.unbanCode != "abc12345" {
+		t.Fatalf("Unban(%q, %q), want (\"\", abc12345)", store.unbanHost, store.unbanCode)
 	}
 	want = "code\tstatus\tbanned_at\tban_reason\tban_source\n" +
 		"abc12345\tdisabled\t-\t-\t-\n"
 	if stdout.String() != want {
 		t.Fatalf("unban stdout = %q, want %q", stdout.String(), want)
+	}
+
+	// 指定自定义域名时做规范化并透传到 store。
+	stdout.Reset()
+	if err := run([]string{"link", "ban", "--code", "docs", "--domain", "Go.Acme.COM.", "--reason", "spam"},
+		&stdout, &stderr, failAdminOpen(t), openLink); err != nil {
+		t.Fatalf("ban with domain: %v", err)
+	}
+	if store.bannedHost != "go.acme.com" || store.bannedCode != "docs" {
+		t.Fatalf("Ban with domain = (%q, %q), want (go.acme.com, docs)", store.bannedHost, store.bannedCode)
+	}
+	stdout.Reset()
+	if err := run([]string{"link", "unban", "--code", "docs", "--domain", "GO.ACME.COM"},
+		&stdout, &stderr, failAdminOpen(t), openLink); err != nil {
+		t.Fatalf("unban with domain: %v", err)
+	}
+	if store.unbanHost != "go.acme.com" || store.unbanCode != "docs" {
+		t.Fatalf("Unban with domain = (%q, %q), want (go.acme.com, docs)", store.unbanHost, store.unbanCode)
 	}
 }
 

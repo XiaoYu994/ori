@@ -100,24 +100,28 @@ func randomLockToken() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (r *lockedReader) readCached(ctx context.Context, key, code string) (*link.Link, bool) {
+func (r *lockedReader) readCached(ctx context.Context, key, host, code string) (*link.Link, bool) {
 	data, err := r.rdb.Get(ctx, key).Bytes()
 	if err != nil {
 		return nil, false
 	}
 	var cached *link.Link
-	if err := json.Unmarshal(data, &cached); err != nil || !usableCachedLink(cached, code) {
+	if err := json.Unmarshal(data, &cached); err != nil || !usableCachedLink(cached, host, code) {
 		return nil, false
 	}
 	return cached, true
 }
 
-func (r *lockedReader) GetByCode(ctx context.Context, code string) (*link.Link, error) {
+func (r *lockedReader) IsVerifiedDomain(ctx context.Context, host string) (bool, error) {
+	return r.next.IsVerifiedDomain(ctx, host)
+}
+
+func (r *lockedReader) GetByHostCode(ctx context.Context, host, code string) (*link.Link, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := keyPrefix + code
-	if cached, ok := r.readCached(ctx, key, code); ok {
+	key := linkRedisKey(host, code)
+	if cached, ok := r.readCached(ctx, key, host, code); ok {
 		if cached == nil || !cached.Servable(time.Now()) {
 			return nil, link.ErrNotFound
 		}
@@ -133,7 +137,7 @@ func (r *lockedReader) GetByCode(ctx context.Context, code string) (*link.Link, 
 			if fetchCtx.Err() != nil {
 				return nil, fetchCtx.Err()
 			}
-			if cached, ok := r.readCached(fetchCtx, key, code); ok {
+			if cached, ok := r.readCached(fetchCtx, key, host, code); ok {
 				if cached == nil || !cached.Servable(time.Now()) {
 					return nil, link.ErrNotFound
 				}
@@ -143,7 +147,7 @@ func (r *lockedReader) GetByCode(ctx context.Context, code string) (*link.Link, 
 			token := randomLockToken()
 			acquired, lockErr := r.rdb.SetNX(fetchCtx, lockKey, token, r.lockTTL).Result()
 			if lockErr != nil {
-				return r.next.GetByCode(fetchCtx, code)
+				return r.next.GetByHostCode(fetchCtx, host, code)
 			}
 			if acquired {
 				defer func() {
@@ -152,14 +156,14 @@ func (r *lockedReader) GetByCode(ctx context.Context, code string) (*link.Link, 
 					_ = stampedeUnlockScript.Run(relCtx, r.rdb, []string{lockKey}, token).Err()
 				}()
 
-				if cached, ok := r.readCached(fetchCtx, key, code); ok {
+				if cached, ok := r.readCached(fetchCtx, key, host, code); ok {
 					if cached == nil || !cached.Servable(time.Now()) {
 						return nil, link.ErrNotFound
 					}
 					return cached, nil
 				}
 
-				found, getErr := r.next.GetByCode(fetchCtx, code)
+				found, getErr := r.next.GetByHostCode(fetchCtx, host, code)
 				if getErr == nil || errors.Is(getErr, link.ErrNotFound) {
 					val := found
 					if errors.Is(getErr, link.ErrNotFound) {
@@ -237,7 +241,7 @@ func runHotKeyStampedeScenario(
 
 		want := &link.Link{ID: 77, Code: code, URL: "https://example.com/stampede"}
 		next := &fakeStore{
-			get: func(ctx context.Context, _ string) (*link.Link, error) {
+			get: func(ctx context.Context, _, _ string) (*link.Link, error) {
 				timer := time.NewTimer(dbLatency)
 				select {
 				case <-timer.C:
@@ -281,7 +285,7 @@ func runHotKeyStampedeScenario(
 			wg.Go(func() {
 				<-startBarrier
 				reqStart := time.Now()
-				got, err := reader.GetByCode(context.Background(), code)
+				got, err := reader.GetByHostCode(context.Background(), "", code)
 				latencies[i] = time.Since(reqStart)
 				if err == nil && got != nil && got.Code == code {
 					okCount.Add(1)
@@ -328,13 +332,13 @@ func runColdKeysScenario(t *testing.T, replicas, keyCount, concurrency int, dbLa
 		t.Cleanup(func() {
 			keys := make([]string, 0, len(codes)*2)
 			for _, c := range codes {
-				keys = append(keys, keyPrefix+c, lockPrefix+c)
+				keys = append(keys, linkRedisKey("", c), lockPrefix+c)
 			}
 			_ = rdb.Del(context.Background(), keys...).Err()
 		})
 
 		next := &fakeStore{
-			get: func(ctx context.Context, c string) (*link.Link, error) {
+			get: func(ctx context.Context, _, c string) (*link.Link, error) {
 				timer := time.NewTimer(dbLatency)
 				select {
 				case <-timer.C:
@@ -380,7 +384,7 @@ func runColdKeysScenario(t *testing.T, replicas, keyCount, concurrency int, dbLa
 						return
 					}
 					reqStart := time.Now()
-					got, err := reader.GetByCode(context.Background(), codes[i])
+					got, err := reader.GetByHostCode(context.Background(), "", codes[i])
 					latencies[i] = time.Since(reqStart)
 					if err == nil && got != nil {
 						okCount.Add(1)
@@ -469,7 +473,7 @@ func BenchmarkMultiReplicaColdMiss(b *testing.B) {
 	lockPrefix := fmt.Sprintf("ori:test:bench-lock:%d:", time.Now().UnixNano())
 	prefix := fmt.Sprintf("bench-%d-", time.Now().UnixNano())
 	next := &fakeStore{
-		get: func(_ context.Context, c string) (*link.Link, error) {
+		get: func(_ context.Context, _, c string) (*link.Link, error) {
 			return &link.Link{ID: 1, Code: c, URL: "https://example.com/bench"}, nil
 		},
 	}
@@ -488,9 +492,9 @@ func BenchmarkMultiReplicaColdMiss(b *testing.B) {
 				id := seq.Add(1)
 				code := fmt.Sprintf("%ssf-%d", prefix, id)
 				mu.Lock()
-				created = append(created, keyPrefix+code)
+				created = append(created, linkRedisKey("", code))
 				mu.Unlock()
-				if _, err := readers[id%replicas].GetByCode(context.Background(), code); err != nil {
+				if _, err := readers[id%replicas].GetByHostCode(context.Background(), "", code); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -516,9 +520,9 @@ func BenchmarkMultiReplicaColdMiss(b *testing.B) {
 				id := seq.Add(1)
 				code := fmt.Sprintf("%slk-%d", prefix, id)
 				mu.Lock()
-				created = append(created, keyPrefix+code, lockPrefix+code)
+				created = append(created, linkRedisKey("", code), lockPrefix+code)
 				mu.Unlock()
-				if _, err := readers[id%replicas].GetByCode(context.Background(), code); err != nil {
+				if _, err := readers[id%replicas].GetByHostCode(context.Background(), "", code); err != nil {
 					b.Fatal(err)
 				}
 			}

@@ -67,14 +67,27 @@ FOR UPDATE`
 SET deleted_at = now()
 WHERE id = $1 AND deleted_at IS NULL`
 
-	softDeleteTenantLinksSQL = `UPDATE links
+	softDeleteTenantDomainsSQL = `UPDATE domains
 SET deleted_at = now(),
-    version = version + 1,
     updated_at = now()
 WHERE tenant_id = $1
   AND deleted_at IS NULL
-  AND banned_at IS NULL
-RETURNING code`
+RETURNING host`
+
+	softDeleteTenantLinksSQL = `UPDATE links AS l
+SET deleted_at = now(),
+    version = l.version + 1,
+    updated_at = now()
+FROM (
+    SELECT l2.id, COALESCE(d.host, '') AS domain_host
+    FROM links l2
+    LEFT JOIN domains d ON d.id = l2.domain_id AND d.tenant_id = l2.tenant_id
+    WHERE l2.tenant_id = $1
+      AND l2.deleted_at IS NULL
+      AND l2.banned_at IS NULL
+) AS target
+WHERE l.id = target.id
+RETURNING target.domain_host, l.code`
 
 	revokeTenantAPIKeysSQL = `UPDATE api_keys
 SET revoked_at = now()
@@ -141,6 +154,11 @@ WHERE tenant_id = $1
 	purgeTenantTagsBatchSQL = `DELETE FROM tags
 WHERE id IN (
     SELECT id FROM tags WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`
+
+	purgeTenantDomainsBatchSQL = `DELETE FROM domains
+WHERE id IN (
+    SELECT id FROM domains WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
 )`
 
 	purgeTenantIdempotencyKeysBatchSQL = `DELETE FROM idempotency_keys
@@ -394,7 +412,11 @@ func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (iden
 			return fmt.Errorf("delete org: soft delete tenant: %w", err)
 		}
 
-		affectedCodes, err := softDeleteTenantLinksTx(ctx, tx, p.TenantID)
+		affectedDomains, err := softDeleteTenantDomainsTx(ctx, tx, p.TenantID)
+		if err != nil {
+			return fmt.Errorf("delete org: %w", err)
+		}
+		affectedLinks, err := softDeleteTenantLinksTx(ctx, tx, p.TenantID)
 		if err != nil {
 			return fmt.Errorf("delete org: %w", err)
 		}
@@ -415,7 +437,8 @@ func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (iden
 			return fmt.Errorf("delete org: %w", err)
 		}
 
-		result.AffectedLinkCodes = affectedCodes
+		result.AffectedLinks = affectedLinks
+		result.AffectedDomainHosts = affectedDomains
 		return nil
 	})
 	if err != nil {
@@ -453,6 +476,7 @@ func (s *Store) PurgeSoftDeletedTenantBatch(ctx context.Context, tenantID int64,
 		purgeTenantImportJobsBatchSQL,
 		purgeTenantLinkTagsBatchSQL,
 		purgeTenantTagsBatchSQL,
+		purgeTenantDomainsBatchSQL,
 		purgeTenantIdempotencyKeysBatchSQL,
 	}
 	for _, query := range queries {
@@ -525,20 +549,44 @@ func lockTenantMembershipsOrderTx(ctx context.Context, tx *sql.Tx, tenantID, act
 	return callerFound, callerRole, ownerCount, nil
 }
 
-func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]string, error) {
+func softDeleteTenantDomainsTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, softDeleteTenantDomainsSQL, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("soft delete domains: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var hosts []string
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return nil, fmt.Errorf("soft delete domains: %w", err)
+		}
+		hosts = append(hosts, host)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("soft delete domains: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("soft delete domains: %w", err)
+	}
+	return hosts, nil
+}
+
+func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]identity.AffectedLink, error) {
 	rows, err := tx.QueryContext(ctx, softDeleteTenantLinksSQL, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("soft delete links: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var codes []string
+	var links []identity.AffectedLink
 	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err != nil {
+		var item identity.AffectedLink
+		if err := rows.Scan(&item.Host, &item.Code); err != nil {
 			return nil, fmt.Errorf("soft delete links: %w", err)
 		}
-		codes = append(codes, code)
+		links = append(links, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("soft delete links: %w", err)
@@ -546,5 +594,5 @@ func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("soft delete links: %w", err)
 	}
-	return codes, nil
+	return links, nil
 }

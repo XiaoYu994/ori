@@ -152,11 +152,11 @@ func TestCacheTracingHitsAndWrites(t *testing.T) {
 	// 1. 已取消上下文直接返回，不产生 span 也不访问存储。
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.GetByCode(canceledCtx, want.Code); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled GetByCode err = %v", err)
+	if _, err := s.GetByHostCode(canceledCtx, "", want.Code); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled GetByHostCode err = %v", err)
 	}
 	if spans := exp.GetSpans(); len(spans) != 0 {
-		t.Fatalf("canceled GetByCode produced %d spans, want 0", len(spans))
+		t.Fatalf("canceled GetByHostCode produced %d spans, want 0", len(spans))
 	}
 
 	// 2. Create 写穿产生 redis.set span。
@@ -165,19 +165,19 @@ func TestCacheTracingHitsAndWrites(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	// 3. GetByCode 命中正缓存产生 cache.get -> redis.get(hit)。
-	got, err := s.GetByCode(ctx, want.Code)
+	// 3. GetByHostCode 命中正缓存产生 cache.get -> redis.get(hit)。
+	got, err := s.GetByHostCode(ctx, "", want.Code)
 	if err != nil || got.URL != want.URL {
-		t.Fatalf("GetByCode hit = (%+v, %v)", got, err)
+		t.Fatalf("GetByHostCode hit = (%+v, %v)", got, err)
 	}
 
 	// 4. 负缓存命中产生 cache.get(neg_hit)。
 	hook.mu.Lock()
 	negRaw, _ := json.Marshal((*link.Link)(nil))
-	hook.data[keyPrefix+"neg00001"] = string(negRaw)
+	hook.data[linkRedisKey("", "neg00001")] = string(negRaw)
 	hook.mu.Unlock()
-	if _, err := s.GetByCode(ctx, "neg00001"); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("GetByCode neg_hit err = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", "neg00001"); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("GetByHostCode neg_hit err = %v, want ErrNotFound", err)
 	}
 	root.End()
 
@@ -212,7 +212,7 @@ func TestCacheTracingSingleflightWaiterLink(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	next := &fakeStore{
-		get: func(ctx context.Context, _ string) (*link.Link, error) {
+		get: func(ctx context.Context, _, _ string) (*link.Link, error) {
 			once.Do(func() { close(entered) })
 			<-release
 			return want, nil
@@ -225,13 +225,13 @@ func TestCacheTracingSingleflightWaiterLink(t *testing.T) {
 
 	errCh := make(chan error, 2)
 	go func() {
-		_, err := s.GetByCode(leaderCtx, want.Code)
+		_, err := s.GetByHostCode(leaderCtx, "", want.Code)
 		leaderRoot.End()
 		errCh <- err
 	}()
 	<-entered
 	go func() {
-		_, err := s.GetByCode(waiterCtx, want.Code)
+		_, err := s.GetByHostCode(waiterCtx, "", want.Code)
 		waiterRoot.End()
 		errCh <- err
 	}()
@@ -302,7 +302,7 @@ func TestCacheTracingFallbackAndShedError(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	next := &fakeStore{
-		get: func(ctx context.Context, _ string) (*link.Link, error) {
+		get: func(ctx context.Context, _, _ string) (*link.Link, error) {
 			entered <- struct{}{}
 			<-release
 			return &link.Link{ID: 1, Code: "fb", URL: "https://example.com"}, nil
@@ -314,13 +314,13 @@ func TestCacheTracingFallbackAndShedError(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range fallbackConcurrency {
 		wg.Go(func() {
-			_, _ = s.GetByCode(context.Background(), "slot-"+string(rune('a'+i)))
+			_, _ = s.GetByHostCode(context.Background(), "", "slot-"+string(rune('a'+i)))
 		})
 		<-entered
 	}
 
 	shedCtx, shedRoot := otel.Tracer("test").Start(context.Background(), "shed-req")
-	_, err := s.GetByCode(shedCtx, "shed-code")
+	_, err := s.GetByHostCode(shedCtx, "", "shed-code")
 	shedRoot.End()
 	close(release)
 	wg.Wait()

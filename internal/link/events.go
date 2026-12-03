@@ -32,11 +32,13 @@ func (UpdatedEvent) TxEventName() string { return "link.updated" }
 
 // DeletedEvent 在短链软删除移入回收站后触发（事务内事件）。
 type DeletedEvent struct {
-	TenantID  int64
-	LinkID    int64
-	Code      string
-	URL       string
-	DeletedAt time.Time
+	TenantID   int64
+	LinkID     int64
+	DomainID   *int64
+	DomainHost string
+	Code       string
+	URL        string
+	DeletedAt  time.Time
 }
 
 // TxEventName 返回领域事件标识。
@@ -53,11 +55,13 @@ func (RestoredEvent) TxEventName() string { return "link.restored" }
 
 // PurgedEvent 在回收站短链物理删除（手动彻底删除或 worker 过期清理）后触发（事务内事件）。
 type PurgedEvent struct {
-	TenantID int64
-	LinkID   int64
-	Code     string
-	URL      string
-	PurgedAt time.Time
+	TenantID   int64
+	LinkID     int64
+	DomainID   *int64
+	DomainHost string
+	Code       string
+	URL        string
+	PurgedAt   time.Time
 }
 
 // TxEventName 返回领域事件标识。
@@ -85,3 +89,13 @@ type UnbannedEvent struct {
 
 // TxEventName 返回领域事件标识。
 func (UnbannedEvent) TxEventName() string { return "link.unbanned" }
+
+// DomainVerifyRequestedEvent 在创建自定义域名或用户点击重新验证时触发（事务内事件）。
+type DomainVerifyRequestedEvent struct {
+	TenantID int64
+	DomainID int64
+	Host     string
+}
+
+// TxEventName 返回领域事件标识。
+func (DomainVerifyRequestedEvent) TxEventName() string { return "domain.verify_requested" }

@@ -23,6 +23,7 @@ const (
 
 	operationCreate          = "create"
 	operationGet             = "get"
+	operationCheckDomain     = "check_domain"
 	operationList            = "list"
 	operationGetTenant       = "get_tenant"
 	operationUpdate          = "update"
@@ -41,6 +42,8 @@ const (
 	resultURLChanged      = "url_changed"
 	resultVersionConflict = "version_conflict"
 	resultInvalidTags     = "invalid_tags"
+	resultConflict        = "conflict"
+	resultDomainBlocked   = "domain_blocked"
 	resultCanceled        = "canceled"
 	resultTimeout         = "timeout"
 	resultError           = "error"
@@ -52,11 +55,10 @@ const (
 */
 var durationBuckets = prometheus.ExponentialBuckets(0.0001, 2, 18)
 
-/*
-LinkReader 是公开跳转进程所需的只读存储能力，避免只读装饰器强绑定管理、统计与封禁方法。
-*/
+// LinkReader 是公开跳转进程所需的只读存储能力，避免只读装饰器强绑定管理、统计与封禁方法。
 type LinkReader interface {
-	GetByCode(ctx context.Context, code string) (*link.Link, error)
+	GetByHostCode(ctx context.Context, host, code string) (*link.Link, error)
+	IsVerifiedDomain(ctx context.Context, host string) (bool, error)
 }
 
 /*
@@ -78,19 +80,19 @@ type LinkBasics interface {
 // LinkAdmin 是管理接口的列表、详情、修改和删除。
 type LinkAdmin interface {
 	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
-	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	Delete(ctx context.Context, tenantID int64, code string) error
-	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	PermanentDelete(ctx context.Context, tenantID int64, code string) error
+	GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
+	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
 	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
 // LinkTakedown 是平台封禁和解封。
 type LinkTakedown interface {
-	Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	Unban(ctx context.Context, code string) (*link.Link, error)
+	Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	Unban(ctx context.Context, host, code string) (*link.Link, error)
 }
 
 /*
@@ -120,13 +122,22 @@ func NewReader(next LinkReader, registry *prometheus.Registry) *Reader {
 	return r
 }
 
-// GetByCode 记录一次查询操作的耗时和结果，返回值原样返回。
-func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error) {
+// GetByHostCode 记录一次按域名作用域与短码查询操作的耗时和结果，返回值原样返回。
+func (r *Reader) GetByHostCode(ctx context.Context, host, code string) (*link.Link, error) {
 	ctx, span := startSpan(ctx, operationGet)
 	start := time.Now()
-	l, err := r.next.GetByCode(ctx, code)
+	l, err := r.next.GetByHostCode(ctx, host, code)
 	r.finish(span, operationGet, err, time.Since(start))
 	return l, err
+}
+
+// IsVerifiedDomain 记录一次自定义域名验证态查询操作的耗时和结果。
+func (r *Reader) IsVerifiedDomain(ctx context.Context, host string) (bool, error) {
+	ctx, span := startSpan(ctx, operationCheckDomain)
+	start := time.Now()
+	ok, err := r.next.IsVerifiedDomain(ctx, host)
+	r.finish(span, operationCheckDomain, err, time.Since(start))
+	return ok, err
 }
 
 func startSpan(ctx context.Context, operation string) (context.Context, trace.Span) {
@@ -183,46 +194,46 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 	return got, err
 }
 
-func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
 	ctx, span := startSpan(ctx, operationGetTenant)
 	start := time.Now()
-	got, err := s.next.GetForTenant(ctx, tenantID, code)
+	got, err := s.next.GetForTenant(ctx, tenantID, code, domainID)
 	s.finish(span, operationGetTenant, err, time.Since(start))
 	return got, err
 }
 
-func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
+func (s *Store) Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error) {
 	ctx, span := startSpan(ctx, operationUpdate)
 	start := time.Now()
-	got, err := s.next.Update(ctx, tenantID, code, u)
+	got, err := s.next.Update(ctx, tenantID, code, domainID, u)
 	s.finish(span, operationUpdate, err, time.Since(start))
 	return got, err
 }
 
-func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
+func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
 	ctx, span := startSpan(ctx, operationDelete)
 	start := time.Now()
-	err := s.next.Delete(ctx, tenantID, code)
+	host, err := s.next.Delete(ctx, tenantID, code, domainID)
 	s.finish(span, operationDelete, err, time.Since(start))
-	return err
+	return host, err
 }
 
 // Restore 统计并记录恢复软删除链接的耗时与结果。
-func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+func (s *Store) Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
 	ctx, span := startSpan(ctx, operationRestore)
 	start := time.Now()
-	got, err := s.next.Restore(ctx, tenantID, code)
+	got, err := s.next.Restore(ctx, tenantID, code, domainID)
 	s.finish(span, operationRestore, err, time.Since(start))
 	return got, err
 }
 
 // PermanentDelete 统计并记录永久删除链接的耗时与结果。
-func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
 	ctx, span := startSpan(ctx, operationPermanentDelete)
 	start := time.Now()
-	err := s.next.PermanentDelete(ctx, tenantID, code)
+	host, err := s.next.PermanentDelete(ctx, tenantID, code, domainID)
 	s.finish(span, operationPermanentDelete, err, time.Since(start))
-	return err
+	return host, err
 }
 
 // BulkAction 统计并记录批量短链操作的耗时与结果。
@@ -235,26 +246,26 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 }
 
 // Ban、BanIfURL、Unban 记录平台下架操作的结果；ErrNotFound、ErrBanned 和 ErrURLChanged 沿用 classifyResult。
-func (s *Store) Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+func (s *Store) Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	ctx, span := startSpan(ctx, operationBan)
 	start := time.Now()
-	got, err := s.next.Ban(ctx, code, reason, source)
+	got, err := s.next.Ban(ctx, host, code, reason, source)
 	s.finish(span, operationBan, err, time.Since(start))
 	return got, err
 }
 
-func (s *Store) BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+func (s *Store) BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	ctx, span := startSpan(ctx, operationBanIfURL)
 	start := time.Now()
-	got, err := s.next.BanIfURL(ctx, code, expectedURL, reason, source)
+	got, err := s.next.BanIfURL(ctx, linkID, expectedURL, reason, source)
 	s.finish(span, operationBanIfURL, err, time.Since(start))
 	return got, err
 }
 
-func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
+func (s *Store) Unban(ctx context.Context, host, code string) (*link.Link, error) {
 	ctx, span := startSpan(ctx, operationUnban)
 	start := time.Now()
-	got, err := s.next.Unban(ctx, code)
+	got, err := s.next.Unban(ctx, host, code)
 	s.finish(span, operationUnban, err, time.Since(start))
 	return got, err
 }
@@ -268,9 +279,9 @@ func classifyResult(err error) string {
 	switch {
 	case err == nil:
 		return resultSuccess
-	case errors.Is(err, link.ErrNotFound):
+	case errors.Is(err, link.ErrNotFound), errors.Is(err, link.ErrDomainNotFound):
 		return resultNotFound
-	case errors.Is(err, link.ErrQuotaExceeded):
+	case errors.Is(err, link.ErrQuotaExceeded), errors.Is(err, link.ErrDomainLimitExceeded):
 		return resultQuotaExceeded
 	case errors.Is(err, link.ErrBanned):
 		return resultBanned
@@ -280,6 +291,10 @@ func classifyResult(err error) string {
 		return resultVersionConflict
 	case errors.Is(err, link.ErrInvalidTagIDs):
 		return resultInvalidTags
+	case errors.Is(err, link.ErrCodeConflict), errors.Is(err, link.ErrAmbiguousCode), errors.Is(err, link.ErrDomainConflict), errors.Is(err, link.ErrDomainInUse):
+		return resultConflict
+	case errors.Is(err, link.ErrDomainNotVerified):
+		return resultDomainBlocked
 	case errors.Is(err, context.Canceled):
 		return resultCanceled
 	case errors.Is(err, context.DeadlineExceeded):

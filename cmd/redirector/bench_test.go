@@ -32,8 +32,12 @@ import (
 
 type benchOriginNotFound struct{}
 
-func (benchOriginNotFound) GetByCode(context.Context, string) (*link.Link, error) {
+func (benchOriginNotFound) GetByHostCode(context.Context, string, string) (*link.Link, error) {
 	return nil, link.ErrNotFound
+}
+
+func (benchOriginNotFound) IsVerifiedDomain(context.Context, string) (bool, error) {
+	return false, nil
 }
 
 type benchDiscardClicks struct{}
@@ -93,10 +97,10 @@ func BenchmarkRedirectLiveRedis_L2vsL1(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	if err := rdb.Set(ctx, "ori:link:"+code, raw, 5*time.Minute).Err(); err != nil {
+	if err := rdb.Set(ctx, "ori:v2:link:_:"+code, raw, 5*time.Minute).Err(); err != nil {
 		b.Fatalf("seed redis: %v", err)
 	}
-	b.Cleanup(func() { _ = rdb.Del(context.Background(), "ori:link:"+code).Err() })
+	b.Cleanup(func() { _ = rdb.Del(context.Background(), "ori:v2:link:_:"+code).Err() })
 
 	runHTTP := func(b *testing.B, enableL1 bool) {
 		logger, _ := logx.New(io.Discard, logx.Options{

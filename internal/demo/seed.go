@@ -49,7 +49,7 @@ type SeedResult struct {
 	AlreadySeeded   bool
 	ResetPerformed  bool
 	Orgs            []SeededOrg
-	DeletedCodes    []string
+	DeletedTargets  []link.CacheTarget
 	LinksSeeded     int
 	DaysSeeded      int
 	TotalClicks     int64
@@ -108,12 +108,12 @@ func Seed(ctx context.Context, db *sql.DB, opts SeedOptions) (SeedResult, error)
 			return nil
 		}
 		if opts.Reset {
-			deletedCodes, err := deleteDemoDataTx(ctx, tx)
+			deletedTargets, err := deleteDemoDataTx(ctx, tx)
 			if err != nil {
 				return err
 			}
 			result.ResetPerformed = true
-			result.DeletedCodes = deletedCodes
+			result.DeletedTargets = deletedTargets
 		}
 
 		userIDs, err := upsertDemoUsersTx(ctx, tx, now)
@@ -215,38 +215,43 @@ ORDER BY t.id ASC`, []string{TeamOrgExternalID, PersonalOrgExternalID})
 	return out, nil
 }
 
-func findDemoLinksTx(ctx context.Context, tx *sql.Tx, tenantIDs []int64) ([]int64, []string, error) {
+func findDemoLinksTx(ctx context.Context, tx *sql.Tx, tenantIDs []int64) ([]int64, []link.CacheTarget, error) {
 	if len(tenantIDs) == 0 {
 		return nil, nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, code FROM links WHERE tenant_id = ANY($1)`, tenantIDs)
+	rows, err := tx.QueryContext(ctx, `
+SELECT l.id, COALESCE(d.host, ''), l.code
+FROM links l
+LEFT JOIN domains d ON d.id = l.domain_id AND d.tenant_id = l.tenant_id
+WHERE l.tenant_id = ANY($1)
+`, tenantIDs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("find demo links: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
 	var (
-		linkIDs   []int64
-		linkCodes []string
+		linkIDs     []int64
+		linkTargets []link.CacheTarget
 	)
 	for rows.Next() {
 		var (
-			id   int64
-			code string
+			id     int64
+			target link.CacheTarget
 		)
-		if err := rows.Scan(&id, &code); err != nil {
+		if err := rows.Scan(&id, &target.Host, &target.Code); err != nil {
 			return nil, nil, fmt.Errorf("scan demo link: %w", err)
 		}
 		linkIDs = append(linkIDs, id)
-		linkCodes = append(linkCodes, code)
+		linkTargets = append(linkTargets, target)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("iterate demo links: %w", err)
 	}
-	return linkIDs, linkCodes, nil
+	return linkIDs, linkTargets, nil
 }
 
-func deleteDemoDataTx(ctx context.Context, tx *sql.Tx) ([]string, error) {
+func deleteDemoDataTx(ctx context.Context, tx *sql.Tx) ([]link.CacheTarget, error) {
 	userIDs, err := queryInt64SliceTx(ctx, tx,
 		`SELECT id FROM users WHERE email = ANY($1)
 UNION
@@ -282,7 +287,7 @@ WHERE m.user_id = ANY($2)
 		return nil, fmt.Errorf("find demo tenants: %w", err)
 	}
 
-	linkIDs, linkCodes, err := findDemoLinksTx(ctx, tx, tenantIDs)
+	linkIDs, linkTargets, err := findDemoLinksTx(ctx, tx, tenantIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +311,7 @@ WHERE m.user_id = ANY($2)
 			`DELETE FROM tenant_dimension_daily WHERE tenant_id = ANY($1)`,
 			`DELETE FROM link_tags WHERE tenant_id = ANY($1)`,
 			`DELETE FROM links WHERE tenant_id = ANY($1)`,
+			`DELETE FROM domains WHERE tenant_id = ANY($1)`,
 			`DELETE FROM tags WHERE tenant_id = ANY($1)`,
 			`DELETE FROM webhook_deliveries WHERE tenant_id = ANY($1)`,
 			`DELETE FROM webhooks WHERE tenant_id = ANY($1)`,
@@ -339,7 +345,7 @@ WHERE m.user_id = ANY($2)
 		}
 	}
 
-	return linkCodes, nil
+	return linkTargets, nil
 }
 
 func queryInt64SliceTx(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {

@@ -164,7 +164,7 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 	setTodayClicks(t, store, tenantID, lSaleOnly.ID, 3)
 
 	// 3. GetForTenant 正确返回 Tags。
-	gotDetail, err := store.GetForTenant(ctx, tenantID, lBoth.Code)
+	gotDetail, err := store.GetForTenant(ctx, tenantID, lBoth.Code, nil)
 	if err != nil {
 		t.Fatalf("GetForTenant: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 
 	// 5. Update 未传 TagIDs 时保留已有标签；传新切片更新；传空切片清空。
 	newTitle := "KeepTags"
-	kept, err := store.Update(ctx, tenantID, lBoth.Code, link.Update{Title: &newTitle})
+	kept, err := store.Update(ctx, tenantID, lBoth.Code, nil, link.Update{Title: &newTitle})
 	if err != nil {
 		t.Fatalf("Update title only: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 		t.Fatalf("Update without TagIDs lost tags: %+v", kept.Tags)
 	}
 	clearTags := []int64{}
-	cleared, err := store.Update(ctx, tenantID, lBlogOnly.Code, link.Update{TagIDs: &clearTags})
+	cleared, err := store.Update(ctx, tenantID, lBlogOnly.Code, nil, link.Update{TagIDs: &clearTags})
 	if err != nil {
 		t.Fatalf("Update clear tags: %v", err)
 	}
@@ -219,12 +219,12 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 		t.Fatalf("Update empty TagIDs = %+v, want empty", cleared.Tags)
 	}
 	replaceTags := []int64{tBlog.ID, tSale.ID}
-	if _, err := store.Update(ctx, tenantID, lBlogOnly.Code, link.Update{TagIDs: &replaceTags}); err != nil {
+	if _, err := store.Update(ctx, tenantID, lBlogOnly.Code, nil, link.Update{TagIDs: &replaceTags}); err != nil {
 		t.Fatalf("Update replace tags: %v", err)
 	}
 
 	// 6. 软删除保留 link_tags（且可按 tag 筛选回收站 + ListTags 剔除回收站计数），恢复后无损保留。
-	if err := store.Delete(ctx, tenantID, lBoth.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, lBoth.Code, nil); err != nil {
 		t.Fatalf("soft Delete lBoth: %v", err)
 	}
 	tagsDuringTrash, err := store.ListTags(ctx, tenantID)
@@ -245,7 +245,7 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 	if err != nil || len(trashedList) != 1 || trashedList[0].Code != lBoth.Code || len(trashedList[0].Tags) != 2 {
 		t.Fatalf("List trashed with tag = (%+v, %v), want lBoth with 2 tags", trashedList, err)
 	}
-	restored, err := store.Restore(ctx, tenantID, lBoth.Code)
+	restored, err := store.Restore(ctx, tenantID, lBoth.Code, nil)
 	if err != nil {
 		t.Fatalf("Restore lBoth: %v", err)
 	}
@@ -254,10 +254,10 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 	}
 
 	// 7. 彻底删除与 worker 清理彻底移除 link_tags，不留孤儿行。
-	if err := store.Delete(ctx, tenantID, lBoth.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, lBoth.Code, nil); err != nil {
 		t.Fatalf("soft Delete lBoth 2: %v", err)
 	}
-	if err := store.PermanentDelete(ctx, tenantID, lBoth.Code); err != nil {
+	if _, err := store.PermanentDelete(ctx, tenantID, lBoth.Code, nil); err != nil {
 		t.Fatalf("PermanentDelete lBoth: %v", err)
 	}
 	var orphanCount int
@@ -269,7 +269,7 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 	}
 
 	// 过期回收站由 CleanupTrashedLinks 清理同样不留孤儿行。
-	if err := store.Delete(ctx, tenantID, lSaleOnly.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, lSaleOnly.Code, nil); err != nil {
 		t.Fatalf("soft Delete lSaleOnly: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx, `UPDATE links SET deleted_at = now() - interval '31 days' WHERE id = $1`, lSaleOnly.ID); err != nil {
@@ -290,10 +290,10 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 	if err := store.DeleteTag(ctx, tenantID, tBlog.ID); err != nil {
 		t.Fatalf("DeleteTag: %v", err)
 	}
-	if _, err := store.GetByCode(ctx, lBlogOnly.Code); err != nil {
-		t.Fatalf("GetByCode after DeleteTag err = %v, want nil", err)
+	if _, err := store.GetByHostCode(ctx, "", lBlogOnly.Code); err != nil {
+		t.Fatalf("GetByHostCode after DeleteTag err = %v, want nil", err)
 	}
-	afterTagDel, err := store.GetForTenant(ctx, tenantID, lBlogOnly.Code)
+	afterTagDel, err := store.GetForTenant(ctx, tenantID, lBlogOnly.Code, nil)
 	if err != nil {
 		t.Fatalf("GetForTenant after DeleteTag: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestDeleteTagAndBulkPermanentDeleteNoDeadlock(t *testing.T) {
 			if err := store.Create(ctx, l); err != nil {
 				t.Fatalf("round %d Create link %d: %v", i, j, err)
 			}
-			if err := store.Delete(ctx, tenantID, l.Code); err != nil {
+			if _, err := store.Delete(ctx, tenantID, l.Code, nil); err != nil {
 				t.Fatalf("round %d Delete link %d: %v", i, j, err)
 			}
 			codes = append(codes, l.Code)
@@ -424,7 +424,7 @@ LIMIT 10`, tenantID, t2); err != nil {
 			{name: "intersection", mode: link.TagMatchAll},
 			{name: "union", mode: link.TagMatchAny},
 		} {
-			q, args, err := buildListLinksQuery(link.SortID, nil, tenantID, 20, "", "", nil, false, []int64{t1, t2}, tc.mode, true)
+			q, args, err := buildListLinksQuery(link.SortID, nil, tenantID, 20, "", nil, "", nil, false, []int64{t1, t2}, tc.mode, true)
 			if err != nil {
 				return err
 			}

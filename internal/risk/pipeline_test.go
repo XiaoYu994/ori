@@ -641,7 +641,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 		h := NewHandler(HandlerOptions{Scanner: pipeline, Banner: &fakeBanner{}})
 
 		// 1) 同域 http -> https 跳转：入口耗尽了 1 个令牌，重定向同域不得二次被限流。
-		if err := h(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: "http://entry.example/start"}, 1, 5)); err != nil {
+		if err := h(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "http://entry.example/start"}, 1, 5)); err != nil {
 			t.Fatalf("same-host http->https redirect failed: %v", err)
 		}
 		if sameHostHits.Load() != 2 {
@@ -656,7 +656,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 			Scanner: NewRuleScanner(RuleScannerOptions{HTTPClient: &http.Client{Transport: rt}, Limiter: lim2}),
 			Banner:  &fakeBanner{},
 		})
-		err := h2(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: "https://entry.example/to-victim"}, 1, 5))
+		err := h2(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "https://entry.example/to-victim"}, 1, 5))
 		if delay, ok := job.DeferDelay(err); !ok || delay <= 0 {
 			t.Fatalf("redirect rate limit err = %v, want job.Defer", err)
 		}
@@ -711,7 +711,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 		h := NewHandler(HandlerOptions{Scanner: pipeline, Banner: banner, Metrics: metrics, Logger: logger})
 
 		// 1) image/png 跳过正文和 LLM
-		if err := h(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: pageSrv.URL + "/img"}, 1, 5)); err != nil {
+		if err := h(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: pageSrv.URL + "/img"}, 1, 5)); err != nil {
 			t.Fatalf("binary response err = %v", err)
 		}
 		if llmHits.Load() != 0 {
@@ -719,13 +719,13 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 		}
 
 		// 2) LLM 429 非末次 -> job.RetryAfter(17s)
-		err := h(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: pageSrv.URL + "/html"}, 1, 5))
+		err := h(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: pageSrv.URL + "/html"}, 1, 5))
 		if delay, ok := job.RetryAfterDelay(err); !ok || delay != 17*time.Second {
 			t.Fatalf("429 non-final err = %v (delay=%v ok=%v), want 17s", err, delay, ok)
 		}
 
 		// 3) LLM 429 末次尝试 -> fail-open 返回 nil（不进 dead、不封禁）
-		if err := h(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: pageSrv.URL + "/html"}, 5, 5)); err != nil {
+		if err := h(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: pageSrv.URL + "/html"}, 5, 5)); err != nil {
 			t.Fatalf("429 final attempt err = %v, want nil fail-open", err)
 		}
 		if banner.calls.Load() != 0 {
@@ -734,7 +734,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 
 		// 4) LLM shadow 模式高置信违规 -> 返回 nil 且不调用 BanIfURL，记 shadow_unsafe
 		llmStatus.Store(http.StatusOK)
-		if err := h(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: pageSrv.URL + "/html"}, 1, 5)); err != nil {
+		if err := h(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: pageSrv.URL + "/html"}, 1, 5)); err != nil {
 			t.Fatalf("shadow mode err = %v, want nil", err)
 		}
 		if banner.calls.Load() != 0 {
@@ -749,11 +749,11 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 		}
 
 		// 5) 5xx 不可达：非末次重试保留普通 error；末次尝试转 job.Skip 避免死信风暴
-		errRetry := h(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: pageSrv.URL + "/500"}, 2, 5))
+		errRetry := h(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: pageSrv.URL + "/500"}, 2, 5))
 		if errRetry == nil || job.IsPermanent(errRetry) || job.IsSkipped(errRetry) {
 			t.Errorf("500 attempt 2/5 err = %v, want retryable err", errRetry)
 		}
-		errExhausted := h(ctx, makeJob(ScanPayload{Code: "AbC12345", URL: pageSrv.URL + "/500"}, 5, 5))
+		errExhausted := h(ctx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: pageSrv.URL + "/500"}, 5, 5))
 		if !job.IsSkipped(errExhausted) {
 			t.Errorf("500 attempt 5/5 err = %v, want job.Skip", errExhausted)
 		}
@@ -819,7 +819,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 			}},
 			Banner: banner,
 		})
-		if err := h429(canceledCtx, makeJob(ScanPayload{Code: "AbC12345", URL: "https://example.com"}, 5, 5)); !errors.Is(err, context.Canceled) {
+		if err := h429(canceledCtx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "https://example.com"}, 5, 5)); !errors.Is(err, context.Canceled) {
 			t.Fatalf("handler 429 on canceled ctx err = %v, want context.Canceled", err)
 		}
 
@@ -829,7 +829,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 			}},
 			Banner: banner,
 		})
-		err := hFetchErr(canceledCtx, makeJob(ScanPayload{Code: "AbC12345", URL: "https://example.com"}, 5, 5))
+		err := hFetchErr(canceledCtx, makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "https://example.com"}, 5, 5))
 		if !errors.Is(err, context.Canceled) || job.IsSkipped(err) {
 			t.Fatalf("handler fetch err on canceled ctx = %v, want context.Canceled (not Skip)", err)
 		}
@@ -947,8 +947,8 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 		reg := prometheus.NewRegistry()
 		metrics := NewMetrics(reg)
 		pub := &recordingEventPublisher{}
-		banner := &fakeBanner{fn: func(_ context.Context, code, _ string, _ link.BanReason, _ link.BanSource) (*link.Link, error) {
-			return &link.Link{Code: code, TenantID: 7}, nil
+		banner := &fakeBanner{fn: func(_ context.Context, linkID int64, _ string, _ link.BanReason, _ link.BanSource) (*link.Link, error) {
+			return &link.Link{ID: linkID, Code: "block1", TenantID: 7}, nil
 		}}
 		rules := NewRuleScanner(RuleScannerOptions{
 			HTTPClient:   NewSafeHTTPClient(safehttp.ClientOptions{Timeout: time.Second, AllowedHostPorts: []string{targetU.Host}}),
@@ -967,7 +967,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 		}
 
 		// 1) 首条扫描耗尽唯一 LLM 令牌。
-		if err := h(ctx, makeTenantJob(ScanPayload{Code: "first1", URL: targetSrv.URL + "/1"})); err != nil {
+		if err := h(ctx, makeTenantJob(ScanPayload{LinkID: 1, Code: "first1", URL: targetSrv.URL + "/1"})); err != nil {
 			t.Fatalf("first scan err = %v", err)
 		}
 		if gsbHits.Load() != 1 || httpHits.Load() != 1 || llmHits.Load() != 1 {
@@ -976,7 +976,7 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 
 		// 2) 第二条未命中 L0 的链接应在进 GSB/HTTP 前被 Defer，且不发布 passed 事件。
 		pub.events = nil
-		err := h(ctx, makeTenantJob(ScanPayload{Code: "defer1", URL: targetSrv.URL + "/2"}))
+		err := h(ctx, makeTenantJob(ScanPayload{LinkID: 2, Code: "defer1", URL: targetSrv.URL + "/2"}))
 		if delay, ok := job.DeferDelay(err); !ok || delay < minLLMBudgetDeferDelay {
 			t.Fatalf("budget limited err = %v, want job.Defer(>=%v)", err, minLLMBudgetDeferDelay)
 		}
@@ -991,10 +991,10 @@ func TestLayeredPipelineAndHandlerBehavior(t *testing.T) {
 		}
 
 		// 3) 预算耗尽期间 L0 黑白名单仍应立即短路。
-		if err := h(ctx, makeTenantJob(ScanPayload{Code: "allow1", URL: "https://trusted.example/docs"})); err != nil {
+		if err := h(ctx, makeTenantJob(ScanPayload{LinkID: 3, Code: "allow1", URL: "https://trusted.example/docs"})); err != nil {
 			t.Fatalf("L0 allow while budget exhausted err = %v", err)
 		}
-		if err := h(ctx, makeTenantJob(ScanPayload{Code: "block1", URL: "https://blocked.example/phish"})); err != nil {
+		if err := h(ctx, makeTenantJob(ScanPayload{LinkID: 4, Code: "block1", URL: "https://blocked.example/phish"})); err != nil {
 			t.Fatalf("L0 block while budget exhausted err = %v", err)
 		}
 		if banner.calls.Load() != 1 {

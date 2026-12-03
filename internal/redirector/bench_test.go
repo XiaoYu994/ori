@@ -22,8 +22,12 @@ type benchHitStore struct {
 	item *link.Link
 }
 
-func (s *benchHitStore) GetByCode(_ context.Context, _ string) (*link.Link, error) {
+func (s *benchHitStore) GetByHostCode(_ context.Context, _, _ string) (*link.Link, error) {
 	return s.item, nil
+}
+
+func (s *benchHitStore) IsVerifiedDomain(context.Context, string) (bool, error) {
+	return false, nil
 }
 
 type benchDiscardClicks struct{}

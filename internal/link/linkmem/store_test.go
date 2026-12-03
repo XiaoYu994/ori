@@ -32,9 +32,9 @@ func TestStoreCreateAndGetByCode(t *testing.T) {
 		t.Error("CreatedAt is zero")
 	}
 
-	got, err := store.GetByCode(ctx, l.Code)
+	got, err := store.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("GetByCode returned error: %v", err)
+		t.Fatalf("GetByHostCode returned error: %v", err)
 	}
 	if got.URL != l.URL {
 		t.Errorf("URL = %q, want %q", got.URL, l.URL)
@@ -44,9 +44,9 @@ func TestStoreCreateAndGetByCode(t *testing.T) {
 func TestStoreGetByCodeNotFound(t *testing.T) {
 	store := New()
 
-	_, err := store.GetByCode(context.Background(), "missing")
+	_, err := store.GetByHostCode(context.Background(), "", "missing")
 	if !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetByCode error = %v, want link.ErrNotFound", err)
+		t.Errorf("GetByHostCode error = %v, want link.ErrNotFound", err)
 	}
 }
 
@@ -62,15 +62,15 @@ func TestStoreGetByCodeReturnsCopy(t *testing.T) {
 		t.Fatalf("Create returned error: %v", err)
 	}
 
-	got, err := store.GetByCode(ctx, l.Code)
+	got, err := store.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("GetByCode returned error: %v", err)
+		t.Fatalf("GetByHostCode returned error: %v", err)
 	}
 	got.URL = "https://changed.example"
 
-	again, err := store.GetByCode(ctx, l.Code)
+	again, err := store.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("second GetByCode returned error: %v", err)
+		t.Fatalf("second GetByHostCode returned error: %v", err)
 	}
 	if again.URL != "https://example.com" {
 		t.Errorf("stored URL changed to %q", again.URL)
@@ -113,8 +113,8 @@ func TestStoreConcurrentCreate(t *testing.T) {
 			t.Errorf("duplicate code %q", code)
 		}
 		seen[code] = true
-		if _, err := store.GetByCode(ctx, code); err != nil {
-			t.Errorf("GetByCode(%q) returned error: %v", code, err)
+		if _, err := store.GetByHostCode(ctx, "", code); err != nil {
+			t.Errorf("GetByHostCode(%q) returned error: %v", code, err)
 		}
 	}
 }
@@ -131,8 +131,8 @@ func TestStoreContextCanceled(t *testing.T) {
 	if err := store.Create(ctx, l); !errors.Is(err, context.Canceled) {
 		t.Errorf("Create error = %v, want context.Canceled", err)
 	}
-	if _, err := store.GetByCode(ctx, "1"); !errors.Is(err, context.Canceled) {
-		t.Errorf("GetByCode error = %v, want context.Canceled", err)
+	if _, err := store.GetByHostCode(ctx, "", "1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("GetByHostCode error = %v, want context.Canceled", err)
 	}
 }
 
@@ -175,15 +175,15 @@ func TestStoreExpiresAt(t *testing.T) {
 				*l.ExpiresAt = l.ExpiresAt.Add(-2 * time.Hour)
 			}
 
-			got, err := store.GetByCode(ctx, l.Code)
+			got, err := store.GetByHostCode(ctx, "", l.Code)
 			if tt.wantNotFound {
 				if !errors.Is(err, link.ErrNotFound) {
-					t.Errorf("GetByCode error = %v, want link.ErrNotFound", err)
+					t.Errorf("GetByHostCode error = %v, want link.ErrNotFound", err)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("GetByCode: %v", err)
+				t.Fatalf("GetByHostCode: %v", err)
 			}
 			if got.ExpiresAt == nil || !got.ExpiresAt.Equal(at) {
 				t.Fatalf("ExpiresAt = %v, want %v", got.ExpiresAt, at)
@@ -192,13 +192,57 @@ func TestStoreExpiresAt(t *testing.T) {
 				return
 			}
 			*got.ExpiresAt = time.Now().Add(-time.Hour)
-			again, err := store.GetByCode(ctx, l.Code)
+			again, err := store.GetByHostCode(ctx, "", l.Code)
 			if err != nil {
-				t.Fatalf("second GetByCode: %v", err)
+				t.Fatalf("second GetByHostCode: %v", err)
 			}
 			if again.ExpiresAt == nil || !again.ExpiresAt.Equal(at) {
 				t.Errorf("stored ExpiresAt = %v, want %v", again.ExpiresAt, at)
 			}
 		})
+	}
+}
+
+func TestStoreCustomDomainAndSlug(t *testing.T) {
+	store := New()
+	ctx := context.Background()
+	store.RegisterVerifiedDomain(10, "go.acme.com")
+
+	did := int64(10)
+	l1, _ := link.NewLink("https://acme.example/launch", nil)
+	l1.DomainID = &did
+	l1.Code = "launch"
+	if err := store.Create(ctx, l1); err != nil {
+		t.Fatalf("Create custom domain link: %v", err)
+	}
+	if l1.DomainHost != "go.acme.com" {
+		t.Fatalf("DomainHost = %q, want go.acme.com", l1.DomainHost)
+	}
+
+	// 同域名同 slug 冲突。
+	dup, _ := link.NewLink("https://acme.example/other", nil)
+	dup.DomainID = &did
+	dup.Code = "launch"
+	if err := store.Create(ctx, dup); !errors.Is(err, link.ErrCodeConflict) {
+		t.Fatalf("duplicate slug err = %v, want ErrCodeConflict", err)
+	}
+
+	// 默认域名允许同名 slug，且与自定义域名隔离。
+	def, _ := link.NewLink("https://default.example/launch", nil)
+	def.Code = "launch"
+	if err := store.Create(ctx, def); err != nil {
+		t.Fatalf("Create default domain link: %v", err)
+	}
+
+	gotCustom, err := store.GetByHostCode(ctx, "go.acme.com", "launch")
+	if err != nil || gotCustom.URL != "https://acme.example/launch" {
+		t.Fatalf("custom get = (%+v, %v)", gotCustom, err)
+	}
+	gotDef, err := store.GetByHostCode(ctx, "", "launch")
+	if err != nil || gotDef.URL != "https://default.example/launch" {
+		t.Fatalf("default get = (%+v, %v)", gotDef, err)
+	}
+	if ok, err := store.IsVerifiedDomain(ctx, "go.acme.com"); err != nil || !ok {
+		t.Fatalf("IsVerifiedDomain = (%v, %v)", ok, err)
 	}
 }

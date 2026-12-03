@@ -47,30 +47,30 @@ func TestLinkStatesJumpAndAdminView(t *testing.T) {
 				}
 			}
 			if tt.disabled {
-				if _, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: boolPtr(true)}); err != nil {
+				if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: boolPtr(true)}); err != nil {
 					t.Fatalf("disable link: %v", err)
 				}
 			}
 			if tt.banned {
-				if _, err := store.Ban(ctx, l.Code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
+				if _, err := store.Ban(ctx, "", l.Code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
 					t.Fatalf("ban link: %v", err)
 				}
 			}
 
 			wantServable := !tt.expired && !tt.disabled && !tt.banned
 			now := time.Now()
-			if got, err := store.GetByCode(ctx, l.Code); wantServable {
+			if got, err := store.GetByHostCode(ctx, "", l.Code); wantServable {
 				if err != nil {
-					t.Fatalf("GetByCode: %v", err)
+					t.Fatalf("GetByHostCode: %v", err)
 				}
 				if !got.Servable(now) {
-					t.Errorf("GetByCode returned a link that is not servable: %+v", got)
+					t.Errorf("GetByHostCode returned a link that is not servable: %+v", got)
 				}
 			} else if !errors.Is(err, link.ErrNotFound) {
-				t.Errorf("GetByCode error = %v, want link.ErrNotFound", err)
+				t.Errorf("GetByHostCode error = %v, want link.ErrNotFound", err)
 			}
 
-			admin, err := store.GetForTenant(ctx, tenantID, l.Code)
+			admin, err := store.GetForTenant(ctx, tenantID, l.Code, nil)
 			if err != nil {
 				t.Fatalf("GetForTenant: %v", err)
 			}
@@ -123,19 +123,19 @@ func TestUpdateDisabled(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 	l := createLink(t, store, tenantID, "https://example.com/disable")
 
-	first, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: boolPtr(true)})
+	first, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: boolPtr(true)})
 	if err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 	if first.DisabledAt == nil {
 		t.Fatal("DisabledAt = nil after disable")
 	}
-	if _, err := store.GetByCode(ctx, l.Code); !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetByCode while disabled error = %v, want ErrNotFound", err)
+	if _, err := store.GetByHostCode(ctx, "", l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("GetByHostCode while disabled error = %v, want ErrNotFound", err)
 	}
 
 	// 重复停用保留第一次的时间。
-	second, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: boolPtr(true)})
+	second, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: boolPtr(true)})
 	if err != nil {
 		t.Fatalf("disable again: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestUpdateDisabled(t *testing.T) {
 
 	// 停用期间仍然可以改 URL。
 	newURL := "https://example.com/disabled-new"
-	updated, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL})
+	updated, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL})
 	if err != nil {
 		t.Fatalf("update URL while disabled: %v", err)
 	}
@@ -157,19 +157,19 @@ func TestUpdateDisabled(t *testing.T) {
 	}
 
 	// 启用后恢复跳转。
-	enabled, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: boolPtr(false)})
+	enabled, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: boolPtr(false)})
 	if err != nil {
 		t.Fatalf("enable: %v", err)
 	}
 	if enabled.DisabledAt != nil {
 		t.Errorf("DisabledAt = %v, want nil", enabled.DisabledAt)
 	}
-	got, err := store.GetByCode(ctx, l.Code)
+	got, err := store.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("GetByCode after enable: %v", err)
+		t.Fatalf("GetByHostCode after enable: %v", err)
 	}
 	if got.URL != newURL {
-		t.Errorf("GetByCode URL = %q, want %q", got.URL, newURL)
+		t.Errorf("GetByHostCode URL = %q, want %q", got.URL, newURL)
 	}
 }
 
@@ -179,28 +179,28 @@ func TestUpdateAndDeleteBanned(t *testing.T) {
 	otherTenant := insertTenant(t, store, "other")
 	l := createLink(t, store, tenantID, "https://example.com/banned-write")
 
-	if _, err := store.Ban(ctx, l.Code, link.BanReasonMalware, link.BanSourceRisk); err != nil {
+	if _, err := store.Ban(ctx, "", l.Code, link.BanReasonMalware, link.BanSourceRisk); err != nil {
 		t.Fatalf("Ban: %v", err)
 	}
 
 	newURL := "https://example.com/changed"
-	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); !errors.Is(err, link.ErrBanned) {
+	if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL}); !errors.Is(err, link.ErrBanned) {
 		t.Errorf("Update banned error = %v, want ErrBanned", err)
 	}
-	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: boolPtr(true)}); !errors.Is(err, link.ErrBanned) {
+	if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: boolPtr(true)}); !errors.Is(err, link.ErrBanned) {
 		t.Errorf("Update banned disabled error = %v, want ErrBanned", err)
 	}
-	if err := store.Delete(ctx, tenantID, l.Code); !errors.Is(err, link.ErrBanned) {
+	if _, err := store.Delete(ctx, tenantID, l.Code, nil); !errors.Is(err, link.ErrBanned) {
 		t.Errorf("Delete banned error = %v, want ErrBanned", err)
 	}
-	if _, err := store.Restore(ctx, tenantID, l.Code); !errors.Is(err, link.ErrBanned) {
+	if _, err := store.Restore(ctx, tenantID, l.Code, nil); !errors.Is(err, link.ErrBanned) {
 		t.Errorf("Restore banned error = %v, want ErrBanned", err)
 	}
-	if err := store.PermanentDelete(ctx, tenantID, l.Code); !errors.Is(err, link.ErrBanned) {
+	if _, err := store.PermanentDelete(ctx, tenantID, l.Code, nil); !errors.Is(err, link.ErrBanned) {
 		t.Errorf("PermanentDelete banned error = %v, want ErrBanned", err)
 	}
 
-	admin, err := store.GetForTenant(ctx, tenantID, l.Code)
+	admin, err := store.GetForTenant(ctx, tenantID, l.Code, nil)
 	if err != nil {
 		t.Fatalf("GetForTenant after rejected writes: %v", err)
 	}
@@ -212,10 +212,10 @@ func TestUpdateAndDeleteBanned(t *testing.T) {
 	}
 
 	// 其他租户的链接不管封没封都还是 ErrNotFound。
-	if _, err := store.Update(ctx, otherTenant, l.Code, link.Update{URL: &newURL}); !errors.Is(err, link.ErrNotFound) {
+	if _, err := store.Update(ctx, otherTenant, l.Code, nil, link.Update{URL: &newURL}); !errors.Is(err, link.ErrNotFound) {
 		t.Errorf("other tenant update error = %v, want ErrNotFound", err)
 	}
-	if err := store.Delete(ctx, otherTenant, l.Code); !errors.Is(err, link.ErrNotFound) {
+	if _, err := store.Delete(ctx, otherTenant, l.Code, nil); !errors.Is(err, link.ErrNotFound) {
 		t.Errorf("other tenant delete error = %v, want ErrNotFound", err)
 	}
 }
@@ -233,7 +233,7 @@ func TestBanAndUnban(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	first, err := store.Ban(ctx, l.Code, link.BanReasonPhishing, link.BanSourceOperator)
+	first, err := store.Ban(ctx, "", l.Code, link.BanReasonPhishing, link.BanSourceOperator)
 	if err != nil {
 		t.Fatalf("Ban: %v", err)
 	}
@@ -246,12 +246,12 @@ func TestBanAndUnban(t *testing.T) {
 	if first.ExpiresAt == nil || !first.ExpiresAt.Equal(future) {
 		t.Errorf("ExpiresAt = %v, want %v", first.ExpiresAt, future)
 	}
-	if _, err := store.GetByCode(ctx, l.Code); !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetByCode banned error = %v, want ErrNotFound", err)
+	if _, err := store.GetByHostCode(ctx, "", l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("GetByHostCode banned error = %v, want ErrNotFound", err)
 	}
 
 	// 重复封禁保留第一次的时间、原因和来源。
-	second, err := store.Ban(ctx, l.Code, link.BanReasonSpam, link.BanSourceRisk)
+	second, err := store.Ban(ctx, "", l.Code, link.BanReasonSpam, link.BanSourceRisk)
 	if err != nil {
 		t.Fatalf("Ban again: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestBanAndUnban(t *testing.T) {
 		`UPDATE links SET disabled_at = now() WHERE id = $1`, l.ID); err != nil {
 		t.Fatalf("disable banned link: %v", err)
 	}
-	unbanned, err := store.Unban(ctx, l.Code)
+	unbanned, err := store.Unban(ctx, "", l.Code)
 	if err != nil {
 		t.Fatalf("Unban: %v", err)
 	}
@@ -286,12 +286,12 @@ FROM links WHERE id = $1`, l.ID).Scan(&cleared); err != nil {
 	if !cleared {
 		t.Error("ban fields were not cleared")
 	}
-	if _, err := store.GetByCode(ctx, l.Code); !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetByCode disabled after unban error = %v, want ErrNotFound", err)
+	if _, err := store.GetByHostCode(ctx, "", l.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("GetByHostCode disabled after unban error = %v, want ErrNotFound", err)
 	}
 
 	// 没被封禁的链接解封是空操作，照样返回这一行。
-	again, err := store.Unban(ctx, l.Code)
+	again, err := store.Unban(ctx, "", l.Code)
 	if err != nil {
 		t.Fatalf("Unban again: %v", err)
 	}
@@ -300,29 +300,29 @@ FROM links WHERE id = $1`, l.ID).Scan(&cleared); err != nil {
 	}
 
 	// 启用后恢复跳转。
-	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: boolPtr(false)}); err != nil {
+	if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: boolPtr(false)}); err != nil {
 		t.Fatalf("enable after unban: %v", err)
 	}
-	if _, err := store.GetByCode(ctx, l.Code); err != nil {
-		t.Errorf("GetByCode after enable: %v", err)
+	if _, err := store.GetByHostCode(ctx, "", l.Code); err != nil {
+		t.Errorf("GetByHostCode after enable: %v", err)
 	}
 
 	// 短码不存在。
-	if _, err := store.Ban(ctx, "missing1", link.BanReasonOther, link.BanSourceOperator); !errors.Is(err, link.ErrNotFound) {
+	if _, err := store.Ban(ctx, "", "missing1", link.BanReasonOther, link.BanSourceOperator); !errors.Is(err, link.ErrNotFound) {
 		t.Errorf("Ban missing error = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Unban(ctx, "missing1"); !errors.Is(err, link.ErrNotFound) {
+	if _, err := store.Unban(ctx, "", "missing1"); !errors.Is(err, link.ErrNotFound) {
 		t.Errorf("Unban missing error = %v, want ErrNotFound", err)
 	}
 
 	// 非法原因和来源在 Go 里就拒绝，不落库。
-	if _, err := store.Ban(ctx, l.Code, link.BanReason("phishing2"), link.BanSourceOperator); err == nil {
+	if _, err := store.Ban(ctx, "", l.Code, link.BanReason("phishing2"), link.BanSourceOperator); err == nil {
 		t.Error("Ban accepted an invalid reason")
 	}
-	if _, err := store.Ban(ctx, l.Code, link.BanReasonPhishing, link.BanSource("admin")); err == nil {
+	if _, err := store.Ban(ctx, "", l.Code, link.BanReasonPhishing, link.BanSource("admin")); err == nil {
 		t.Error("Ban accepted an invalid source")
 	}
-	admin, err := store.GetForTenant(ctx, tenantID, l.Code)
+	admin, err := store.GetForTenant(ctx, tenantID, l.Code, nil)
 	if err != nil {
 		t.Fatalf("GetForTenant: %v", err)
 	}
@@ -374,7 +374,7 @@ UPDATE links SET banned_at = $2, ban_reason = $3, ban_source = $4, deleted_at = 
 				t.Errorf("constraint = %q, want %q", pgErr.ConstraintName, tt.constraint)
 			}
 
-			admin, err := store.GetForTenant(ctx, tenantID, l.Code)
+			admin, err := store.GetForTenant(ctx, tenantID, l.Code, nil)
 			if err != nil {
 				t.Fatalf("GetForTenant after rejected update: %v", err)
 			}
@@ -394,10 +394,10 @@ func TestBanPullsTrashedLinkOutOfTrash(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 
 	l1 := createLink(t, store, tenantID, "https://evil.example/trashed-ban")
-	if err := store.Delete(ctx, tenantID, l1.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, l1.Code, nil); err != nil {
 		t.Fatalf("Delete l1: %v", err)
 	}
-	banned1, err := store.Ban(ctx, l1.Code, link.BanReasonPhishing, link.BanSourceOperator)
+	banned1, err := store.Ban(ctx, "", l1.Code, link.BanReasonPhishing, link.BanSourceOperator)
 	if err != nil {
 		t.Fatalf("Ban trashed link: %v", err)
 	}
@@ -406,10 +406,10 @@ func TestBanPullsTrashedLinkOutOfTrash(t *testing.T) {
 	}
 
 	l2 := createLink(t, store, tenantID, "https://evil.example/trashed-risk")
-	if err := store.Delete(ctx, tenantID, l2.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, l2.Code, nil); err != nil {
 		t.Fatalf("Delete l2: %v", err)
 	}
-	banned2, err := store.BanIfURL(ctx, l2.Code, l2.URL, link.BanReasonMalware, link.BanSourceRisk)
+	banned2, err := store.BanIfURL(ctx, l2.ID, l2.URL, link.BanReasonMalware, link.BanSourceRisk)
 	if err != nil {
 		t.Fatalf("BanIfURL trashed link: %v", err)
 	}
@@ -425,7 +425,7 @@ func TestBanPullsTrashedLinkOutOfTrash(t *testing.T) {
 		t.Errorf("trashed = %+v, want 0 after ban pulled rows out of trash", trashed)
 	}
 	for _, code := range []string{l1.Code, l2.Code} {
-		got, err := store.GetForTenant(ctx, tenantID, code)
+		got, err := store.GetForTenant(ctx, tenantID, code, nil)
 		if err != nil {
 			t.Fatalf("GetForTenant(%s): %v", code, err)
 		}

@@ -34,8 +34,9 @@ import (
 const (
 	cacheTracerName = "ori/cache"
 
-	// keyPrefix 把缓存 key 和 Redis 里其他应用的 key 隔开。
-	keyPrefix = "ori:link:"
+	// keyPrefix 与 domainVerifiedKeyPrefix 隔离 L2 多域名跳转缓存与校验域名状态缓存的键空间。
+	keyPrefix               = "ori:v2:link:"
+	domainVerifiedKeyPrefix = "ori:v2:domain:verified:"
 	/*
 		positiveTTL 是正缓存上限（5 分钟）。
 		相比早期的 1 小时，短 TTL 把管理写瞬间 Redis 闪断或微秒级并发写交错的最坏陈旧窗口
@@ -44,7 +45,9 @@ const (
 	*/
 	positiveTTL = 5 * time.Minute
 	// negativeTTL 更短：不存在的短码不该久占内存，又要挡住随机短码打数据库。
-	negativeTTL = time.Minute
+	negativeTTL       = time.Minute
+	domainPositiveTTL = 60 * time.Second
+	domainNegativeTTL = 15 * time.Second
 
 	/*
 		fallbackConcurrency 是 Redis 读失败时同时回源的最大请求数。
@@ -126,11 +129,10 @@ Ban、Unban 返回这个哨兵时，*link.Link 是数据库里的结果；
 */
 var ErrNotUpdated = errors.New("cache not updated after successful write")
 
-/*
-LinkReader 是公开跳转进程所需的只读存储能力，与管理/下架写路径解耦。
-*/
+// LinkReader 是公开跳转进程所需的只读存储能力，与管理/下架写路径解耦。
 type LinkReader interface {
-	GetByCode(ctx context.Context, code string) (*link.Link, error)
+	GetByHostCode(ctx context.Context, host, code string) (*link.Link, error)
+	IsVerifiedDomain(ctx context.Context, host string) (bool, error)
 }
 
 /*
@@ -153,19 +155,37 @@ type LinkBasics interface {
 // LinkAdmin 是管理接口的列表、详情、修改、软删、恢复与彻底删除。
 type LinkAdmin interface {
 	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
-	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	Delete(ctx context.Context, tenantID int64, code string) error
-	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	PermanentDelete(ctx context.Context, tenantID int64, code string) error
+	GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
+	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
 	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
-// LinkTakedown 是平台封禁和解封，按短码操作，不需要租户 ID。
+// LinkTakedown 是平台封禁和解封，按域名作用域与短码操作（或按 linkID 条件封禁）。
 type LinkTakedown interface {
-	Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	Unban(ctx context.Context, code string) (*link.Link, error)
+	Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	Unban(ctx context.Context, host, code string) (*link.Link, error)
+}
+
+func linkRedisKey(host, code string) string {
+	if host == "" {
+		return keyPrefix + "_:" + code
+	}
+	return keyPrefix + host + ":" + code
+}
+
+func linkL1Key(host, code string) string {
+	if host == "" {
+		return code
+	}
+	return host + "/" + code
+}
+
+func domainVerifiedRedisKey(host string) string {
+	return domainVerifiedKeyPrefix + host
 }
 
 /*
@@ -308,12 +328,12 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 	if !l.Servable(time.Now()) {
 		val = nil
 	}
-	s.writeCommitted(ctx, keyPrefix+l.Code, val)
+	s.writeCommitted(ctx, linkRedisKey(l.DomainHost, l.Code), linkL1Key(l.DomainHost, l.Code), val)
 	return nil
 }
 
 /*
-GetByCode 未命中或 Redis 故障时回源。负缓存的 value 是 JSON null。
+GetByHostCode 未命中或 Redis 故障时回源。负缓存的 value 是 JSON null。
 
 普通未命中和 Redis 读失败（fallback）各有回源并发上限，超过上限快速返回
 临时过载错误，由 HTTP 层映射成 503。回源用独立 ctx 和独立超时：
@@ -326,12 +346,16 @@ type singleflightResult struct {
 	originSpan trace.SpanContext
 }
 
+type domainSingleflightResult struct {
+	verified bool
+}
+
 func tracingActive() bool {
 	_, isNoop := otel.GetTracerProvider().(noop.TracerProvider)
 	return !isNoop
 }
 
-func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error) {
+func (r *Reader) GetByHostCode(ctx context.Context, host, code string) (*link.Link, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -343,13 +367,16 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 		defer span.End()
 	}
 
+	l1Key := linkL1Key(host, code)
+	redisKey := linkRedisKey(host, code)
+
 	if r.l1 != nil {
 		start := time.Now()
-		if cached, ok := r.l1.get(code); ok {
+		if cached, ok := r.l1.get(l1Key); ok {
 			if cached == nil || !cached.Servable(start) {
 				if cached != nil {
-					r.l1.invalidateCode(code, invReasonExpiredHit)
-					_ = r.rdb.Del(ctx, keyPrefix+code).Err()
+					r.l1.invalidateKey(l1Key, invReasonExpiredHit)
+					_ = r.rdb.Del(ctx, redisKey).Err()
 				}
 				r.finishL1Hit(start)
 				logx.SetCacheResult(ctx, "l1_neg_hit")
@@ -369,11 +396,10 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 
 	var l1Seq uint64
 	if r.l1 != nil {
-		l1Seq = r.l1.snapshotSeq(code)
+		l1Seq = r.l1.snapshotSeq(l1Key)
 	}
-	key := keyPrefix + code
 
-	cached, result := r.readCache(ctx, key, code, traceOn)
+	cached, result := r.readCache(ctx, redisKey, host, code, traceOn)
 	if result == resultHit {
 		/*
 			TTL 到点后 GET 读不到这个 key。这里再按 Servable 判断一次：
@@ -386,14 +412,14 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 				span.SetAttributes(attribute.String("cache.result", "neg_hit"))
 			}
 			if cached != nil {
-				_ = r.rdb.Del(ctx, key).Err()
+				_ = r.rdb.Del(ctx, redisKey).Err()
 			} else if r.l1 != nil {
-				r.l1.putIfCurrent(code, nil, l1Seq)
+				r.l1.putIfCurrent(l1Key, nil, l1Seq)
 			}
 			return nil, link.ErrNotFound
 		}
 		if r.l1 != nil {
-			r.l1.putIfCurrent(code, cached, l1Seq)
+			r.l1.putIfCurrent(l1Key, cached, l1Seq)
 		}
 		logx.SetCacheResult(ctx, resultHit)
 		if span != nil && span.IsRecording() {
@@ -411,7 +437,7 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 
 	// shared 丢掉：每个请求在进 singleflight 之前已经按自己的读取结果记过数；等待者通过 Span Link 关联领头回源 span。
 	var leader atomic.Bool
-	res, err, shared := doTyped[singleflightResult](ctx, &r.group, key, func() (singleflightResult, error) {
+	res, err, shared := doTyped[singleflightResult](ctx, &r.group, redisKey, func() (singleflightResult, error) {
 		leader.Store(true)
 		fetchCtx, cancel := fetchContext(ctx, r.fetchTimeout)
 		defer cancel()
@@ -429,7 +455,7 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 			defer fetchSpan.End()
 		}
 
-		found, err := r.readStore(fetchCtx, code, result)
+		found, err := r.readStore(fetchCtx, host, code, result)
 		if err != nil && !errors.Is(err, link.ErrNotFound) {
 			if fetchSpan != nil && fetchSpan.IsRecording() {
 				if shedErr, ok := errors.AsType[fetchShedError](err); ok {
@@ -452,7 +478,7 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 				回源写缓存必须用 NX：管理写可能已经在数据库提交并覆盖了缓存，
 				这个请求读到的旧快照不能把它盖回去。
 			*/
-			r.writeCacheBestEffort(fetchCtx, key, found, writeNX)
+			r.writeCacheBestEffort(fetchCtx, redisKey, l1Key, found, writeNX)
 		}
 		return singleflightResult{link: found, originSpan: originSC}, err
 	})
@@ -488,12 +514,78 @@ func (r *Reader) GetByCode(ctx context.Context, code string) (*link.Link, error)
 	}
 	if r.l1 != nil && result != resultFallback {
 		if err == nil && res.link != nil && res.link.Servable(time.Now()) {
-			r.l1.putIfCurrent(code, res.link, l1Seq)
+			r.l1.putIfCurrent(l1Key, res.link, l1Seq)
 		} else if errors.Is(err, link.ErrNotFound) {
-			r.l1.putIfCurrent(code, nil, l1Seq)
+			r.l1.putIfCurrent(l1Key, nil, l1Seq)
 		}
 	}
 	return res.link, err
+}
+
+// IsVerifiedDomain 查询自定义域名是否已验证生效（走 L1 有界缓存 + L2 Redis + singleflight 舱壁保护）。
+func (r *Reader) IsVerifiedDomain(ctx context.Context, host string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if host == "" {
+		return false, nil
+	}
+
+	if r.l1 != nil {
+		start := time.Now()
+		if verified, ok := r.l1.getDomain(host); ok {
+			r.finishL1Hit(start)
+			return verified, nil
+		}
+	}
+
+	var l1Seq uint64
+	if r.l1 != nil {
+		l1Seq = r.l1.snapshotSeq(host)
+	}
+	redisKey := domainVerifiedRedisKey(host)
+
+	verified, result := r.readDomainCache(ctx, redisKey)
+	if result == resultHit {
+		if r.l1 != nil {
+			r.l1.putDomainIfCurrent(host, verified, l1Seq)
+		}
+		return verified, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+
+	res, err, _ := doTyped[domainSingleflightResult](ctx, &r.group, redisKey, func() (domainSingleflightResult, error) {
+		fetchCtx, cancel := fetchContext(ctx, r.fetchTimeout)
+		defer cancel()
+		ok, err := r.readDomainStore(fetchCtx, host, result)
+		if err != nil {
+			return domainSingleflightResult{}, err
+		}
+		if result != resultFallback {
+			rawVal := "0"
+			ttl := domainNegativeTTL
+			if ok {
+				rawVal = "1"
+				ttl = domainPositiveTTL
+			}
+			_ = r.rdb.SetNX(fetchCtx, redisKey, rawVal, jitteredTTL(ttl)).Err()
+		}
+		return domainSingleflightResult{verified: ok}, nil
+	})
+	if ctx.Err() == nil {
+		if shedErr, ok := errors.AsType[fetchShedError](err); ok {
+			r.shed.WithLabelValues(shedErr.path).Inc()
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	if r.l1 != nil && result != resultFallback {
+		r.l1.putDomainIfCurrent(host, res.verified, l1Seq)
+	}
+	return res.verified, nil
 }
 
 func (r *Reader) finishL1Hit(start time.Time) {
@@ -513,8 +605,8 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 	return s.next.List(ctx, opts)
 }
 
-func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
-	return s.next.GetForTenant(ctx, tenantID, code)
+func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
+	return s.next.GetForTenant(ctx, tenantID, code, domainID)
 }
 
 /*
@@ -522,8 +614,8 @@ Update 先提交数据库，再无条件覆盖缓存：
 不可跳转（已过期、已停用或已封禁）写负缓存，可跳转写正缓存。
 回源使用 SET NX 防止在途旧快照回盖；Redis 写失败只影响一致性，最长保留到 positiveTTL（5 分钟）。
 */
-func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
-	updated, err := s.next.Update(ctx, tenantID, code, u)
+func (s *Store) Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error) {
+	updated, err := s.next.Update(ctx, tenantID, code, domainID, u)
 	if err != nil {
 		return nil, err
 	}
@@ -531,7 +623,7 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 	if updated.Servable(time.Now()) {
 		val = &updated.Link
 	}
-	s.writeCommitted(ctx, keyPrefix+code, val)
+	s.writeCommitted(ctx, linkRedisKey(updated.DomainHost, updated.Code), linkL1Key(updated.DomainHost, updated.Code), val)
 	return updated, nil
 }
 
@@ -539,17 +631,18 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, u link.
 Delete 先提交数据库，再无条件写负缓存，盖掉旧的正缓存。
 删除不是强撤销：已经在途的跳转仍可能返回 302，之后的新请求才会 404。
 */
-func (s *Store) Delete(ctx context.Context, tenantID int64, code string) error {
-	if err := s.next.Delete(ctx, tenantID, code); err != nil {
-		return err
+func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+	host, err := s.next.Delete(ctx, tenantID, code, domainID)
+	if err != nil {
+		return "", err
 	}
-	s.writeCommitted(ctx, keyPrefix+code, nil)
-	return nil
+	s.writeCommitted(ctx, linkRedisKey(host, code), linkL1Key(host, code), nil)
+	return host, nil
 }
 
 // Restore 将回收站短链恢复为可管理状态并刷新缓存：可跳转回填正缓存，过期/停用保持负缓存。
-func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
-	restored, err := s.next.Restore(ctx, tenantID, code)
+func (s *Store) Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
+	restored, err := s.next.Restore(ctx, tenantID, code, domainID)
 	if err != nil {
 		return nil, err
 	}
@@ -558,24 +651,26 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string) (*link
 		l := restored.Link
 		cached = &l
 	}
-	s.writeCommitted(ctx, keyPrefix+code, cached)
+	s.writeCommitted(ctx, linkRedisKey(restored.DomainHost, restored.Code), linkL1Key(restored.DomainHost, restored.Code), cached)
 	return restored, nil
 }
 
 // PermanentDelete 永久删除回收站短链并覆写负缓存，防止残留旧命中。
-func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
-	if err := s.next.PermanentDelete(ctx, tenantID, code); err != nil {
-		return err
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+	host, err := s.next.PermanentDelete(ctx, tenantID, code, domainID)
+	if err != nil {
+		return "", err
 	}
-	s.writeCommitted(ctx, keyPrefix+code, nil)
-	return nil
+	s.writeCommitted(ctx, linkRedisKey(host, code), linkL1Key(host, code), nil)
+	return host, nil
 }
 
 const maxInvalidatePipelineBatch = 500
 
 type pipelineCacheItem struct {
-	key string
-	val *link.Link
+	key    string
+	invTok string
+	val    *link.Link
 }
 
 // BulkAction 先提交数据库批量操作，再在有界超时内通过单次 Pipeline 覆盖或写负缓存；纯标签调整不进入跳转缓存。
@@ -602,29 +697,65 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 			val = nil
 		}
 		items = append(items, pipelineCacheItem{
-			key: keyPrefix + item.Code,
-			val: val,
+			key:    linkRedisKey(item.DomainHost, item.Code),
+			invTok: linkL1Key(item.DomainHost, item.Code),
+			val:    val,
 		})
 	}
 	s.writePipeline(ctx, items, "bulk")
 	return res, nil
 }
 
-// InvalidateCodes 在组织解散等批量下线场景后分批将受影响短码覆盖为负缓存，失败仅记节流告警，不阻塞主流程。
-func (r *Reader) InvalidateCodes(ctx context.Context, codes []string) {
-	if len(codes) == 0 {
+// InvalidateTargets 在组织解散等批量下线场景后分批将受影响 (host, code) 覆盖为负缓存，失败仅记节流告警，不阻塞主流程。
+func (r *Reader) InvalidateTargets(ctx context.Context, targets []link.CacheTarget) {
+	if len(targets) == 0 {
 		return
 	}
-	for start := 0; start < len(codes); start += maxInvalidatePipelineBatch {
-		end := min(start+maxInvalidatePipelineBatch, len(codes))
+	for start := 0; start < len(targets); start += maxInvalidatePipelineBatch {
+		end := min(start+maxInvalidatePipelineBatch, len(targets))
 		items := make([]pipelineCacheItem, 0, end-start)
-		for _, code := range codes[start:end] {
+		for _, target := range targets[start:end] {
+			if target.Code == "" {
+				continue
+			}
+			items = append(items, pipelineCacheItem{
+				key:    linkRedisKey(target.Host, target.Code),
+				invTok: linkL1Key(target.Host, target.Code),
+				val:    nil,
+			})
+		}
+		r.writePipeline(ctx, items, "invalidate")
+	}
+}
+
+// InvalidateDomain 在域名验证变更、删除或组织解散时同步驱逐域名校验缓存与受影响短链缓存，并广播 L1 失效。
+func (r *Reader) InvalidateDomain(ctx context.Context, host string, activeCodes []string) {
+	if host == "" {
+		return
+	}
+	if len(activeCodes) > 0 {
+		targets := make([]link.CacheTarget, 0, len(activeCodes))
+		for _, code := range activeCodes {
 			if code == "" {
 				continue
 			}
-			items = append(items, pipelineCacheItem{key: keyPrefix + code, val: nil})
+			targets = append(targets, link.CacheTarget{Host: host, Code: code})
 		}
-		r.writePipeline(ctx, items, "invalidate")
+		r.InvalidateTargets(ctx, targets)
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), committedWriteTimeout)
+	defer cancel()
+	pipe := r.rdb.Pipeline()
+	delCmd := pipe.Del(writeCtx, domainVerifiedRedisKey(host))
+	pubCmd := pipe.Publish(writeCtx, invalidationChannel, domainInvPrefix+host)
+	_, _ = pipe.Exec(writeCtx)
+	if delCmd.Err() != nil {
+		r.warnWriteCache(writeCtx, "invalidate domain cache", domainVerifiedRedisKey(host), delCmd.Err())
+	} else if pubCmd.Err() != nil {
+		r.warnWriteCache(writeCtx, "publish domain l1 invalidation", domainVerifiedRedisKey(host), pubCmd.Err())
+	}
+	if r.l1 != nil {
+		r.l1.invalidateDomain(host, invReasonLocalWrite)
 	}
 }
 
@@ -641,7 +772,7 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 	}
 	pipe := r.rdb.Pipeline()
 	queued := make([]queuedWrite, 0, len(items))
-	codes := make([]string, 0, len(items))
+	invTokens := make([]string, 0, len(items))
 	for _, item := range items {
 		data, ttl, _, ok, prepErr := prepareWritePayload(item.val, writeOverwrite)
 		if prepErr != nil {
@@ -656,16 +787,16 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 			key: item.key,
 			cmd: pipe.Set(writeCtx, item.key, data, jitteredTTL(ttl)),
 		})
-		if code := strings.TrimPrefix(item.key, keyPrefix); code != "" {
-			codes = append(codes, code)
+		if item.invTok != "" {
+			invTokens = append(invTokens, item.invTok)
 		}
 	}
 	if len(queued) == 0 {
 		return
 	}
 	var pubCmd *redis.IntCmd
-	if len(codes) > 0 {
-		pubCmd = pipe.Publish(writeCtx, invalidationChannel, strings.Join(codes, " "))
+	if len(invTokens) > 0 {
+		pubCmd = pipe.Publish(writeCtx, invalidationChannel, strings.Join(invTokens, " "))
 	}
 
 	start := time.Now()
@@ -690,8 +821,8 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 		r.writes.WithLabelValues(writeSuccess).Inc()
 	}
 	if r.l1 != nil {
-		for _, code := range codes {
-			r.l1.invalidateCode(code, invReasonLocalWrite)
+		for _, tok := range invTokens {
+			r.l1.invalidateToken(tok, invReasonLocalWrite)
 		}
 	}
 	if pubCmd != nil && pubCmd.Err() != nil && failedCount == 0 {
@@ -718,28 +849,34 @@ Ban 先封禁数据库，再无条件写负缓存，盖掉旧的正缓存。
 数据库写成功、负缓存没写上时，返回数据库里的 Link 和一个包装 ErrNotUpdated 的错误；
 调用方重跑同一条命令即可，封禁幂等。缓存包不在这里记日志：错误交给调用方处理。
 */
-func (s *Store) Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
-	banned, err := s.next.Ban(ctx, code, reason, source)
+func (s *Store) Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+	banned, err := s.next.Ban(ctx, host, code, reason, source)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.writeCommittedResult(ctx, keyPrefix+code, nil); err != nil {
+	h := host
+	c := code
+	if banned != nil {
+		h = banned.DomainHost
+		c = banned.Code
+	}
+	if err := s.writeCommittedResult(ctx, linkRedisKey(h, c), linkL1Key(h, c), nil); err != nil {
 		return banned, notUpdated("ban link", err)
 	}
 	return banned, nil
 }
 
 /*
-BanIfURL 供异步风控按期望 URL 条件封禁，并写负缓存。
+BanIfURL 供异步风控按链接 ID 与期望 URL 条件封禁，并写负缓存。
 链接已删除（link.ErrNotFound）或 URL 已变更（link.ErrURLChanged）时缓存不动；
 数据库已封禁但负缓存写失败时返回包装 ErrNotUpdated 的错误，由 worker 自动退避重试自愈。
 */
-func (s *Store) BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
-	banned, err := s.next.BanIfURL(ctx, code, expectedURL, reason, source)
+func (s *Store) BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+	banned, err := s.next.BanIfURL(ctx, linkID, expectedURL, reason, source)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.writeCommittedResult(ctx, keyPrefix+code, nil); err != nil {
+	if err := s.writeCommittedResult(ctx, linkRedisKey(banned.DomainHost, banned.Code), linkL1Key(banned.DomainHost, banned.Code), nil); err != nil {
 		return banned, notUpdated("ban link", err)
 	}
 	return banned, nil
@@ -750,8 +887,8 @@ Unban 先解封数据库，再按返回链接的 Servable 决定写正缓存还�
 解封了但仍然停用或已过期时写负缓存。
 数据库写成功但缓存没写上时返回数据库里的 Link 和包装 ErrNotUpdated 的错误（详见 docs/domains/links.md）。
 */
-func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
-	unbanned, err := s.next.Unban(ctx, code)
+func (s *Store) Unban(ctx context.Context, host, code string) (*link.Link, error) {
+	unbanned, err := s.next.Unban(ctx, host, code)
 	if err != nil {
 		return nil, err
 	}
@@ -759,7 +896,7 @@ func (s *Store) Unban(ctx context.Context, code string) (*link.Link, error) {
 	if !unbanned.Servable(time.Now()) {
 		val = nil
 	}
-	if err := s.writeCommittedResult(ctx, keyPrefix+code, val); err != nil {
+	if err := s.writeCommittedResult(ctx, linkRedisKey(unbanned.DomainHost, unbanned.Code), linkL1Key(unbanned.DomainHost, unbanned.Code), val); err != nil {
 		return unbanned, notUpdated("unban link", err)
 	}
 	return unbanned, nil
@@ -792,7 +929,7 @@ readCache 在调用方 ctx 已结束时返回 resultSkipped，不计数也不记
 坏数据删掉后按未命中，让回源重新写入。合法 JSON 缺字段不会报错，
 字段名也不区分大小写，所以 URL 为空或 Code 对不上也算坏数据。
 */
-func (r *Reader) readCache(ctx context.Context, key, code string, traceOn bool) (cached *link.Link, result string) {
+func (r *Reader) readCache(ctx context.Context, key, host, code string, traceOn bool) (cached *link.Link, result string) {
 	readCtx := ctx
 	var span trace.Span
 	if traceOn {
@@ -811,7 +948,7 @@ func (r *Reader) readCache(ctx context.Context, key, code string, traceOn bool) 
 	data, err := r.rdb.Get(readCtx, key).Bytes()
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(data, &cached); err != nil || !usableCachedLink(cached, code) {
+		if err := json.Unmarshal(data, &cached); err != nil || !usableCachedLink(cached, host, code) {
 			_ = r.rdb.Del(readCtx, key).Err()
 			r.finishReadCache(start, resultMiss, span)
 			return nil, resultMiss
@@ -831,6 +968,35 @@ func (r *Reader) readCache(ctx context.Context, key, code string, traceOn bool) 
 		}
 		r.finishReadCache(start, resultFallback, span)
 		return nil, resultFallback
+	}
+}
+
+func (r *Reader) readDomainCache(ctx context.Context, key string) (verified bool, result string) {
+	start := time.Now()
+	val, err := r.rdb.Get(ctx, key).Result()
+	switch {
+	case err == nil:
+		switch val {
+		case "1":
+			r.finishReadCache(start, resultHit, nil)
+			return true, resultHit
+		case "0":
+			r.finishReadCache(start, resultHit, nil)
+			return false, resultHit
+		default:
+			_ = r.rdb.Del(ctx, key).Err()
+			r.finishReadCache(start, resultMiss, nil)
+			return false, resultMiss
+		}
+	case errors.Is(err, redis.Nil):
+		r.finishReadCache(start, resultMiss, nil)
+		return false, resultMiss
+	case ctx.Err() != nil:
+		r.finishReadCache(start, resultSkipped, nil)
+		return false, resultSkipped
+	default:
+		r.finishReadCache(start, resultFallback, nil)
+		return false, resultFallback
 	}
 }
 
@@ -861,13 +1027,13 @@ func (r *Reader) finishReadCache(start time.Time, result string, span trace.Span
 /*
 usableCachedLink 判断命中的值能不能用。
 JSON null 是负缓存，解出来是 nil。
-缺少有效 ID 会导致跳转后静默漏记点击；零值 URL 或短码不匹配则属于坏数据。
+缺少有效 ID 会导致跳转后静默漏记点击；零值 URL、域名或短码不匹配则属于坏数据。
 */
-func usableCachedLink(cached *link.Link, code string) bool {
+func usableCachedLink(cached *link.Link, host, code string) bool {
 	if cached == nil {
 		return true
 	}
-	return cached.ID > 0 && cached.URL != "" && cached.Code == code
+	return cached.ID > 0 && cached.URL != "" && cached.Code == code && cached.DomainHost == host
 }
 
 /*
@@ -877,10 +1043,10 @@ writeCommitted 在数据库提交之后尽力更新缓存，失败只记日志�
 WithoutCancel 丢掉取消和 deadline，只留日志要用的 value；
 再套一段独立超时，避免 Redis 卡住时这个 handler 一直不返回。
 */
-func (r *Reader) writeCommitted(ctx context.Context, key string, l *link.Link) {
+func (r *Reader) writeCommitted(ctx context.Context, key, invTok string, l *link.Link) {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), committedWriteTimeout)
 	defer cancel()
-	r.writeCacheBestEffort(writeCtx, key, l, writeOverwrite)
+	r.writeCacheBestEffort(writeCtx, key, invTok, l, writeOverwrite)
 }
 
 /*
@@ -888,15 +1054,15 @@ writeCommittedResult 和 writeCommitted 一样脱离请求取消，但把失败�
 Ban、Unban 用它：封禁的对象往往不能再多跳一小时，缓存没写上必须让操作的人知道。
 这条路径不在这里记日志，由调用方处理一次。
 */
-func (r *Reader) writeCommittedResult(ctx context.Context, key string, l *link.Link) error {
+func (r *Reader) writeCommittedResult(ctx context.Context, key, invTok string, l *link.Link) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), committedWriteTimeout)
 	defer cancel()
-	return r.writeCache(writeCtx, key, l, writeOverwrite)
+	return r.writeCache(writeCtx, key, invTok, l, writeOverwrite)
 }
 
 // writeCacheBestEffort 写失败只记日志和指标，调用方不受影响。
-func (r *Reader) writeCacheBestEffort(ctx context.Context, key string, l *link.Link, mode writeMode) {
-	if err := r.writeCache(ctx, key, l, mode); err != nil {
+func (r *Reader) writeCacheBestEffort(ctx context.Context, key, invTok string, l *link.Link, mode writeMode) {
+	if err := r.writeCache(ctx, key, invTok, l, mode); err != nil {
 		r.warnWriteCache(ctx, "write cache", key, err)
 	}
 }
@@ -948,7 +1114,7 @@ func prepareWritePayload(l *link.Link, mode writeMode) (data []byte, ttl time.Du
 	return data, ttl, l == nil, true, nil
 }
 
-func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode writeMode) error {
+func (r *Reader) writeCache(ctx context.Context, key, invTok string, l *link.Link, mode writeMode) error {
 	if ctx.Err() != nil {
 		if mode == writeNX {
 			return nil
@@ -996,13 +1162,12 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 	if mode == writeNX {
 		written, setErr = r.rdb.SetNX(writeCtx, key, data, jitteredTTL(ttl)).Result()
 	} else {
-		code := strings.TrimPrefix(key, keyPrefix)
 		// 将管理写 SET 与跨副本 L1 失效 PUBLISH 打包在同一 Pipeline 单次往返内，零额外网络 RTT。
 		pipe := r.rdb.Pipeline()
 		setCmd := pipe.Set(writeCtx, key, data, jitteredTTL(ttl))
 		var pubCmd *redis.IntCmd
-		if code != "" {
-			pubCmd = pipe.Publish(writeCtx, invalidationChannel, code)
+		if invTok != "" {
+			pubCmd = pipe.Publish(writeCtx, invalidationChannel, invTok)
 		}
 		_, _ = pipe.Exec(writeCtx)
 		setErr = setCmd.Err()
@@ -1011,8 +1176,8 @@ func (r *Reader) writeCache(ctx context.Context, key string, l *link.Link, mode 
 			if pubCmd != nil && pubCmd.Err() != nil {
 				r.warnWriteCache(writeCtx, "publish l1 invalidation", key, pubCmd.Err())
 			}
-			if r.l1 != nil && code != "" {
-				r.l1.invalidateCode(code, invReasonLocalWrite)
+			if r.l1 != nil && invTok != "" {
+				r.l1.invalidateToken(invTok, invReasonLocalWrite)
 			}
 		}
 	}
@@ -1072,7 +1237,7 @@ Redis 故障不会把正常回源的配额占满。
 让请求快速失败，比把数据库连接池排满后一起超时好。
 许可只包住数据库调用，写缓存不占着它。
 */
-func (r *Reader) readStore(ctx context.Context, code, path string) (*link.Link, error) {
+func (r *Reader) readStore(ctx context.Context, host, code, path string) (*link.Link, error) {
 	slots := r.missSlots
 	if path == resultFallback {
 		slots = r.fallbackSlots
@@ -1085,32 +1250,48 @@ func (r *Reader) readStore(ctx context.Context, code, path string) (*link.Link, 
 	default:
 		return nil, fetchShedError{path: path}
 	}
-	return r.next.GetByCode(ctx, code)
+	return r.next.GetByHostCode(ctx, host, code)
+}
+
+func (r *Reader) readDomainStore(ctx context.Context, host, path string) (bool, error) {
+	slots := r.missSlots
+	if path == resultFallback {
+		slots = r.fallbackSlots
+	} else {
+		path = resultMiss
+	}
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	default:
+		return false, fetchShedError{path: path}
+	}
+	return r.next.IsVerifiedDomain(ctx, host)
 }
 
 /*
-DeleteCodes 批量物理删除指定短码对应的跳转读缓存键（不写入负缓存），
+DeleteTargets 批量物理删除指定 (host, code) 对应的跳转读缓存键（不写入负缓存），
 供演示环境重置等已同步重建底层库行的场景直接驱逐旧缓存，维持缓存键前缀单一事实来源。
 */
-func DeleteCodes(ctx context.Context, rdb *redis.Client, codes []string) error {
-	if rdb == nil || len(codes) == 0 {
+func DeleteTargets(ctx context.Context, rdb *redis.Client, targets []link.CacheTarget) error {
+	if rdb == nil || len(targets) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(codes))
-	validCodes := make([]string, 0, len(codes))
-	for _, code := range codes {
-		if code == "" {
+	keys := make([]string, 0, len(targets))
+	invTokens := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if t.Code == "" {
 			continue
 		}
-		keys = append(keys, keyPrefix+code)
-		validCodes = append(validCodes, code)
+		keys = append(keys, linkRedisKey(t.Host, t.Code))
+		invTokens = append(invTokens, linkL1Key(t.Host, t.Code))
 	}
 	if len(keys) == 0 {
 		return nil
 	}
 	pipe := rdb.Pipeline()
 	delCmd := pipe.Del(ctx, keys...)
-	pipe.Publish(ctx, invalidationChannel, strings.Join(validCodes, " "))
+	pipe.Publish(ctx, invalidationChannel, strings.Join(invTokens, " "))
 	_, _ = pipe.Exec(ctx)
 	return delCmd.Err()
 }

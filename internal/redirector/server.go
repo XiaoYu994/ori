@@ -21,10 +21,11 @@ const redirectPrefix = "/r/"
 
 /*
 LinkStore 是跳转进程需要的存储能力。
-接口定义在使用方，只包含按短码查询，不耦合管理接口与写方法。
+接口定义在使用方，只包含按 (host, code) 查询与域名验证状态检查，不耦合管理接口与写方法。
 */
 type LinkStore interface {
-	GetByCode(ctx context.Context, code string) (*link.Link, error)
+	GetByHostCode(ctx context.Context, host, code string) (*link.Link, error)
+	IsVerifiedDomain(ctx context.Context, host string) (bool, error)
 }
 
 /*
@@ -51,6 +52,8 @@ type Options struct {
 	TrustProxyHeaders bool
 	// TrustedProxyCIDRs 是多跳可信代理网段（如 CDN + 网关）；为空时沿用单跳最右合法 IP。
 	TrustedProxyCIDRs []netip.Prefix
+	// DefaultHosts 是平台默认短链域名列表（如 s.example.com）；命中的主机仅服务 /r/{code}，并放行 /internal/tls-ask。
+	DefaultHosts []string
 	// AccessLogSampleRate 控制正常跳转 INFO 访问日志采样率；nil 默认全量 1.0。
 	AccessLogSampleRate *float64
 	// AccessLogSlowThreshold 为正时覆盖默认慢请求门槛。
@@ -68,11 +71,12 @@ type Server struct {
 	store            LinkStore
 	clicks           ClickRecorder
 	visitorSalt      []byte
+	defaultHosts     map[string]struct{}
 	geoCountryHeader string
 	geoLookup        CountryLookup
 }
 
-// New 组装公开跳转进程，只挂载 /r/{code} 与通用运维端点。
+// New 组装公开跳转进程，挂载 /r/{code}、自定义品牌域名根路径 /{code} 与通用运维端点。
 func New(logger *slog.Logger, store LinkStore, requestTimeout time.Duration, registry *prometheus.Registry, opts Options) *Server {
 	base := httpx.New(logger, requestTimeout, registry)
 	sampleRate := 1.0
@@ -85,12 +89,22 @@ func New(logger *slog.Logger, store LinkStore, requestTimeout time.Duration, reg
 		SlowThreshold:  opts.AccessLogSlowThreshold,
 		Treat404AsInfo: true,
 	})
+	var defaultHosts map[string]struct{}
+	if len(opts.DefaultHosts) > 0 {
+		defaultHosts = make(map[string]struct{}, len(opts.DefaultHosts))
+		for _, raw := range opts.DefaultHosts {
+			if norm := link.NormalizeRequestHost(raw); norm != "" {
+				defaultHosts[norm] = struct{}{}
+			}
+		}
+	}
 	return &Server{
 		base:             base,
 		logger:           base.Logger(),
 		store:            store,
 		clicks:           opts.Clicks,
 		visitorSalt:      opts.VisitorSalt,
+		defaultHosts:     defaultHosts,
 		geoCountryHeader: http.CanonicalHeaderKey(strings.TrimSpace(opts.GeoCountryHeader)),
 		geoLookup:        opts.GeoLookup,
 	}
@@ -107,12 +121,17 @@ func (s *Server) SetDraining() {
 }
 
 func (s *Server) registerRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET "+redirectPrefix+"{code}", s.handleRedirect)
+	mux.HandleFunc("GET "+redirectPrefix+"{code}", s.handlePrefixedRedirect)
+	mux.HandleFunc("GET /{code}", s.handleRootRedirect)
+}
+
+func (s *Server) registerOpsExtra(mux *http.ServeMux) {
+	mux.HandleFunc("GET "+tlsAskPath, s.handleTLSAsk)
 }
 
 /*
 Routes 返回跳转进程的路由：公开跳转、存活检查、就绪检查和指标。
-不注册任何管理、认证或成员路由。
+不注册任何管理、认证、成员或内部 tls-ask 路由。
 */
 func (s *Server) Routes() http.Handler {
 	return s.base.Handler(s.registerRoutes)
@@ -123,7 +142,7 @@ func (s *Server) RoutesBusiness() http.Handler {
 	return s.base.BusinessHandler(s.registerRoutes)
 }
 
-// OpsHandler 只返回 /healthz、/readyz、/metrics 运维端点。
+// OpsHandler 返回 /healthz、/readyz、/metrics 以及仅限内部访问的 /internal/tls-ask 端点。
 func (s *Server) OpsHandler() http.Handler {
-	return s.base.OpsHandler()
+	return s.base.OpsHandlerWith(s.registerOpsExtra)
 }

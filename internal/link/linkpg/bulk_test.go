@@ -24,7 +24,7 @@ func TestStoreBulkActionPartialSuccessTagsAndLifecycle(t *testing.T) {
 			t.Fatalf("Create %s: %v", item.URL, err)
 		}
 	}
-	if _, err := store.Ban(ctx, lBanned.Code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
+	if _, err := store.Ban(ctx, "", lBanned.Code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
 		t.Fatalf("Ban: %v", err)
 	}
 
@@ -49,12 +49,12 @@ func TestStoreBulkActionPartialSuccessTagsAndLifecycle(t *testing.T) {
 		t.Fatalf("failed[2] = %+v, want ErrNotFound", res.Failed[2])
 	}
 
-	gotL1, err := store.GetForTenant(ctx, tenantA, l1.Code)
+	gotL1, err := store.GetForTenant(ctx, tenantA, l1.Code, nil)
 	if err != nil || gotL1.DisabledAt == nil || gotL1.Version != 2 {
 		t.Fatalf("after disable GetForTenant(l1) = (%+v, %v)", gotL1, err)
 	}
 	// 他租户短链未被误改。
-	gotOther, err := store.GetForTenant(ctx, tenantB, lOther.Code)
+	gotOther, err := store.GetForTenant(ctx, tenantB, lOther.Code, nil)
 	if err != nil || gotOther.DisabledAt != nil {
 		t.Fatalf("other tenant link altered: (%+v, %v)", gotOther, err)
 	}
@@ -87,7 +87,7 @@ func TestStoreBulkActionPartialSuccessTagsAndLifecycle(t *testing.T) {
 	}
 
 	// 先给 l1 绑满 10 个标签。
-	if _, err := store.Update(ctx, tenantA, l1.Code, link.Update{TagIDs: &tagIDs}); err != nil {
+	if _, err := store.Update(ctx, tenantA, l1.Code, nil, link.Update{TagIDs: &tagIDs}); err != nil {
 		t.Fatalf("Update l1 10 tags: %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestStoreBulkActionPartialSuccessTagsAndLifecycle(t *testing.T) {
 	if err != nil || len(rmTagRes.Succeeded) != 1 {
 		t.Fatalf("BulkAction(remove_tags) = (%+v, %v)", rmTagRes, err)
 	}
-	gotL2, err := store.GetForTenant(ctx, tenantA, l2.Code)
+	gotL2, err := store.GetForTenant(ctx, tenantA, l2.Code, nil)
 	if err != nil || len(gotL2.Tags) != 0 {
 		t.Fatalf("after remove_tags l2 = (%+v, %v)", gotL2, err)
 	}

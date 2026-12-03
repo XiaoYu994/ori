@@ -95,7 +95,7 @@ FOR SHARE`
 	insertLinksBatchUnnestSQL = `INSERT INTO links (code, url, title, expires_at, tenant_id, created_by)
 SELECT u.code, u.url, u.title, u.expires_at, $1, $2
 FROM unnest($3::text[], $4::text[], $5::text[], $6::timestamptz[]) AS u(code, url, title, expires_at)
-ON CONFLICT (code) DO NOTHING
+ON CONFLICT (COALESCE(domain_id, 0), code) DO NOTHING
 RETURNING id, code, url, title, expires_at, created_at, version`
 
 	consumeTenantLinkQuotaBatchSQL = `UPDATE tenants

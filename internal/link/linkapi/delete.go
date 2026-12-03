@@ -28,7 +28,7 @@ func (h *linkHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	logx.SetResource(r.Context(), "link", code)
 
-	if err := h.admin.Delete(r.Context(), p.Tenant.ID, code); err != nil {
+	if _, err := h.admin.Delete(r.Context(), p.Tenant.ID, code, nil); err != nil {
 		h.handleAdminStoreError(w, r, "delete link", err, code)
 		return
 	}
@@ -54,7 +54,7 @@ func (h *linkHandler) handleRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	logx.SetResource(r.Context(), "link", code)
 
-	restored, err := h.admin.Restore(r.Context(), p.Tenant.ID, code)
+	restored, err := h.admin.Restore(r.Context(), p.Tenant.ID, code, nil)
 	if err != nil {
 		h.handleAdminStoreError(w, r, "restore link", err, code)
 		return
@@ -86,7 +86,7 @@ func (h *linkHandler) handlePermanentDelete(w http.ResponseWriter, r *http.Reque
 	}
 	logx.SetResource(r.Context(), "link", code)
 
-	if err := h.admin.PermanentDelete(r.Context(), p.Tenant.ID, code); err != nil {
+	if _, err := h.admin.PermanentDelete(r.Context(), p.Tenant.ID, code, nil); err != nil {
 		h.handleAdminStoreError(w, r, "permanent delete link", err, code)
 		return
 	}

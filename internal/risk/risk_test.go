@@ -427,12 +427,12 @@ func (f *fakeScanner) Scan(ctx context.Context, rawURL string) (Verdict, error) 
 
 type fakeBanner struct {
 	calls atomic.Int32
-	fn    func(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	fn    func(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 }
 
-func (f *fakeBanner) BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+func (f *fakeBanner) BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	f.calls.Add(1)
-	return f.fn(ctx, code, expectedURL, reason, source)
+	return f.fn(ctx, linkID, expectedURL, reason, source)
 }
 
 func TestRiskHandlerOutcomes(t *testing.T) {
@@ -445,18 +445,18 @@ func TestRiskHandlerOutcomes(t *testing.T) {
 		scanner := &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
 			return Verdict{Unsafe: true, Reason: link.BanReasonPhishing}, nil
 		}}
-		banner := &fakeBanner{fn: func(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
-			if code != "AbC12345" || expectedURL != "https://evil.example/p" || reason != link.BanReasonPhishing || source != link.BanSourceRisk {
-				t.Errorf("unexpected BanIfURL args: %q %q %q %q", code, expectedURL, reason, source)
+		banner := &fakeBanner{fn: func(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+			if linkID != 77 || expectedURL != "https://evil.example/p" || reason != link.BanReasonPhishing || source != link.BanSourceRisk {
+				t.Errorf("unexpected BanIfURL args: %d %q %q %q", linkID, expectedURL, reason, source)
 			}
 			meta, ok := audit.MetaFrom(ctx)
 			if !ok || meta.ActorKind != audit.ActorSystem || meta.ActorID != nil || meta.RequestID != "job:1" {
 				t.Errorf("audit meta = (%+v, %v), want system job:1", meta, ok)
 			}
-			return &link.Link{Code: code}, nil
+			return &link.Link{ID: linkID, Code: "AbC12345"}, nil
 		}}
 		h := NewHandler(HandlerOptions{Scanner: scanner, Banner: banner})
-		if err := h(context.Background(), makeJob(ScanPayload{Code: "AbC12345", URL: "https://evil.example/p"})); err != nil {
+		if err := h(context.Background(), makeJob(ScanPayload{LinkID: 77, Code: "AbC12345", URL: "https://evil.example/p"})); err != nil {
 			t.Fatalf("handler error = %v", err)
 		}
 		if banner.calls.Load() != 1 {
@@ -470,11 +470,11 @@ func TestRiskHandlerOutcomes(t *testing.T) {
 				Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
 					return Verdict{Unsafe: true, Reason: link.BanReasonSpam}, nil
 				}},
-				Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
+				Banner: &fakeBanner{fn: func(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
 					return nil, banErr
 				}},
 			})
-			err := h(context.Background(), makeJob(ScanPayload{Code: "AbC12345", URL: "https://old.example"}))
+			err := h(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "https://old.example"}))
 			if !job.IsSkipped(err) {
 				t.Errorf("banErr %v -> handler err = %v, want job.Skip", banErr, err)
 			}
@@ -486,11 +486,11 @@ func TestRiskHandlerOutcomes(t *testing.T) {
 			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
 				return Verdict{Unsafe: true, Reason: link.BanReasonMalware}, nil
 			}},
-			Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
-				return &link.Link{Code: "AbC12345"}, fmt.Errorf("ban: %w", linkcache.ErrNotUpdated)
+			Banner: &fakeBanner{fn: func(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
+				return &link.Link{ID: 1, Code: "AbC12345"}, fmt.Errorf("ban: %w", linkcache.ErrNotUpdated)
 			}},
 		})
-		if err := h(context.Background(), makeJob(ScanPayload{Code: "AbC12345", URL: "https://bad.example"})); err != nil {
+		if err := h(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "https://bad.example"})); err != nil {
 			t.Fatalf("handler err = %v, want nil (cache expires within ttl without refetch)", err)
 		}
 	})
@@ -510,7 +510,10 @@ func TestRiskHandlerOutcomes(t *testing.T) {
 		if err := badPayloadH(context.Background(), job.Job{Payload: []byte("{bad")}); !job.IsPermanent(err) {
 			t.Errorf("bad json err = %v, want Permanent", err)
 		}
-		if err := badPayloadH(context.Background(), makeJob(ScanPayload{Code: "AbC12345"})); !job.IsPermanent(err) {
+		if err := badPayloadH(context.Background(), makeJob(ScanPayload{Code: "AbC12345", URL: "https://example.com"})); !job.IsPermanent(err) {
+			t.Errorf("missing link_id err = %v, want Permanent", err)
+		}
+		if err := badPayloadH(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "AbC12345"})); !job.IsPermanent(err) {
 			t.Errorf("missing url err = %v, want Permanent", err)
 		}
 
@@ -534,7 +537,7 @@ func TestRiskHandlerOutcomes(t *testing.T) {
 					Banner:  banner,
 					Metrics: metrics,
 				})
-				err := h(context.Background(), makeJob(ScanPayload{Code: "AbC12345", URL: "https://example.com/a"}))
+				err := h(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "https://example.com/a"}))
 				if !job.IsSkipped(err) {
 					t.Fatalf("err = %v, want job.Skip", err)
 				}
@@ -568,7 +571,7 @@ func TestRiskHandlerOutcomes(t *testing.T) {
 			Scanner: scanner,
 			Banner:  &fakeBanner{},
 		})
-		err := h(context.Background(), makeJob(ScanPayload{Code: "AbC12345", URL: "https://slow.example/1"}))
+		err := h(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "AbC12345", URL: "https://slow.example/1"}))
 		if delay, ok := job.DeferDelay(err); !ok || delay <= 0 {
 			t.Errorf("handler err = %v, want Defer(delay>0)", err)
 		}
@@ -606,7 +609,7 @@ func TestRiskTracingScanSpanDoesNotLeakTraceparent(t *testing.T) {
 		Banner:  &fakeBanner{},
 	})
 
-	b, _ := json.Marshal(ScanPayload{Code: "AbC12345", URL: srv.URL})
+	b, _ := json.Marshal(ScanPayload{LinkID: 1, Code: "AbC12345", URL: srv.URL})
 	ctx, root := otel.Tracer("test").Start(context.Background(), "job.process link.risk_scan")
 	if err := h(ctx, job.Job{ID: 1, Kind: job.KindLinkRiskScan, Payload: b}); err != nil {
 		t.Fatalf("handler err = %v", err)
@@ -670,7 +673,7 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 			Banner: &fakeBanner{},
 			Events: pub,
 		})
-		if err := h(context.Background(), makeJob(ScanPayload{Code: "safe01", URL: "https://example.com"})); err != nil {
+		if err := h(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "safe01", URL: "https://example.com"})); err != nil {
 			t.Fatalf("handler err = %v", err)
 		}
 		if len(pub.events) != 1 {
@@ -689,7 +692,7 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 			Banner: &fakeBanner{},
 			Events: pub,
 		})
-		if err := h4xx(context.Background(), makeJob(ScanPayload{Code: "degraded01", URL: "https://example.com/403"})); err != nil {
+		if err := h4xx(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "degraded01", URL: "https://example.com/403"})); err != nil {
 			t.Fatalf("h4xx err = %v", err)
 		}
 		if len(pub.events) != 1 || pub.events[0].Summary != "短链 degraded01 风控扫描完成（未封禁）" {
@@ -703,12 +706,12 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
 				return Verdict{Unsafe: true, Reason: link.BanReasonPhishing}, nil
 			}},
-			Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
-				return &link.Link{Code: "bad01", TenantID: 99}, fmt.Errorf("cache: %w", linkcache.ErrNotUpdated)
+			Banner: &fakeBanner{fn: func(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
+				return &link.Link{ID: 1, Code: "bad01", TenantID: 99}, fmt.Errorf("cache: %w", linkcache.ErrNotUpdated)
 			}},
 			Events: pub,
 		})
-		if err := h(context.Background(), makeJob(ScanPayload{Code: "bad01", URL: "https://evil.example"})); err != nil {
+		if err := h(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "bad01", URL: "https://evil.example"})); err != nil {
 			t.Fatalf("handler err = %v", err)
 		}
 		if len(pub.events) != 1 {
@@ -726,12 +729,12 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 			Scanner: &fakeScanner{fn: func(context.Context, string) (Verdict, error) {
 				return Verdict{Unsafe: true, Reason: link.BanReasonMalware}, nil
 			}},
-			Banner: &fakeBanner{fn: func(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
+			Banner: &fakeBanner{fn: func(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
 				return nil, link.ErrURLChanged
 			}},
 			Events: pub,
 		})
-		if err := hSkip(context.Background(), makeJob(ScanPayload{Code: "chg01", URL: "https://old.example"})); !job.IsSkipped(err) {
+		if err := hSkip(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "chg01", URL: "https://old.example"})); !job.IsSkipped(err) {
 			t.Fatalf("err = %v, want job.Skip", err)
 		}
 		if len(pub.events) != 0 {
@@ -747,7 +750,7 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 			Banner: &fakeBanner{},
 			Events: failingPub,
 		})
-		if err := hFailPub(context.Background(), makeJob(ScanPayload{Code: "safe02", URL: "https://example.com"})); err != nil {
+		if err := hFailPub(context.Background(), makeJob(ScanPayload{LinkID: 1, Code: "safe02", URL: "https://example.com"})); err != nil {
 			t.Fatalf("handler err when publish fails = %v, want nil", err)
 		}
 	})

@@ -174,7 +174,7 @@ Stats 读取一条链接的日/小时趋势、Bot 计数、维度分布和每日
 链接按 code + tenant_id 查，过期链接可以看，已删除或其他租户的链接返回 link.ErrNotFound。
 */
 func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts StatsOptions) (*Stats, error) {
-	if tenantID <= 0 {
+	if tenantID <= 0 || (opts.DomainID != nil && *opts.DomainID < 0) {
 		return nil, link.ErrNotFound
 	}
 	granularity := opts.Granularity
@@ -203,20 +203,49 @@ func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts Sta
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
-		var (
-			linkID        int64
-			lastClickedAt sql.NullTime
-		)
-		err := tx.QueryRowContext(ctx,
-			`SELECT id, clicks, last_clicked_at FROM links WHERE code = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
-			code, tenantID).Scan(&linkID, &stats.TotalClicks, &lastClickedAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			return link.ErrNotFound
+		query := `SELECT id, clicks, last_clicked_at FROM links WHERE code = $1 AND tenant_id = $2 AND deleted_at IS NULL`
+		args := []any{code, tenantID}
+		switch {
+		case opts.DomainID == nil:
+			query += ` ORDER BY id ASC LIMIT 2`
+		case *opts.DomainID == 0:
+			query += ` AND domain_id IS NULL LIMIT 1`
+		default:
+			args = append(args, *opts.DomainID)
+			query += ` AND domain_id = $3 LIMIT 1`
 		}
+
+		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return fmt.Errorf("link stats: %w", err)
 		}
-		stats.LastClickedAt = pgdb.NullTimeUTC(lastClickedAt)
+		defer func() { _ = rows.Close() }()
+
+		type statsLinkRow struct {
+			id            int64
+			clicks        int64
+			lastClickedAt sql.NullTime
+		}
+		var matches []statsLinkRow
+		for rows.Next() {
+			var item statsLinkRow
+			if scanErr := rows.Scan(&item.id, &item.clicks, &item.lastClickedAt); scanErr != nil {
+				return fmt.Errorf("link stats: %w", scanErr)
+			}
+			matches = append(matches, item)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("link stats: %w", err)
+		}
+		if len(matches) == 0 {
+			return link.ErrNotFound
+		}
+		if opts.DomainID == nil && len(matches) > 1 {
+			return link.ErrAmbiguousCode
+		}
+		linkID := matches[0].id
+		stats.TotalClicks = matches[0].clicks
+		stats.LastClickedAt = pgdb.NullTimeUTC(matches[0].lastClickedAt)
 
 		fromDay, toDay := link.DayKey(from), link.DayKey(to)
 		switch granularity {

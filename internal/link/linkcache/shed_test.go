@@ -25,7 +25,7 @@ func TestStoreGetByCodeSingleflightSurvivesLeaderCancel(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var enteredOnce sync.Once
-	next := &fakeStore{get: func(ctx context.Context, _ string) (*link.Link, error) {
+	next := &fakeStore{get: func(ctx context.Context, _, _ string) (*link.Link, error) {
 		enteredOnce.Do(func() { close(entered) })
 		select {
 		case <-release:
@@ -45,14 +45,14 @@ func TestStoreGetByCodeSingleflightSurvivesLeaderCancel(t *testing.T) {
 	}
 	leaderCh := make(chan result, 1)
 	go func() {
-		l, err := s.GetByCode(leaderCtx, code)
+		l, err := s.GetByHostCode(leaderCtx, "", code)
 		leaderCh <- result{l: l, err: err}
 	}()
 	<-entered
 
 	waiterCh := make(chan result, 1)
 	go func() {
-		l, err := s.GetByCode(context.Background(), code)
+		l, err := s.GetByHostCode(context.Background(), "", code)
 		waiterCh <- result{l: l, err: err}
 	}()
 	// 让等待者进入 singleflight，再模拟领头请求断开。
@@ -92,7 +92,7 @@ func TestStoreFallbackShedsWhenConcurrencyFull(t *testing.T) {
 
 	var current, peak atomic.Int32
 	release := make(chan struct{})
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		n := current.Add(1)
 		for {
 			old := peak.Load()
@@ -116,7 +116,7 @@ func TestStoreFallbackShedsWhenConcurrencyFull(t *testing.T) {
 	errs := make(chan error, total)
 	for i := range total {
 		wg.Go(func() {
-			_, err := s.GetByCode(ctx, fmt.Sprintf("busy-%d", i))
+			_, err := s.GetByHostCode(ctx, "", fmt.Sprintf("busy-%d", i))
 			if err == nil {
 				return
 			}
@@ -173,7 +173,7 @@ func TestStoreMissShedsWhenConcurrencyFull(t *testing.T) {
 
 	var current, peak atomic.Int32
 	release := make(chan struct{})
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		n := current.Add(1)
 		for {
 			old := peak.Load()
@@ -194,7 +194,7 @@ func TestStoreMissShedsWhenConcurrencyFull(t *testing.T) {
 	var cleanup []string
 	t.Cleanup(func() {
 		for _, code := range cleanup {
-			_ = rdb.Del(context.Background(), keyPrefix+code).Err()
+			_ = rdb.Del(context.Background(), linkRedisKey("", code)).Err()
 		}
 	})
 
@@ -205,7 +205,7 @@ func TestStoreMissShedsWhenConcurrencyFull(t *testing.T) {
 		code := fmt.Sprintf("%s-%d", codePrefix, i)
 		cleanup = append(cleanup, code)
 		wg.Go(func() {
-			_, err := s.GetByCode(ctx, code)
+			_, err := s.GetByHostCode(ctx, "", code)
 			if err == nil {
 				return
 			}
@@ -257,7 +257,7 @@ func TestStoreGetByCodeUsesFetchTimeout(t *testing.T) {
 	code := newTestCode(t)
 	cleanupTestKey(t, rdb, code)
 
-	next := &fakeStore{get: func(ctx context.Context, _ string) (*link.Link, error) {
+	next := &fakeStore{get: func(ctx context.Context, _, _ string) (*link.Link, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}}
@@ -265,7 +265,7 @@ func TestStoreGetByCodeUsesFetchTimeout(t *testing.T) {
 	s := New(next, rdb, prometheus.NewRegistry(), Options{FetchTimeout: fetchTimeout})
 
 	start := time.Now()
-	_, err := s.GetByCode(context.Background(), code)
+	_, err := s.GetByHostCode(context.Background(), "", code)
 	elapsed := time.Since(start)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("GetByCode error = %v, want DeadlineExceeded", err)

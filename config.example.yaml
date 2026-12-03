@@ -55,6 +55,7 @@ tracing:
 redirector:
   addr: ":8080"       # 可用 ADDR 环境变量覆盖
   ops_addr: ""        # 可选独立运维端口，可用 OPS_ADDR 环境变量覆盖
+  public_hosts: []    # 平台默认短链域名列表（可用 PUBLIC_HOSTS 逗号分隔覆盖），仅走 /r/{code}
   pprof_addr: ""      # 仅允许回环地址，如 "127.0.0.1:6060"
   cache_miss_concurrency: 8
   access_log_sample_rate: 1.0

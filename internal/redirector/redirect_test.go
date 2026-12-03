@@ -29,17 +29,35 @@ func newTestRegistry() *prometheus.Registry {
 }
 
 type stubStore struct {
-	links map[string]*link.Link
-	calls int
+	links           map[string]*link.Link
+	hostLinks       map[string]*link.Link
+	verifiedDomains map[string]bool
+	verifyErr       error
+	calls           int
+	verifyCalls     int
 }
 
-func (s *stubStore) GetByCode(_ context.Context, code string) (*link.Link, error) {
+func (s *stubStore) GetByHostCode(_ context.Context, host, code string) (*link.Link, error) {
 	s.calls++
-	l, ok := s.links[code]
-	if !ok {
-		return nil, link.ErrNotFound
+	if s.hostLinks != nil {
+		if l, ok := s.hostLinks[host+"\x00"+code]; ok {
+			return l, nil
+		}
 	}
-	return l, nil
+	if host == "" {
+		if l, ok := s.links[code]; ok {
+			return l, nil
+		}
+	}
+	return nil, link.ErrNotFound
+}
+
+func (s *stubStore) IsVerifiedDomain(_ context.Context, host string) (bool, error) {
+	s.verifyCalls++
+	if s.verifyErr != nil {
+		return false, s.verifyErr
+	}
+	return s.verifiedDomains[host], nil
 }
 
 type recordSink struct {
@@ -122,9 +140,10 @@ func TestRedirectInvalidCode(t *testing.T) {
 		name string
 		code string
 	}{
-		{"too short", "missing"},
-		{"invalid character", "AbC123-y"},
-		{"too long", strings.Repeat("A", 1024)},
+		{"too short", "ab"},
+		{"leading hyphen", "-abc"},
+		{"invalid character", "AbC$1234"},
+		{"too long", strings.Repeat("A", 65)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -137,7 +156,7 @@ func TestRedirectInvalidCode(t *testing.T) {
 		})
 	}
 	if store.calls != 0 {
-		t.Errorf("store GetByCode calls = %d, want 0", store.calls)
+		t.Errorf("store GetByHostCode calls = %d, want 0", store.calls)
 	}
 }
 
@@ -223,9 +242,13 @@ type cancelOnGetStore struct {
 	cancel context.CancelFunc
 }
 
-func (s *cancelOnGetStore) GetByCode(context.Context, string) (*link.Link, error) {
+func (s *cancelOnGetStore) GetByHostCode(context.Context, string, string) (*link.Link, error) {
 	s.cancel()
 	return s.l, nil
+}
+
+func (s *cancelOnGetStore) IsVerifiedDomain(context.Context, string) (bool, error) {
+	return false, nil
 }
 
 func TestRedirectRecordsClickMetadata(t *testing.T) {
@@ -432,8 +455,12 @@ func TestStoreOverloadedReturns503(t *testing.T) {
 
 type overloadedStore struct{}
 
-func (overloadedStore) GetByCode(context.Context, string) (*link.Link, error) {
+func (overloadedStore) GetByHostCode(context.Context, string, string) (*link.Link, error) {
 	return nil, overloadedError{}
+}
+
+func (overloadedStore) IsVerifiedDomain(context.Context, string) (bool, error) {
+	return false, overloadedError{}
 }
 
 type overloadedError struct{}
@@ -443,9 +470,14 @@ func (overloadedError) Temporary() bool { return true }
 
 type timeoutStore struct{}
 
-func (timeoutStore) GetByCode(ctx context.Context, _ string) (*link.Link, error) {
+func (timeoutStore) GetByHostCode(ctx context.Context, _, _ string) (*link.Link, error) {
 	<-ctx.Done()
 	return nil, fmt.Errorf("get link: %w", ctx.Err())
+}
+
+func (timeoutStore) IsVerifiedDomain(ctx context.Context, _ string) (bool, error) {
+	<-ctx.Done()
+	return false, fmt.Errorf("check domain: %w", ctx.Err())
 }
 
 func TestRedirectGatewayTimeout(t *testing.T) {
@@ -574,12 +606,21 @@ func TestRedirectorRouteIsolation(t *testing.T) {
 		{method: http.MethodPatch, path: "/api/v1/members/2", body: `{"role":"member"}`},
 		{method: http.MethodDelete, path: "/api/v1/members/2"},
 		{method: http.MethodGet, path: "/debug/pprof/"},
+		{method: http.MethodGet, path: "/internal/tls-ask?domain=go.acme.com"},
 	} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.path, strings.NewReader(rt.body)))
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("redirector %s %s = %d, want 404", rt.method, rt.path, rec.Code)
 		}
+	}
+	bizRec := httptest.NewRecorder()
+	srv.RoutesBusiness().ServeHTTP(bizRec, httptest.NewRequest(http.MethodGet, "/internal/tls-ask?domain=go.acme.com", nil))
+	if bizRec.Code != http.StatusNotFound {
+		t.Errorf("redirector business /internal/tls-ask = %d, want 404", bizRec.Code)
+	}
+	if store.verifyCalls != 0 {
+		t.Errorf("verifyCalls = %d, want 0 when tls-ask hit public handlers", store.verifyCalls)
 	}
 
 	for _, path := range []string{"/healthz", "/metrics"} {
@@ -821,4 +862,108 @@ func TestRedirectNonASCIIURLEscapesLocation(t *testing.T) {
 	if got := rec.Header().Get("Location"); got != want {
 		t.Errorf("Location = %q, want %q", got, want)
 	}
+}
+
+func TestMultiDomainRedirectRouting(t *testing.T) {
+	store := &stubStore{
+		hostLinks: map[string]*link.Link{
+			"\x00def12345":        {ID: 1, TenantID: 1, Code: "def12345", URL: "https://default.example/1"},
+			"go.acme.com\x00docs": {ID: 2, TenantID: 2, DomainHost: "go.acme.com", Code: "docs", URL: "https://acme.example/docs"},
+			"go.beta.com\x00docs": {ID: 3, TenantID: 3, DomainHost: "go.beta.com", Code: "docs", URL: "https://beta.example/docs"},
+		},
+	}
+
+	var logBuf bytes.Buffer
+	srv := New(slog.New(slog.NewJSONHandler(&logBuf, nil)), store, 5*time.Second, newTestRegistry(), Options{
+		DefaultHosts: []string{"S.Ori.Test."},
+	})
+	handler := srv.Routes()
+	bizHandler := srv.RoutesBusiness()
+
+	t.Run("default host serves /r/{code} and rejects root /{code} with zero store calls", func(t *testing.T) {
+		before := store.calls
+		req := httptest.NewRequest(http.MethodGet, "https://s.ori.test/def12345", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || store.calls != before {
+			t.Fatalf("root on default host = (%d, calls=%d), want (404, 0)", rec.Code, store.calls-before)
+		}
+
+		req2 := httptest.NewRequest(http.MethodGet, "https://S.ORI.TEST.:8443/r/def12345", nil)
+		rec2 := httptest.NewRecorder()
+		handler.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusFound || rec2.Header().Get("Location") != "https://default.example/1" {
+			t.Fatalf("/r/ on default host = (%d, %q)", rec2.Code, rec2.Header().Get("Location"))
+		}
+	})
+
+	t.Run("custom domain serves root /{slug} and /r/{slug} with host isolation and domain_host log", func(t *testing.T) {
+		for _, path := range []string{"/docs", "/r/docs"} {
+			logBuf.Reset()
+			req := httptest.NewRequest(http.MethodGet, "https://Go.Acme.com.:443"+path, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != "https://acme.example/docs" {
+				t.Fatalf("custom %s = (%d, %q), want acme target", path, rec.Code, rec.Header().Get("Location"))
+			}
+			var entry map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &entry); err != nil {
+				t.Fatalf("decode access log: %v\n%s", err, logBuf.String())
+			}
+			if entry["domain_host"] != "go.acme.com" {
+				t.Errorf("access log domain_host = %v, want go.acme.com", entry["domain_host"])
+			}
+		}
+
+		// 同短码在不同自定义域名间完全隔离。
+		betaReq := httptest.NewRequest(http.MethodGet, "https://go.beta.com/docs", nil)
+		betaRec := httptest.NewRecorder()
+		handler.ServeHTTP(betaRec, betaReq)
+		if betaRec.Code != http.StatusFound || betaRec.Header().Get("Location") != "https://beta.example/docs" {
+			t.Fatalf("beta host /docs = (%d, %q), want beta target", betaRec.Code, betaRec.Header().Get("Location"))
+		}
+	})
+
+	t.Run("reserved slug at custom domain root is rejected with zero store calls", func(t *testing.T) {
+		before := store.calls
+		for _, reserved := range []string{"/healthz", "/api", "/admin", "/r"} {
+			req := httptest.NewRequest(http.MethodGet, "https://go.acme.com"+reserved, nil)
+			rec := httptest.NewRecorder()
+			bizHandler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("custom domain root %s = %d, want 404", reserved, rec.Code)
+			}
+		}
+		if store.calls != before {
+			t.Errorf("store calls for reserved slugs = %d, want 0", store.calls-before)
+		}
+	})
+
+	t.Run("local/ip host uses default prefix mode even when DefaultHosts is set", func(t *testing.T) {
+		before := store.calls
+		rootReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/def12345", nil)
+		rootRec := httptest.NewRecorder()
+		handler.ServeHTTP(rootRec, rootReq)
+		if rootRec.Code != http.StatusNotFound || store.calls != before {
+			t.Fatalf("127.0.0.1 root = (%d, calls=%d), want (404, 0)", rootRec.Code, store.calls-before)
+		}
+
+		prefReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/r/def12345", nil)
+		prefRec := httptest.NewRecorder()
+		handler.ServeHTTP(prefRec, prefReq)
+		if prefRec.Code != http.StatusFound || prefRec.Header().Get("Location") != "https://default.example/1" {
+			t.Fatalf("127.0.0.1 /r/ = (%d, %q)", prefRec.Code, prefRec.Header().Get("Location"))
+		}
+	})
+
+	t.Run("malformed Host returns 404 with zero store calls", func(t *testing.T) {
+		before := store.calls
+		req := httptest.NewRequest(http.MethodGet, "/r/def12345", nil)
+		req.Host = "bad host/slash"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || store.calls != before {
+			t.Fatalf("malformed host = (%d, calls=%d), want (404, 0)", rec.Code, store.calls-before)
+		}
+	})
 }

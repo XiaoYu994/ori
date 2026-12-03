@@ -163,8 +163,19 @@ func (s *Server) BusinessHandler(register func(mux *http.ServeMux)) http.Handler
 OpsHandler 创建仅含 /healthz、/readyz、/metrics 运维端点的 ServeMux 并包上标准中间件。
 */
 func (s *Server) OpsHandler() http.Handler {
+	return s.OpsHandlerWith(nil)
+}
+
+/*
+OpsHandlerWith 创建含 /healthz、/readyz、/metrics 及额外内部运维端点（如 /internal/tls-ask）的 ServeMux 并包上标准中间件。
+额外路由只挂载到运维处理器，绝不暴露于公开业务处理器。
+*/
+func (s *Server) OpsHandlerWith(register func(mux *http.ServeMux)) http.Handler {
 	mux := http.NewServeMux()
 	s.registerOperational(mux)
+	if register != nil {
+		register(mux)
+	}
 	return s.withMiddleware(mux)
 }
 

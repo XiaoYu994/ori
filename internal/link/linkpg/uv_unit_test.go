@@ -10,7 +10,7 @@ import (
 )
 
 func TestBuildListLinksQueryUniqueVisitors(t *testing.T) {
-	q1, args1, err := buildListLinksQuery(link.SortUniqueVisitors, nil, 7, 21, "", "", nil, false, nil, "", true)
+	q1, args1, err := buildListLinksQuery(link.SortUniqueVisitors, nil, 7, 21, "", nil, "", nil, false, nil, "", true)
 	if err != nil {
 		t.Fatalf("buildListLinksQuery first page: %v", err)
 	}
@@ -21,7 +21,7 @@ func TestBuildListLinksQueryUniqueVisitors(t *testing.T) {
 		t.Fatalf("args1 = %+v, want [7, 21]", args1)
 	}
 
-	q2, args2, err := buildListLinksQuery(link.SortUniqueVisitors, &link.ListCursor{ID: 99, UniqueVisitors: 12}, 7, 21, "", "", nil, false, nil, "", true)
+	q2, args2, err := buildListLinksQuery(link.SortUniqueVisitors, &link.ListCursor{ID: 99, UniqueVisitors: 12}, 7, 21, "", nil, "", nil, false, nil, "", true)
 	if err != nil {
 		t.Fatalf("buildListLinksQuery cursor page: %v", err)
 	}

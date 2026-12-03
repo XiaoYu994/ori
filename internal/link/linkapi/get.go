@@ -29,7 +29,7 @@ func (h *linkHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	logx.SetResource(r.Context(), "link", code)
 
-	got, err := h.admin.GetForTenant(r.Context(), p.Tenant.ID, code)
+	got, err := h.admin.GetForTenant(r.Context(), p.Tenant.ID, code, nil)
 	if err != nil {
 		h.handleAdminStoreError(w, r, "get link", err, code)
 		return
@@ -44,7 +44,7 @@ validLinkCode 取出路径里的短码并校验格式。
 */
 func validLinkCode(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (string, bool) {
 	code := r.PathValue("code")
-	if !link.ValidCode(code) {
+	if !link.ValidLookupCode(code) {
 		writeLinkNotFound(logger, r, w)
 		return "", false
 	}

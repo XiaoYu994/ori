@@ -195,12 +195,21 @@ func TestDeleteOrgSoftDeleteFilteringAndPurge(t *testing.T) {
 		t.Fatalf("3rd org before delete err = %v, want ErrOrgLimitExceeded", err)
 	}
 
-	// 准备 org1 下的短链（含已封禁短链）、API Key、Webhook、待兑现/已失效邀请。
+	// 准备 org1 下的短链（含默认域、自定义域名与已封禁短链）、API Key、Webhook、待兑现/已失效邀请。
+	var customDomainID int64
+	if err := store.db.QueryRowContext(ctx, `
+INSERT INTO domains (tenant_id, host, status, verification_token, verified_at)
+VALUES ($1, 'go.acme-dissolve.test', 'verified', 'ori-verify=0123456789abcdef', now())
+RETURNING id
+`, org1.ID).Scan(&customDomainID); err != nil {
+		t.Fatalf("seed org1 domain: %v", err)
+	}
 	if _, err := store.db.ExecContext(ctx, `
-INSERT INTO links (code, url, tenant_id) VALUES
-    ('actv1111', 'https://example.com/1', $1),
-    ('actv2222', 'https://example.com/2', $1)
-`, org1.ID); err != nil {
+INSERT INTO links (code, url, tenant_id, domain_id) VALUES
+    ('actv1111', 'https://example.com/1', $1, NULL),
+    ('actv2222', 'https://example.com/2', $1, NULL),
+    ('brand1', 'https://example.com/brand', $1, $2)
+`, org1.ID, customDomainID); err != nil {
 		t.Fatalf("seed org1 links: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx, `
@@ -265,8 +274,24 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 	if err != nil {
 		t.Fatalf("DeleteOrg: %v", err)
 	}
-	if len(res.AffectedLinkCodes) != 2 {
-		t.Fatalf("AffectedLinkCodes = %v, want 2 non-banned codes", res.AffectedLinkCodes)
+	if len(res.AffectedDomainHosts) != 1 || res.AffectedDomainHosts[0] != "go.acme-dissolve.test" {
+		t.Fatalf("AffectedDomainHosts = %v, want [go.acme-dissolve.test]", res.AffectedDomainHosts)
+	}
+	if len(res.AffectedLinks) != 3 {
+		t.Fatalf("AffectedLinks = %+v, want 3 non-banned links", res.AffectedLinks)
+	}
+	gotAffected := make(map[identity.AffectedLink]bool, len(res.AffectedLinks))
+	for _, al := range res.AffectedLinks {
+		gotAffected[al] = true
+	}
+	for _, wantAL := range []identity.AffectedLink{
+		{Host: "", Code: "actv1111"},
+		{Host: "", Code: "actv2222"},
+		{Host: "go.acme-dissolve.test", Code: "brand1"},
+	} {
+		if !gotAffected[wantAL] {
+			t.Fatalf("AffectedLinks = %+v, missing %+v", res.AffectedLinks, wantAL)
+		}
 	}
 
 	// 验证级联状态与各类软删过滤。
@@ -305,13 +330,16 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 		t.Fatalf("CreateOrgForUser after dissolve: %v", err)
 	}
 
-	// 已封禁链接必须保持 deleted_at IS NULL（满足互斥约束），非封禁链接已软删。
-	var bannedDeletedCount, activeNonDeletedCount, enabledWebhookCount, activeKeyCount, pendingInvCount int
+	// 已封禁链接必须保持 deleted_at IS NULL（满足互斥约束），非封禁链接与域名已软删。
+	var bannedDeletedCount, activeNonDeletedCount, activeDomainCount, enabledWebhookCount, activeKeyCount, pendingInvCount int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM links WHERE tenant_id = $1 AND banned_at IS NOT NULL AND deleted_at IS NOT NULL`, org1.ID).Scan(&bannedDeletedCount); err != nil {
 		t.Fatalf("check banned links: %v", err)
 	}
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM links WHERE tenant_id = $1 AND deleted_at IS NULL AND banned_at IS NULL`, org1.ID).Scan(&activeNonDeletedCount); err != nil {
 		t.Fatalf("check active links: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM domains WHERE tenant_id = $1 AND deleted_at IS NULL`, org1.ID).Scan(&activeDomainCount); err != nil {
+		t.Fatalf("check domains: %v", err)
 	}
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM webhooks WHERE tenant_id = $1 AND enabled = TRUE`, org1.ID).Scan(&enabledWebhookCount); err != nil {
 		t.Fatalf("check webhooks: %v", err)
@@ -322,9 +350,9 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM invitations WHERE tenant_id = $1 AND revoked_at IS NULL`, org1.ID).Scan(&pendingInvCount); err != nil {
 		t.Fatalf("check invitations: %v", err)
 	}
-	if bannedDeletedCount != 0 || activeNonDeletedCount != 0 || enabledWebhookCount != 0 || activeKeyCount != 0 || pendingInvCount != 0 {
-		t.Fatalf("cascade check failed: bannedDeleted=%d activeNonDeleted=%d enabledHooks=%d activeKeys=%d pendingInv=%d",
-			bannedDeletedCount, activeNonDeletedCount, enabledWebhookCount, activeKeyCount, pendingInvCount)
+	if bannedDeletedCount != 0 || activeNonDeletedCount != 0 || activeDomainCount != 0 || enabledWebhookCount != 0 || activeKeyCount != 0 || pendingInvCount != 0 {
+		t.Fatalf("cascade check failed: bannedDeleted=%d activeNonDeleted=%d activeDomains=%d enabledHooks=%d activeKeys=%d pendingInv=%d",
+			bannedDeletedCount, activeNonDeletedCount, activeDomainCount, enabledWebhookCount, activeKeyCount, pendingInvCount)
 	}
 
 	// 验证 org.delete 审计与 tenant.purge 任务已入队。
@@ -351,5 +379,12 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 	}
 	if auditCount != 1 {
 		t.Fatalf("org.delete audit count = %d, want 1", auditCount)
+	}
+	var remainingDomains int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM domains WHERE tenant_id = $1`, org1.ID).Scan(&remainingDomains); err != nil {
+		t.Fatalf("count remaining domains: %v", err)
+	}
+	if remainingDomains != 0 {
+		t.Fatalf("remaining domains = %d, want 0 after purge", remainingDomains)
 	}
 }

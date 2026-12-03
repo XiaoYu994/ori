@@ -115,6 +115,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 	var (
 		tenantB                int64
 		userA, userB           int64
+		domainAID, domainBID   int64
 		linkAID, linkBID       int64
 		tagAID, tagBID         int64
 		keyAID, keyBID         int64
@@ -132,10 +133,16 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		t.Fatalf("insert userB: %v", err)
 	}
 
-	seedTenant := func(tid, uid int64, suffix string) (linkID, tagID, keyID, invID, whID, importID int64) {
+	seedTenant := func(tid, uid int64, suffix string) (domainID, linkID, tagID, keyID, invID, whID, importID int64) {
 		if err := store.db.QueryRowContext(ctx,
-			`INSERT INTO links (code, url, tenant_id) VALUES ($1, $2, $3) RETURNING id`,
-			"rls000"+suffix, "https://example.com/"+suffix, tid,
+			`INSERT INTO domains (tenant_id, host, status, verification_token) VALUES ($1, $2, 'verified', $3) RETURNING id`,
+			tid, "go-"+suffix+".example.com", "ori-verify="+strings.Repeat("01", 16),
+		).Scan(&domainID); err != nil {
+			t.Fatalf("seed domain %s: %v", suffix, err)
+		}
+		if err := store.db.QueryRowContext(ctx,
+			`INSERT INTO links (domain_id, code, url, tenant_id) VALUES ($1, $2, $3, $4) RETURNING id`,
+			domainID, "rls000"+suffix, "https://example.com/"+suffix, tid,
 		).Scan(&linkID); err != nil {
 			t.Fatalf("seed link %s: %v", suffix, err)
 		}
@@ -220,11 +227,11 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		); err != nil {
 			t.Fatalf("seed import_job_error %s: %v", suffix, err)
 		}
-		return linkID, tagID, keyID, invID, whID, importID
+		return domainID, linkID, tagID, keyID, invID, whID, importID
 	}
 
-	linkAID, tagAID, keyAID, invAID, webhookAID, importAID = seedTenant(tenantA, userA, "aa")
-	linkBID, tagBID, keyBID, invBID, webhookBID, importBID = seedTenant(tenantB, userB, "bb")
+	domainAID, linkAID, tagAID, keyAID, invAID, webhookAID, importAID = seedTenant(tenantA, userA, "aa")
+	domainBID, linkBID, tagBID, keyBID, invBID, webhookBID, importBID = seedTenant(tenantB, userB, "bb")
 	if _, err := store.db.ExecContext(ctx,
 		`INSERT INTO idempotency_keys (scope_kind, scope_id, tenant_id, method_route, key_hash, request_hash, status, expires_at)
 		 VALUES ('user', $1, NULL, 'POST /api/v1/orgs', decode(repeat('cc', 32), 'hex'), decode(repeat('cc', 32), 'hex'), 'in_progress', now() + interval '1 hour')`,
@@ -246,9 +253,10 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 	}
 
 	err := store.withTenantTx(ctx, tenantA, nil, func(tx *sql.Tx) error {
-		// 1. 故意不写 WHERE tenant_id：15 张业务行受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
+		// 1. 故意不写 WHERE tenant_id：16 张业务行受保护表都只能读出 tenantA 自己的行（user 级 tenant_id IS NULL 行亦不可见）。
 		expectedCounts := map[string]int{
 			"tenants":                1,
+			"domains":                1,
 			"links":                  1,
 			"link_clicks_daily":      1,
 			"tenant_dimension_daily": 1,
@@ -310,6 +318,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 			args  []any
 		}{
 			{"update tenants B", `UPDATE tenants SET name = 'evil-tenant' WHERE id = $1`, []any{tenantB}},
+			{"update domains B", `UPDATE domains SET host = 'evil.example.com' WHERE id = $1`, []any{domainBID}},
 			{"update links B", `UPDATE links SET url = 'https://evil.example' WHERE id = $1`, []any{linkBID}},
 			{"update tags B", `UPDATE tags SET name = 'evil-tag' WHERE id = $1`, []any{tagBID}},
 			{"delete link_tags B", `DELETE FROM link_tags WHERE link_id = $1 AND tag_id = $2`, []any{linkBID, tagBID}},
@@ -331,6 +340,8 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		}
 
 		// 3. 越权 INSERT tenantB 行与把 tenantA 行的 tenant_id 改成 tenantB 均须报 42501。
+		execExpectDenied(t, ctx, tx, "insert domains B",
+			`INSERT INTO domains (tenant_id, host, status, verification_token) VALUES ($1, 'evil-b.example.com', 'pending', 'ori-verify=0123456789abcdef0123456789abcdef')`, tenantB)
 		execExpectDenied(t, ctx, tx, "insert links B",
 			`INSERT INTO links (code, url, tenant_id) VALUES ('evilcode', 'https://evil.example', $1)`, tenantB)
 		execExpectDenied(t, ctx, tx, "insert tags B",
@@ -362,6 +373,7 @@ func TestRLSTenantIsolationOnAllProtectedTables(t *testing.T) {
 		execExpectDenied(t, ctx, tx, "insert platform job as tenant role",
 			`INSERT INTO jobs (kind, tenant_id, payload) VALUES ('links.cleanup_trashed', NULL, '{}'::jsonb)`)
 
+		execExpectDenied(t, ctx, tx, "steal domain tenant_id", `UPDATE domains SET tenant_id = $1 WHERE id = $2`, tenantB, domainAID)
 		execExpectDenied(t, ctx, tx, "steal link tenant_id", `UPDATE links SET tenant_id = $1 WHERE id = $2`, tenantB, linkAID)
 		execExpectDenied(t, ctx, tx, "steal tag tenant_id", `UPDATE tags SET tenant_id = $1 WHERE id = $2`, tenantB, tagAID)
 		execExpectDenied(t, ctx, tx, "steal link_tag tenant_id", `UPDATE link_tags SET tenant_id = $1 WHERE link_id = $2 AND tag_id = $3`, tenantB, linkAID, tagAID)
@@ -645,12 +657,22 @@ func TestRLSExplainPlansPreserveIndexes(t *testing.T) {
 	ctx := context.Background()
 	// LIFO：在 newTestStore 注册的 release/db.Close 之前清空合成数据，避免污染同一 TEST_DATABASE_URL 上后续运行的冒烟测试。
 	t.Cleanup(func() {
-		_, _ = store.db.ExecContext(context.Background(), `TRUNCATE links, memberships, audit_logs, webhooks, webhook_deliveries RESTART IDENTITY`)
+		_, _ = store.db.ExecContext(context.Background(), `TRUNCATE domains, links, memberships, audit_logs, webhooks, webhook_deliveries RESTART IDENTITY`)
 	})
 
 	if _, err := store.db.ExecContext(ctx, `
-INSERT INTO links (code, url, tenant_id)
-SELECT 'rl' || lpad(g::text, 6, '0'), 'https://example.com/' || g, (g % 200) + 1
+INSERT INTO domains (tenant_id, host, status, verification_token)
+SELECT (g % 200) + 1,
+       'go-' || g || '.example.com',
+       'verified',
+       'ori-verify=' || lpad(g::text, 32, '0')
+FROM generate_series(1, 2000) AS g;
+
+INSERT INTO links (domain_id, code, url, tenant_id)
+SELECT CASE WHEN g % 4 = 0 THEN (g % 2000) + 1 ELSE NULL END,
+       'rl' || lpad(g::text, 6, '0'),
+       'https://example.com/' || g,
+       (g % 200) + 1
 FROM generate_series(1, 10000) AS g;
 
 INSERT INTO memberships (user_id, tenant_id, role)
@@ -672,6 +694,7 @@ INSERT INTO webhook_deliveries (tenant_id, webhook_id, job_id, delivery_id, even
 SELECT (g % 200) + 1, (g % 500) + 1, g, 'dlv_' || g, 'link.created', 1, 'success', 15
 FROM generate_series(1, 30000) AS g;
 
+ANALYZE domains;
 ANALYZE links;
 ANALYZE memberships;
 ANALYZE webhooks;
@@ -681,14 +704,33 @@ ANALYZE webhook_deliveries;
 	}
 
 	targetTenant := tenantID + 6
+	var targetDomainID int64
+	if err := store.db.QueryRowContext(ctx, `SELECT id FROM domains WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY id DESC LIMIT 1`, targetTenant).Scan(&targetDomainID); err != nil {
+		t.Fatalf("find targetDomainID: %v", err)
+	}
+
 	err := store.withTenantReadTx(ctx, targetTenant, func(tx *sql.Tx) error {
-		linksQuery, linksArgs, err := buildListLinksQuery(link.SortID, nil, targetTenant, 20, "", "", nil, false, nil, "", true)
+		linksQuery, linksArgs, err := buildListLinksQuery(link.SortID, nil, targetTenant, 20, "", nil, "", nil, false, nil, "", true)
 		if err != nil {
 			return err
 		}
 		linksPlan := explainTxQuery(t, ctx, tx, linksQuery, linksArgs...)
 		if !strings.Contains(linksPlan, "idx_links_tenant_id") || strings.Contains(linksPlan, "Seq Scan on links") {
 			t.Errorf("links list query missed idx_links_tenant_id under RLS:\n%s", linksPlan)
+		}
+
+		domainLinksQuery, domainLinksArgs, err := buildListLinksQuery(link.SortID, nil, targetTenant, 20, "", &targetDomainID, "", nil, false, nil, "", true)
+		if err != nil {
+			return err
+		}
+		domainLinksPlan := explainTxQuery(t, ctx, tx, domainLinksQuery, domainLinksArgs...)
+		if !strings.Contains(domainLinksPlan, "idx_links_tenant_domain_id") || strings.Contains(domainLinksPlan, "Seq Scan on links") {
+			t.Errorf("links domain list query missed idx_links_tenant_domain_id under RLS:\n%s", domainLinksPlan)
+		}
+
+		uniqueCodePlan := explainTxQuery(t, ctx, tx, `SELECT id FROM links WHERE COALESCE(domain_id, 0) = $1 AND code = $2`, targetDomainID, "rl000004")
+		if !strings.Contains(uniqueCodePlan, "uq_links_domain_code") || strings.Contains(uniqueCodePlan, "Seq Scan on links") {
+			t.Errorf("links domain_code lookup missed uq_links_domain_code:\n%s", uniqueCodePlan)
 		}
 
 		hooksPlan := explainTxQuery(t, ctx, tx, `SELECT id FROM webhooks WHERE tenant_id = $1 AND enabled = TRUE AND 'link.created' = ANY(events)`, targetTenant)
@@ -709,6 +751,16 @@ ANALYZE webhook_deliveries;
 	})
 	if err != nil {
 		t.Fatalf("withTenantReadTx: %v", err)
+	}
+
+	if err := store.withTx(ctx, nil, func(tx *sql.Tx) error {
+		domainHostPlan := explainTxQuery(t, ctx, tx, `SELECT id FROM domains WHERE host = $1 AND deleted_at IS NULL`, "go-1.example.com")
+		if !strings.Contains(domainHostPlan, "uq_domains_active_host") || strings.Contains(domainHostPlan, "Seq Scan on domains") {
+			t.Errorf("domains active host lookup missed uq_domains_active_host:\n%s", domainHostPlan)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("withTx domain host plan: %v", err)
 	}
 }
 
@@ -744,7 +796,7 @@ func TestWithTenantTxGuardrails(t *testing.T) {
 		t.Fatalf("withTenantTx(canceled) callback calls = %d, want 0", calls)
 	}
 
-	for _, table := range []string{"tenants", "links", "link_clicks_daily", "tenant_dimension_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors", "jobs"} {
+	for _, table := range []string{"tenants", "domains", "links", "link_clicks_daily", "tenant_dimension_daily", "tags", "link_tags", "api_keys", "memberships", "invitations", "audit_logs", "webhooks", "webhook_deliveries", "idempotency_keys", "import_jobs", "import_job_errors", "jobs"} {
 		var rlsEnabled, rlsForced bool
 		if err := store.db.QueryRowContext(ctx,
 			`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass($1)`,
@@ -772,7 +824,7 @@ func TestRLSSearchCandidateFunctionsFailClosedAndIsolation(t *testing.T) {
 		t.Fatalf("create linkB: %v", err)
 	}
 	newURLA := "https://tenant-a-only.example.com/v2"
-	if _, err := store.Update(ctx, tenantA, linkA.Code, link.Update{URL: &newURLA}); err != nil {
+	if _, err := store.Update(ctx, tenantA, linkA.Code, nil, link.Update{URL: &newURLA}); err != nil {
 		t.Fatalf("update linkA: %v", err)
 	}
 

@@ -11,6 +11,7 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
+	"ori/internal/link"
 	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 )
@@ -23,9 +24,10 @@ type OrgStore interface {
 	DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error)
 }
 
-// LinkCacheInvalidator 在组织解散后尽力将受影响短码写入跳转负缓存。
+// LinkCacheInvalidator 在组织解散后尽力将受影响短链与自定义域名写入跳转负缓存 / 逐出域名缓存。
 type LinkCacheInvalidator interface {
-	InvalidateCodes(ctx context.Context, codes []string)
+	InvalidateTargets(ctx context.Context, targets []link.CacheTarget)
+	InvalidateDomain(ctx context.Context, host string, activeCodes []string)
 }
 
 /*
@@ -200,8 +202,17 @@ func (h *orgHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		console.WriteMappedError(h.logger, w, r, "delete org", err)
 		return
 	}
-	if h.cache != nil && len(res.AffectedLinkCodes) > 0 {
-		h.cache.InvalidateCodes(r.Context(), res.AffectedLinkCodes)
+	if h.cache != nil {
+		if len(res.AffectedLinks) > 0 {
+			targets := make([]link.CacheTarget, len(res.AffectedLinks))
+			for i, l := range res.AffectedLinks {
+				targets[i] = link.CacheTarget{Host: l.Host, Code: l.Code}
+			}
+			h.cache.InvalidateTargets(r.Context(), targets)
+		}
+		for _, host := range res.AffectedDomainHosts {
+			h.cache.InvalidateDomain(r.Context(), host, nil)
+		}
 	}
 	logx.SetResource(r.Context(), "org", strconv.FormatInt(p.Tenant.ID, 10))
 	w.WriteHeader(http.StatusNoContent)

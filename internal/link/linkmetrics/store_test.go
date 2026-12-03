@@ -19,15 +19,20 @@ import (
 
 // stubStore 返回预设的结果，用来验证装饰器只观察、不改写返回值。
 type stubStore struct {
-	link  *link.Link
-	admin *link.AdminLink
-	err   error
+	link     *link.Link
+	admin    *link.AdminLink
+	verified bool
+	err      error
 }
 
 func (s stubStore) Create(context.Context, *link.Link) error { return s.err }
 
-func (s stubStore) GetByCode(context.Context, string) (*link.Link, error) {
+func (s stubStore) GetByHostCode(context.Context, string, string) (*link.Link, error) {
 	return s.link, s.err
+}
+
+func (s stubStore) IsVerifiedDomain(context.Context, string) (bool, error) {
+	return s.verified, s.err
 }
 
 func (s stubStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
@@ -37,30 +42,34 @@ func (s stubStore) List(context.Context, link.ListOptions) ([]link.AdminLink, er
 	return []link.AdminLink{*s.admin}, nil
 }
 
-func (s stubStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+func (s stubStore) GetForTenant(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.admin, nil
 }
 
-func (s stubStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+func (s stubStore) Update(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.admin, nil
 }
 
-func (s stubStore) Delete(context.Context, int64, string) error { return s.err }
+func (s stubStore) Delete(context.Context, int64, string, *int64) (string, error) {
+	return "", s.err
+}
 
-func (s stubStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+func (s stubStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.admin, nil
 }
 
-func (s stubStore) PermanentDelete(context.Context, int64, string) error { return s.err }
+func (s stubStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
+	return "", s.err
+}
 
 func (s stubStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
 	if s.err != nil {
@@ -69,21 +78,21 @@ func (s stubStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*
 	return &link.BulkActionResult{}, nil
 }
 
-func (s stubStore) Ban(context.Context, string, link.BanReason, link.BanSource) (*link.Link, error) {
+func (s stubStore) Ban(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.link, nil
 }
 
-func (s stubStore) BanIfURL(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
+func (s stubStore) BanIfURL(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
 	return s.link, nil
 }
 
-func (s stubStore) Unban(context.Context, string) (*link.Link, error) {
+func (s stubStore) Unban(context.Context, string, string) (*link.Link, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -147,12 +156,12 @@ func TestGetRecordsResult(t *testing.T) {
 			reg := prometheus.NewRegistry()
 			s := New(stubStore{link: tt.wantLink, err: tt.err}, reg)
 
-			gotLink, err := s.GetByCode(context.Background(), "abc")
+			gotLink, err := s.GetByHostCode(context.Background(), "", "abc")
 			if !errors.Is(err, tt.err) {
-				t.Errorf("GetByCode error = %v, want %v", err, tt.err)
+				t.Errorf("GetByHostCode error = %v, want %v", err, tt.err)
 			}
 			if gotLink != tt.wantLink {
-				t.Errorf("GetByCode link = %v, want %v", gotLink, tt.wantLink)
+				t.Errorf("GetByHostCode link = %v, want %v", gotLink, tt.wantLink)
 			}
 
 			if got := testutil.ToFloat64(s.operations.WithLabelValues(operationGet, tt.wantResult)); got != 1 {
@@ -205,48 +214,50 @@ func TestAdminOperationsRecordResult(t *testing.T) {
 			return err
 		}},
 		{operationGetTenant, func(t *testing.T, s *Store) error {
-			got, err := s.GetForTenant(context.Background(), 1, "abc")
+			got, err := s.GetForTenant(context.Background(), 1, "abc", nil)
 			if err == nil && (got == nil || got.Code != admin.Code) {
 				t.Errorf("GetForTenant = %+v, want %s", got, admin.Code)
 			}
 			return err
 		}},
 		{operationUpdate, func(t *testing.T, s *Store) error {
-			got, err := s.Update(context.Background(), 1, "abc", link.Update{})
+			got, err := s.Update(context.Background(), 1, "abc", nil, link.Update{})
 			if err == nil && (got == nil || got.Code != admin.Code) {
 				t.Errorf("Update = %+v, want %s", got, admin.Code)
 			}
 			return err
 		}},
 		{operationDelete, func(_ *testing.T, s *Store) error {
-			return s.Delete(context.Background(), 1, "abc")
+			_, err := s.Delete(context.Background(), 1, "abc", nil)
+			return err
 		}},
 		{operationRestore, func(t *testing.T, s *Store) error {
-			got, err := s.Restore(context.Background(), 1, "abc")
+			got, err := s.Restore(context.Background(), 1, "abc", nil)
 			if err == nil && (got == nil || got.Code != admin.Code) {
 				t.Errorf("Restore = %+v, want %s", got, admin.Code)
 			}
 			return err
 		}},
 		{operationPermanentDelete, func(_ *testing.T, s *Store) error {
-			return s.PermanentDelete(context.Background(), 1, "abc")
+			_, err := s.PermanentDelete(context.Background(), 1, "abc", nil)
+			return err
 		}},
 		{operationBan, func(t *testing.T, s *Store) error {
-			got, err := s.Ban(context.Background(), "abc", link.BanReasonPhishing, link.BanSourceOperator)
+			got, err := s.Ban(context.Background(), "", "abc", link.BanReasonPhishing, link.BanSourceOperator)
 			if err == nil && (got == nil || got.Code != tracedLink.Code) {
 				t.Errorf("Ban = %+v, want %s", got, tracedLink.Code)
 			}
 			return err
 		}},
 		{operationBanIfURL, func(t *testing.T, s *Store) error {
-			got, err := s.BanIfURL(context.Background(), "abc", "https://example.com", link.BanReasonPhishing, link.BanSourceRisk)
+			got, err := s.BanIfURL(context.Background(), 7, "https://example.com", link.BanReasonPhishing, link.BanSourceRisk)
 			if err == nil && (got == nil || got.Code != tracedLink.Code) {
 				t.Errorf("BanIfURL = %+v, want %s", got, tracedLink.Code)
 			}
 			return err
 		}},
 		{operationUnban, func(t *testing.T, s *Store) error {
-			got, err := s.Unban(context.Background(), "abc")
+			got, err := s.Unban(context.Background(), "", "abc")
 			if err == nil && (got == nil || got.Code != tracedLink.Code) {
 				t.Errorf("Unban = %+v, want %s", got, tracedLink.Code)
 			}
@@ -306,12 +317,12 @@ func TestNewReaderRecordsGetMetrics(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	r := NewReader(stubStore{link: want}, reg)
 
-	got, err := r.GetByCode(context.Background(), "r01")
+	got, err := r.GetByHostCode(context.Background(), "", "r01")
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if got != want {
-		t.Fatalf("GetByCode = %v, want %v", got, want)
+		t.Fatalf("GetByHostCode = %v, want %v", got, want)
 	}
 	if v := testutil.ToFloat64(r.operations.WithLabelValues(operationGet, resultSuccess)); v != 1 {
 		t.Errorf("operations{get,success} = %v, want 1", v)
@@ -331,18 +342,18 @@ func TestStoreMetricsTracingSpansAndErrors(t *testing.T) {
 	wantLink := &link.Link{Code: "r01", URL: "https://example.com"}
 	s := New(stubStore{link: wantLink}, prometheus.NewRegistry())
 	ctx, root := otel.Tracer("test").Start(context.Background(), "root")
-	if _, err := s.GetByCode(ctx, "r01"); err != nil {
-		t.Fatalf("GetByCode: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", "r01"); err != nil {
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 
 	sNotFound := New(stubStore{err: link.ErrNotFound}, prometheus.NewRegistry())
-	_, _ = sNotFound.GetByCode(ctx, "missing")
+	_, _ = sNotFound.GetByHostCode(ctx, "", "missing")
 
 	sErr := New(stubStore{err: errors.New("db down")}, prometheus.NewRegistry())
 	_ = sErr.Create(ctx, &link.Link{})
 
 	sTimeout := New(stubStore{err: context.DeadlineExceeded}, prometheus.NewRegistry())
-	_, _ = sTimeout.GetByCode(ctx, "slow")
+	_, _ = sTimeout.GetByHostCode(ctx, "", "slow")
 	root.End()
 
 	spans := exp.GetSpans()

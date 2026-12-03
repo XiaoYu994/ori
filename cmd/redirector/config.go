@@ -13,6 +13,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"ori/internal/analytics/click"
+	"ori/internal/link"
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/config"
 	"ori/internal/platform/logx"
@@ -37,6 +38,8 @@ type RedirectorConfig struct {
 	VisitorSalt string
 	// Proxy 控制可信反向代理头解析策略。
 	Proxy config.ProxyConfig
+	// PublicHosts 是平台默认对外短链域名列表（如 ["s.example.com"]）；仅走 /r/{code}。
+	PublicHosts []string
 	/*
 		PprofAddr 是剖析端点的监听地址，为空时不开（默认）。
 		只接受回环地址：剖析数据里有堆内容，端点没有鉴权。
@@ -111,6 +114,7 @@ func (g GeoIPConfig) LogValue() slog.Value {
 type redirectorSection struct {
 	Addr                   string                   `yaml:"addr"`
 	OpsAddr                string                   `yaml:"ops_addr"`
+	PublicHosts            []string                 `yaml:"public_hosts"`
 	PprofAddr              string                   `yaml:"pprof_addr"`
 	CacheMissConcurrency   *int                     `yaml:"cache_miss_concurrency"`
 	AccessLogSampleRate    *float64                 `yaml:"access_log_sample_rate"`
@@ -147,6 +151,7 @@ func (cfg RedirectorConfig) LogValue() slog.Value {
 		slog.Any("features", cfg.Features.LogValue()),
 		slog.String("visitor_salt", logx.RedactSecret(cfg.VisitorSalt)),
 		slog.Any("proxy", cfg.Proxy.LogValue()),
+		slog.Any("public_hosts", cfg.PublicHosts),
 		slog.String("pprof_addr", cfg.PprofAddr),
 		slog.Int("cache_miss_concurrency", cfg.CacheMissConcurrency),
 		slog.Float64("access_log_sample_rate", cfg.AccessLogSampleRate),
@@ -204,11 +209,36 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		return RedirectorConfig{}, err
 	}
 
+	rawPublicHosts := sec.PublicHosts
+	envPublicHosts := strings.TrimSpace(os.Getenv("PUBLIC_HOSTS"))
+	if envPublicHosts != "" {
+		var entries []string
+		for part := range strings.SplitSeq(envPublicHosts, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				entries = append(entries, part)
+			}
+		}
+		if len(entries) == 0 {
+			return RedirectorConfig{}, errors.New("PUBLIC_HOSTS must contain at least one valid domain")
+		}
+		rawPublicHosts = entries
+	}
+	publicHosts, err := parsePublicHosts(rawPublicHosts)
+	if err != nil {
+		source := "redirector.public_hosts"
+		if envPublicHosts != "" {
+			source = "PUBLIC_HOSTS"
+		}
+		return RedirectorConfig{}, fmt.Errorf("%s: %w", source, err)
+	}
+
 	cfg := RedirectorConfig{
 		BaseConfig:             base,
 		Features:               features,
 		VisitorSalt:            os.Getenv("VISITOR_SALT"),
 		Proxy:                  proxy,
+		PublicHosts:            publicHosts,
 		PprofAddr:              strings.TrimSpace(sec.PprofAddr),
 		CacheMissConcurrency:   linkcache.DefaultMissConcurrency,
 		AccessLogSampleRate:    defaultAccessLogSampleRate,
@@ -322,4 +352,24 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		return RedirectorConfig{}, errors.New("redirector.clicks.flush_interval must be positive")
 	}
 	return cfg, nil
+}
+
+func parsePublicHosts(entries []string) ([]string, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, len(entries))
+	out := make([]string, 0, len(entries))
+	for _, raw := range entries {
+		norm, err := link.NormalizeHost(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out, nil
 }

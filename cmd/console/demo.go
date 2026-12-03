@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ori/internal/demo"
+	"ori/internal/link"
 	"ori/internal/platform/pgdb"
 	"ori/internal/platform/redisdb"
 )
@@ -64,16 +65,16 @@ func runDemoSeed(opts demoSeedOptions, stdout io.Writer) error {
 		return err
 	}
 
-	if opts.reset && len(res.DeletedCodes) > 0 {
-		invalidateDemoRedisBestEffort(ctx, res.DeletedCodes)
+	if opts.reset && len(res.DeletedTargets) > 0 {
+		invalidateDemoRedisBestEffort(ctx, res.DeletedTargets)
 	}
 
 	return printDemoSeedResult(stdout, res)
 }
 
-func invalidateDemoRedisBestEffort(ctx context.Context, codes []string) {
+func invalidateDemoRedisBestEffort(ctx context.Context, targets []link.CacheTarget) {
 	redisURL := strings.TrimSpace(os.Getenv("REDIS_URL"))
-	if redisURL == "" || len(codes) == 0 {
+	if redisURL == "" || len(targets) == 0 {
 		return
 	}
 	rdb, err := redisdb.NewClient(redisURL)
@@ -82,7 +83,7 @@ func invalidateDemoRedisBestEffort(ctx context.Context, codes []string) {
 	}
 	defer func() { _ = rdb.Close() }()
 
-	invalidateDemoCodesInRedis(ctx, rdb, codes)
+	invalidateDemoTargetsInRedis(ctx, rdb, targets)
 }
 
 func printDemoSeedResult(w io.Writer, res demo.SeedResult) error {

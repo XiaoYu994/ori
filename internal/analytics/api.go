@@ -150,7 +150,7 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := r.PathValue("code")
-	if !link.ValidCode(code) {
+	if !link.ValidLookupCode(code) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, console.CodeLinkNotFound, "link not found")
 		return
 	}

@@ -71,7 +71,7 @@ func TestLinkCreateAndUpdateEnqueueRiskScanAtomically(t *testing.T) {
 
 	// 只修改 disabled 或 expires_at 不应入队任何后台任务。
 	disabled := true
-	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: &disabled}); err != nil {
+	if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: &disabled}); err != nil {
 		t.Fatalf("Update disabled: %v", err)
 	}
 	claimed, err = jobStore.Claim(ctx, job.ClaimParams{Kinds: []string{job.KindLinkRiskScan}, Limit: 10, Lease: time.Minute, LockedBy: "test-worker"})
@@ -84,7 +84,7 @@ func TestLinkCreateAndUpdateEnqueueRiskScanAtomically(t *testing.T) {
 
 	// 修改 URL 应同事务入队一条 link.risk_scan。
 	newURL := "https://example.com/updated-url"
-	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+	if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL}); err != nil {
 		t.Fatalf("Update url: %v", err)
 	}
 	claimed, err = jobStore.Claim(ctx, job.ClaimParams{Kinds: []string{job.KindLinkRiskScan}, Limit: 10, Lease: time.Minute, LockedBy: "test-worker"})
@@ -134,15 +134,15 @@ func TestBanIfURLPreventsStaleRiskBan(t *testing.T) {
 	}
 
 	// 租户在扫描完成前把 URL 改成合规地址。
-	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &goodURL}); err != nil {
+	if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &goodURL}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 
 	// 旧扫描携带 badURL 调 BanIfURL，必须返回 ErrURLChanged 且不封禁新链接。
-	if _, err := store.BanIfURL(ctx, l.Code, badURL, link.BanReasonPhishing, link.BanSourceRisk); !errors.Is(err, link.ErrURLChanged) {
+	if _, err := store.BanIfURL(ctx, l.ID, badURL, link.BanReasonPhishing, link.BanSourceRisk); !errors.Is(err, link.ErrURLChanged) {
 		t.Fatalf("BanIfURL stale URL error = %v, want ErrURLChanged", err)
 	}
-	got, err := store.GetForTenant(ctx, tenantID, l.Code)
+	got, err := store.GetForTenant(ctx, tenantID, l.Code, nil)
 	if err != nil {
 		t.Fatalf("GetForTenant after skipped stale ban: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestBanIfURLPreventsStaleRiskBan(t *testing.T) {
 	}
 
 	// 匹配当前 URL 时正常封禁。
-	banned, err := store.BanIfURL(ctx, l.Code, goodURL, link.BanReasonSpam, link.BanSourceRisk)
+	banned, err := store.BanIfURL(ctx, l.ID, goodURL, link.BanReasonSpam, link.BanSourceRisk)
 	if err != nil {
 		t.Fatalf("BanIfURL matching URL: %v", err)
 	}
@@ -159,8 +159,8 @@ func TestBanIfURLPreventsStaleRiskBan(t *testing.T) {
 		t.Errorf("ban = %+v, want spam/risk", banned.Ban)
 	}
 
-	// 不存在的短码返回 ErrNotFound。
-	if _, err := store.BanIfURL(ctx, "missing0", badURL, link.BanReasonPhishing, link.BanSourceRisk); !errors.Is(err, link.ErrNotFound) {
+	// 不存在的链接主键返回 ErrNotFound。
+	if _, err := store.BanIfURL(ctx, l.ID+999999, badURL, link.BanReasonPhishing, link.BanSourceRisk); !errors.Is(err, link.ErrNotFound) {
 		t.Fatalf("BanIfURL missing error = %v, want ErrNotFound", err)
 	}
 }
@@ -342,10 +342,10 @@ func TestCrossDomainEnqueueTraceparent(t *testing.T) {
 	if err := store.Create(tracedCtx, l); err != nil {
 		t.Fatalf("Create link: %v", err)
 	}
-	if err := store.Delete(tracedCtx, tenantID, l.Code); err != nil {
+	if _, err := store.Delete(tracedCtx, tenantID, l.Code, nil); err != nil {
 		t.Fatalf("Delete link: %v", err)
 	}
-	if err := store.PermanentDelete(tracedCtx, tenantID, l.Code); err != nil {
+	if _, err := store.PermanentDelete(tracedCtx, tenantID, l.Code, nil); err != nil {
 		t.Fatalf("PermanentDelete link: %v", err)
 	}
 	if _, err := identitypg.NewStore(store.db, identitypg.WithTxHooks(invitejob.InvitationEmailHook())).CreateInvitation(tracedCtx, identitypg.CreateInvitationParams{

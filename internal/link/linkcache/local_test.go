@@ -37,7 +37,7 @@ func (h *countingGetHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook 
 			h.gets.Add(1)
 			err := next(ctx, cmd)
 			if h.blockCode != "" && len(cmd.Args()) >= 2 {
-				if key, ok := cmd.Args()[1].(string); ok && key == keyPrefix+h.blockCode {
+				if key, ok := cmd.Args()[1].(string); ok && key == linkRedisKey("", h.blockCode) {
 					select {
 					case <-h.entered:
 					default:
@@ -98,7 +98,7 @@ func TestLocalCacheInvSeqPreventsStaleFillDuringConcurrentBan(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	memHook := &memoryRedisHook{
-		data: map[string]string{keyPrefix + code: string(rawOld)},
+		data: map[string]string{linkRedisKey("", code): string(rawOld)},
 	}
 	gateHook := &countingGetHook{
 		blockCode: code,
@@ -127,7 +127,7 @@ func TestLocalCacheInvSeqPreventsStaleFillDuringConcurrentBan(t *testing.T) {
 	gotCh := make(chan *link.Link, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		l, getErr := r.GetByCode(context.Background(), code)
+		l, getErr := r.GetByHostCode(context.Background(), "", code)
 		gotCh <- l
 		errCh <- getErr
 	}()
@@ -135,25 +135,25 @@ func TestLocalCacheInvSeqPreventsStaleFillDuringConcurrentBan(t *testing.T) {
 	<-entered
 	// 模拟并发 Ban：L2 被覆写为负缓存且 Pub/Sub 推送失效通知递增 invSeq。
 	memHook.mu.Lock()
-	memHook.data[keyPrefix+code] = "null"
+	memHook.data[linkRedisKey("", code)] = "null"
 	memHook.mu.Unlock()
-	r.l1.handleInvalidationPayload(code)
+	r.l1.handleInvalidationPayload(linkL1Key("", code))
 	close(release)
 
 	if getErr := <-errCh; getErr != nil {
-		t.Fatalf("in-flight GetByCode err = %v", getErr)
+		t.Fatalf("in-flight GetByHostCode err = %v", getErr)
 	}
 	if l := <-gotCh; l == nil || l.URL != oldLink.URL {
-		t.Fatalf("in-flight GetByCode = %+v, want old link", l)
+		t.Fatalf("in-flight GetByHostCode = %+v, want old link", l)
 	}
 
 	// 关键副作用断言：在途旧快照绝不能写进 L1。
-	if cached, ok := r.l1.get(code); ok {
+	if cached, ok := r.l1.get(linkL1Key("", code)); ok {
 		t.Fatalf("stale snapshot polluted L1 after concurrent invalidation: %+v", cached)
 	}
 	// 下一次请求应直查 L2 负缓存并立刻返回 ErrNotFound。
-	if _, err := r.GetByCode(context.Background(), code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("subsequent GetByCode err = %v, want link.ErrNotFound", err)
+	if _, err := r.GetByHostCode(context.Background(), "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("subsequent GetByHostCode err = %v, want link.ErrNotFound", err)
 	}
 }
 
@@ -174,11 +174,12 @@ func TestLocalCacheCanceledCtxAndExpiredEntrySideEffects(t *testing.T) {
 	r.l1.active.Store(true)
 
 	// 1. 已取消 ctx 绝不触碰 L1 也不递增指标。
-	r.l1.putIfCurrent("Act00001", &link.Link{ID: 1, Code: "Act00001", URL: "https://ok.example.com", TenantID: 1}, r.l1.snapshotSeq("Act00001"))
+	actKey := linkL1Key("", "Act00001")
+	r.l1.putIfCurrent(actKey, &link.Link{ID: 1, Code: "Act00001", URL: "https://ok.example.com", TenantID: 1}, r.l1.snapshotSeq(actKey))
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := r.GetByCode(canceledCtx, "Act00001"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled GetByCode err = %v, want context.Canceled", err)
+	if _, err := r.GetByHostCode(canceledCtx, "", "Act00001"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled GetByHostCode err = %v, want context.Canceled", err)
 	}
 	if got := testutil.ToFloat64(r.gets.WithLabelValues(resultL1Hit)); got != 0 {
 		t.Fatalf("l1_hit metric on canceled ctx = %v, want 0", got)
@@ -186,15 +187,16 @@ func TestLocalCacheCanceledCtxAndExpiredEntrySideEffects(t *testing.T) {
 
 	// 2. 放入一条极短有效期链接，过期后命中 L1 必须拦截并自清理，绝不放行过期跳转。
 	exp := time.Now().Add(40 * time.Millisecond)
-	r.l1.cache.Set("Exp00001", l1Entry{
+	expKey := linkL1Key("", "Exp00001")
+	r.l1.cache.Set(expKey, l1Entry{
 		link: &link.Link{ID: 2, Code: "Exp00001", URL: "https://exp.example.com", ExpiresAt: &exp, TenantID: 1},
 		ttl:  10 * time.Second,
 	})
 	time.Sleep(60 * time.Millisecond)
-	if _, err := r.GetByCode(context.Background(), "Exp00001"); !errors.Is(err, link.ErrNotFound) {
+	if _, err := r.GetByHostCode(context.Background(), "", "Exp00001"); !errors.Is(err, link.ErrNotFound) {
 		t.Fatalf("expired L1 entry err = %v, want link.ErrNotFound", err)
 	}
-	if _, ok := r.l1.get("Exp00001"); ok {
+	if _, ok := r.l1.get(expKey); ok {
 		t.Fatal("expired L1 entry was not evicted on read")
 	}
 	if got := testutil.ToFloat64(r.l1.invalidations.WithLabelValues(invReasonExpiredHit)); got != 1 {
@@ -239,22 +241,22 @@ func TestLocalCacheLiveRedisMultiReplicaInvalidationAndBypass(t *testing.T) {
 	codeBulk := code + "-b"
 	codeDel := code + "-d"
 	t.Cleanup(func() {
-		_ = rdbWriter.Del(context.Background(), keyPrefix+code, keyPrefix+codeBulk, keyPrefix+codeDel).Err()
+		_ = rdbWriter.Del(context.Background(), linkRedisKey("", code), linkRedisKey("", codeBulk), linkRedisKey("", codeDel)).Err()
 	})
 
 	origin := &fakeStore{
-		get: func(_ context.Context, c string) (*link.Link, error) {
-			return &link.Link{ID: 10, Code: c, URL: "https://v1.example.com", TenantID: 1}, nil
+		get: func(_ context.Context, host, c string) (*link.Link, error) {
+			return &link.Link{ID: 10, Code: c, DomainHost: host, URL: "https://v1.example.com", TenantID: 1}, nil
 		},
-		update: func(_ context.Context, _ int64, c string, u link.Update) (*link.AdminLink, error) {
+		update: func(_ context.Context, _ int64, c string, _ *int64, u link.Update) (*link.AdminLink, error) {
 			return &link.AdminLink{Link: link.Link{ID: 10, Code: c, URL: *u.URL, TenantID: 1}}, nil
 		},
-		ban: func(_ context.Context, c string, _ link.BanReason, _ link.BanSource) (*link.Link, error) {
+		ban: func(_ context.Context, host, c string, _ link.BanReason, _ link.BanSource) (*link.Link, error) {
 			now := time.Now()
-			return &link.Link{ID: 10, Code: c, URL: "https://v2.example.com", TenantID: 1, Ban: &link.Ban{At: now, Reason: link.BanReasonPhishing}}, nil
+			return &link.Link{ID: 10, Code: c, DomainHost: host, URL: "https://v2.example.com", TenantID: 1, Ban: &link.Ban{At: now, Reason: link.BanReasonPhishing}}, nil
 		},
-		unban: func(_ context.Context, c string) (*link.Link, error) {
-			return &link.Link{ID: 10, Code: c, URL: "https://v2.example.com", TenantID: 1}, nil
+		unban: func(_ context.Context, host, c string) (*link.Link, error) {
+			return &link.Link{ID: 10, Code: c, DomainHost: host, URL: "https://v2.example.com", TenantID: 1}, nil
 		},
 		bulkFn: func(_ context.Context, _ int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
 			return &link.BulkActionResult{
@@ -283,16 +285,20 @@ func TestLocalCacheLiveRedisMultiReplicaInvalidationAndBypass(t *testing.T) {
 	if err := writer.Create(ctx, &link.Link{ID: 10, Code: code, URL: "https://v1.example.com", TenantID: 1}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	waitCondition(t, 2*time.Second, func() bool {
+		return testutil.ToFloat64(replica1.l1.invalidations.WithLabelValues(invReasonPubSub)) >= 1 &&
+			testutil.ToFloat64(replica2.l1.invalidations.WithLabelValues(invReasonPubSub)) >= 1
+	}, "initial Create pubsub delivered to both replicas")
 	for _, rep := range []*Reader{replica1, replica2} {
-		l, err := rep.GetByCode(ctx, code)
+		l, err := rep.GetByHostCode(ctx, "", code)
 		if err != nil || l.URL != "https://v1.example.com" {
-			t.Fatalf("warm GetByCode = (%+v, %v)", l, err)
+			t.Fatalf("warm GetByHostCode = (%+v, %v)", l, err)
 		}
 	}
 	getsBefore1, getsBefore2 := hook1.gets.Load(), hook2.gets.Load()
 	for range 20 {
-		l1, err1 := replica1.GetByCode(ctx, code)
-		l2, err2 := replica2.GetByCode(ctx, code)
+		l1, err1 := replica1.GetByHostCode(ctx, "", code)
+		l2, err2 := replica2.GetByHostCode(ctx, "", code)
 		if err1 != nil || err2 != nil || l1.URL != "https://v1.example.com" || l2.URL != "https://v1.example.com" {
 			t.Fatalf("L1 hit failed: (%+v,%v) (%+v,%v)", l1, err1, l2, err2)
 		}
@@ -307,55 +313,65 @@ func TestLocalCacheLiveRedisMultiReplicaInvalidationAndBypass(t *testing.T) {
 
 	// 2. Update 广播失效：两副本毫秒级切换至新 URL。
 	newURL := "https://v2.example.com"
-	if _, err := writer.Update(ctx, 1, code, link.Update{URL: &newURL}); err != nil {
+	if _, err := writer.Update(ctx, 1, code, nil, link.Update{URL: &newURL}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	waitCondition(t, 2*time.Second, func() bool {
-		l1, e1 := replica1.GetByCode(ctx, code)
-		l2, e2 := replica2.GetByCode(ctx, code)
+		l1, e1 := replica1.GetByHostCode(ctx, "", code)
+		l2, e2 := replica2.GetByHostCode(ctx, "", code)
 		return e1 == nil && e2 == nil && l1.URL == newURL && l2.URL == newURL
 	}, "both replicas see updated URL")
 
 	// 3. Ban 广播失效：两副本毫秒级返回 404。
-	if _, err := writer.Ban(ctx, code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
+	if _, err := writer.Ban(ctx, "", code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
 		t.Fatalf("Ban: %v", err)
 	}
 	waitCondition(t, 2*time.Second, func() bool {
-		_, e1 := replica1.GetByCode(ctx, code)
-		_, e2 := replica2.GetByCode(ctx, code)
+		_, e1 := replica1.GetByHostCode(ctx, "", code)
+		_, e2 := replica2.GetByHostCode(ctx, "", code)
 		return errors.Is(e1, link.ErrNotFound) && errors.Is(e2, link.ErrNotFound)
 	}, "both replicas see banned 404")
 
 	// 4. Unban 广播失效：覆盖负缓存，两副本立即恢复跳转。
-	if _, err := writer.Unban(ctx, code); err != nil {
+	if _, err := writer.Unban(ctx, "", code); err != nil {
 		t.Fatalf("Unban: %v", err)
 	}
 	waitCondition(t, 2*time.Second, func() bool {
-		l1, e1 := replica1.GetByCode(ctx, code)
-		l2, e2 := replica2.GetByCode(ctx, code)
+		l1, e1 := replica1.GetByHostCode(ctx, "", code)
+		l2, e2 := replica2.GetByHostCode(ctx, "", code)
 		return e1 == nil && e2 == nil && l1.URL == newURL && l2.URL == newURL
 	}, "both replicas recover after unban")
 
-	// 5. BulkAction 与 DeleteCodes 批量失效。
+	// 5. BulkAction 与 DeleteTargets 批量失效。
+	baseInv1 := testutil.ToFloat64(replica1.l1.invalidations.WithLabelValues(invReasonPubSub))
 	if err := writer.Create(ctx, &link.Link{ID: 11, Code: codeBulk, URL: "https://bulk.example.com", TenantID: 1}); err != nil {
 		t.Fatalf("Create bulk: %v", err)
 	}
 	if err := writer.Create(ctx, &link.Link{ID: 12, Code: codeDel, URL: "https://del.example.com", TenantID: 1}); err != nil {
 		t.Fatalf("Create del: %v", err)
 	}
-	_, _ = replica1.GetByCode(ctx, codeBulk)
-	_, _ = replica1.GetByCode(ctx, codeDel)
+	waitCondition(t, 2*time.Second, func() bool {
+		return testutil.ToFloat64(replica1.l1.invalidations.WithLabelValues(invReasonPubSub)) >= baseInv1+2
+	}, "Create bulk/del pubsub delivered before warming")
+	_, _ = replica1.GetByHostCode(ctx, "", codeBulk)
+	_, _ = replica1.GetByHostCode(ctx, "", codeDel)
+	if _, okBulk := replica1.l1.get(linkL1Key("", codeBulk)); !okBulk {
+		t.Fatal("expected codeBulk warmed in L1")
+	}
+	if _, okDel := replica1.l1.get(linkL1Key("", codeDel)); !okDel {
+		t.Fatal("expected codeDel warmed in L1")
+	}
 	if _, err := writer.BulkAction(ctx, 1, link.BulkActionRequest{Action: link.BulkActionDisable, Codes: []string{codeBulk}}); err != nil {
 		t.Fatalf("BulkAction: %v", err)
 	}
-	if err := DeleteCodes(ctx, rdbWriter, []string{codeDel}); err != nil {
-		t.Fatalf("DeleteCodes: %v", err)
+	if err := DeleteTargets(ctx, rdbWriter, []link.CacheTarget{{Code: codeDel}}); err != nil {
+		t.Fatalf("DeleteTargets: %v", err)
 	}
 	waitCondition(t, 2*time.Second, func() bool {
-		_, okBulk := replica1.l1.get(codeBulk)
-		_, okDel := replica1.l1.get(codeDel)
+		_, okBulk := replica1.l1.get(linkL1Key("", codeBulk))
+		_, okDel := replica1.l1.get(linkL1Key("", codeDel))
 		return !okBulk && !okDel
-	}, "bulk and DeleteCodes evicted from L1")
+	}, "bulk and DeleteTargets evicted from L1")
 
 	// 6. 模拟 Pub/Sub 断连：主动关闭底层 PubSub，验证自动清空 L1、降级 L2 并自动重连恢复。
 	replica1.l1.subMu.Lock()
@@ -374,9 +390,9 @@ func TestLocalCacheLiveRedisMultiReplicaInvalidationAndBypass(t *testing.T) {
 	}, "PubSub reconnect restores L1 active=1")
 
 	// 验证重连后缓存正常继续服务。
-	l, err := replica1.GetByCode(ctx, code)
+	l, err := replica1.GetByHostCode(ctx, "", code)
 	if err != nil || l.URL != newURL {
-		t.Fatalf("post-reconnect GetByCode = (%+v, %v), want %s", l, err, newURL)
+		t.Fatalf("post-reconnect GetByHostCode = (%+v, %v), want %s", l, err, newURL)
 	}
 }
 
@@ -428,10 +444,10 @@ func BenchmarkReadCacheLiveRedis_L2vsL1(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	if err := rdb.Set(ctx, keyPrefix+code, rawPos, 5*time.Minute).Err(); err != nil {
+	if err := rdb.Set(ctx, linkRedisKey("", code), rawPos, 5*time.Minute).Err(); err != nil {
 		b.Fatalf("seed redis: %v", err)
 	}
-	b.Cleanup(func() { _ = rdb.Del(context.Background(), keyPrefix+code).Err() })
+	b.Cleanup(func() { _ = rdb.Del(context.Background(), linkRedisKey("", code)).Err() })
 
 	runCase := func(b *testing.B, enableL1, parallel bool) {
 		r := NewReader(&fakeStore{}, rdb, prometheus.NewRegistry(), Options{
@@ -445,8 +461,8 @@ func BenchmarkReadCacheLiveRedis_L2vsL1(b *testing.B) {
 		b.Cleanup(r.Close)
 
 		// 预热一次使 L1 命中。
-		if l, err := r.GetByCode(ctx, code); err != nil || l == nil {
-			b.Fatalf("warmup GetByCode = (%v, %v)", l, err)
+		if l, err := r.GetByHostCode(ctx, "", code); err != nil || l == nil {
+			b.Fatalf("warmup GetByHostCode = (%v, %v)", l, err)
 		}
 
 		b.ReportAllocs()
@@ -454,17 +470,17 @@ func BenchmarkReadCacheLiveRedis_L2vsL1(b *testing.B) {
 		b.ResetTimer()
 		if !parallel {
 			for b.Loop() {
-				l, err := r.GetByCode(ctx, code)
+				l, err := r.GetByHostCode(ctx, "", code)
 				if err != nil || l == nil {
-					b.Fatalf("GetByCode = (%v, %v)", l, err)
+					b.Fatalf("GetByHostCode = (%v, %v)", l, err)
 				}
 			}
 		} else {
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					l, err := r.GetByCode(ctx, code)
+					l, err := r.GetByHostCode(ctx, "", code)
 					if err != nil || l == nil {
-						b.Fatalf("GetByCode = (%v, %v)", l, err)
+						b.Fatalf("GetByHostCode = (%v, %v)", l, err)
 					}
 				}
 			})
@@ -484,4 +500,171 @@ func BenchmarkReadCacheLiveRedis_L2vsL1(b *testing.B) {
 	b.Run("L1_LocalCache_Serial", func(b *testing.B) { runCase(b, true, false) })
 	b.Run("L2_RedisOnly_Parallel", func(b *testing.B) { runCase(b, false, true) })
 	b.Run("L1_LocalCache_Parallel", func(b *testing.B) { runCase(b, true, true) })
+}
+
+func TestLocalCacheMultiDomainIsolation(t *testing.T) {
+	ctx := context.Background()
+	hook := &memoryRedisHook{data: make(map[string]string)}
+	rdb := newMemoryRedisClient(hook)
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	var originCalls atomic.Int32
+	defaultLink := &link.Link{ID: 1, TenantID: 10, Code: "promo", URL: "https://default.example.com/promo"}
+	customHost := "go.acme.com"
+	customDomainID := int64(42)
+	customLink := &link.Link{
+		ID:         2,
+		TenantID:   10,
+		DomainID:   &customDomainID,
+		DomainHost: customHost,
+		Code:       "promo",
+		URL:        "https://acme.example.com/promo",
+	}
+
+	deletedCustom := false
+	next := &fakeStore{
+		get: func(_ context.Context, host, code string) (*link.Link, error) {
+			originCalls.Add(1)
+			if code != "promo" {
+				return nil, link.ErrNotFound
+			}
+			switch host {
+			case "":
+				return defaultLink, nil
+			case customHost:
+				if deletedCustom {
+					return nil, link.ErrNotFound
+				}
+				return customLink, nil
+			default:
+				return nil, link.ErrNotFound
+			}
+		},
+		deleteFn: func(_ context.Context, _ int64, _ string, _ *int64) (string, error) {
+			deletedCustom = true
+			return customHost, nil
+		},
+	}
+
+	s := New(next, rdb, prometheus.NewRegistry(), Options{
+		LocalCache: LocalCacheOptions{
+			Enabled:     true,
+			MaxEntries:  256,
+			PositiveTTL: 30 * time.Second,
+			NegativeTTL: 10 * time.Second,
+		},
+	})
+	t.Cleanup(s.Close)
+	s.l1.active.Store(true)
+	s.l1.activeGauge.Set(1)
+
+	gotDefault, err := s.GetByHostCode(ctx, "", "promo")
+	if err != nil || gotDefault.URL != defaultLink.URL {
+		t.Fatalf("default GetByHostCode = (%+v, %v), want %q", gotDefault, err, defaultLink.URL)
+	}
+	gotCustom, err := s.GetByHostCode(ctx, customHost, "promo")
+	if err != nil || gotCustom.URL != customLink.URL {
+		t.Fatalf("custom GetByHostCode = (%+v, %v), want %q", gotCustom, err, customLink.URL)
+	}
+	if calls := originCalls.Load(); calls != 2 {
+		t.Fatalf("initial originCalls = %d, want 2", calls)
+	}
+
+	// L1 命中，且同 code 不串域名。
+	if got, err := s.GetByHostCode(ctx, "", "promo"); err != nil || got.URL != defaultLink.URL {
+		t.Fatalf("default L1 hit = (%+v, %v)", got, err)
+	}
+	if got, err := s.GetByHostCode(ctx, customHost, "promo"); err != nil || got.URL != customLink.URL {
+		t.Fatalf("custom L1 hit = (%+v, %v)", got, err)
+	}
+	if calls := originCalls.Load(); calls != 2 {
+		t.Fatalf("originCalls after L1 hits = %d, want 2", calls)
+	}
+
+	// 删除 customHost 的 promo 后，仅 customHost 写入负缓存与失效 L1，defaultHost 保留。
+	deletedHost, err := s.Delete(ctx, 10, "promo", &customDomainID)
+	if err != nil || deletedHost != customHost {
+		t.Fatalf("Delete = (%q, %v), want (%q, nil)", deletedHost, err, customHost)
+	}
+	if _, err := s.GetByHostCode(ctx, customHost, "promo"); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("custom after Delete = %v, want ErrNotFound", err)
+	}
+	if got, err := s.GetByHostCode(ctx, "", "promo"); err != nil || got.URL != defaultLink.URL {
+		t.Fatalf("default after custom Delete = (%+v, %v), want %q", got, err, defaultLink.URL)
+	}
+	if calls := originCalls.Load(); calls != 2 {
+		t.Fatalf("originCalls after Delete negative cache = %d, want 2", calls)
+	}
+}
+
+func TestIsVerifiedDomainCacheAndInvalidation(t *testing.T) {
+	ctx := context.Background()
+	hook := &memoryRedisHook{data: make(map[string]string)}
+	rdb := newMemoryRedisClient(hook)
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	var domainState atomic.Bool
+	var domainCalls atomic.Int32
+	next := &fakeStore{
+		isVerifiedDomain: func(_ context.Context, host string) (bool, error) {
+			domainCalls.Add(1)
+			if host != "go.acme.com" {
+				return false, nil
+			}
+			return domainState.Load(), nil
+		},
+		get: func(_ context.Context, host, code string) (*link.Link, error) {
+			if host == "go.acme.com" && code == "promo" {
+				return &link.Link{ID: 9, DomainHost: host, Code: code, URL: "https://acme.example.com"}, nil
+			}
+			return nil, link.ErrNotFound
+		},
+	}
+
+	s := New(next, rdb, prometheus.NewRegistry(), Options{
+		LocalCache: LocalCacheOptions{
+			Enabled:     true,
+			MaxEntries:  256,
+			PositiveTTL: 30 * time.Second,
+			NegativeTTL: 10 * time.Second,
+		},
+	})
+	t.Cleanup(s.Close)
+	s.l1.active.Store(true)
+	s.l1.activeGauge.Set(1)
+
+	// 1) 未验证状态写入 L1/L2 缓存，二次查询不再回源。
+	ok, err := s.IsVerifiedDomain(ctx, "go.acme.com")
+	if err != nil || ok {
+		t.Fatalf("initial IsVerifiedDomain = (%v, %v), want (false, nil)", ok, err)
+	}
+	ok, err = s.IsVerifiedDomain(ctx, "go.acme.com")
+	if err != nil || ok {
+		t.Fatalf("cached false IsVerifiedDomain = (%v, %v), want (false, nil)", ok, err)
+	}
+	if got := domainCalls.Load(); got != 1 {
+		t.Fatalf("domainCalls after false hit = %d, want 1", got)
+	}
+
+	// 2) 预热域名下短链并模拟域名验证通过后调用 InvalidateDomain。
+	if _, err := s.GetByHostCode(ctx, "go.acme.com", "promo"); err != nil {
+		t.Fatalf("warmup custom link: %v", err)
+	}
+	domainState.Store(true)
+	s.InvalidateDomain(ctx, "go.acme.com", []string{"promo"})
+
+	ok, err = s.IsVerifiedDomain(ctx, "go.acme.com")
+	if err != nil || !ok {
+		t.Fatalf("after InvalidateDomain IsVerifiedDomain = (%v, %v), want (true, nil)", ok, err)
+	}
+	if got := domainCalls.Load(); got != 2 {
+		t.Fatalf("domainCalls after InvalidateDomain = %d, want 2", got)
+	}
+	raw, err := rdb.Get(ctx, linkRedisKey("go.acme.com", "promo")).Result()
+	if err != nil || raw != "null" {
+		t.Fatalf("custom link L2 key after InvalidateDomain = (%q, %v), want (\"null\", nil)", raw, err)
+	}
+	if _, err := s.GetByHostCode(ctx, "go.acme.com", "promo"); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("custom link GetByHostCode after InvalidateDomain = %v, want ErrNotFound", err)
+	}
 }

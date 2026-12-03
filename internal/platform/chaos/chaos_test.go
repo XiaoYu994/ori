@@ -137,20 +137,20 @@ type chaosLinkStore struct {
 func (s *chaosLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
 	return nil, nil
 }
-func (s *chaosLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+func (s *chaosLinkStore) GetForTenant(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (s *chaosLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+func (s *chaosLinkStore) Update(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (s *chaosLinkStore) Delete(context.Context, int64, string) error {
-	return nil
+func (s *chaosLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
+	return "", nil
 }
-func (s *chaosLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+func (s *chaosLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (s *chaosLinkStore) PermanentDelete(context.Context, int64, string) error {
-	return link.ErrNotFound
+func (s *chaosLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
+	return "", link.ErrNotFound
 }
 func (s *chaosLinkStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
 	return &link.BulkActionResult{}, nil
@@ -326,7 +326,11 @@ type slowOriginReader struct {
 	calls   atomic.Int32
 }
 
-func (r *slowOriginReader) GetByCode(ctx context.Context, code string) (*link.Link, error) {
+func (r *slowOriginReader) IsVerifiedDomain(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (r *slowOriginReader) GetByHostCode(ctx context.Context, host, code string) (*link.Link, error) {
 	cur := r.current.Add(1)
 	for {
 		old := r.peak.Load()
@@ -340,7 +344,7 @@ func (r *slowOriginReader) GetByCode(ctx context.Context, code string) (*link.Li
 	timer := time.NewTimer(r.delay)
 	select {
 	case <-timer.C:
-		return &link.Link{ID: 1, Code: code, URL: "https://example.com/slow-cache"}, nil
+		return &link.Link{ID: 1, DomainHost: host, Code: code, URL: "https://example.com/slow-cache"}, nil
 	case <-ctx.Done():
 		timer.Stop()
 		return nil, ctx.Err()
@@ -382,9 +386,9 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 			dc := redis.NewClient(directOpts)
 			defer func() { _ = dc.Close() }()
 			keys := make([]string, totalReqs+1)
-			keys[0] = "ori:link:" + prefix + "seed"
+			keys[0] = "ori:v2:link:_:" + prefix + "seed"
 			for i := range totalReqs {
-				keys[i+1] = fmt.Sprintf("ori:link:%s%d", prefix, i)
+				keys[i+1] = fmt.Sprintf("ori:v2:link:_:%s%d", prefix, i)
 			}
 			_ = dc.Del(context.Background(), keys...).Err()
 		}
@@ -392,7 +396,7 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 
 	// 预先在 0ms 写入一个热 key，验证恢复后能继续命中缓存。
 	seedPayload, _ := json.Marshal(&link.Link{ID: 99, Code: prefix + "seed", URL: "https://example.com/seed"})
-	if err := rdb.Set(context.Background(), "ori:link:"+prefix+"seed", seedPayload, time.Minute).Err(); err != nil {
+	if err := rdb.Set(context.Background(), "ori:v2:link:_:"+prefix+"seed", seedPayload, time.Minute).Err(); err != nil {
 		t.Fatalf("seed redis key: %v", err)
 	}
 
@@ -410,7 +414,7 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 		code := fmt.Sprintf("%s%d", prefix, i)
 		wg.Go(func() {
 			<-barrier
-			_, getErr := reader.GetByCode(context.Background(), code)
+			_, getErr := reader.GetByHostCode(context.Background(), "", code)
 			if getErr == nil {
 				okCount.Add(1)
 				return
@@ -422,7 +426,7 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 				shedCount.Add(1)
 				return
 			}
-			t.Errorf("unexpected GetByCode error: %v", getErr)
+			t.Errorf("unexpected GetByHostCode error: %v", getErr)
 		})
 	}
 	close(barrier)
@@ -446,9 +450,9 @@ func TestChaosRedisSlowCacheFallbackAndShedding(t *testing.T) {
 	// 恢复 0ms 延迟，热键立刻恢复缓存命中，不回源数据库。
 	proxy.SetDelay(0)
 	beforeCalls := origin.calls.Load()
-	got, err := reader.GetByCode(context.Background(), prefix+"seed")
+	got, err := reader.GetByHostCode(context.Background(), "", prefix+"seed")
 	if err != nil || got.Code != prefix+"seed" {
-		t.Fatalf("recovered GetByCode = (%+v, %v)", got, err)
+		t.Fatalf("recovered GetByHostCode = (%+v, %v)", got, err)
 	}
 	if origin.calls.Load() != beforeCalls {
 		t.Errorf("expected cache hit after Redis recovery, origin calls grew from %d to %d", beforeCalls, origin.calls.Load())

@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS uq_links_domain_code;

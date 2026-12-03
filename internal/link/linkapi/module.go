@@ -28,11 +28,11 @@ LinkAdminStore 是管理接口的存储能力。
 */
 type LinkAdminStore interface {
 	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
-	GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	Delete(ctx context.Context, tenantID int64, code string) error
-	Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	PermanentDelete(ctx context.Context, tenantID int64, code string) error
+	GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
+	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
 	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 

@@ -32,12 +32,12 @@ func TestCacheFallsBackToPostgres(t *testing.T) {
 	_ = rdb.Close()
 	cached := linkcache.New(store, rdb, prometheus.NewRegistry(), linkcache.Options{})
 
-	got, err := cached.GetByCode(ctx, l.Code)
+	got, err := cached.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if got.ID != l.ID || got.URL != l.URL || got.Code != l.Code {
-		t.Errorf("GetByCode = %+v, want id %d url %q", got, l.ID, l.URL)
+		t.Errorf("GetByHostCode = %+v, want id %d url %q", got, l.ID, l.URL)
 	}
 }
 
@@ -68,7 +68,7 @@ func TestCacheOriginWriteKeepsPostgresUpdate(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	// key 前缀和 linkcache.keyPrefix 一致。创建没经过缓存，删一次是为了清掉上次中断留下的同名 key。
 	t.Cleanup(func() {
-		_ = rdb.Del(context.Background(), "ori:link:"+l.Code).Err()
+		_ = rdb.Del(context.Background(), "ori:v2:link:_:"+l.Code).Err()
 	})
 
 	gate := &gateStore{Store: store, started: make(chan struct{}), release: make(chan struct{})}
@@ -82,7 +82,7 @@ func TestCacheOriginWriteKeepsPostgresUpdate(t *testing.T) {
 	}
 	fetched := make(chan fetchResult, 1)
 	go func() {
-		got, err := cached.GetByCode(ctx, l.Code)
+		got, err := cached.GetByHostCode(ctx, "", l.Code)
 		if err != nil {
 			fetched <- fetchResult{err: err}
 			return
@@ -93,10 +93,10 @@ func TestCacheOriginWriteKeepsPostgresUpdate(t *testing.T) {
 	select {
 	case <-gate.started:
 	case <-time.After(5 * time.Second):
-		t.Fatal("GetByCode did not reach the database")
+		t.Fatal("GetByHostCode did not reach the database")
 	}
 
-	if _, err := cached.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+	if _, err := cached.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	close(gate.release)
@@ -104,25 +104,25 @@ func TestCacheOriginWriteKeepsPostgresUpdate(t *testing.T) {
 	select {
 	case res := <-fetched:
 		if res.err != nil {
-			t.Fatalf("in-flight GetByCode: %v", res.err)
+			t.Fatalf("in-flight GetByHostCode: %v", res.err)
 		}
 		if res.url != oldURL {
 			t.Errorf("in-flight URL = %q, want the snapshot %q", res.url, oldURL)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("in-flight GetByCode did not return")
+		t.Fatal("in-flight GetByHostCode did not return")
 	}
 
-	got, err := cached.GetByCode(ctx, l.Code)
+	got, err := cached.GetByHostCode(ctx, "", l.Code)
 	if err != nil {
-		t.Fatalf("cached GetByCode: %v", err)
+		t.Fatalf("cached GetByHostCode: %v", err)
 	}
 	if got.URL != newURL {
 		t.Errorf("cached URL = %q, want %q", got.URL, newURL)
 	}
 	// 只有第一次在途回源查了库；Update 不再做多余复查，最后一次直接命中缓存。
 	if calls := gate.calls.Load(); calls != 1 {
-		t.Errorf("store GetByCode calls = %d, want 1", calls)
+		t.Errorf("store GetByHostCode calls = %d, want 1", calls)
 	}
 }
 
@@ -138,9 +138,9 @@ type gateStore struct {
 	calls   atomic.Int32
 }
 
-func (g *gateStore) GetByCode(ctx context.Context, code string) (*link.Link, error) {
+func (g *gateStore) GetByHostCode(ctx context.Context, host, code string) (*link.Link, error) {
 	g.calls.Add(1)
-	got, err := g.Store.GetByCode(ctx, code)
+	got, err := g.Store.GetByHostCode(ctx, host, code)
 	if err != nil {
 		return nil, err
 	}

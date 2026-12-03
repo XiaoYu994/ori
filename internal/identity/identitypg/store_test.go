@@ -55,7 +55,7 @@ func newTestStoreWithOptions(t testing.TB, opts ...Option) (*Store, int64) {
 	}
 	t.Cleanup(release)
 
-	if _, err := db.ExecContext(ctx, `TRUNCATE links, tags, link_tags, api_keys, tenants,
+	if _, err := db.ExecContext(ctx, `TRUNCATE domains, links, tags, link_tags, api_keys, tenants,
     link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily, tenant_dimension_daily,
     users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
     webhooks, webhook_deliveries, otp_challenges, idempotency_keys RESTART IDENTITY`); err != nil {
@@ -133,17 +133,21 @@ func newSeamLinkStore() seamLinkStore {
 func (seamLinkStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
 	return []link.AdminLink{}, nil
 }
-func (seamLinkStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+func (seamLinkStore) GetForTenant(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (seamLinkStore) Update(context.Context, int64, string, link.Update) (*link.AdminLink, error) {
+func (seamLinkStore) Update(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (seamLinkStore) Delete(context.Context, int64, string) error { return link.ErrNotFound }
-func (seamLinkStore) Restore(context.Context, int64, string) (*link.AdminLink, error) {
+func (seamLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
+	return "", link.ErrNotFound
+}
+func (seamLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (seamLinkStore) PermanentDelete(context.Context, int64, string) error { return link.ErrNotFound }
+func (seamLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
+	return "", link.ErrNotFound
+}
 func (seamLinkStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
 	return &link.BulkActionResult{}, nil
 }

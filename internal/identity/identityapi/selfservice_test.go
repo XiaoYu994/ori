@@ -18,6 +18,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/console"
 	"ori/internal/identity"
+	"ori/internal/link"
 	"ori/internal/tenant"
 )
 
@@ -695,13 +696,19 @@ func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
 }
 
 type fakeLinkCacheInvalidator struct {
-	calls int
-	codes []string
+	calls       int
+	targets     []link.CacheTarget
+	domainHosts []string
 }
 
-func (f *fakeLinkCacheInvalidator) InvalidateCodes(_ context.Context, codes []string) {
+func (f *fakeLinkCacheInvalidator) InvalidateTargets(_ context.Context, targets []link.CacheTarget) {
 	f.calls++
-	f.codes = append(f.codes, codes...)
+	f.targets = append(f.targets, targets...)
+}
+
+func (f *fakeLinkCacheInvalidator) InvalidateDomain(_ context.Context, host string, _ []string) {
+	f.calls++
+	f.domainHosts = append(f.domainHosts, host)
 }
 
 func TestOrgLifecycleHandlers(t *testing.T) {
@@ -725,7 +732,13 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 			if p.ConfirmName != "Acme" {
 				return identity.DeleteOrgResult{}, identity.ErrOrgDeleteConfirmMismatch
 			}
-			return identity.DeleteOrgResult{AffectedLinkCodes: []string{"AbC123xy", "XyZ987uv"}}, nil
+			return identity.DeleteOrgResult{
+				AffectedLinks: []identity.AffectedLink{
+					{Code: "AbC123xy"},
+					{Host: "go.acme.com", Code: "docs"},
+				},
+				AffectedDomainHosts: []string{"go.acme.com"},
+			}, nil
 		},
 	}
 	invalidator := &fakeLinkCacheInvalidator{}
@@ -831,8 +844,12 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 	if delOK.Code != http.StatusNoContent {
 		t.Fatalf("owner DELETE /api/v1/org = %d body=%s", delOK.Code, delOK.Body.String())
 	}
-	if invalidator.calls != 1 || len(invalidator.codes) != 2 || invalidator.codes[0] != "AbC123xy" || invalidator.codes[1] != "XyZ987uv" {
-		t.Fatalf("invalidator = (%d, %v), want 1 call with [AbC123xy XyZ987uv]", invalidator.calls, invalidator.codes)
+	if invalidator.calls != 2 || len(invalidator.targets) != 2 ||
+		invalidator.targets[0] != (link.CacheTarget{Code: "AbC123xy"}) ||
+		invalidator.targets[1] != (link.CacheTarget{Host: "go.acme.com", Code: "docs"}) ||
+		len(invalidator.domainHosts) != 1 || invalidator.domainHosts[0] != "go.acme.com" {
+		t.Fatalf("invalidator = (calls=%d targets=%+v hosts=%v), want 2 calls with targets+domain",
+			invalidator.calls, invalidator.targets, invalidator.domainHosts)
 	}
 
 	// 6. 受保护演示组织返回 403 FORBIDDEN，且不触发缓存失效。

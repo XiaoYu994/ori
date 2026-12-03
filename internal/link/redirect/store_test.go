@@ -44,7 +44,7 @@ func openTestRedirectStore(t *testing.T) (*Store, *sql.DB, int64) {
 	}
 	t.Cleanup(release)
 
-	if _, err := db.ExecContext(ctx, `TRUNCATE links, api_keys, tenants,
+	if _, err := db.ExecContext(ctx, `TRUNCATE links, domains, api_keys, tenants,
     link_clicks_daily, link_clicks_hourly, link_dimension_daily, link_visitors_daily, tenant_dimension_daily,
     users, user_identities, memberships, sessions, invitations, jobs, audit_logs,
     webhooks, webhook_deliveries RESTART IDENTITY`); err != nil {
@@ -87,25 +87,68 @@ func TestGetByCodeAndStates(t *testing.T) {
 		t.Fatalf("insert banned link: %v", err)
 	}
 
-	got, err := store.GetByCode(ctx, "active01")
+	got, err := store.GetByHostCode(ctx, "", "active01")
 	if err != nil {
-		t.Fatalf("GetByCode active: %v", err)
+		t.Fatalf("GetByHostCode active: %v", err)
 	}
-	if got.ID != activeID || got.Code != "active01" || got.URL != "https://example.com/active" || got.TenantID != tenantID {
+	if got.ID != activeID || got.Code != "active01" || got.URL != "https://example.com/active" || got.TenantID != tenantID || got.DomainID != nil || got.DomainHost != "" {
 		t.Fatalf("got = %+v", got)
 	}
 	for _, hidden := range []string{"missing1", "expir001", "disab001", "bannd001"} {
-		if _, err := store.GetByCode(ctx, hidden); !errors.Is(err, link.ErrNotFound) {
-			t.Errorf("GetByCode(%q) err = %v, want ErrNotFound", hidden, err)
+		if _, err := store.GetByHostCode(ctx, "", hidden); !errors.Is(err, link.ErrNotFound) {
+			t.Errorf("GetByHostCode(%q) err = %v, want ErrNotFound", hidden, err)
 		}
+	}
+
+	// 自定义域名：仅 verified 且未删除域名可跳转，跨域名同短码隔离。
+	var verifiedDomainID, pendingDomainID int64
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO domains (tenant_id, host, status, verification_token, verified_at) VALUES ($1, 'go.acme.com', 'verified', 'ori-verify=1111111111111111', now()) RETURNING id`,
+		tenantID,
+	).Scan(&verifiedDomainID); err != nil {
+		t.Fatalf("insert verified domain: %v", err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`INSERT INTO domains (tenant_id, host, status, verification_token) VALUES ($1, 'pending.acme.com', 'pending', 'ori-verify=2222222222222222') RETURNING id`,
+		tenantID,
+	).Scan(&pendingDomainID); err != nil {
+		t.Fatalf("insert pending domain: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO links (code, domain_id, url, tenant_id) VALUES ('launch', $1, 'https://acme.example/launch', $2), ('active01', $1, 'https://acme.example/custom-active', $2), ('pend01', $3, 'https://acme.example/pending', $2)`,
+		verifiedDomainID, tenantID, pendingDomainID,
+	); err != nil {
+		t.Fatalf("insert domain links: %v", err)
+	}
+	if ok, err := store.IsVerifiedDomain(ctx, "go.acme.com"); err != nil || !ok {
+		t.Fatalf("IsVerifiedDomain(go.acme.com) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := store.IsVerifiedDomain(ctx, "pending.acme.com"); err != nil || ok {
+		t.Fatalf("IsVerifiedDomain(pending.acme.com) = (%v, %v), want (false, nil)", ok, err)
+	}
+	domLink, err := store.GetByHostCode(ctx, "go.acme.com", "active01")
+	if err != nil {
+		t.Fatalf("GetByHostCode(go.acme.com, active01): %v", err)
+	}
+	if domLink.URL != "https://acme.example/custom-active" || domLink.DomainHost != "go.acme.com" || domLink.DomainID == nil || *domLink.DomainID != verifiedDomainID {
+		t.Fatalf("domain link = %+v", domLink)
+	}
+	if _, err := store.GetByHostCode(ctx, "", "launch"); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("default host should not resolve custom-domain slug, got %v", err)
+	}
+	if _, err := store.GetByHostCode(ctx, "pending.acme.com", "pend01"); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("pending domain should not redirect, got %v", err)
 	}
 
 	// 软删除所属租户后，即使链接行本身尚未标记 deleted_at 也必须立即停止跳转。
 	if _, err := db.ExecContext(ctx, `UPDATE tenants SET deleted_at = now() WHERE id = $1`, tenantID); err != nil {
 		t.Fatalf("soft delete tenant: %v", err)
 	}
-	if _, err := store.GetByCode(ctx, "active01"); !errors.Is(err, link.ErrNotFound) {
-		t.Errorf("GetByCode(active01) after tenant soft delete = %v, want ErrNotFound", err)
+	if _, err := store.GetByHostCode(ctx, "", "active01"); !errors.Is(err, link.ErrNotFound) {
+		t.Errorf("GetByHostCode(active01) after tenant soft delete = %v, want ErrNotFound", err)
+	}
+	if ok, err := store.IsVerifiedDomain(ctx, "go.acme.com"); err != nil || ok {
+		t.Errorf("IsVerifiedDomain after tenant soft delete = (%v, %v), want (false, nil)", ok, err)
 	}
 }
 

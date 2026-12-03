@@ -28,24 +28,25 @@ fakeStore 是下一层存储的替身。get 每次调用都计数，
 测试用它断言请求有没有被缓存挡住。
 */
 type fakeStore struct {
-	calls           atomic.Int32
-	creates         atomic.Int32
-	updates         atomic.Int32
-	deletes         atomic.Int32
-	restores        atomic.Int32
-	permDeletes     atomic.Int32
-	bans            atomic.Int32
-	unbans          atomic.Int32
-	get             func(ctx context.Context, code string) (*link.Link, error)
-	create          func(l *link.Link) error
-	update          func(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	deleteFn        func(ctx context.Context, tenantID int64, code string) error
-	restore         func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	permanentDelete func(ctx context.Context, tenantID int64, code string) error
-	ban             func(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	banIfURL        func(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
-	unban           func(ctx context.Context, code string) (*link.Link, error)
-	bulkFn          func(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
+	calls            atomic.Int32
+	creates          atomic.Int32
+	updates          atomic.Int32
+	deletes          atomic.Int32
+	restores         atomic.Int32
+	permDeletes      atomic.Int32
+	bans             atomic.Int32
+	unbans           atomic.Int32
+	get              func(ctx context.Context, host, code string) (*link.Link, error)
+	isVerifiedDomain func(ctx context.Context, host string) (bool, error)
+	create           func(l *link.Link) error
+	update           func(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
+	deleteFn         func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	restore          func(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	permanentDelete  func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	ban              func(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	banIfURL         func(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
+	unban            func(ctx context.Context, host, code string) (*link.Link, error)
+	bulkFn           func(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
 func (f *fakeStore) Create(ctx context.Context, l *link.Link) error {
@@ -56,52 +57,59 @@ func (f *fakeStore) Create(ctx context.Context, l *link.Link) error {
 	return nil
 }
 
-func (f *fakeStore) GetByCode(ctx context.Context, code string) (*link.Link, error) {
+func (f *fakeStore) GetByHostCode(ctx context.Context, host, code string) (*link.Link, error) {
 	f.calls.Add(1)
 	if f.get != nil {
-		return f.get(ctx, code)
+		return f.get(ctx, host, code)
 	}
 	return nil, link.ErrNotFound
+}
+
+func (f *fakeStore) IsVerifiedDomain(ctx context.Context, host string) (bool, error) {
+	if f.isVerifiedDomain != nil {
+		return f.isVerifiedDomain(ctx, host)
+	}
+	return false, nil
 }
 
 func (f *fakeStore) List(context.Context, link.ListOptions) ([]link.AdminLink, error) {
 	return nil, nil
 }
 
-func (f *fakeStore) GetForTenant(context.Context, int64, string) (*link.AdminLink, error) {
+func (f *fakeStore) GetForTenant(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
 
-func (f *fakeStore) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
+func (f *fakeStore) Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error) {
 	f.updates.Add(1)
 	if f.update != nil {
-		return f.update(ctx, tenantID, code, u)
+		return f.update(ctx, tenantID, code, domainID, u)
 	}
 	return nil, link.ErrNotFound
 }
 
-func (f *fakeStore) Delete(ctx context.Context, tenantID int64, code string) error {
+func (f *fakeStore) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
 	f.deletes.Add(1)
 	if f.deleteFn != nil {
-		return f.deleteFn(ctx, tenantID, code)
+		return f.deleteFn(ctx, tenantID, code, domainID)
 	}
-	return nil
+	return "", nil
 }
 
-func (f *fakeStore) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+func (f *fakeStore) Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
 	f.restores.Add(1)
 	if f.restore != nil {
-		return f.restore(ctx, tenantID, code)
+		return f.restore(ctx, tenantID, code, domainID)
 	}
 	return nil, link.ErrNotFound
 }
 
-func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
 	f.permDeletes.Add(1)
 	if f.permanentDelete != nil {
-		return f.permanentDelete(ctx, tenantID, code)
+		return f.permanentDelete(ctx, tenantID, code, domainID)
 	}
-	return link.ErrNotFound
+	return "", link.ErrNotFound
 }
 
 func (f *fakeStore) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
@@ -111,22 +119,22 @@ func (f *fakeStore) BulkAction(ctx context.Context, tenantID int64, req link.Bul
 	return &link.BulkActionResult{}, nil
 }
 
-func (f *fakeStore) Ban(ctx context.Context, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+func (f *fakeStore) Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	f.bans.Add(1)
-	return f.ban(ctx, code, reason, source)
+	return f.ban(ctx, host, code, reason, source)
 }
 
-func (f *fakeStore) BanIfURL(ctx context.Context, code, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
+func (f *fakeStore) BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	f.bans.Add(1)
 	if f.banIfURL != nil {
-		return f.banIfURL(ctx, code, expectedURL, reason, source)
+		return f.banIfURL(ctx, linkID, expectedURL, reason, source)
 	}
-	return f.ban(ctx, code, reason, source)
+	return nil, link.ErrNotFound
 }
 
-func (f *fakeStore) Unban(ctx context.Context, code string) (*link.Link, error) {
+func (f *fakeStore) Unban(ctx context.Context, host, code string) (*link.Link, error) {
 	f.unbans.Add(1)
-	return f.unban(ctx, code)
+	return f.unban(ctx, host, code)
 }
 
 /*
@@ -168,7 +176,7 @@ func newTestCode(t *testing.T) string {
 func cleanupTestKey(t *testing.T, rdb *redis.Client, code string) {
 	t.Helper()
 	t.Cleanup(func() {
-		_ = rdb.Del(context.Background(), keyPrefix+code).Err()
+		_ = rdb.Del(context.Background(), linkRedisKey("", code)).Err()
 	})
 }
 
@@ -183,32 +191,32 @@ func TestStoreGetByCodeCacheHit(t *testing.T) {
 		URL:       "https://example.com/articles/1",
 		CreatedAt: time.Now().Truncate(time.Second),
 	}
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return want, nil
 	}}
 	s := newTestStore(t, next, rdb)
 	ctx := context.Background()
 
-	got, err := s.GetByCode(ctx, code)
+	got, err := s.GetByHostCode(ctx, "", code)
 	if err != nil {
-		t.Fatalf("first GetByCode: %v", err)
+		t.Fatalf("first GetByHostCode: %v", err)
 	}
 	if got.ID != want.ID || got.Code != want.Code || got.URL != want.URL || !got.CreatedAt.Equal(want.CreatedAt) {
-		t.Fatalf("first GetByCode = %+v, want %+v", got, want)
+		t.Fatalf("first GetByHostCode = %+v, want %+v", got, want)
 	}
 
-	got, err = s.GetByCode(ctx, code)
+	got, err = s.GetByHostCode(ctx, "", code)
 	if err != nil {
-		t.Fatalf("second GetByCode: %v", err)
+		t.Fatalf("second GetByHostCode: %v", err)
 	}
 	if got.ID != want.ID || got.URL != want.URL {
-		t.Errorf("second GetByCode = %+v, want %+v", got, want)
+		t.Errorf("second GetByHostCode = %+v, want %+v", got, want)
 	}
 
 	if n := next.calls.Load(); n != 1 {
 		t.Errorf("store calls = %d, want 1", n)
 	}
-	if ttl := rdb.PTTL(ctx, keyPrefix+code).Val(); ttl <= 0 || ttl > positiveTTL {
+	if ttl := rdb.PTTL(ctx, linkRedisKey("", code)).Val(); ttl <= 0 || ttl > positiveTTL {
 		t.Errorf("cache TTL = %v, want in (0, %v]", ttl, positiveTTL)
 	}
 	if got := testutil.ToFloat64(s.gets.WithLabelValues(resultMiss)); got != 1 {
@@ -227,30 +235,30 @@ func TestStoreGetByCodeNegativeCache(t *testing.T) {
 	code := newTestCode(t)
 	cleanupTestKey(t, rdb, code)
 
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return nil, link.ErrNotFound
 	}}
 	s := newTestStore(t, next, rdb)
 	ctx := context.Background()
 
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("first GetByCode error = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("first GetByHostCode error = %v, want ErrNotFound", err)
 	}
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("second GetByCode error = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("second GetByHostCode error = %v, want ErrNotFound", err)
 	}
 
 	if n := next.calls.Load(); n != 1 {
 		t.Errorf("store calls = %d, want 1", n)
 	}
-	data, err := rdb.Get(ctx, keyPrefix+code).Bytes()
+	data, err := rdb.Get(ctx, linkRedisKey("", code)).Bytes()
 	if err != nil {
 		t.Fatalf("get cached value: %v", err)
 	}
 	if string(data) != "null" {
 		t.Errorf("cached value = %q, want %q", data, "null")
 	}
-	if ttl := rdb.PTTL(ctx, keyPrefix+code).Val(); ttl <= 0 || ttl > negativeTTL {
+	if ttl := rdb.PTTL(ctx, linkRedisKey("", code)).Val(); ttl <= 0 || ttl > negativeTTL {
 		t.Errorf("negative TTL = %v, want in (0, %v]", ttl, negativeTTL)
 	}
 	if got := testutil.ToFloat64(s.gets.WithLabelValues(resultMiss)); got != 1 {
@@ -273,7 +281,7 @@ func TestStoreGetByCodeSingleflight(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var enteredOnce sync.Once
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		enteredOnce.Do(func() { close(entered) })
 		<-release
 		return want, nil
@@ -288,7 +296,7 @@ func TestStoreGetByCodeSingleflight(t *testing.T) {
 	for range goroutines {
 		wg.Go(func() {
 			<-start
-			got, err := s.GetByCode(ctx, code)
+			got, err := s.GetByHostCode(ctx, "", code)
 			if err != nil {
 				errs <- err
 				return
@@ -431,14 +439,14 @@ func TestStoreGetByCodeFallsBackWhenRedisFails(t *testing.T) {
 	_ = rdb.Close()
 
 	want := &link.Link{ID: 1, Code: "down", URL: "https://example.com/down"}
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return want, nil
 	}}
 	s := newTestStore(t, next, rdb)
 
-	got, err := s.GetByCode(context.Background(), "down")
+	got, err := s.GetByHostCode(context.Background(), "", "down")
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if got.URL != want.URL {
 		t.Errorf("URL = %q, want %q", got.URL, want.URL)
@@ -483,24 +491,24 @@ func TestStoreGetByCodeRepairsUnusableValue(t *testing.T) {
 			cleanupTestKey(t, rdb, code)
 			ctx := context.Background()
 
-			key := keyPrefix + code
+			key := linkRedisKey("", code)
 			if err := rdb.Set(ctx, key, tt.value(code), time.Hour).Err(); err != nil {
 				t.Fatalf("seed value: %v", err)
 			}
 
 			want := &link.Link{ID: 9, Code: code, URL: "https://example.com/9"}
-			next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+			next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 				return want, nil
 			}}
 			s := newTestStore(t, next, rdb)
 
-			got, err := s.GetByCode(ctx, code)
+			got, err := s.GetByHostCode(ctx, "", code)
 			if err != nil {
-				t.Fatalf("GetByCode: %v", err)
+				t.Fatalf("GetByHostCode: %v", err)
 			}
 			if tt.wantHit {
 				if got.URL != "https://example.com/ok" || got.Code != code {
-					t.Fatalf("GetByCode = %+v, want cached link", got)
+					t.Fatalf("GetByHostCode = %+v, want cached link", got)
 				}
 				if n := next.calls.Load(); n != 0 {
 					t.Errorf("store calls = %d, want 0", n)
@@ -545,19 +553,19 @@ func TestStoreGetByCodeDoesNotCacheErrors(t *testing.T) {
 	ctx := context.Background()
 
 	boom := errors.New("database down")
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return nil, boom
 	}}
 	s := newTestStore(t, next, rdb)
 
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, boom) {
-		t.Fatalf("first GetByCode error = %v, want boom", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, boom) {
+		t.Fatalf("first GetByHostCode error = %v, want boom", err)
 	}
-	if n := rdb.Exists(ctx, keyPrefix+code).Val(); n != 0 {
+	if n := rdb.Exists(ctx, linkRedisKey("", code)).Val(); n != 0 {
 		t.Errorf("error result was cached, key exists")
 	}
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, boom) {
-		t.Fatalf("second GetByCode error = %v, want boom", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, boom) {
+		t.Fatalf("second GetByHostCode error = %v, want boom", err)
 	}
 	if n := next.calls.Load(); n != 2 {
 		t.Errorf("store calls = %d, want 2", n)
@@ -593,7 +601,7 @@ func TestStoreCreateWritesThrough(t *testing.T) {
 			created = l
 			return nil
 		},
-		get: func(context.Context, string) (*link.Link, error) {
+		get: func(context.Context, string, string) (*link.Link, error) {
 			return created, nil
 		},
 	}
@@ -606,15 +614,15 @@ func TestStoreCreateWritesThrough(t *testing.T) {
 	}
 
 	callsBefore := next.calls.Load()
-	got, err := s.GetByCode(ctx, code)
+	got, err := s.GetByHostCode(ctx, "", code)
 	if err != nil {
-		t.Fatalf("GetByCode: %v", err)
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	if got.ID != l.ID || got.URL != l.URL {
-		t.Errorf("GetByCode = %+v, want ID %d URL %q", got, l.ID, l.URL)
+		t.Errorf("GetByHostCode = %+v, want ID %d URL %q", got, l.ID, l.URL)
 	}
 	if n := next.calls.Load() - callsBefore; n != 0 {
-		t.Errorf("store GetByCode calls after create = %d, want 0 (cache hit)", n)
+		t.Errorf("store GetByHostCode calls after create = %d, want 0 (cache hit)", n)
 	}
 	if got := testutil.ToFloat64(s.writes.WithLabelValues(writeSuccess)); got != 1 {
 		t.Errorf("writes{result=success} = %v, want 1", got)
@@ -630,17 +638,17 @@ func TestStoreNegativeWriteDoesNotOverwritePositive(t *testing.T) {
 	code := newTestCode(t)
 	cleanupTestKey(t, rdb, code)
 	ctx := context.Background()
-	key := keyPrefix + code
+	key := linkRedisKey("", code)
 
 	want := &link.Link{ID: 11, Code: code, URL: "https://example.com/11"}
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return want, nil
 	}}
 	s := newTestStore(t, next, rdb)
 
 	// 正缓存来自创建（无条件写），负缓存来自回源（SET NX 不能盖掉它）。
-	_ = s.writeCache(ctx, key, want, writeOverwrite)
-	_ = s.writeCache(ctx, key, nil, writeNX)
+	_ = s.writeCache(ctx, key, code, want, writeOverwrite)
+	_ = s.writeCache(ctx, key, code, nil, writeNX)
 
 	data, err := rdb.Get(ctx, key).Bytes()
 	if err != nil {
@@ -678,7 +686,7 @@ func TestStoreCreateOverwritesNegativeCache(t *testing.T) {
 	want := &link.Link{ID: 7, Code: code, URL: "https://example.com/7"}
 	exists := false
 	next := &fakeStore{
-		get: func(context.Context, string) (*link.Link, error) {
+		get: func(context.Context, string, string) (*link.Link, error) {
 			if !exists {
 				return nil, link.ErrNotFound
 			}
@@ -691,10 +699,10 @@ func TestStoreCreateOverwritesNegativeCache(t *testing.T) {
 	}
 	s := newTestStore(t, next, rdb)
 
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("GetByCode before create = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("GetByHostCode before create = %v, want ErrNotFound", err)
 	}
-	if got := rdb.Get(ctx, keyPrefix+code).Val(); got != "null" {
+	if got := rdb.Get(ctx, linkRedisKey("", code)).Val(); got != "null" {
 		t.Fatalf("negative cache = %q, want null", got)
 	}
 
@@ -703,15 +711,15 @@ func TestStoreCreateOverwritesNegativeCache(t *testing.T) {
 	}
 
 	callsBefore := next.calls.Load()
-	got, err := s.GetByCode(ctx, code)
+	got, err := s.GetByHostCode(ctx, "", code)
 	if err != nil {
-		t.Fatalf("GetByCode after create: %v", err)
+		t.Fatalf("GetByHostCode after create: %v", err)
 	}
 	if got.ID != want.ID || got.URL != want.URL {
-		t.Errorf("GetByCode after create = %+v, want ID %d URL %q", got, want.ID, want.URL)
+		t.Errorf("GetByHostCode after create = %+v, want ID %d URL %q", got, want.ID, want.URL)
 	}
 	if n := next.calls.Load() - callsBefore; n != 0 {
-		t.Errorf("store GetByCode calls after create = %d, want 0 (cache hit)", n)
+		t.Errorf("store GetByHostCode calls after create = %d, want 0 (cache hit)", n)
 	}
 }
 
@@ -722,7 +730,7 @@ func TestStoreGetByCodeSkipsMetricOnCanceledContext(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 
 	want := &link.Link{ID: 3, Code: code, URL: "https://example.com/3"}
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return want, nil
 	}}
 	s := newTestStore(t, next, rdb)
@@ -730,12 +738,12 @@ func TestStoreGetByCodeSkipsMetricOnCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	got, err := s.GetByCode(ctx, code)
+	got, err := s.GetByHostCode(ctx, "", code)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("GetByCode error = %v, want context.Canceled", err)
+		t.Fatalf("GetByHostCode error = %v, want context.Canceled", err)
 	}
 	if got != nil {
-		t.Fatalf("GetByCode = %+v, want nil", got)
+		t.Fatalf("GetByHostCode = %+v, want nil", got)
 	}
 	if n := next.calls.Load(); n != 0 {
 		t.Errorf("store calls = %d, want 0", n)
@@ -787,7 +795,7 @@ func TestStoreGetByCodeCanceledDuringCacheReadDoesNotFetchOrigin(t *testing.T) {
 	hook := &cancelOnGetHook{cancel: cancel}
 	rdb.AddHook(hook)
 
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return &link.Link{ID: 99, Code: "abc12345", URL: "https://example.com/99"}, nil
 	}}
 	s := New(next, rdb, prometheus.NewRegistry(), Options{MissConcurrency: 1})
@@ -795,12 +803,12 @@ func TestStoreGetByCodeCanceledDuringCacheReadDoesNotFetchOrigin(t *testing.T) {
 	s.missSlots <- struct{}{}
 	defer func() { <-s.missSlots }()
 
-	got, err := s.GetByCode(ctx, "abc12345")
+	got, err := s.GetByHostCode(ctx, "", "abc12345")
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("GetByCode error = %v, want context.Canceled", err)
+		t.Fatalf("GetByHostCode error = %v, want context.Canceled", err)
 	}
 	if got != nil {
-		t.Fatalf("GetByCode = %+v, want nil", got)
+		t.Fatalf("GetByHostCode = %+v, want nil", got)
 	}
 	if n := next.calls.Load(); n != 0 {
 		t.Errorf("store calls = %d, want 0", n)
@@ -870,16 +878,16 @@ func TestStoreGetByCodeCacheTTLFollowsExpiry(t *testing.T) {
 		ExpiresAt: &expires,
 		CreatedAt: time.Now().Truncate(time.Second),
 	}
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return want, nil
 	}}
 	s := newTestStore(t, next, rdb)
 	ctx := context.Background()
 
-	if _, err := s.GetByCode(ctx, code); err != nil {
-		t.Fatalf("GetByCode: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("GetByHostCode: %v", err)
 	}
-	ttl := rdb.PTTL(ctx, keyPrefix+code).Val()
+	ttl := rdb.PTTL(ctx, linkRedisKey("", code)).Val()
 	if ttl <= 0 || ttl > 2*time.Minute {
 		t.Errorf("cache TTL = %v, want in (0, 2m]", ttl)
 	}
@@ -902,19 +910,19 @@ func TestStoreGetByCodeExpiredCacheEntry(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	ctx := context.Background()
-	if err := rdb.Set(ctx, keyPrefix+code, body, time.Hour).Err(); err != nil {
+	if err := rdb.Set(ctx, linkRedisKey("", code), body, time.Hour).Err(); err != nil {
 		t.Fatalf("set cache: %v", err)
 	}
 
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		t.Error("expired cache entry fell through to the store")
 		return nil, link.ErrNotFound
 	}}
 	s := newTestStore(t, next, rdb)
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("GetByCode error = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("GetByHostCode error = %v, want ErrNotFound", err)
 	}
-	if n := rdb.Exists(ctx, keyPrefix+code).Val(); n != 0 {
+	if n := rdb.Exists(ctx, linkRedisKey("", code)).Val(); n != 0 {
 		t.Errorf("cached key still exists")
 	}
 }
@@ -925,7 +933,7 @@ func TestStoreSkipsCacheWhenLinkAlreadyExpired(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 
 	past := time.Now().Add(-time.Minute)
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return &link.Link{
 			ID:        7,
 			Code:      code,
@@ -935,10 +943,10 @@ func TestStoreSkipsCacheWhenLinkAlreadyExpired(t *testing.T) {
 	}}
 	s := newTestStore(t, next, rdb)
 	ctx := context.Background()
-	if _, err := s.GetByCode(ctx, code); err != nil {
-		t.Fatalf("GetByCode: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("GetByHostCode: %v", err)
 	}
-	if n := rdb.Exists(ctx, keyPrefix+code).Val(); n != 0 {
+	if n := rdb.Exists(ctx, linkRedisKey("", code)).Val(); n != 0 {
 		t.Errorf("expired link was cached")
 	}
 }
@@ -963,36 +971,36 @@ func TestStoreGetByCodePopulatesRequestEvent(t *testing.T) {
 	code := newTestCode(t)
 	cleanupTestKey(t, rdb, code)
 
-	next := &fakeStore{get: func(_ context.Context, c string) (*link.Link, error) {
+	next := &fakeStore{get: func(_ context.Context, _, c string) (*link.Link, error) {
 		return &link.Link{ID: 7, Code: c, URL: "https://example.com"}, nil
 	}}
 	s := newTestStore(t, next, rdb)
 
 	// 1. miss
 	ctx, ev := logx.WithRequestEvent(context.Background())
-	if _, err := s.GetByCode(ctx, code); err != nil {
-		t.Fatalf("GetByCode miss: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("GetByHostCode miss: %v", err)
 	}
 	if got := ev.Snapshot().Cache; got != resultMiss {
-		t.Errorf("first GetByCode cache = %q, want %q", got, resultMiss)
+		t.Errorf("first GetByHostCode cache = %q, want %q", got, resultMiss)
 	}
 
 	// 2. hit
 	ctx, ev = logx.WithRequestEvent(context.Background())
-	if _, err := s.GetByCode(ctx, code); err != nil {
-		t.Fatalf("GetByCode hit: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("GetByHostCode hit: %v", err)
 	}
 	if got := ev.Snapshot().Cache; got != resultHit {
-		t.Errorf("second GetByCode cache = %q, want %q", got, resultHit)
+		t.Errorf("second GetByHostCode cache = %q, want %q", got, resultHit)
 	}
 
 	// 3. neg_hit
-	if err := rdb.Set(context.Background(), keyPrefix+code, "null", time.Minute).Err(); err != nil {
+	if err := rdb.Set(context.Background(), linkRedisKey("", code), "null", time.Minute).Err(); err != nil {
 		t.Fatalf("set negative cache: %v", err)
 	}
 	ctx, ev = logx.WithRequestEvent(context.Background())
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("GetByCode neg_hit err = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("GetByHostCode neg_hit err = %v, want ErrNotFound", err)
 	}
 	if got := ev.Snapshot().Cache; got != "neg_hit" {
 		t.Errorf("neg_hit cache = %q, want neg_hit", got)
@@ -1003,8 +1011,8 @@ func TestStoreGetByCodePopulatesRequestEvent(t *testing.T) {
 	t.Cleanup(func() { _ = badRDB.Close() })
 	fallbackStore := newTestStore(t, next, badRDB)
 	ctx, ev = logx.WithRequestEvent(context.Background())
-	if _, err := fallbackStore.GetByCode(ctx, code); err != nil {
-		t.Fatalf("GetByCode fallback: %v", err)
+	if _, err := fallbackStore.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("GetByHostCode fallback: %v", err)
 	}
 	if got := ev.Snapshot().Cache; got != resultFallback {
 		t.Errorf("fallback cache = %q, want %q", got, resultFallback)
@@ -1017,19 +1025,19 @@ func TestNewReaderGetsAndCachesLink(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 
 	want := &link.Link{ID: 11, Code: code, URL: "https://example.com/reader"}
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return want, nil
 	}}
 	reg := prometheus.NewRegistry()
 	r := NewReader(next, rdb, reg, Options{})
 
-	got, err := r.GetByCode(context.Background(), code)
+	got, err := r.GetByHostCode(context.Background(), "", code)
 	if err != nil || got.URL != want.URL {
-		t.Fatalf("first GetByCode = (%+v, %v), want URL %q", got, err, want.URL)
+		t.Fatalf("first GetByHostCode = (%+v, %v), want URL %q", got, err, want.URL)
 	}
-	got, err = r.GetByCode(context.Background(), code)
+	got, err = r.GetByHostCode(context.Background(), "", code)
 	if err != nil || got.URL != want.URL {
-		t.Fatalf("second GetByCode = (%+v, %v), want URL %q", got, err, want.URL)
+		t.Fatalf("second GetByHostCode = (%+v, %v), want URL %q", got, err, want.URL)
 	}
 	if calls := next.calls.Load(); calls != 1 {
 		t.Errorf("origin calls = %d, want 1", calls)
@@ -1073,14 +1081,14 @@ func TestWriteOverwriteExpiredLinkWritesNegativeCache(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 
 	s := newTestStore(t, &fakeStore{}, rdb)
-	if err := s.writeCache(context.Background(), keyPrefix+code, &link.Link{ID: 1, Code: code, URL: "https://example.com"}, writeOverwrite); err != nil {
+	if err := s.writeCache(context.Background(), linkRedisKey("", code), code, &link.Link{ID: 1, Code: code, URL: "https://example.com"}, writeOverwrite); err != nil {
 		t.Fatalf("seed positive cache: %v", err)
 	}
 	expired := time.Now().Add(-time.Minute)
-	if err := s.writeCache(context.Background(), keyPrefix+code, &link.Link{ID: 1, Code: code, URL: "https://example.com", ExpiresAt: &expired}, writeOverwrite); err != nil {
+	if err := s.writeCache(context.Background(), linkRedisKey("", code), code, &link.Link{ID: 1, Code: code, URL: "https://example.com", ExpiresAt: &expired}, writeOverwrite); err != nil {
 		t.Fatalf("overwrite with expired link: %v", err)
 	}
-	raw, err := rdb.Get(context.Background(), keyPrefix+code).Result()
+	raw, err := rdb.Get(context.Background(), linkRedisKey("", code)).Result()
 	if err != nil {
 		t.Fatalf("redis get: %v", err)
 	}
@@ -1114,7 +1122,7 @@ func TestStoreBulkActionPipelineAndRedisErrorMetrics(t *testing.T) {
 			t.Fatalf("BulkAction: %v", err)
 		}
 		for _, c := range []string{c1, c2} {
-			raw, err := rdb.Get(context.Background(), keyPrefix+c).Result()
+			raw, err := rdb.Get(context.Background(), linkRedisKey("", c)).Result()
 			if err != nil || raw != "null" {
 				t.Fatalf("code %s cache = (%q, %v), want (null, nil)", c, raw, err)
 			}
@@ -1151,14 +1159,14 @@ func TestStoreBulkActionPipelineAndRedisErrorMetrics(t *testing.T) {
 	})
 }
 
-func TestStoreInvalidateCodes(t *testing.T) {
+func TestStoreInvalidateTargets(t *testing.T) {
 	rdb := newTestRedis(t)
 	c1 := newTestCode(t)
 	c2 := newTestCode(t)
 	cleanupTestKey(t, rdb, c1)
 	cleanupTestKey(t, rdb, c2)
 
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		t.Error("invalidated cache entry fell through to the store")
 		return nil, link.ErrNotFound
 	}}
@@ -1176,25 +1184,29 @@ func TestStoreInvalidateCodes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal %s: %v", c, err)
 		}
-		if err := rdb.Set(ctx, keyPrefix+c, data, time.Minute).Err(); err != nil {
+		if err := rdb.Set(ctx, linkRedisKey("", c), data, time.Minute).Err(); err != nil {
 			t.Fatalf("seed cache %s: %v", c, err)
 		}
 	}
 
-	s.InvalidateCodes(ctx, []string{c1, "", c2})
+	s.InvalidateTargets(ctx, []link.CacheTarget{
+		{Code: c1},
+		{Code: ""},
+		{Code: c2},
+	})
 
 	for _, c := range []string{c1, c2} {
-		raw, err := rdb.Get(ctx, keyPrefix+c).Result()
+		raw, err := rdb.Get(ctx, linkRedisKey("", c)).Result()
 		if err != nil || raw != "null" {
 			t.Fatalf("code %s cache = (%q, %v), want (null, nil)", c, raw, err)
 		}
-		if _, err := s.GetByCode(ctx, c); !errors.Is(err, link.ErrNotFound) {
-			t.Fatalf("GetByCode(%s) after invalidate = %v, want ErrNotFound", c, err)
+		if _, err := s.GetByHostCode(ctx, "", c); !errors.Is(err, link.ErrNotFound) {
+			t.Fatalf("GetByHostCode(%s) after invalidate = %v, want ErrNotFound", c, err)
 		}
 	}
 }
 
-func TestDeleteCodesRemovesCacheWithoutNegativeEntry(t *testing.T) {
+func TestDeleteTargetsRemovesCacheWithoutNegativeEntry(t *testing.T) {
 	rdb := newTestRedis(t)
 	c1 := newTestCode(t)
 	c2 := newTestCode(t)
@@ -1202,24 +1214,24 @@ func TestDeleteCodesRemovesCacheWithoutNegativeEntry(t *testing.T) {
 	cleanupTestKey(t, rdb, c2)
 
 	ctx := context.Background()
-	if err := DeleteCodes(ctx, nil, []string{c1}); err != nil {
-		t.Fatalf("DeleteCodes(nil rdb) = %v, want nil", err)
+	if err := DeleteTargets(ctx, nil, []link.CacheTarget{{Code: c1}}); err != nil {
+		t.Fatalf("DeleteTargets(nil rdb) = %v, want nil", err)
 	}
-	if err := DeleteCodes(ctx, rdb, []string{"", ""}); err != nil {
-		t.Fatalf("DeleteCodes(empty codes) = %v, want nil", err)
+	if err := DeleteTargets(ctx, rdb, []link.CacheTarget{{Code: ""}, {Code: ""}}); err != nil {
+		t.Fatalf("DeleteTargets(empty codes) = %v, want nil", err)
 	}
 
 	for _, c := range []string{c1, c2} {
-		if err := rdb.Set(ctx, keyPrefix+c, `{"id":1}`, time.Minute).Err(); err != nil {
+		if err := rdb.Set(ctx, linkRedisKey("", c), `{"id":1}`, time.Minute).Err(); err != nil {
 			t.Fatalf("seed %s: %v", c, err)
 		}
 	}
-	if err := DeleteCodes(ctx, rdb, []string{c1, "", c2}); err != nil {
-		t.Fatalf("DeleteCodes = %v", err)
+	if err := DeleteTargets(ctx, rdb, []link.CacheTarget{{Code: c1}, {Code: ""}, {Code: c2}}); err != nil {
+		t.Fatalf("DeleteTargets = %v", err)
 	}
 	for _, c := range []string{c1, c2} {
-		if _, err := rdb.Get(ctx, keyPrefix+c).Result(); !errors.Is(err, redis.Nil) {
-			t.Fatalf("Get(%s) after DeleteCodes = %v, want redis.Nil", c, err)
+		if _, err := rdb.Get(ctx, linkRedisKey("", c)).Result(); !errors.Is(err, redis.Nil) {
+			t.Fatalf("Get(%s) after DeleteTargets = %v, want redis.Nil", c, err)
 		}
 	}
 }

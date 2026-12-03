@@ -22,15 +22,39 @@ const (
 		到期时刻本身算过期，界限是 expires_at > now()；
 		disabled_at 和 banned_at 的过滤和 link.Servable 是同一组条件。
 	*/
-	getLinkSQL = `SELECT l.id, l.code, l.url, l.expires_at, l.created_at, l.tenant_id
+	getDefaultLinkSQL = `SELECT l.id, l.code, l.domain_id, ''::text, l.url, l.expires_at, l.created_at, l.tenant_id
 FROM links l
 JOIN tenants t ON t.id = l.tenant_id
-WHERE l.code = $1
+WHERE l.domain_id IS NULL
+  AND l.code = $1
   AND (l.expires_at IS NULL OR l.expires_at > now())
   AND l.disabled_at IS NULL
   AND l.banned_at IS NULL
   AND l.deleted_at IS NULL
   AND t.deleted_at IS NULL`
+
+	getDomainLinkSQL = `SELECT l.id, l.code, l.domain_id, d.host, l.url, l.expires_at, l.created_at, l.tenant_id
+FROM domains d
+JOIN links l ON l.domain_id = d.id AND l.code = $2
+JOIN tenants t ON t.id = l.tenant_id
+WHERE d.host = $1
+  AND d.status = 'verified'
+  AND d.deleted_at IS NULL
+  AND (l.expires_at IS NULL OR l.expires_at > now())
+  AND l.disabled_at IS NULL
+  AND l.banned_at IS NULL
+  AND l.deleted_at IS NULL
+  AND t.deleted_at IS NULL`
+
+	isVerifiedDomainSQL = `SELECT EXISTS (
+    SELECT 1
+    FROM domains d
+    JOIN tenants t ON t.id = d.tenant_id
+    WHERE d.host = $1
+      AND d.status = 'verified'
+      AND d.deleted_at IS NULL
+      AND t.deleted_at IS NULL
+)`
 )
 
 // Store 实现公开短链跳转的 GetByCode 与点击批次写出 RecordClicks。
@@ -65,23 +89,47 @@ func NewStore(db *sql.DB, opts ...StoreOption) *Store {
 }
 
 /*
-GetByCode 按短码查找可跳转的链接，找不到、已过期、已停用或已封禁都返回 link.ErrNotFound。
-这些行仍留在表里。
+GetByHostCode 按作用域域名（host 为空表示平台默认域）和短码查找可跳转链接。
+找不到、未验证域名、已过期、已停用或已封禁都返回 link.ErrNotFound。
 */
-func (s *Store) GetByCode(ctx context.Context, code string) (*link.Link, error) {
+func (s *Store) GetByHostCode(ctx context.Context, host, code string) (*link.Link, error) {
 	var (
-		l         link.Link
-		expiresAt sql.NullTime
+		l          link.Link
+		domainID   sql.NullInt64
+		domainHost string
+		expiresAt  sql.NullTime
 	)
-	err := s.db.QueryRowContext(ctx, getLinkSQL, code).Scan(
-		&l.ID, &l.Code, &l.URL, &expiresAt, &l.CreatedAt, &l.TenantID)
+	var row *sql.Row
+	if host == "" {
+		row = s.db.QueryRowContext(ctx, getDefaultLinkSQL, code)
+	} else {
+		row = s.db.QueryRowContext(ctx, getDomainLinkSQL, host, code)
+	}
+	err := row.Scan(&l.ID, &l.Code, &domainID, &domainHost, &l.URL, &expiresAt, &l.CreatedAt, &l.TenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, link.ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get link: %w", err)
 	}
+	if domainID.Valid {
+		id := domainID.Int64
+		l.DomainID = &id
+	}
+	l.DomainHost = domainHost
 	l.ExpiresAt = pgdb.NullTimeUTC(expiresAt)
 	l.CreatedAt = l.CreatedAt.UTC()
 	return &l, nil
+}
+
+// IsVerifiedDomain 报告指定自定义域名是否已在活跃租户下完成 DNS 所有权验证。
+func (s *Store) IsVerifiedDomain(ctx context.Context, host string) (bool, error) {
+	if host == "" {
+		return false, nil
+	}
+	var verified bool
+	if err := s.db.QueryRowContext(ctx, isVerifiedDomainSQL, host).Scan(&verified); err != nil {
+		return false, fmt.Errorf("check verified domain: %w", err)
+	}
+	return verified, nil
 }

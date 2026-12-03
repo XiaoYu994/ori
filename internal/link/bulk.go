@@ -46,9 +46,10 @@ func (a BulkAction) NeedsTags() bool {
 
 // BulkActionRequest 描述对一组短码执行的批量动作参数。
 type BulkActionRequest struct {
-	Action BulkAction
-	Codes  []string
-	TagIDs []int64
+	Action   BulkAction
+	DomainID *int64
+	Codes    []string
+	TagIDs   []int64
 }
 
 // BulkActionFailure 记录批量动作中单条失败短码与对应领域错误。

@@ -170,7 +170,7 @@ func TestDeleteDoesNotReleaseQuota(t *testing.T) {
 		t.Fatalf("Create with an expired link error = %v, want ErrQuotaExceeded", err)
 	}
 
-	if err := store.Delete(ctx, tenantID, first.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, first.Code, nil); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if links, usage := countTenantLinks(t, store, tenantID); links != 1 || usage != 2 {
@@ -190,7 +190,7 @@ func TestDeleteDoesNotTouchUsage(t *testing.T) {
 	setTenantUsage(t, store, tenantID, 0, -1)
 	beforeUsage, beforeMonth := readTenantUsage(t, store, tenantID)
 
-	if err := store.Delete(ctx, tenantID, l.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, l.Code, nil); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	afterUsage, afterMonth := readTenantUsage(t, store, tenantID)

@@ -26,17 +26,17 @@ func TestGetByCodeCountsMissThenHit(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 
 	reg := prometheus.NewRegistry()
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return &link.Link{ID: 1, Code: code, URL: "https://example.com/1"}, nil
 	}}
 	s := New(next, rdb, reg, Options{})
 	ctx := context.Background()
 
-	if _, err := s.GetByCode(ctx, code); err != nil {
-		t.Fatalf("first GetByCode: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("first GetByHostCode: %v", err)
 	}
-	if _, err := s.GetByCode(ctx, code); err != nil {
-		t.Fatalf("second GetByCode: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("second GetByHostCode: %v", err)
 	}
 
 	assertCacheResult(t, s, resultMiss, 1)
@@ -54,17 +54,17 @@ func TestGetByCodeCountsNegativeAsHit(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 
 	reg := prometheus.NewRegistry()
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return nil, link.ErrNotFound
 	}}
 	s := New(next, rdb, reg, Options{})
 	ctx := context.Background()
 
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("first GetByCode error = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("first GetByHostCode error = %v, want ErrNotFound", err)
 	}
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, link.ErrNotFound) {
-		t.Fatalf("second GetByCode error = %v, want ErrNotFound", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("second GetByHostCode error = %v, want ErrNotFound", err)
 	}
 
 	assertCacheResult(t, s, resultMiss, 1)
@@ -78,18 +78,18 @@ func TestGetByCodeCountsCorruptAsMiss(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 	ctx := context.Background()
 
-	if err := rdb.Set(ctx, keyPrefix+code, "not json", time.Hour).Err(); err != nil {
+	if err := rdb.Set(ctx, linkRedisKey("", code), "not json", time.Hour).Err(); err != nil {
 		t.Fatalf("seed corrupted value: %v", err)
 	}
 
 	reg := prometheus.NewRegistry()
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return &link.Link{ID: 9, Code: code, URL: "https://example.com/9"}, nil
 	}}
 	s := New(next, rdb, reg, Options{})
 
-	if _, err := s.GetByCode(ctx, code); err != nil {
-		t.Fatalf("GetByCode: %v", err)
+	if _, err := s.GetByHostCode(ctx, "", code); err != nil {
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	assertCacheResult(t, s, resultMiss, 1)
 	assertCacheResult(t, s, resultHit, 0)
@@ -104,13 +104,13 @@ func TestGetByCodeCountsFallback(t *testing.T) {
 	rdb.AddHook(&countSetHook{calls: &setCalls})
 
 	reg := prometheus.NewRegistry()
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return &link.Link{ID: 1, Code: "down", URL: "https://example.com/down"}, nil
 	}}
 	s := New(next, rdb, reg, Options{})
 
-	if _, err := s.GetByCode(context.Background(), "down"); err != nil {
-		t.Fatalf("GetByCode: %v", err)
+	if _, err := s.GetByHostCode(context.Background(), "", "down"); err != nil {
+		t.Fatalf("GetByHostCode: %v", err)
 	}
 	assertCacheResult(t, s, resultFallback, 1)
 	assertCacheResult(t, s, resultMiss, 0)
@@ -148,15 +148,15 @@ func TestGetByCodeCanceledDoesNotCount(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 
 	reg := prometheus.NewRegistry()
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		return &link.Link{URL: "https://example.com/canceled"}, nil
 	}}
 	s := New(next, rdb, reg, Options{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.GetByCode(ctx, code); !errors.Is(err, context.Canceled) {
-		t.Fatalf("GetByCode error = %v, want context.Canceled", err)
+	if _, err := s.GetByHostCode(ctx, "", code); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetByHostCode error = %v, want context.Canceled", err)
 	}
 	if n := next.calls.Load(); n != 0 {
 		t.Errorf("store calls = %d, want 0", n)
@@ -183,7 +183,7 @@ func TestGetByCodeSingleflightCountsEachMiss(t *testing.T) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(unblock)
 	var enteredOnce sync.Once
-	next := &fakeStore{get: func(context.Context, string) (*link.Link, error) {
+	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
 		enteredOnce.Do(func() { close(entered) })
 		<-release
 		return &link.Link{ID: 7, Code: code, URL: "https://example.com/7"}, nil
@@ -197,7 +197,7 @@ func TestGetByCodeSingleflightCountsEachMiss(t *testing.T) {
 	for range goroutines {
 		wg.Go(func() {
 			<-start
-			if _, err := s.GetByCode(context.Background(), code); err != nil {
+			if _, err := s.GetByHostCode(context.Background(), "", code); err != nil {
 				errs <- err
 			}
 		})
@@ -261,7 +261,7 @@ func TestWriteNXCanceledDuringSetDoesNotCount(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		_ = s.writeCache(ctx, keyPrefix+"x", &link.Link{Code: "x", URL: "https://example.com"}, writeNX)
+		_ = s.writeCache(ctx, linkRedisKey("", "x"), "x", &link.Link{Code: "x", URL: "https://example.com"}, writeNX)
 		close(done)
 	}()
 
@@ -296,7 +296,7 @@ func TestCommittedWriteErrorIsCountedWhenRequestCanceled(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	created := &link.Link{Code: "x", URL: "https://example.com"}
 	s := New(&fakeStore{
-		get: func(context.Context, string) (*link.Link, error) {
+		get: func(context.Context, string, string) (*link.Link, error) {
 			return created, nil
 		},
 	}, rdb, reg, Options{
@@ -330,10 +330,10 @@ func TestWriteCacheWarnIsThrottledWithSuppressedCount(t *testing.T) {
 
 		ctx := context.Background()
 		for range 4 {
-			s.writeCacheBestEffort(ctx, keyPrefix+"a", &link.Link{Code: "a", URL: "https://example.com"}, writeOverwrite)
+			s.writeCacheBestEffort(ctx, linkRedisKey("", "a"), "a", &link.Link{Code: "a", URL: "https://example.com"}, writeOverwrite)
 		}
 		time.Sleep(cacheWarnInterval + time.Millisecond)
-		s.writeCacheBestEffort(ctx, keyPrefix+"b", &link.Link{Code: "b", URL: "https://example.com"}, writeOverwrite)
+		s.writeCacheBestEffort(ctx, linkRedisKey("", "b"), "b", &link.Link{Code: "b", URL: "https://example.com"}, writeOverwrite)
 
 		lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
 		if len(lines) != 2 {

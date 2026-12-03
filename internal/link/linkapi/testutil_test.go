@@ -55,11 +55,11 @@ func discardLogger() *slog.Logger {
 
 type stubAdmin struct {
 	listFn    func(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
-	getFn     func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	updFn     func(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error)
-	delFn     func(ctx context.Context, tenantID int64, code string) error
-	restoreFn func(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error)
-	purgeFn   func(ctx context.Context, tenantID int64, code string) error
+	getFn     func(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	updFn     func(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
+	delFn     func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	restoreFn func(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
+	purgeFn   func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
 	bulkFn    func(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
@@ -69,35 +69,35 @@ func (s *stubAdmin) List(ctx context.Context, opts link.ListOptions) ([]link.Adm
 	}
 	return nil, nil
 }
-func (s *stubAdmin) GetForTenant(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+func (s *stubAdmin) GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
 	if s.getFn != nil {
-		return s.getFn(ctx, tenantID, code)
+		return s.getFn(ctx, tenantID, code, domainID)
 	}
 	return nil, link.ErrNotFound
 }
-func (s *stubAdmin) Update(ctx context.Context, tenantID int64, code string, u link.Update) (*link.AdminLink, error) {
+func (s *stubAdmin) Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error) {
 	if s.updFn != nil {
-		return s.updFn(ctx, tenantID, code, u)
+		return s.updFn(ctx, tenantID, code, domainID, u)
 	}
 	return nil, link.ErrNotFound
 }
-func (s *stubAdmin) Delete(ctx context.Context, tenantID int64, code string) error {
+func (s *stubAdmin) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
 	if s.delFn != nil {
-		return s.delFn(ctx, tenantID, code)
+		return s.delFn(ctx, tenantID, code, domainID)
 	}
-	return nil
+	return "", nil
 }
-func (s *stubAdmin) Restore(ctx context.Context, tenantID int64, code string) (*link.AdminLink, error) {
+func (s *stubAdmin) Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
 	if s.restoreFn != nil {
-		return s.restoreFn(ctx, tenantID, code)
+		return s.restoreFn(ctx, tenantID, code, domainID)
 	}
 	return nil, link.ErrNotFound
 }
-func (s *stubAdmin) PermanentDelete(ctx context.Context, tenantID int64, code string) error {
+func (s *stubAdmin) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
 	if s.purgeFn != nil {
-		return s.purgeFn(ctx, tenantID, code)
+		return s.purgeFn(ctx, tenantID, code, domainID)
 	}
-	return link.ErrNotFound
+	return "", link.ErrNotFound
 }
 func (s *stubAdmin) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
 	if s.bulkFn != nil {

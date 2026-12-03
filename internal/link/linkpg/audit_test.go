@@ -162,7 +162,7 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 	newURL := "https://example.com/audit-updated"
 	disabled := true
-	if _, err := store.Update(userCtx, tenant1, l.Code, link.Update{
+	if _, err := store.Update(userCtx, tenant1, l.Code, nil, link.Update{
 		URL:      &newURL,
 		Disabled: &disabled,
 	}); err != nil {
@@ -170,23 +170,23 @@ func TestAuditLogsLifecycleAndIsolation(t *testing.T) {
 	}
 
 	riskCtx := audit.WithMeta(ctx, audit.SystemMeta("job:99"))
-	if _, err := store.BanIfURL(riskCtx, l.Code, newURL, link.BanReasonPhishing, link.BanSourceRisk); err != nil {
+	if _, err := store.BanIfURL(riskCtx, l.ID, newURL, link.BanReasonPhishing, link.BanSourceRisk); err != nil {
 		t.Fatalf("BanIfURL: %v", err)
 	}
 	// 幂等重复 Ban 不得产生第二条 link.ban 审计事件。
-	if _, err := store.Ban(opCtx, l.Code, link.BanReasonSpam, link.BanSourceOperator); err != nil {
+	if _, err := store.Ban(opCtx, "", l.Code, link.BanReasonSpam, link.BanSourceOperator); err != nil {
 		t.Fatalf("repeat Ban: %v", err)
 	}
 
-	if _, err := store.Unban(opCtx, l.Code); err != nil {
+	if _, err := store.Unban(opCtx, "", l.Code); err != nil {
 		t.Fatalf("Unban: %v", err)
 	}
 	// 幂等重复 Unban 不得产生第二条 link.unban 审计事件。
-	if _, err := store.Unban(opCtx, l.Code); err != nil {
+	if _, err := store.Unban(opCtx, "", l.Code); err != nil {
 		t.Fatalf("repeat Unban: %v", err)
 	}
 
-	if err := store.Delete(userCtx, tenant1, l.Code); err != nil {
+	if _, err := store.Delete(userCtx, tenant1, l.Code, nil); err != nil {
 		t.Fatalf("Delete link: %v", err)
 	}
 
@@ -394,22 +394,23 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 			return store.Create(ctx, mustLink(t, "https://example.com/no-meta", tenantID))
 		}},
 		{"Update", func(ctx context.Context) error {
-			_, err := store.Update(ctx, tenantID, seeded.Code, link.Update{URL: &newURL})
+			_, err := store.Update(ctx, tenantID, seeded.Code, nil, link.Update{URL: &newURL})
 			return err
 		}},
 		{"Delete", func(ctx context.Context) error {
-			return store.Delete(ctx, tenantID, seeded.Code)
+			_, err := store.Delete(ctx, tenantID, seeded.Code, nil)
+			return err
 		}},
 		{"Ban", func(ctx context.Context) error {
-			_, err := store.Ban(ctx, seeded.Code, link.BanReasonSpam, link.BanSourceOperator)
+			_, err := store.Ban(ctx, "", seeded.Code, link.BanReasonSpam, link.BanSourceOperator)
 			return err
 		}},
 		{"BanIfURL", func(ctx context.Context) error {
-			_, err := store.BanIfURL(ctx, seeded.Code, seeded.URL, link.BanReasonSpam, link.BanSourceRisk)
+			_, err := store.BanIfURL(ctx, seeded.ID, seeded.URL, link.BanReasonSpam, link.BanSourceRisk)
 			return err
 		}},
 		{"Unban", func(ctx context.Context) error {
-			_, err := store.Unban(ctx, seeded.Code)
+			_, err := store.Unban(ctx, "", seeded.Code)
 			return err
 		}},
 		{"SetTenantLimits", func(ctx context.Context) error {
@@ -487,14 +488,14 @@ func TestAuditLogsFilteringCompositeCursorAndPreviousURL(t *testing.T) {
 		t.Fatalf("create link: %v", err)
 	}
 	newURL := "https://v2.example.com/promo"
-	if _, err := store.Update(opCtx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+	if _, err := store.Update(opCtx, tenantID, l.Code, nil, link.Update{URL: &newURL}); err != nil {
 		t.Fatalf("update link url: %v", err)
 	}
 	sameTitle := "只改标题"
-	if _, err := store.Update(opCtx, tenantID, l.Code, link.Update{Title: &sameTitle}); err != nil {
+	if _, err := store.Update(opCtx, tenantID, l.Code, nil, link.Update{Title: &sameTitle}); err != nil {
 		t.Fatalf("update link title only: %v", err)
 	}
-	if _, err := store.Update(opCtx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+	if _, err := store.Update(opCtx, tenantID, l.Code, nil, link.Update{URL: &newURL}); err != nil {
 		t.Fatalf("update link same url: %v", err)
 	}
 

@@ -40,9 +40,14 @@ SET link_usage = (` + effectiveUsageSQL + `) + 1,
 WHERE id = $1
   AND (` + effectiveUsageSQL + `) < link_quota`
 
-	insertLinkRowSQL = `INSERT INTO links (code, url, title, expires_at, tenant_id, created_by)
-VALUES ($1, $2, $3, $4, $5, $6)
+	insertLinkRowSQL = `INSERT INTO links (domain_id, code, url, title, expires_at, tenant_id, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id, version, created_at`
+
+	lockVerifiedDomainForShareSQL = `SELECT host, status
+FROM domains
+WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
+FOR SHARE`
 
 	// quotaExceededSQL 只在扣配额返回 0 行时执行，用同一有效已用量表达式区分配额不足与租户不存在。
 	quotaExceededSQL = `SELECT (` + effectiveUsageSQL + `) >= link_quota FROM tenants WHERE id = $1`
@@ -132,6 +137,26 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 	if l.TenantID <= 0 {
 		return tenant.ErrNotFound
 	}
+	var domainID *int64
+	if l.DomainID != nil {
+		if *l.DomainID <= 0 {
+			return link.ErrDomainNotFound
+		}
+		did := *l.DomainID
+		domainID = &did
+	}
+	var (
+		customCode bool
+		slug       string
+	)
+	if l.Code != "" {
+		validatedSlug, err := link.ValidateCustomSlug(l.Code)
+		if err != nil {
+			return err
+		}
+		customCode = true
+		slug = validatedSlug
+	}
 	title, err := link.ValidateTitle(l.Title)
 	if err != nil {
 		return err
@@ -157,24 +182,47 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 		createdBy = &uid
 	}
 
+	attempts := maxCodeAttempts
+	if customCode {
+		attempts = 1
+	}
+
 	var lastRetryErr error
-	for range maxCodeAttempts {
-		code, err := s.generate()
-		if err != nil {
-			return fmt.Errorf("generate code: %w", err)
+	for range attempts {
+		code := slug
+		if !customCode {
+			var err error
+			code, err = s.generate()
+			if err != nil {
+				return fmt.Errorf("generate code: %w", err)
+			}
 		}
 
 		var (
 			createdID      int64
 			createdVersion int
 			createdAt      time.Time
+			createdHost    string
 			createdTags    []link.TagSummary
 		)
 		err = s.withTenantTx(ctx, l.TenantID, nil, func(tx *sql.Tx) error {
 			if err := claimLinkQuotaTx(ctx, tx, l.TenantID); err != nil {
 				return err
 			}
-			id, version, at, err := insertLinkRowTx(ctx, tx, code, l, createdBy)
+			var domainHost string
+			if domainID != nil {
+				var status string
+				if err := tx.QueryRowContext(ctx, lockVerifiedDomainForShareSQL, *domainID, l.TenantID).Scan(&domainHost, &status); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						return link.ErrDomainNotFound
+					}
+					return fmt.Errorf("insert link: lock domain: %w", err)
+				}
+				if link.DomainStatus(status) != link.DomainStatusVerified {
+					return link.ErrDomainNotVerified
+				}
+			}
+			id, version, at, err := insertLinkRowTx(ctx, tx, domainID, code, customCode, l, createdBy)
 			if err != nil {
 				return err
 			}
@@ -194,6 +242,10 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 				"link_id": id,
 				"url":     l.URL,
 			}
+			if domainID != nil {
+				auditMeta["domain_id"] = *domainID
+				auditMeta["host"] = domainHost
+			}
 			if l.Title != "" {
 				auditMeta["title"] = l.Title
 			}
@@ -207,17 +259,19 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 				return fmt.Errorf("insert link: %w", err)
 			}
 			createdLink := link.Link{
-				ID:        id,
-				Code:      code,
-				URL:       l.URL,
-				Title:     l.Title,
-				ExpiresAt: expiresAtUTC,
-				CreatedAt: at,
-				TenantID:  l.TenantID,
-				CreatedBy: createdBy,
-				Version:   version,
-				TagIDs:    normTagIDs,
-				Tags:      createdTags,
+				ID:         id,
+				DomainID:   domainID,
+				DomainHost: domainHost,
+				Code:       code,
+				URL:        l.URL,
+				Title:      l.Title,
+				ExpiresAt:  expiresAtUTC,
+				CreatedAt:  at,
+				TenantID:   l.TenantID,
+				CreatedBy:  createdBy,
+				Version:    version,
+				TagIDs:     normTagIDs,
+				Tags:       createdTags,
 			}
 			if err := s.dispatchTxHooks(ctx, tx, link.CreatedEvent{Link: createdLink}); err != nil {
 				return fmt.Errorf("insert link: %w", err)
@@ -225,10 +279,12 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 			createdID = id
 			createdVersion = version
 			createdAt = at
+			createdHost = domainHost
 			return nil
 		})
 		if err == nil {
 			l.ID = createdID
+			l.DomainHost = createdHost
 			l.Version = createdVersion
 			l.CreatedBy = createdBy
 			l.CreatedAt = createdAt
@@ -275,20 +331,27 @@ func claimLinkQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64) error {
 	return errCreateQuotaRaced
 }
 
-func insertLinkRowTx(ctx context.Context, tx *sql.Tx, code string, l *link.Link, createdBy *int64) (int64, int, time.Time, error) {
+func insertLinkRowTx(ctx context.Context, tx *sql.Tx, domainID *int64, code string, customCode bool, l *link.Link, createdBy *int64) (int64, int, time.Time, error) {
 	var (
 		createdID      int64
 		createdVersion int
 		createdAt      time.Time
+		domainIDCol    sql.NullInt64
 		createdByCol   sql.NullInt64
 	)
+	if domainID != nil {
+		domainIDCol = sql.NullInt64{Int64: *domainID, Valid: true}
+	}
 	if createdBy != nil {
 		createdByCol = sql.NullInt64{Int64: *createdBy, Valid: true}
 	}
-	err := tx.QueryRowContext(ctx, insertLinkRowSQL, code, l.URL, l.Title, l.ExpiresAt, l.TenantID, createdByCol).
+	err := tx.QueryRowContext(ctx, insertLinkRowSQL, domainIDCol, code, l.URL, l.Title, l.ExpiresAt, l.TenantID, createdByCol).
 		Scan(&createdID, &createdVersion, &createdAt)
 	if err != nil {
-		if isUniqueConstraintViolation(err, "links_code_key") {
+		if isUniqueConstraintViolation(err, "uq_links_domain_code") {
+			if customCode {
+				return 0, 0, time.Time{}, link.ErrCodeConflict
+			}
 			return 0, 0, time.Time{}, errCreateCodeCollision
 		}
 		return 0, 0, time.Time{}, fmt.Errorf("insert link: %w", err)

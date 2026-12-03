@@ -256,6 +256,7 @@ func run(configPath string) error {
 		VisitorSalt:            visitorSalt,
 		TrustProxyHeaders:      cfg.Proxy.TrustHeaders,
 		TrustedProxyCIDRs:      cfg.Proxy.TrustedCIDRs,
+		DefaultHosts:           cfg.PublicHosts,
 		AccessLogSampleRate:    &sampleRate,
 		AccessLogSlowThreshold: cfg.AccessLogSlowThreshold,
 		GeoCountryHeader:       cfg.GeoIP.CountryHeader,

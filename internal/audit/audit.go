@@ -85,6 +85,9 @@ const (
 	ActionWebhookRotateSecret Action = "webhook.rotate_secret"
 	ActionWebhookTest         Action = "webhook.test"
 	ActionWebhookAutoDisable  Action = "webhook.auto_disable"
+	ActionDomainCreate        Action = "domain.create"
+	ActionDomainVerify        Action = "domain.verify"
+	ActionDomainDelete        Action = "domain.delete"
 )
 
 // AllActions 返回全部受支持的审计动作列表；每次返回新切片，避免调用方修改全局切片。
@@ -119,6 +122,9 @@ func AllActions() []Action {
 		ActionWebhookRotateSecret,
 		ActionWebhookTest,
 		ActionWebhookAutoDisable,
+		ActionDomainCreate,
+		ActionDomainVerify,
+		ActionDomainDelete,
 	}
 }
 
@@ -153,7 +159,10 @@ func (a Action) Valid() bool {
 		ActionWebhookDelete,
 		ActionWebhookRotateSecret,
 		ActionWebhookTest,
-		ActionWebhookAutoDisable:
+		ActionWebhookAutoDisable,
+		ActionDomainCreate,
+		ActionDomainVerify,
+		ActionDomainDelete:
 		return true
 	default:
 		return false
@@ -172,6 +181,7 @@ const (
 	TargetInvitation TargetType = "invitation"
 	TargetAPIKey     TargetType = "api_key"
 	TargetWebhook    TargetType = "webhook"
+	TargetDomain     TargetType = "domain"
 )
 
 // AllTargetTypes 返回全部受支持的审计目标资源类型；每次返回新切片。
@@ -185,13 +195,14 @@ func AllTargetTypes() []TargetType {
 		TargetInvitation,
 		TargetAPIKey,
 		TargetWebhook,
+		TargetDomain,
 	}
 }
 
 // Valid 报告 t 是否属于已定义的审计目标资源类型。
 func (t TargetType) Valid() bool {
 	switch t {
-	case TargetOrg, TargetLink, TargetImportJob, TargetTag, TargetMember, TargetInvitation, TargetAPIKey, TargetWebhook:
+	case TargetOrg, TargetLink, TargetImportJob, TargetTag, TargetMember, TargetInvitation, TargetAPIKey, TargetWebhook, TargetDomain:
 		return true
 	default:
 		return false
@@ -210,6 +221,7 @@ const (
 	MetaKeyRole           MetaFilterKey = "role"
 	MetaKeyDeliveryID     MetaFilterKey = "delivery_id"
 	MetaKeyDisabledReason MetaFilterKey = "disabled_reason"
+	MetaKeyHost           MetaFilterKey = "host"
 )
 
 // AllMetaFilterKeys 返回受支持的审计元数据检索键列表；每次返回新切片。
@@ -223,6 +235,7 @@ func AllMetaFilterKeys() []MetaFilterKey {
 		MetaKeyRole,
 		MetaKeyDeliveryID,
 		MetaKeyDisabledReason,
+		MetaKeyHost,
 	}
 }
 
@@ -236,7 +249,8 @@ func (k MetaFilterKey) Valid() bool {
 		MetaKeyEmail,
 		MetaKeyRole,
 		MetaKeyDeliveryID,
-		MetaKeyDisabledReason:
+		MetaKeyDisabledReason,
+		MetaKeyHost:
 		return true
 	default:
 		return false

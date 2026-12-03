@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	// invalidationChannel 是跨副本 L1 失效广播通道，载荷为单个短码、空格分隔短码列表或 "*"（全量清空）。
+	// invalidationChannel 是跨副本 L1 失效广播通道，载荷为单个失效令牌、空格分隔列表或 "*"（全量清空）。
 	invalidationChannel = "ori:link:inv"
+	domainInvPrefix     = "domain:"
 
 	// DefaultLocalCacheMaxEntries 是单副本 L1 进程内缓存默认最大条目数（32768 条约占 8~12 MiB，安全落在 210 MiB GOMEMLIMIT 内）。
 	DefaultLocalCacheMaxEntries = 32768
@@ -29,6 +30,10 @@ const (
 	DefaultLocalCachePositiveTTL = 30 * time.Second
 	// DefaultLocalCacheNegativeTTL 是 L1 负缓存安全上限 TTL（收窄不存在短码的本地驻留时间）。
 	DefaultLocalCacheNegativeTTL = 10 * time.Second
+
+	defaultDomainL1MaxEntries = 4096
+	domainL1PositiveTTL       = 60 * time.Second
+	domainL1NegativeTTL       = 15 * time.Second
 
 	invSeqShards = 64
 
@@ -78,6 +83,11 @@ type l1Entry struct {
 	ttl  time.Duration
 }
 
+type domainL1Entry struct {
+	verified bool
+	ttl      time.Duration
+}
+
 /*
 localCache 封装基于 otter/v2（W-TinyLFU/S3-FIFO）的进程内有界 L1 缓存与单连接 Redis Pub/Sub 失效订阅：
   - 只有 Pub/Sub 订阅处于健康确认态（active=true）时才开放读写，断连或重连瞬间自动旁路并全量清空，杜绝陈旧脏读；
@@ -86,6 +96,7 @@ localCache 封装基于 otter/v2（W-TinyLFU/S3-FIFO）的进程内有界 L1 缓
 */
 type localCache struct {
 	cache       *otter.Cache[string, l1Entry]
+	domainCache *otter.Cache[string, domainL1Entry]
 	rdb         *redis.Client
 	logger      *slog.Logger
 	warn        *logx.Throttler
@@ -116,6 +127,12 @@ func newLocalCache(rdb *redis.Client, logger *slog.Logger, registry *prometheus.
 			return e.Value.ttl
 		}),
 	})
+	domainCache := otter.Must(&otter.Options[string, domainL1Entry]{
+		MaximumSize: defaultDomainL1MaxEntries,
+		ExpiryCalculator: otter.ExpiryWritingFunc[string, domainL1Entry](func(e otter.Entry[string, domainL1Entry]) time.Duration {
+			return e.Value.ttl
+		}),
+	})
 
 	invalidations := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: l1InvalidationsMetricName,
@@ -133,6 +150,7 @@ func newLocalCache(rdb *redis.Client, logger *slog.Logger, registry *prometheus.
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	l := &localCache{
 		cache:         cache,
+		domainCache:   domainCache,
 		rdb:           rdb,
 		logger:        logger,
 		warn:          logx.NewThrottler(cacheWarnInterval),
@@ -157,19 +175,30 @@ func newLocalCache(rdb *redis.Client, logger *slog.Logger, registry *prometheus.
 	return l
 }
 
-func (l *localCache) get(code string) (*link.Link, bool) {
+func (l *localCache) get(key string) (*link.Link, bool) {
 	if !l.active.Load() {
 		return nil, false
 	}
-	entry, ok := l.cache.GetIfPresent(code)
+	entry, ok := l.cache.GetIfPresent(key)
 	if !ok {
 		return nil, false
 	}
 	return entry.link, true
 }
 
-func (l *localCache) snapshotSeq(code string) uint64 {
-	return l.invSeq[invShard(code)].Load()
+func (l *localCache) getDomain(host string) (bool, bool) {
+	if !l.active.Load() {
+		return false, false
+	}
+	entry, ok := l.domainCache.GetIfPresent(host)
+	if !ok {
+		return false, false
+	}
+	return entry.verified, true
+}
+
+func (l *localCache) snapshotSeq(key string) uint64 {
+	return l.invSeq[invShard(key)].Load()
 }
 
 func (l *localCache) entryTTL(val *link.Link) time.Duration {
@@ -194,11 +223,11 @@ putIfCurrent 在未发生并发失效且 Pub/Sub 健康时回填 L1。
 采用写前检查 + 写后双检：由于失效侧先递增 invSeq 再调用 Invalidate，
 回填侧先 Set 再二次读取 invSeq，由原子 Store-Load 顺序保证在途旧快照绝不会滞留 L1。
 */
-func (l *localCache) putIfCurrent(code string, val *link.Link, beforeSeq uint64) {
+func (l *localCache) putIfCurrent(key string, val *link.Link, beforeSeq uint64) {
 	if !l.active.Load() {
 		return
 	}
-	shard := invShard(code)
+	shard := invShard(key)
 	if l.invSeq[shard].Load() != beforeSeq {
 		return
 	}
@@ -206,24 +235,64 @@ func (l *localCache) putIfCurrent(code string, val *link.Link, beforeSeq uint64)
 	if ttl <= 0 {
 		return
 	}
-	l.cache.Set(code, l1Entry{link: val, ttl: ttl})
+	l.cache.Set(key, l1Entry{link: val, ttl: ttl})
 	if !l.active.Load() || l.invSeq[shard].Load() != beforeSeq {
-		l.cache.Invalidate(code)
+		l.cache.Invalidate(key)
 	}
 }
 
-func (l *localCache) invalidateCode(code, reason string) {
-	if code == "" {
+func (l *localCache) putDomainIfCurrent(host string, verified bool, beforeSeq uint64) {
+	if !l.active.Load() || host == "" {
 		return
 	}
-	l.invSeq[invShard(code)].Add(1)
-	l.cache.Invalidate(code)
+	shard := invShard(host)
+	if l.invSeq[shard].Load() != beforeSeq {
+		return
+	}
+	ttl := domainL1NegativeTTL
+	if verified {
+		ttl = domainL1PositiveTTL
+	}
+	ttl = jitteredTTL(ttl)
+	l.domainCache.Set(host, domainL1Entry{verified: verified, ttl: ttl})
+	if !l.active.Load() || l.invSeq[shard].Load() != beforeSeq {
+		l.domainCache.Invalidate(host)
+	}
+}
+
+func (l *localCache) invalidateKey(key, reason string) {
+	if key == "" {
+		return
+	}
+	l.invSeq[invShard(key)].Add(1)
+	l.cache.Invalidate(key)
 	l.invalidations.WithLabelValues(reason).Inc()
+}
+
+func (l *localCache) invalidateDomain(host, reason string) {
+	l.bumpAllSeqs()
+	if host != "" {
+		l.domainCache.Invalidate(host)
+	}
+	l.cache.InvalidateAll()
+	l.invalidations.WithLabelValues(reason).Inc()
+}
+
+func (l *localCache) invalidateToken(tok, reason string) {
+	if tok == "" {
+		return
+	}
+	if host, ok := strings.CutPrefix(tok, domainInvPrefix); ok {
+		l.invalidateDomain(host, reason)
+		return
+	}
+	l.invalidateKey(tok, reason)
 }
 
 func (l *localCache) invalidateAll(reason string) {
 	l.bumpAllSeqs()
 	l.cache.InvalidateAll()
+	l.domainCache.InvalidateAll()
 	l.invalidations.WithLabelValues(reason).Inc()
 }
 
@@ -245,6 +314,7 @@ func (l *localCache) activate(ps *redis.PubSub) {
 
 	l.bumpAllSeqs()
 	l.cache.InvalidateAll()
+	l.domainCache.InvalidateAll()
 	l.active.Store(true)
 	l.activeGauge.Set(1)
 }
@@ -253,6 +323,7 @@ func (l *localCache) deactivateAndClear(ps *redis.PubSub) {
 	wasActive := l.active.Swap(false)
 	l.bumpAllSeqs()
 	l.cache.InvalidateAll()
+	l.domainCache.InvalidateAll()
 	l.activeGauge.Set(0)
 	if wasActive {
 		l.invalidations.WithLabelValues(invReasonReconnectClear).Inc()
@@ -397,11 +468,11 @@ func (l *localCache) handleInvalidationPayload(payload string) {
 		return
 	}
 	if strings.IndexByte(payload, ' ') < 0 {
-		l.invalidateCode(payload, invReasonPubSub)
+		l.invalidateToken(payload, invReasonPubSub)
 		return
 	}
-	for code := range strings.FieldsSeq(payload) {
-		l.invalidateCode(code, invReasonPubSub)
+	for tok := range strings.FieldsSeq(payload) {
+		l.invalidateToken(tok, invReasonPubSub)
 	}
 }
 
@@ -422,7 +493,9 @@ func (l *localCache) Close() {
 
 		<-l.done
 		l.cache.InvalidateAll()
+		l.domainCache.InvalidateAll()
 		l.cache.StopAllGoroutines()
+		l.domainCache.StopAllGoroutines()
 	})
 }
 
@@ -446,11 +519,11 @@ func isNetTimeout(err error) bool {
 	return ok && netErr.Timeout()
 }
 
-// invShard 用内联 FNV-1a 将短码映射到 64 个无锁失效序列分片，零分配。
-func invShard(code string) uint64 {
+// invShard 用内联 FNV-1a 将失效键映射到 64 个无锁失效序列分片，零分配。
+func invShard(key string) uint64 {
 	var h uint64 = 14695981039346656037
-	for i := range len(code) {
-		h ^= uint64(code[i])
+	for i := range len(key) {
+		h ^= uint64(key[i])
 		h *= 1099511628211
 	}
 	return h & (invSeqShards - 1)

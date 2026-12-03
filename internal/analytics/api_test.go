@@ -256,7 +256,7 @@ func TestStatsBadRangeAndInvalidCode(t *testing.T) {
 	}
 
 	// 非法短码直接返回 404 且绝不查库。
-	badCodeRec := doAPIRequest(t, handler, http.MethodGet, "/api/v1/links/short/stats")
+	badCodeRec := doAPIRequest(t, handler, http.MethodGet, "/api/v1/links/x/stats")
 	if badCodeRec.Code != http.StatusNotFound || reader.calls != 0 {
 		t.Fatalf("invalid code = (%d, calls=%d), want (404, 0)", badCodeRec.Code, reader.calls)
 	}

@@ -104,7 +104,7 @@ func (s *stubWorkerStore) GetInvitationEmailTarget(context.Context, int64) (mail
 	s.emailReads++
 	return mailer.InvitationEmailTarget{}, identity.ErrInvitationNotFound
 }
-func (s *stubWorkerStore) BanIfURL(context.Context, string, string, link.BanReason, link.BanSource) (*link.Link, error) {
+func (s *stubWorkerStore) BanIfURL(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
 	s.banCalls++
 	return nil, nil
 }
@@ -890,7 +890,7 @@ func TestDemoWorkerModule(t *testing.T) {
 		seedCalls      int
 		gotReset       bool
 		gotSecretKey   string
-		invalidatedOut []string
+		invalidatedOut []link.CacheTarget
 	)
 	enabled, err := assembleWorkerModules(nil, demoWorkerModule{
 		resetInterval:    6 * time.Hour,
@@ -902,11 +902,14 @@ func TestDemoWorkerModule(t *testing.T) {
 			return demo.SeedResult{
 				ResetPerformed: true,
 				LinksSeeded:    25,
-				DeletedCodes:   []string{"OriDocs1", "AbC123xy"},
+				DeletedTargets: []link.CacheTarget{
+					{Code: "OriDocs1"},
+					{Host: "go.acme.com", Code: "AbC123xy"},
+				},
 			}, nil
 		},
-		invalidateCodes: func(_ context.Context, codes []string) {
-			invalidatedOut = append(invalidatedOut, codes...)
+		invalidateTargets: func(_ context.Context, targets []link.CacheTarget) {
+			invalidatedOut = append(invalidatedOut, targets...)
 		},
 	})
 	if err != nil {
@@ -919,9 +922,13 @@ func TestDemoWorkerModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("demo.reset Run: %v", err)
 	}
+	wantTargets := []link.CacheTarget{
+		{Code: "OriDocs1"},
+		{Host: "go.acme.com", Code: "AbC123xy"},
+	}
 	if n != 25 || seedCalls != 1 || !gotReset || gotSecretKey != testWebhookSecretHex ||
-		!slices.Equal(invalidatedOut, []string{"OriDocs1", "AbC123xy"}) {
-		t.Fatalf("demo.reset state: n=%d seedCalls=%d reset=%v key=%q invalidated=%v",
+		!slices.Equal(invalidatedOut, wantTargets) {
+		t.Fatalf("demo.reset state: n=%d seedCalls=%d reset=%v key=%q invalidated=%+v",
 			n, seedCalls, gotReset, gotSecretKey, invalidatedOut)
 	}
 }

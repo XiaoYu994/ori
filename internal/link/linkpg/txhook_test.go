@@ -67,16 +67,16 @@ func TestStoreNoHooksEnqueuesZeroJobs(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	newURL := "https://example.com/no-hooks-v2"
-	if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+	if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if _, err := store.Ban(ctx, l.Code, link.BanReasonSpam, link.BanSourceOperator); err != nil {
+	if _, err := store.Ban(ctx, "", l.Code, link.BanReasonSpam, link.BanSourceOperator); err != nil {
 		t.Fatalf("Ban: %v", err)
 	}
-	if _, err := store.Unban(ctx, l.Code); err != nil {
+	if _, err := store.Unban(ctx, "", l.Code); err != nil {
 		t.Fatalf("Unban: %v", err)
 	}
-	if err := store.Delete(ctx, tenantID, l.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, l.Code, nil); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := identitypg.NewStore(store.db).CreateInvitation(ctx, identitypg.CreateInvitationParams{
@@ -110,27 +110,27 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 			t.Fatalf("Create: %v", err)
 		}
 		disabled := true
-		if _, err := store.Update(ctx, tenantID, l.Code, link.Update{Disabled: &disabled}); err != nil {
+		if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{Disabled: &disabled}); err != nil {
 			t.Fatalf("Update disabled: %v", err)
 		}
 		newURL := "https://example.com/risk-only-v2"
-		if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+		if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL}); err != nil {
 			t.Fatalf("Update url: %v", err)
 		}
 		// 请求显式携带了相同 URL 时不视为目标变更，不得重复入队风控扫描。
-		if _, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL}); err != nil {
+		if _, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL}); err != nil {
 			t.Fatalf("Update same url: %v", err)
 		}
 		if got := countJobsByKind(t, store, job.KindLinkRiskScan); got != 2 {
 			t.Fatalf("risk_scan jobs after unchanged url update = %d, want 2", got)
 		}
-		if err := store.Delete(ctx, tenantID, l.Code); err != nil {
+		if _, err := store.Delete(ctx, tenantID, l.Code, nil); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
 		if got := countJobsByKind(t, store, job.KindLinkRiskScan); got != 2 {
 			t.Fatalf("risk_scan jobs after soft delete = %d, want 2", got)
 		}
-		if _, err := store.Restore(ctx, tenantID, l.Code); err != nil {
+		if _, err := store.Restore(ctx, tenantID, l.Code, nil); err != nil {
 			t.Fatalf("Restore: %v", err)
 		}
 
@@ -151,13 +151,13 @@ func TestStoreIndividualTxHooks(t *testing.T) {
 		if err := store.Create(ctx, l); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
-		if err := store.Delete(ctx, tenantID, l.Code); err != nil {
+		if _, err := store.Delete(ctx, tenantID, l.Code, nil); err != nil {
 			t.Fatalf("Delete: %v", err)
 		}
 		if got := countJobsByKind(t, store, job.KindLinkPurgeStats); got != 0 {
 			t.Fatalf("link.purge_stats jobs after soft delete = %d, want 0", got)
 		}
-		if err := store.PermanentDelete(ctx, tenantID, l.Code); err != nil {
+		if _, err := store.PermanentDelete(ctx, tenantID, l.Code, nil); err != nil {
 			t.Fatalf("PermanentDelete: %v", err)
 		}
 		if _, err := idStore.CreateInvitation(ctx, identitypg.CreateInvitationParams{
@@ -249,11 +249,11 @@ func TestStoreFailingTxHookRollsBackTransaction(t *testing.T) {
 		if err := store.Create(ctx, l); err != nil {
 			t.Fatalf("Create: %v", err)
 		}
-		_, err := store.Ban(ctx, l.Code, link.BanReasonPhishing, link.BanSourceOperator)
+		_, err := store.Ban(ctx, "", l.Code, link.BanReasonPhishing, link.BanSourceOperator)
 		if !errors.Is(err, hookErr) {
 			t.Fatalf("Ban err = %v, want %v", err, hookErr)
 		}
-		got, err := store.GetForTenant(ctx, tenantID, l.Code)
+		got, err := store.GetForTenant(ctx, tenantID, l.Code, nil)
 		if err != nil {
 			t.Fatalf("GetForTenant: %v", err)
 		}
@@ -309,7 +309,7 @@ func TestStoreWithAnalyticsDisabled(t *testing.T) {
 		t.Fatalf("seed clicks_daily: %v", err)
 	}
 
-	got, err := store.GetForTenant(ctx, tenantID, l.Code)
+	got, err := store.GetForTenant(ctx, tenantID, l.Code, nil)
 	if err != nil {
 		t.Fatalf("GetForTenant: %v", err)
 	}
@@ -332,7 +332,7 @@ func TestStoreWithAnalyticsDisabled(t *testing.T) {
 	}
 
 	newURL := "https://example.com/no-analytics-v2"
-	updated, err := store.Update(ctx, tenantID, l.Code, link.Update{URL: &newURL})
+	updated, err := store.Update(ctx, tenantID, l.Code, nil, link.Update{URL: &newURL})
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
@@ -439,10 +439,10 @@ func TestWebhookOutboxFanoutAndIdempotencyAndInvitationEmail(t *testing.T) {
 	}
 
 	// 2. Ban & 幂等重复 Ban：仅第一次入队且 subAll + subBanOnly 共享同一个 event_id。
-	if _, err := store.Ban(ctx, second.Code, link.BanReasonPhishing, link.BanSourceRisk); err != nil {
+	if _, err := store.Ban(ctx, "", second.Code, link.BanReasonPhishing, link.BanSourceRisk); err != nil {
 		t.Fatalf("Ban 1st: %v", err)
 	}
-	if _, err := store.Ban(ctx, second.Code, link.BanReasonMalware, link.BanSourceOperator); err != nil {
+	if _, err := store.Ban(ctx, "", second.Code, link.BanReasonMalware, link.BanSourceOperator); err != nil {
 		t.Fatalf("Ban 2nd idempotent: %v", err)
 	}
 	banJobs := claimAllPendingJobsForTxHook(t, store)
@@ -465,17 +465,17 @@ func TestWebhookOutboxFanoutAndIdempotencyAndInvitationEmail(t *testing.T) {
 	}
 
 	// 3. Unban & 幂等重复 Unban；Update；Delete 均触发对应单事件。
-	if _, err := store.Unban(ctx, second.Code); err != nil {
+	if _, err := store.Unban(ctx, "", second.Code); err != nil {
 		t.Fatalf("Unban 1st: %v", err)
 	}
-	if _, err := store.Unban(ctx, second.Code); err != nil {
+	if _, err := store.Unban(ctx, "", second.Code); err != nil {
 		t.Fatalf("Unban 2nd idempotent: %v", err)
 	}
 	disabled := true
-	if _, err := store.Update(ctx, tenantID, second.Code, link.Update{Disabled: &disabled}); err != nil {
+	if _, err := store.Update(ctx, tenantID, second.Code, nil, link.Update{Disabled: &disabled}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if err := store.Delete(ctx, tenantID, second.Code); err != nil {
+	if _, err := store.Delete(ctx, tenantID, second.Code, nil); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	restJobs := claimAllPendingJobsForTxHook(t, store)

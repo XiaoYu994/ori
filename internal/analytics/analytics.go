@@ -17,11 +17,12 @@ const (
 	StatsGranularityHour StatsGranularity = "hour"
 )
 
-// StatsOptions 描述统计接口的查询窗口与时间粒度。
+// StatsOptions 描述统计接口的查询窗口、可选域名作用域与时间粒度。
 type StatsOptions struct {
 	From        time.Time
 	To          time.Time
 	Granularity StatsGranularity
+	DomainID    *int64
 }
 
 // DayClicks 是某一天（UTC）的点击总数与其中的机器人点击数。
