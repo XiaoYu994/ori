@@ -1,8 +1,8 @@
-<!-- last-reviewed: 2026-12-02 -->
+<!-- last-reviewed: 2026-12-03 -->
 
 # 生产部署与云原生运维指南
 
-本目录存放 Ori 的生产部署编排、边缘网关、Prometheus 告警规则与 Grafana 可观测性看板。镜像由 [.github/workflows/release.yml](../.github/workflows/release.yml) 按多架构（`linux/amd64`、`linux/arm64`）构建并附带 SLSA provenance 签名，单个非 root（UID `65532`）镜像内含 `redirector`、`console`、`migrate`（内嵌 `migrations/*.sql`）及预构建的前端控制台静态产物（`/srv/web`，生产配置默认启用）。
+本目录存放 Ori 的生产部署编排、边缘网关、Prometheus 告警规则与 Grafana 可观测性看板。镜像由 [.github/workflows/release.yml](../.github/workflows/release.yml) 按多架构（`linux/amd64`、`linux/arm64`）构建并附带 SLSA provenance 签名，最终运行阶段基于无 OS 包的 `scratch` 非 root（UID `65532:65532`）镜像，内含静态编译的 `redirector`、`console`（内置 `console healthcheck` 供 Compose 探活替代 `wget`）、`migrate`（内嵌 `migrations/*.sql`）、CA 根证书及预构建的前端控制台静态产物（`/srv/web`，生产配置默认启用）。
 
 ## 目录地图
 

@@ -84,7 +84,7 @@ services:
     # 覆盖 DRAIN_DELAY(5s) + HTTP Shutdown(10s) + 点击缓冲排空(10s) + 写库/收尾余量，避免提前 SIGKILL。
     stop_grace_period: 45s
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/readyz"]
+      test: ["CMD", "console", "healthcheck", "--url", "http://127.0.0.1:9090/readyz"]
       interval: 5s
       timeout: 3s
       retries: 6
@@ -132,7 +132,7 @@ services:
         condition: service_completed_successfully
     stop_grace_period: 35s
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9091/readyz"]
+      test: ["CMD", "console", "healthcheck", "--url", "http://127.0.0.1:9091/readyz"]
       interval: 5s
       timeout: 3s
       retries: 6
@@ -181,7 +181,7 @@ services:
     # 留足单任务 job_timeout(20s) + 优雅收尾余量。
     stop_grace_period: 45s
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/readyz"]
+      test: ["CMD", "console", "healthcheck", "--url", "http://127.0.0.1:8082/readyz"]
       interval: 10s
       timeout: 3s
       retries: 6

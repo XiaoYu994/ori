@@ -4,6 +4,7 @@ Command console 是管理进程，也是租户、API Key、成员邀请和链接
 console serve 提供短链增删改查、点击统计、/healthz、/readyz 和 /metrics；
 console worker 启动异步任务与定时维护引擎；
 console config dump 校验并脱敏输出当前生效配置；
+console healthcheck 探测本地 HTTP 健康端点（供 scratch 容器编排替代 wget）；
 console key issue/list/revoke 签发密钥、列出状态和吊销，明文只写到标准输出，不进日志；
 console tenant show/set 查看和调整租户的链接配额与管理 API 限流；
 console member invite 预先登记组织成员邀请，用户携带已验证的同一邮箱通过 OIDC 登录时自动兑现；
@@ -179,6 +180,13 @@ func run(args []string, stdout, stderr io.Writer,
 		}
 		_, err := fmt.Fprintf(stdout, "console %s\n", buildinfo.Current())
 		return err
+	}
+	if len(args) > 0 && args[0] == "healthcheck" {
+		opts, ok, err := parseHealthcheckCommand(args[1:], stderr)
+		if !ok {
+			return err
+		}
+		return runHealthcheck(context.Background(), opts)
 	}
 	if len(args) > 0 && args[0] == "link" {
 		return runLink(args[1:], stdout, stderr, openLink)

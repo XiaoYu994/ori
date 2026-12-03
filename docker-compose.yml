@@ -109,7 +109,7 @@ services:
     # 以及 OTel/连接池收尾余量，45s 宽限确保容器不会在 Shutdown 完成前收到 SIGKILL。
     stop_grace_period: 45s
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/readyz"]
+      test: ["CMD", "console", "healthcheck", "--url", "http://127.0.0.1:9090/readyz"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -143,7 +143,7 @@ services:
     # 和 redirector 同一份宽限：DRAIN_DELAY 加 SHUTDOWN_TIMEOUT，留出余量。
     stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9091/readyz"]
+      test: ["CMD", "console", "healthcheck", "--url", "http://127.0.0.1:9091/readyz"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -176,7 +176,7 @@ services:
         condition: service_completed_successfully
     stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/readyz"]
+      test: ["CMD", "console", "healthcheck", "--url", "http://127.0.0.1:8082/readyz"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -252,7 +252,7 @@ services:
         condition: service_completed_successfully
     stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9091/readyz"]
+      test: ["CMD", "console", "healthcheck", "--url", "http://127.0.0.1:9091/readyz"]
       interval: 5s
       timeout: 3s
       retries: 12

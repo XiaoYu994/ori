@@ -19,6 +19,9 @@ RUN pnpm build
 # 纯静态 Go 二进制（CGO_ENABLED=0），在 BUILDPLATFORM 原生交叉编译到 TARGETOS/TARGETARCH。
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
 
+# 显式确保根证书包存在，供下方 scratch 运行阶段仅拷贝单文件 PEM 证书。
+RUN apk add --no-cache ca-certificates
+
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -37,16 +40,18 @@ RUN LDFLAGS="-s -w -X ori/internal/platform/buildinfo.Version=${VERSION} -X ori/
     && GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/console ./cmd/console \
     && GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0 go build -trimpath -ldflags="${LDFLAGS}" -o /out/migrate ./cmd/migrate
 
-FROM alpine:3.22
+# 运行阶段使用 scratch：三个 Go 产物均为纯静态编译（CGO_ENABLED=0），零 OS 软件包攻击面，
+# 避免基础镜像无关系统包的新 CVE 阻断 CI/发版；Compose 探活由镜像内建 console healthcheck 承担。
+FROM scratch
 
 LABEL org.opencontainers.image.source="https://github.com/XiaoYu994/ori"
 
-RUN apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates \
-    && adduser -D -H -u 65532 nonroot
-WORKDIR /app
+ENV PATH="/usr/local/bin"
+
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/redirector /out/console /out/migrate /usr/local/bin/
 COPY --from=web-build /src/web/dist /srv/web
-USER nonroot
+WORKDIR /app
+USER 65532:65532
 EXPOSE 8080 8081
 CMD ["redirector"]
