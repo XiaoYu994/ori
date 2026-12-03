@@ -704,6 +704,20 @@ func requireWebhookManagerTx(ctx context.Context, tx *sql.Tx, tenantID int64, ex
 	return nil
 }
 
+// PurgeTenantBatch 按子表到父表顺序分批物理删除已解散租户的 Webhook 投递记录与订阅配置。
+func (s *Store) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
+	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge webhook tenant batch", []string{
+		`DELETE FROM webhook_deliveries
+WHERE id IN (
+    SELECT id FROM webhook_deliveries WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`,
+		`DELETE FROM webhooks
+WHERE id IN (
+    SELECT id FROM webhooks WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`,
+	}, tenantID, limit)
+}
+
 func scanWebhookSubscription(scanner pgdb.RowScanner) (Subscription, error) {
 	var (
 		sub        Subscription

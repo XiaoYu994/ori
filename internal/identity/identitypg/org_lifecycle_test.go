@@ -2,6 +2,7 @@ package identitypg
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -9,7 +10,9 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/identity"
+	"ori/internal/pgtx"
 	"ori/internal/platform/job"
+	"ori/internal/tenant"
 )
 
 func TestUpdateOrgNameAndPermissions(t *testing.T) {
@@ -166,7 +169,25 @@ func TestLeaveOrgLastOwnerAndConcurrency(t *testing.T) {
 }
 
 func TestDeleteOrgSoftDeleteFilteringAndPurge(t *testing.T) {
-	store, _ := newTestStore(t)
+	var (
+		hookCalls        int
+		afterCommitCalls int
+		failHookErr      error
+		hookTenantIDs    []int64
+	)
+	probeHook := func(_ context.Context, _ *sql.Tx, ev pgtx.TxEvent) error {
+		e, ok := ev.(tenant.DeletedEvent)
+		if !ok {
+			return nil
+		}
+		hookCalls++
+		hookTenantIDs = append(hookTenantIDs, e.TenantID)
+		e.OnAfterCommit(func(context.Context) {
+			afterCommitCalls++
+		})
+		return failHookErr
+	}
+	store, _ := newTestStoreWithOptions(t, WithTxHooks(probeHook))
 	ctx := testAuditCtx(context.Background())
 
 	owner, err := store.CreateSessionForIdentity(ctx, identity.ExternalIdentity{
@@ -195,36 +216,6 @@ func TestDeleteOrgSoftDeleteFilteringAndPurge(t *testing.T) {
 		t.Fatalf("3rd org before delete err = %v, want ErrOrgLimitExceeded", err)
 	}
 
-	// 准备 org1 下的短链（含默认域、自定义域名与已封禁短链）、API Key、Webhook、待兑现/已失效邀请。
-	var customDomainID int64
-	if err := store.db.QueryRowContext(ctx, `
-INSERT INTO domains (tenant_id, host, status, verification_token, verified_at)
-VALUES ($1, 'go.acme-dissolve.test', 'verified', 'ori-verify=0123456789abcdef', now())
-RETURNING id
-`, org1.ID).Scan(&customDomainID); err != nil {
-		t.Fatalf("seed org1 domain: %v", err)
-	}
-	if _, err := store.db.ExecContext(ctx, `
-INSERT INTO links (code, url, tenant_id, domain_id) VALUES
-    ('actv1111', 'https://example.com/1', $1, NULL),
-    ('actv2222', 'https://example.com/2', $1, NULL),
-    ('brand1', 'https://example.com/brand', $1, $2)
-`, org1.ID, customDomainID); err != nil {
-		t.Fatalf("seed org1 links: %v", err)
-	}
-	if _, err := store.db.ExecContext(ctx, `
-INSERT INTO links (code, url, tenant_id, banned_at, ban_reason, ban_source)
-VALUES ('band3333', 'https://evil.example', $1, now(), 'phishing', 'operator')
-`, org1.ID); err != nil {
-		t.Fatalf("seed org1 banned link: %v", err)
-	}
-	if _, err := store.db.ExecContext(ctx, `
-INSERT INTO webhooks (tenant_id, url, events, secret_ciphertext, secret_prefix, enabled)
-VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat('ab', 40), 'hex'), 'whsec_test11', TRUE)
-`, org1.ID); err != nil {
-		t.Fatalf("seed org1 webhook: %v", err)
-	}
-
 	issuedKey, err := store.IssueAPIKey(ctx, IssueAPIKeyParams{
 		TenantID: org1.ID,
 		KeyName:  "ci-key",
@@ -243,18 +234,21 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 		t.Fatalf("CreateInvitation: %v", err)
 	}
 
-	// 确认名不匹配必须拒绝且零副作用。
-	if _, err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
+	// 确认名不匹配必须拒绝且零副作用（钩子与提交后回调均不触发）。
+	if err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
 		TenantID: org1.ID, ActorUserID: owner.User.ID, ConfirmName: "Wrong Name",
 	}); !errors.Is(err, identity.ErrOrgDeleteConfirmMismatch) {
 		t.Fatalf("mismatch DeleteOrg err = %v, want ErrOrgDeleteConfirmMismatch", err)
+	}
+	if hookCalls != 0 || afterCommitCalls != 0 {
+		t.Fatalf("mismatch called hooks: hook=%d afterCommit=%d", hookCalls, afterCommitCalls)
 	}
 
 	// 受保护内置组织（external_id 命中 ProtectedExternalIDs）必须拒绝解散，且保留完整状态。
 	if _, err := store.db.ExecContext(ctx, `UPDATE tenants SET external_id = 'demo:team' WHERE id = $1`, org2.ID); err != nil {
 		t.Fatalf("mark org2 protected: %v", err)
 	}
-	if _, err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
+	if err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
 		TenantID:             org2.ID,
 		ActorUserID:          owner.User.ID,
 		ConfirmName:          org2.Name,
@@ -267,34 +261,36 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 		t.Fatalf("protected org2 deleted_at = %v, err=%v; want nil", org2DeletedAt, err)
 	}
 
-	// 正确确认名解散 org1。
-	res, err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
+	// 若事务内 TxHook 返回错误触发回滚，OnAfterCommit 绝不得执行且 tenants 保持活跃。
+	errHookAbort := errors.New("abort dissolve hook")
+	failHookErr = errHookAbort
+	if err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
 		TenantID: org1.ID, ActorUserID: owner.User.ID, ConfirmName: "Doomed Org",
-	})
-	if err != nil {
+	}); !errors.Is(err, errHookAbort) {
+		t.Fatalf("failing hook DeleteOrg err = %v, want %v", err, errHookAbort)
+	}
+	if afterCommitCalls != 0 {
+		t.Fatalf("rolled back DeleteOrg ran OnAfterCommit %d times, want 0", afterCommitCalls)
+	}
+	var org1DeletedAfterRollback any
+	if err := store.db.QueryRowContext(ctx, `SELECT deleted_at FROM tenants WHERE id = $1`, org1.ID).Scan(&org1DeletedAfterRollback); err != nil || org1DeletedAfterRollback != nil {
+		t.Fatalf("rolled back org1 deleted_at = %v, err=%v; want nil", org1DeletedAfterRollback, err)
+	}
+	failHookErr = nil
+	hookCalls = 0
+	hookTenantIDs = nil
+
+	// 正确确认名解散 org1，事务提交后触发 OnAfterCommit。
+	if err := store.DeleteOrg(ctx, identity.DeleteOrgParams{
+		TenantID: org1.ID, ActorUserID: owner.User.ID, ConfirmName: "Doomed Org",
+	}); err != nil {
 		t.Fatalf("DeleteOrg: %v", err)
 	}
-	if len(res.AffectedDomainHosts) != 1 || res.AffectedDomainHosts[0] != "go.acme-dissolve.test" {
-		t.Fatalf("AffectedDomainHosts = %v, want [go.acme-dissolve.test]", res.AffectedDomainHosts)
-	}
-	if len(res.AffectedLinks) != 3 {
-		t.Fatalf("AffectedLinks = %+v, want 3 non-banned links", res.AffectedLinks)
-	}
-	gotAffected := make(map[identity.AffectedLink]bool, len(res.AffectedLinks))
-	for _, al := range res.AffectedLinks {
-		gotAffected[al] = true
-	}
-	for _, wantAL := range []identity.AffectedLink{
-		{Host: "", Code: "actv1111"},
-		{Host: "", Code: "actv2222"},
-		{Host: "go.acme-dissolve.test", Code: "brand1"},
-	} {
-		if !gotAffected[wantAL] {
-			t.Fatalf("AffectedLinks = %+v, missing %+v", res.AffectedLinks, wantAL)
-		}
+	if hookCalls != 1 || afterCommitCalls != 1 || len(hookTenantIDs) != 1 || hookTenantIDs[0] != org1.ID {
+		t.Fatalf("after DeleteOrg: hookCalls=%d afterCommitCalls=%d tenantIDs=%v", hookCalls, afterCommitCalls, hookTenantIDs)
 	}
 
-	// 验证级联状态与各类软删过滤。
+	// 验证身份域级联状态与各类软删过滤。
 	info, err := store.GetSessionInfo(ctx, owner.Token)
 	if err != nil {
 		t.Fatalf("GetSessionInfo: %v", err)
@@ -330,29 +326,15 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 		t.Fatalf("CreateOrgForUser after dissolve: %v", err)
 	}
 
-	// 已封禁链接必须保持 deleted_at IS NULL（满足互斥约束），非封禁链接与域名已软删。
-	var bannedDeletedCount, activeNonDeletedCount, activeDomainCount, enabledWebhookCount, activeKeyCount, pendingInvCount int
-	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM links WHERE tenant_id = $1 AND banned_at IS NOT NULL AND deleted_at IS NOT NULL`, org1.ID).Scan(&bannedDeletedCount); err != nil {
-		t.Fatalf("check banned links: %v", err)
-	}
-	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM links WHERE tenant_id = $1 AND deleted_at IS NULL AND banned_at IS NULL`, org1.ID).Scan(&activeNonDeletedCount); err != nil {
-		t.Fatalf("check active links: %v", err)
-	}
-	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM domains WHERE tenant_id = $1 AND deleted_at IS NULL`, org1.ID).Scan(&activeDomainCount); err != nil {
-		t.Fatalf("check domains: %v", err)
-	}
-	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM webhooks WHERE tenant_id = $1 AND enabled = TRUE`, org1.ID).Scan(&enabledWebhookCount); err != nil {
-		t.Fatalf("check webhooks: %v", err)
-	}
+	var activeKeyCount, pendingInvCount int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM api_keys WHERE tenant_id = $1 AND revoked_at IS NULL`, org1.ID).Scan(&activeKeyCount); err != nil {
 		t.Fatalf("check api_keys: %v", err)
 	}
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM invitations WHERE tenant_id = $1 AND revoked_at IS NULL`, org1.ID).Scan(&pendingInvCount); err != nil {
 		t.Fatalf("check invitations: %v", err)
 	}
-	if bannedDeletedCount != 0 || activeNonDeletedCount != 0 || activeDomainCount != 0 || enabledWebhookCount != 0 || activeKeyCount != 0 || pendingInvCount != 0 {
-		t.Fatalf("cascade check failed: bannedDeleted=%d activeNonDeleted=%d activeDomains=%d enabledHooks=%d activeKeys=%d pendingInv=%d",
-			bannedDeletedCount, activeNonDeletedCount, activeDomainCount, enabledWebhookCount, activeKeyCount, pendingInvCount)
+	if activeKeyCount != 0 || pendingInvCount != 0 {
+		t.Fatalf("cascade check failed: activeKeys=%d pendingInv=%d", activeKeyCount, pendingInvCount)
 	}
 
 	// 验证 org.delete 审计与 tenant.purge 任务已入队。
@@ -360,31 +342,36 @@ VALUES ($1, 'https://hooks.example.com/cb', ARRAY['link.created'], decode(repeat
 		t.Fatalf("tenant.purge jobs = %d, want 1", got)
 	}
 
-	// 活跃组织调用 PurgeSoftDeletedTenantBatch 必须返回 ErrTenantNotSoftDeleted。
-	if _, err := store.PurgeSoftDeletedTenantBatch(ctx, org3.ID, 100); !errors.Is(err, ErrTenantNotSoftDeleted) {
-		t.Fatalf("PurgeSoftDeletedTenantBatch(active org3) = %v, want ErrTenantNotSoftDeleted", err)
+	// 活跃组织调用 EnsureTenantSoftDeleted 与 PurgeTenantBatch 必须返回 ErrTenantNotSoftDeleted。
+	if err := store.EnsureTenantSoftDeleted(ctx, org3.ID); !errors.Is(err, ErrTenantNotSoftDeleted) {
+		t.Fatalf("EnsureTenantSoftDeleted(active org3) = %v, want ErrTenantNotSoftDeleted", err)
+	}
+	if _, err := store.PurgeTenantBatch(ctx, org3.ID, 100); !errors.Is(err, ErrTenantNotSoftDeleted) {
+		t.Fatalf("PurgeTenantBatch(active org3) = %v, want ErrTenantNotSoftDeleted", err)
 	}
 
-	// 已解散组织调用 PurgeSoftDeletedTenantBatch 清理附属记录但保留审计日志。
-	purged, err := store.PurgeSoftDeletedTenantBatch(ctx, org1.ID, 100)
+	// 已解散组织调用 PurgeTenantBatch 清理身份本域附属记录但保留审计日志。
+	purged, err := store.PurgeTenantBatch(ctx, org1.ID, 100)
 	if err != nil {
-		t.Fatalf("PurgeSoftDeletedTenantBatch(org1): %v", err)
+		t.Fatalf("PurgeTenantBatch(org1): %v", err)
 	}
 	if purged == 0 {
 		t.Fatalf("purged rows = 0, want > 0")
 	}
-	var auditCount int
+	var auditCount, remainingKeys, remainingMemberships int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE tenant_id = $1 AND action = $2`, org1.ID, string(audit.ActionOrgDelete)).Scan(&auditCount); err != nil {
 		t.Fatalf("count org.delete audit: %v", err)
 	}
 	if auditCount != 1 {
 		t.Fatalf("org.delete audit count = %d, want 1", auditCount)
 	}
-	var remainingDomains int
-	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM domains WHERE tenant_id = $1`, org1.ID).Scan(&remainingDomains); err != nil {
-		t.Fatalf("count remaining domains: %v", err)
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM api_keys WHERE tenant_id = $1`, org1.ID).Scan(&remainingKeys); err != nil {
+		t.Fatalf("count remaining api_keys: %v", err)
 	}
-	if remainingDomains != 0 {
-		t.Fatalf("remaining domains = %d, want 0 after purge", remainingDomains)
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM memberships WHERE tenant_id = $1`, org1.ID).Scan(&remainingMemberships); err != nil {
+		t.Fatalf("count remaining memberships: %v", err)
+	}
+	if remainingKeys != 0 || remainingMemberships != 0 {
+		t.Fatalf("remaining identity artifacts: api_keys=%d memberships=%d", remainingKeys, remainingMemberships)
 	}
 }

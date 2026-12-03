@@ -3,11 +3,34 @@ package webhook
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"ori/internal/link"
 	"ori/internal/pgtx"
+	"ori/internal/tenant"
 )
+
+const disableTenantWebhooksSQL = `UPDATE webhooks
+SET enabled = FALSE,
+    disabled_reason = 'manual',
+    disabled_at = now(),
+    updated_at = now()
+WHERE tenant_id = $1 AND enabled = TRUE`
+
+// TenantDeleteHook 返回在组织解散事务内同步禁用该租户所有活跃 Webhook 订阅的事务钩子。
+func TenantDeleteHook() pgtx.TxHook {
+	return func(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
+		e, ok := ev.(tenant.DeletedEvent)
+		if !ok {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, disableTenantWebhooksSQL, e.TenantID); err != nil {
+			return fmt.Errorf("disable tenant webhooks: %w", err)
+		}
+		return nil
+	}
+}
 
 type linkCreatedWebhookData struct {
 	LinkID    int64      `json:"link_id"`

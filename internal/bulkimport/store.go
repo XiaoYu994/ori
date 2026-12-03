@@ -829,6 +829,20 @@ func (s *Store) CleanupExpiredImportJobs(ctx context.Context, expiredBefore time
 	return deleted, err
 }
 
+// PurgeTenantBatch 按子表到父表顺序分批物理删除已解散租户的导入行错误明细与导入作业。
+func (s *Store) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
+	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge bulkimport tenant batch", []string{
+		`DELETE FROM import_job_errors
+WHERE id IN (
+    SELECT id FROM import_job_errors WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`,
+		`DELETE FROM import_jobs
+WHERE id IN (
+    SELECT id FROM import_jobs WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`,
+	}, tenantID, limit)
+}
+
 type admittedImportRow struct {
 	row  ValidatedRow
 	tags []link.TagSummary

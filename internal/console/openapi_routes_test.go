@@ -50,8 +50,8 @@ func (contractIdentityStore) UpdateOrgName(context.Context, identity.UpdateOrgPa
 func (contractIdentityStore) LeaveOrg(context.Context, int64, int64) error {
 	return nil
 }
-func (contractIdentityStore) DeleteOrg(context.Context, identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
-	return identity.DeleteOrgResult{}, nil
+func (contractIdentityStore) DeleteOrg(context.Context, identity.DeleteOrgParams) error {
+	return nil
 }
 func (contractIdentityStore) ListMembers(context.Context, int64) ([]identity.Member, error) {
 	return nil, nil

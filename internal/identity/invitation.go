@@ -147,18 +147,6 @@ type DeleteOrgParams struct {
 	ProtectedExternalIDs []string
 }
 
-// AffectedLink 描述组织解散事务中被下线的短链定位键（Host 为空表示默认域名）。
-type AffectedLink struct {
-	Host string
-	Code string
-}
-
-// DeleteOrgResult 返回组织解散事务内被软删除的活跃短链与自定义域名，用于同步清理跳转缓存。
-type DeleteOrgResult struct {
-	AffectedLinks       []AffectedLink
-	AffectedDomainHosts []string
-}
-
 // TenantPurgePayload 是 tenant.purge 后台任务的 JSON 载荷。
 type TenantPurgePayload struct {
 	TenantID int64 `json:"tenant_id"`

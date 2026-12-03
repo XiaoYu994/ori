@@ -85,3 +85,31 @@ func WithTenantTx(ctx context.Context, db *sql.DB, tenantID int64, opts *sql.TxO
 func WithTenantReadTx(ctx context.Context, db *sql.DB, tenantID int64, fn func(*sql.Tx) error) error {
 	return WithTenantTx(ctx, db, tenantID, &sql.TxOptions{ReadOnly: true}, fn)
 }
+
+// PurgeTenantBatchSQL 按固定表顺序执行带 LIMIT $2 的分批删除 SQL（参数固定为 tenantID, remaining），
+// 在单次预算 limit 耗尽或所有表都清空时返回累计删除行数，供各业务域实现 TenantPurgeStep 复用。
+func PurgeTenantBatchSQL(ctx context.Context, db *sql.DB, op string, queries []string, tenantID int64, limit int) (int64, error) {
+	if tenantID <= 0 || limit <= 0 {
+		return 0, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	var deleted int64
+	for _, query := range queries {
+		remaining := limit - int(deleted)
+		if remaining <= 0 {
+			break
+		}
+		res, err := db.ExecContext(ctx, query, tenantID, remaining)
+		if err != nil {
+			return deleted, fmt.Errorf("%s: %w", op, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return deleted, fmt.Errorf("%s rows: %w", op, err)
+		}
+		deleted += n
+	}
+	return deleted, nil
+}

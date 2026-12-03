@@ -31,6 +31,7 @@ import (
 	"ori/internal/link"
 	"ori/internal/link/linkapi"
 	"ori/internal/link/linkmetrics"
+	"ori/internal/link/linkpg"
 	"ori/internal/platform/buildinfo"
 	"ori/internal/platform/events"
 	"ori/internal/platform/httpx"
@@ -135,7 +136,6 @@ func runServe(cliOpts serveCLIOptions) error {
 	*/
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
 	bulkImportStore := newConfiguredBulkImportStore(db, storeFeatures)
-	identityStore := newConfiguredIdentityStore(db, storeFeatures)
 	analyticsStore := analytics.NewStore(db, analytics.WithEnabled(cfg.Features.Analytics))
 	auditStore := auditpg.NewStore(db)
 	idemStore := consolepg.NewIdempotencyStore(db)
@@ -146,9 +146,12 @@ func runServe(cliOpts serveCLIOptions) error {
 		return err
 	}
 	defer closeRedis()
+	var tenantDeleteCache linkpg.LinkCacheInvalidator
 	if cachedStore != nil {
 		store = cachedStore
+		tenantDeleteCache = cachedStore
 	}
+	identityStore := newConfiguredIdentityStore(db, storeFeatures, tenantDeleteCache)
 	var rlRedis redisrl.Scripter
 	var eventSub events.Subscriber
 	if rdb != nil {
@@ -240,9 +243,6 @@ func runServe(cliOpts serveCLIOptions) error {
 		sessions = identityStore
 		identityBinder = identityStore
 		var orgOpts []identityapi.OrgsOption
-		if cachedStore != nil {
-			orgOpts = append(orgOpts, identityapi.WithLinkCacheInvalidator(cachedStore))
-		}
 		if cfg.Demo.Enabled {
 			orgOpts = append(orgOpts, identityapi.WithProtectedOrgExternalIDs(demo.TeamOrgExternalID, demo.PersonalOrgExternalID))
 		}

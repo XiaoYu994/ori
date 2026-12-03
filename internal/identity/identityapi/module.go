@@ -12,19 +12,11 @@ import (
 type orgsModule struct {
 	sessions             console.SessionManager
 	orgs                 OrgStore
-	cache                LinkCacheInvalidator
 	protectedExternalIDs []string
 }
 
 // OrgsOption 配置组织生命周期模块的可选依赖。
 type OrgsOption func(*orgsModule)
-
-// WithLinkCacheInvalidator 在组织解散后同步失效受影响短链的跳转缓存。
-func WithLinkCacheInvalidator(inv LinkCacheInvalidator) OrgsOption {
-	return func(m *orgsModule) {
-		m.cache = inv
-	}
-}
 
 // WithProtectedOrgExternalIDs 指定受保护不允许解散的内置组织 external_id 列表（如演示组织）。
 func WithProtectedOrgExternalIDs(ids ...string) OrgsOption {
@@ -58,7 +50,7 @@ func (m *orgsModule) ErrorCodes() []string { return OrgErrorCodes() }
 func (m *orgsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
 
 func (m *orgsModule) RegisterRoutes(r console.RouteRegistrar) {
-	h := newOrgHandler(r.Logger, m.orgs, m.cache, m.protectedExternalIDs...)
+	h := newOrgHandler(r.Logger, m.orgs, m.protectedExternalIDs...)
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/orgs", r.IPRateLimit(console.RequireSession(r.Logger, m.sessions, r.CSRF, console.SessionGuardOptions{WriteAction: true})(http.HandlerFunc(console.WrapModuleIdempotency(r, console.IdempotencyScopeUser, "POST "+console.APIV1Prefix+"/orgs", h.handleCreate)))))
 	r.Mux.Handle("PATCH "+console.APIV1Prefix+"/org", r.UserConsole(identity.PermMembersWrite, h.handleUpdate))
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/org/leave", r.UserConsole(identity.PermLinksRead, h.handleLeave))

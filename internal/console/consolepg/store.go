@@ -288,6 +288,16 @@ func (s *IdempotencyStore) CleanupExpiredIdempotencyKeys(ctx context.Context, li
 	return deleted, nil
 }
 
+// PurgeTenantBatch 分批物理删除已解散租户作用域（scope_kind='tenant'）下的幂等键记录。
+func (s *IdempotencyStore) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
+	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge idempotency tenant batch", []string{
+		`DELETE FROM idempotency_keys
+WHERE id IN (
+    SELECT id FROM idempotency_keys WHERE scope_kind = 'tenant' AND scope_id = $1 ORDER BY id ASC LIMIT $2
+)`,
+	}, tenantID, limit)
+}
+
 func (s *IdempotencyStore) runIdempotencyTx(ctx context.Context, scopeKind console.IdempotencyScope, scopeID int64, fn func(*sql.Tx) error) error {
 	if scopeKind == console.IdempotencyScopeTenant {
 		return pgtx.WithTenantTx(ctx, s.db, scopeID, nil, fn)

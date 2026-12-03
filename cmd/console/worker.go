@@ -171,8 +171,15 @@ func runWorker(cliOpts workerCLIOptions) error {
 	assembled, err := assembleWorkerModules(
 		logger,
 		coreWorkerModule{
-			store:                pgStore,
-			identity:             identityStore,
+			store:    pgStore,
+			identity: identityStore,
+			tenantPurgeSteps: []TenantPurgeStep{
+				{Name: "identity", PurgeBatch: identityStore.PurgeTenantBatch},
+				{Name: "webhooks", PurgeBatch: whStore.PurgeTenantBatch},
+				{Name: "bulk_import", PurgeBatch: bulkImportStore.PurgeTenantBatch},
+				{Name: "links", PurgeBatch: pgStore.PurgeTenantBatch},
+				{Name: "idempotency", PurgeBatch: idemStore.PurgeTenantBatch},
+			},
 			jobs:                 jobStore,
 			idempotency:          idemStore,
 			audit:                auditStore,

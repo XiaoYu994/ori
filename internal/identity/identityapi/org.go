@@ -11,7 +11,6 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/link"
 	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 )
@@ -21,13 +20,7 @@ type OrgStore interface {
 	CreateOrgForUser(ctx context.Context, userID int64, name string, maxOwned int) (identity.CreatedOrg, error)
 	UpdateOrgName(ctx context.Context, p identity.UpdateOrgParams) (identity.CreatedOrg, error)
 	LeaveOrg(ctx context.Context, tenantID, actorUserID int64) error
-	DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error)
-}
-
-// LinkCacheInvalidator 在组织解散后尽力将受影响短链与自定义域名写入跳转负缓存 / 逐出域名缓存。
-type LinkCacheInvalidator interface {
-	InvalidateTargets(ctx context.Context, targets []link.CacheTarget)
-	InvalidateDomain(ctx context.Context, host string, activeCodes []string)
+	DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) error
 }
 
 /*
@@ -37,16 +30,14 @@ orgHandler 承接 POST /api/v1/orgs 与当前组织生命周期接口（PATCH /a
 type orgHandler struct {
 	logger               *slog.Logger
 	orgs                 OrgStore
-	cache                LinkCacheInvalidator
 	protectedExternalIDs []string
 	maxOwned             int
 }
 
-func newOrgHandler(logger *slog.Logger, orgs OrgStore, cache LinkCacheInvalidator, protectedExternalIDs ...string) *orgHandler {
+func newOrgHandler(logger *slog.Logger, orgs OrgStore, protectedExternalIDs ...string) *orgHandler {
 	return &orgHandler{
 		logger:               logger,
 		orgs:                 orgs,
-		cache:                cache,
 		protectedExternalIDs: slices.Clone(protectedExternalIDs),
 		maxOwned:             identity.DefaultMaxOwnedOrgs,
 	}
@@ -192,7 +183,7 @@ func (h *orgHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := h.orgs.DeleteOrg(r.Context(), identity.DeleteOrgParams{
+	err := h.orgs.DeleteOrg(r.Context(), identity.DeleteOrgParams{
 		TenantID:             p.Tenant.ID,
 		ActorUserID:          p.ActorID,
 		ConfirmName:          req.ConfirmName,
@@ -201,18 +192,6 @@ func (h *orgHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "delete org", err)
 		return
-	}
-	if h.cache != nil {
-		if len(res.AffectedLinks) > 0 {
-			targets := make([]link.CacheTarget, len(res.AffectedLinks))
-			for i, l := range res.AffectedLinks {
-				targets[i] = link.CacheTarget{Host: l.Host, Code: l.Code}
-			}
-			h.cache.InvalidateTargets(r.Context(), targets)
-		}
-		for _, host := range res.AffectedDomainHosts {
-			h.cache.InvalidateDomain(r.Context(), host, nil)
-		}
 	}
 	logx.SetResource(r.Context(), "org", strconv.FormatInt(p.Tenant.ID, 10))
 	w.WriteHeader(http.StatusNoContent)

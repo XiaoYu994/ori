@@ -127,8 +127,11 @@ func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *linkpg.Store {
 	)
 }
 
-func newConfiguredIdentityStore(db *sql.DB, f StoreFeatures) *identitypg.Store {
-	var hooks []pgtx.TxHook
+func newConfiguredIdentityStore(db *sql.DB, f StoreFeatures, cache linkpg.LinkCacheInvalidator) *identitypg.Store {
+	hooks := []pgtx.TxHook{
+		linkpg.TenantDeleteHook(cache),
+		webhook.TenantDeleteHook(),
+	}
 	if f.Email {
 		hooks = append(hooks, invitejob.InvitationEmailHook())
 	}

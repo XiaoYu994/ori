@@ -18,7 +18,6 @@ import (
 	"ori/internal/audit"
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/link"
 	"ori/internal/tenant"
 )
 
@@ -30,7 +29,7 @@ type fakeOrgStore struct {
 	createFn    func(ctx context.Context, userID int64, name string, maxOwned int) (identity.CreatedOrg, error)
 	updateFn    func(ctx context.Context, p identity.UpdateOrgParams) (identity.CreatedOrg, error)
 	leaveFn     func(ctx context.Context, tenantID, actorUserID int64) error
-	deleteFn    func(ctx context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error)
+	deleteFn    func(ctx context.Context, p identity.DeleteOrgParams) error
 	updateCalls int
 	leaveCalls  int
 	deleteCalls int
@@ -56,12 +55,12 @@ func (f *fakeOrgStore) LeaveOrg(ctx context.Context, tenantID, actorUserID int64
 	return nil
 }
 
-func (f *fakeOrgStore) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
+func (f *fakeOrgStore) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) error {
 	f.deleteCalls++
 	if f.deleteFn != nil {
 		return f.deleteFn(ctx, p)
 	}
-	return identity.DeleteOrgResult{}, nil
+	return nil
 }
 
 type fakeInvitationStore struct {
@@ -695,22 +694,6 @@ func TestInvitationPreviewAndAcceptHandlers(t *testing.T) {
 	}
 }
 
-type fakeLinkCacheInvalidator struct {
-	calls       int
-	targets     []link.CacheTarget
-	domainHosts []string
-}
-
-func (f *fakeLinkCacheInvalidator) InvalidateTargets(_ context.Context, targets []link.CacheTarget) {
-	f.calls++
-	f.targets = append(f.targets, targets...)
-}
-
-func (f *fakeLinkCacheInvalidator) InvalidateDomain(_ context.Context, host string, _ []string) {
-	f.calls++
-	f.domainHosts = append(f.domainHosts, host)
-}
-
 func TestOrgLifecycleHandlers(t *testing.T) {
 	sessionTok, _, _ := identity.SessionToken.Generate()
 	apiKeyTok, _, _ := identity.APIKeyToken.Generate()
@@ -728,26 +711,19 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 				CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
 			}, nil
 		},
-		deleteFn: func(_ context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
+		deleteFn: func(_ context.Context, p identity.DeleteOrgParams) error {
 			if p.ConfirmName != "Acme" {
-				return identity.DeleteOrgResult{}, identity.ErrOrgDeleteConfirmMismatch
+				return identity.ErrOrgDeleteConfirmMismatch
 			}
-			return identity.DeleteOrgResult{
-				AffectedLinks: []identity.AffectedLink{
-					{Code: "AbC123xy"},
-					{Host: "go.acme.com", Code: "docs"},
-				},
-				AffectedDomainHosts: []string{"go.acme.com"},
-			}, nil
+			return nil
 		},
 	}
-	invalidator := &fakeLinkCacheInvalidator{}
 
 	h := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Keys:       selfServiceAPIKeyAuth{scopes: identity.AllAPIKeyScopes()},
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sess,
-		Modules:    []console.Module{NewOrgsModule(sess, orgStore, WithLinkCacheInvalidator(invalidator))},
+		Modules:    []console.Module{NewOrgsModule(sess, orgStore)},
 	}).Routes()
 
 	doReq := func(method, path, body string, headers map[string]string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -781,9 +757,9 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 			t.Errorf("API Key %s %s = %d, want 403 (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
-	if orgStore.updateCalls != 0 || orgStore.leaveCalls != 0 || orgStore.deleteCalls != 0 || invalidator.calls != 0 {
-		t.Fatalf("API Key produced unexpected calls: update=%d leave=%d delete=%d inv=%d",
-			orgStore.updateCalls, orgStore.leaveCalls, orgStore.deleteCalls, invalidator.calls)
+	if orgStore.updateCalls != 0 || orgStore.leaveCalls != 0 || orgStore.deleteCalls != 0 {
+		t.Fatalf("API Key produced unexpected calls: update=%d leave=%d delete=%d",
+			orgStore.updateCalls, orgStore.leaveCalls, orgStore.deleteCalls)
 	}
 
 	// 2. admin 无权 PATCH / DELETE /api/v1/org，但允许 POST /api/v1/org/leave。
@@ -827,43 +803,32 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 		t.Fatalf("last owner leave = %d body=%s", leaveErrRec.Code, leaveErrRec.Body.String())
 	}
 
-	// 5. DELETE /api/v1/org 确认名校验与成功后缓存失效。
+	// 5. DELETE /api/v1/org 确认名校验与参数透传。
 	if rec := doReq(http.MethodDelete, "/api/v1/org", `{"confirm_name":""}`, orgHeader, sessionCookie); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"confirm_name"`) {
 		t.Fatalf("empty confirm_name = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if orgStore.deleteCalls != 0 || invalidator.calls != 0 {
-		t.Fatalf("empty confirm_name called store/invalidator: delete=%d inv=%d", orgStore.deleteCalls, invalidator.calls)
+	if orgStore.deleteCalls != 0 {
+		t.Fatalf("empty confirm_name called store: delete=%d", orgStore.deleteCalls)
 	}
 	if rec := doReq(http.MethodDelete, "/api/v1/org", `{"confirm_name":"Wrong"}`, orgHeader, sessionCookie); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"field":"confirm_name"`) {
 		t.Fatalf("mismatched confirm_name = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if invalidator.calls != 0 {
-		t.Fatalf("mismatched confirm_name called invalidator: %d", invalidator.calls)
 	}
 	delOK := doReq(http.MethodDelete, "/api/v1/org", `{"confirm_name":"Acme"}`, orgHeader, sessionCookie)
 	if delOK.Code != http.StatusNoContent {
 		t.Fatalf("owner DELETE /api/v1/org = %d body=%s", delOK.Code, delOK.Body.String())
 	}
-	if invalidator.calls != 2 || len(invalidator.targets) != 2 ||
-		invalidator.targets[0] != (link.CacheTarget{Code: "AbC123xy"}) ||
-		invalidator.targets[1] != (link.CacheTarget{Host: "go.acme.com", Code: "docs"}) ||
-		len(invalidator.domainHosts) != 1 || invalidator.domainHosts[0] != "go.acme.com" {
-		t.Fatalf("invalidator = (calls=%d targets=%+v hosts=%v), want 2 calls with targets+domain",
-			invalidator.calls, invalidator.targets, invalidator.domainHosts)
-	}
 
-	// 6. 受保护演示组织返回 403 FORBIDDEN，且不触发缓存失效。
-	protectedInvalidator := &fakeLinkCacheInvalidator{}
+	// 6. 受保护演示组织返回 403 FORBIDDEN，并透传 ProtectedExternalIDs。
 	var seenProtected []string
 	protectedH := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer: identity.NewMapAuthorizer(),
 		Sessions:   sess,
 		Modules: []console.Module{NewOrgsModule(sess, &fakeOrgStore{
-			deleteFn: func(_ context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
+			deleteFn: func(_ context.Context, p identity.DeleteOrgParams) error {
 				seenProtected = append(seenProtected, p.ProtectedExternalIDs...)
-				return identity.DeleteOrgResult{}, identity.ErrOrgProtected
+				return identity.ErrOrgProtected
 			},
-		}, WithLinkCacheInvalidator(protectedInvalidator), WithProtectedOrgExternalIDs("demo:team", "demo:personal"))},
+		}, WithProtectedOrgExternalIDs("demo:team", "demo:personal"))},
 	}).Routes()
 	protReq := httptest.NewRequest(http.MethodDelete, "/api/v1/org", strings.NewReader(`{"confirm_name":"Acme"}`))
 	protReq.Header.Set("X-Org-ID", "42")
@@ -873,7 +838,7 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 	if protRec.Code != http.StatusForbidden || !strings.Contains(protRec.Body.String(), console.CodeForbidden) {
 		t.Fatalf("protected DELETE /api/v1/org = %d body=%s", protRec.Code, protRec.Body.String())
 	}
-	if protectedInvalidator.calls != 0 || len(seenProtected) != 2 || seenProtected[0] != "demo:team" || seenProtected[1] != "demo:personal" {
-		t.Fatalf("protected handler inv=%d seenProtected=%v", protectedInvalidator.calls, seenProtected)
+	if len(seenProtected) != 2 || seenProtected[0] != "demo:team" || seenProtected[1] != "demo:personal" {
+		t.Fatalf("protected handler seenProtected=%v", seenProtected)
 	}
 }

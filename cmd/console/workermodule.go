@@ -162,7 +162,42 @@ type identityCleanupStore interface {
 	CleanupExpiredInvitationsByExpiry(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupRevokedInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
 	CleanupSupersededInvitations(ctx context.Context, retention time.Duration, limit int) (int64, error)
-	PurgeSoftDeletedTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error)
+	EnsureTenantSoftDeleted(ctx context.Context, tenantID int64) error
+}
+
+// TenantPurgeStep 描述已软删除组织异步物理回收的一个有序域步骤。
+// 组合根按子表到父表的拓扑顺序显式装配，避免身份域反向硬编码外围业务表 SQL。
+type TenantPurgeStep struct {
+	Name       string
+	PurgeBatch func(ctx context.Context, tenantID int64, limit int) (int64, error)
+}
+
+func runTenantPurgeBatch(
+	ctx context.Context,
+	ensureSoftDeleted func(context.Context, int64) error,
+	steps []TenantPurgeStep,
+	tenantID int64,
+	limit int,
+) (int64, error) {
+	if tenantID <= 0 || limit <= 0 {
+		return 0, nil
+	}
+	if err := ensureSoftDeleted(ctx, tenantID); err != nil {
+		return 0, err
+	}
+	var deleted int64
+	for _, step := range steps {
+		remaining := limit - int(deleted)
+		if remaining <= 0 {
+			break
+		}
+		n, err := step.PurgeBatch(ctx, tenantID, remaining)
+		if err != nil {
+			return deleted, fmt.Errorf("purge tenant step %s: %w", step.Name, err)
+		}
+		deleted += n
+	}
+	return deleted, nil
 }
 
 type jobCleanupStore interface {
@@ -182,6 +217,7 @@ type auditPartitionStore interface {
 type coreWorkerModule struct {
 	store                coreCleanupStore
 	identity             identityCleanupStore
+	tenantPurgeSteps     []TenantPurgeStep
 	jobs                 jobCleanupStore
 	idempotency          idempotencyCleanupStore
 	audit                auditPartitionStore
@@ -203,6 +239,14 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	if m.identity == nil {
 		return errors.New("identity cleanup store is nil")
 	}
+	if len(m.tenantPurgeSteps) == 0 {
+		return errors.New("tenant purge steps must not be empty")
+	}
+	for i, step := range m.tenantPurgeSteps {
+		if step.Name == "" || step.PurgeBatch == nil {
+			return fmt.Errorf("tenant purge step[%d] is incomplete", i)
+		}
+	}
 	if m.jobs == nil {
 		return errors.New("job cleanup store is nil")
 	}
@@ -221,7 +265,7 @@ func (m coreWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 			return job.Permanent(errors.New("tenant.purge payload missing tenant_id"))
 		}
 		for range maxPurgeStatsBatchesPerRun {
-			n, err := m.identity.PurgeSoftDeletedTenantBatch(ctx, p.TenantID, purgeStatsBatchLimit)
+			n, err := runTenantPurgeBatch(ctx, m.identity.EnsureTenantSoftDeleted, m.tenantPurgeSteps, p.TenantID, purgeStatsBatchLimit)
 			if errors.Is(err, identitypg.ErrTenantNotSoftDeleted) {
 				return job.Skip("tenant is active or missing")
 			}

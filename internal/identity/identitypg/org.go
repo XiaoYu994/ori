@@ -12,6 +12,7 @@ import (
 	"ori/internal/audit"
 	"ori/internal/identity"
 	"ori/internal/pgtx"
+	"ori/internal/tenant"
 )
 
 const tenantPurgeJobKind = "tenant.purge"
@@ -67,38 +68,9 @@ FOR UPDATE`
 SET deleted_at = now()
 WHERE id = $1 AND deleted_at IS NULL`
 
-	softDeleteTenantDomainsSQL = `UPDATE domains
-SET deleted_at = now(),
-    updated_at = now()
-WHERE tenant_id = $1
-  AND deleted_at IS NULL
-RETURNING host`
-
-	softDeleteTenantLinksSQL = `UPDATE links AS l
-SET deleted_at = now(),
-    version = l.version + 1,
-    updated_at = now()
-FROM (
-    SELECT l2.id, COALESCE(d.host, '') AS domain_host
-    FROM links l2
-    LEFT JOIN domains d ON d.id = l2.domain_id AND d.tenant_id = l2.tenant_id
-    WHERE l2.tenant_id = $1
-      AND l2.deleted_at IS NULL
-      AND l2.banned_at IS NULL
-) AS target
-WHERE l.id = target.id
-RETURNING target.domain_host, l.code`
-
 	revokeTenantAPIKeysSQL = `UPDATE api_keys
 SET revoked_at = now()
 WHERE tenant_id = $1 AND revoked_at IS NULL`
-
-	disableTenantWebhooksSQL = `UPDATE webhooks
-SET enabled = FALSE,
-    disabled_reason = 'manual',
-    disabled_at = now(),
-    updated_at = now()
-WHERE tenant_id = $1 AND enabled = TRUE`
 
 	revokeTenantInvitationsSQL = `UPDATE invitations
 SET revoked_at = now()
@@ -123,47 +95,6 @@ WHERE id IN (
 	purgeTenantAPIKeysBatchSQL = `DELETE FROM api_keys
 WHERE id IN (
     SELECT id FROM api_keys WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
-
-	purgeTenantWebhookDeliveriesBatchSQL = `DELETE FROM webhook_deliveries
-WHERE id IN (
-    SELECT id FROM webhook_deliveries WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
-
-	purgeTenantWebhooksBatchSQL = `DELETE FROM webhooks
-WHERE id IN (
-    SELECT id FROM webhooks WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
-
-	purgeTenantImportJobErrorsBatchSQL = `DELETE FROM import_job_errors
-WHERE id IN (
-    SELECT id FROM import_job_errors WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
-
-	purgeTenantImportJobsBatchSQL = `DELETE FROM import_jobs
-WHERE id IN (
-    SELECT id FROM import_jobs WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
-
-	purgeTenantLinkTagsBatchSQL = `DELETE FROM link_tags
-WHERE tenant_id = $1
-  AND (link_id, tag_id) IN (
-    SELECT link_id, tag_id FROM link_tags WHERE tenant_id = $1 LIMIT $2
-)`
-
-	purgeTenantTagsBatchSQL = `DELETE FROM tags
-WHERE id IN (
-    SELECT id FROM tags WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
-
-	purgeTenantDomainsBatchSQL = `DELETE FROM domains
-WHERE id IN (
-    SELECT id FROM domains WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
-
-	purgeTenantIdempotencyKeysBatchSQL = `DELETE FROM idempotency_keys
-WHERE id IN (
-    SELECT id FROM idempotency_keys WHERE scope_kind = 'tenant' AND scope_id = $1 ORDER BY id ASC LIMIT $2
 )`
 )
 
@@ -362,25 +293,27 @@ func (s *Store) LeaveOrg(ctx context.Context, tenantID, actorUserID int64) error
 
 /*
 DeleteOrg 在单事务内软删除（解散）指定组织：
-锁定活跃租户 FOR UPDATE、复核调用者为 owner、精确比对确认组织名、设置 tenants.deleted_at，
-软删未封禁且未删除的短链（保留 banned_at IS NULL 以满足互斥约束）、吊销有效 API Key、
-停用已启用 Webhook、撤销待兑现邀请、写入 org.delete 审计日志，并入队 tenant.purge 异步清理任务。
+ 1. 仅允许当前 owner 执行，且需精确匹配当前组织名称（ConfirmName == orgName），且不得命中 ProtectedExternalIDs；
+ 2. 软删 tenants 行并吊销身份域活跃 API Key 与待兑现邀请；
+ 3. 写入 org.delete 必选审计日志、入队 tenant.purge 异步清理任务，并通过 pgtx.TxHook 派发 tenant.DeletedEvent
+    让外围模块（短链与域名、Webhook 等）同事务停用各自资源；
+ 4. 仅在数据库事务成功提交后执行各钩子通过 OnAfterCommit 注册的提交后动作（如清理跳转缓存）。
 */
-func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (identity.DeleteOrgResult, error) {
+func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) error {
 	if p.TenantID <= 0 {
-		return identity.DeleteOrgResult{}, identity.ErrOrgNotFound
+		return identity.ErrOrgNotFound
 	}
 	if p.ActorUserID <= 0 {
-		return identity.DeleteOrgResult{}, identity.ErrForbidden
+		return identity.ErrForbidden
 	}
 	if err := ctx.Err(); err != nil {
-		return identity.DeleteOrgResult{}, err
+		return err
 	}
 	if _, _, _, err := requireAuditMetaOrUser(ctx, p.ActorUserID); err != nil {
-		return identity.DeleteOrgResult{}, fmt.Errorf("delete org: %w", err)
+		return fmt.Errorf("delete org: %w", err)
 	}
 
-	var result identity.DeleteOrgResult
+	ev, afterCommit := tenant.NewDeletedEvent(p.TenantID)
 	err := s.withTenantTx(ctx, p.TenantID, nil, func(tx *sql.Tx) error {
 		var (
 			orgName    string
@@ -411,16 +344,7 @@ func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (iden
 		if _, err := tx.ExecContext(ctx, softDeleteTenantSQL, p.TenantID); err != nil {
 			return fmt.Errorf("delete org: soft delete tenant: %w", err)
 		}
-
-		affectedDomains, err := softDeleteTenantDomainsTx(ctx, tx, p.TenantID)
-		if err != nil {
-			return fmt.Errorf("delete org: %w", err)
-		}
-		affectedLinks, err := softDeleteTenantLinksTx(ctx, tx, p.TenantID)
-		if err != nil {
-			return fmt.Errorf("delete org: %w", err)
-		}
-		for _, q := range []string{revokeTenantAPIKeysSQL, disableTenantWebhooksSQL, revokeTenantInvitationsSQL} {
+		for _, q := range []string{revokeTenantAPIKeysSQL, revokeTenantInvitationsSQL} {
 			if _, err := tx.ExecContext(ctx, q, p.TenantID); err != nil {
 				return fmt.Errorf("delete org: cascade status: %w", err)
 			}
@@ -436,65 +360,52 @@ func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) (iden
 		}); err != nil {
 			return fmt.Errorf("delete org: %w", err)
 		}
-
-		result.AffectedLinks = affectedLinks
-		result.AffectedDomainHosts = affectedDomains
+		if err := s.dispatchTxHooks(ctx, tx, ev); err != nil {
+			return fmt.Errorf("delete org: %w", err)
+		}
 		return nil
 	})
 	if err != nil {
-		return identity.DeleteOrgResult{}, err
+		return err
 	}
-	return result, nil
+	for _, fn := range *afterCommit {
+		fn(ctx)
+	}
+	return nil
 }
 
-// PurgeSoftDeletedTenantBatch 分批清理已软删除组织的外围控制面与关联记录（保留审计日志与软删短链供保留期清理）。
-func (s *Store) PurgeSoftDeletedTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
-	if tenantID <= 0 || limit <= 0 {
-		return 0, nil
+// EnsureTenantSoftDeleted 校验目标组织已软删除，否则返回 ErrTenantNotSoftDeleted。
+func (s *Store) EnsureTenantSoftDeleted(ctx context.Context, tenantID int64) error {
+	if tenantID <= 0 {
+		return ErrTenantNotSoftDeleted
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return err
 	}
-
 	var deletedAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, selectTenantDeletedAtSQL, tenantID).Scan(&deletedAt)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !deletedAt.Valid) {
-		return 0, ErrTenantNotSoftDeleted
+		return ErrTenantNotSoftDeleted
 	}
 	if err != nil {
-		return 0, fmt.Errorf("purge soft deleted tenant: check tenant: %w", err)
+		return fmt.Errorf("ensure tenant soft-deleted: %w", err)
 	}
+	return nil
+}
 
-	var deleted int64
-	queries := []string{
+// PurgeTenantBatch 分批清理已软删除组织的身份本域关联记录（memberships、invitations、api_keys）。
+func (s *Store) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
+	if tenantID <= 0 || limit <= 0 {
+		return 0, nil
+	}
+	if err := s.EnsureTenantSoftDeleted(ctx, tenantID); err != nil {
+		return 0, err
+	}
+	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge identity tenant batch", []string{
 		purgeTenantMembershipsBatchSQL,
 		purgeTenantInvitationsBatchSQL,
 		purgeTenantAPIKeysBatchSQL,
-		purgeTenantWebhookDeliveriesBatchSQL,
-		purgeTenantWebhooksBatchSQL,
-		purgeTenantImportJobErrorsBatchSQL,
-		purgeTenantImportJobsBatchSQL,
-		purgeTenantLinkTagsBatchSQL,
-		purgeTenantTagsBatchSQL,
-		purgeTenantDomainsBatchSQL,
-		purgeTenantIdempotencyKeysBatchSQL,
-	}
-	for _, query := range queries {
-		remaining := limit - int(deleted)
-		if remaining <= 0 {
-			break
-		}
-		res, err := s.db.ExecContext(ctx, query, tenantID, remaining)
-		if err != nil {
-			return deleted, fmt.Errorf("purge soft deleted tenant: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return deleted, fmt.Errorf("purge soft deleted tenant rows: %w", err)
-		}
-		deleted += n
-	}
-	return deleted, nil
+	}, tenantID, limit)
 }
 
 func lockActorMembershipForUpdateTx(ctx context.Context, tx *sql.Tx, tenantID, actorUserID int64) (identity.Role, error) {
@@ -547,52 +458,4 @@ func lockTenantMembershipsOrderTx(ctx context.Context, tx *sql.Tx, tenantID, act
 		return false, "", 0, fmt.Errorf("lock memberships: %w", err)
 	}
 	return callerFound, callerRole, ownerCount, nil
-}
-
-func softDeleteTenantDomainsTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, softDeleteTenantDomainsSQL, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("soft delete domains: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var hosts []string
-	for rows.Next() {
-		var host string
-		if err := rows.Scan(&host); err != nil {
-			return nil, fmt.Errorf("soft delete domains: %w", err)
-		}
-		hosts = append(hosts, host)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("soft delete domains: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("soft delete domains: %w", err)
-	}
-	return hosts, nil
-}
-
-func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]identity.AffectedLink, error) {
-	rows, err := tx.QueryContext(ctx, softDeleteTenantLinksSQL, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("soft delete links: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var links []identity.AffectedLink
-	for rows.Next() {
-		var item identity.AffectedLink
-		if err := rows.Scan(&item.Host, &item.Code); err != nil {
-			return nil, fmt.Errorf("soft delete links: %w", err)
-		}
-		links = append(links, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("soft delete links: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("soft delete links: %w", err)
-	}
-	return links, nil
 }

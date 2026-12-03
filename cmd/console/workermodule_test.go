@@ -71,7 +71,10 @@ func (s *stubWorkerStore) CleanupRevokedInvitations(context.Context, time.Durati
 func (s *stubWorkerStore) CleanupSupersededInvitations(context.Context, time.Duration, int) (int64, error) {
 	return 0, nil
 }
-func (s *stubWorkerStore) PurgeSoftDeletedTenantBatch(context.Context, int64, int) (int64, error) {
+func (s *stubWorkerStore) EnsureTenantSoftDeleted(context.Context, int64) error {
+	return nil
+}
+func (s *stubWorkerStore) purgeStep(ctx context.Context, tenantID int64, limit int) (int64, error) {
 	s.tenantPurgeCalls++
 	return 0, nil
 }
@@ -170,6 +173,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		coreWorkerModule{
 			store:               store,
 			identity:            store,
+			tenantPurgeSteps:    []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
 			jobs:                store,
 			idempotency:         store,
 			audit:               store,
@@ -305,6 +309,7 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 		coreWorkerModule{
 			store:               store,
 			identity:            store,
+			tenantPurgeSteps:    []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
 			jobs:                store,
 			idempotency:         store,
 			audit:               store,
@@ -394,19 +399,32 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 
 type tenantPurgeFuncStore struct {
 	stubWorkerStore
-	purgeFn func(ctx context.Context, tenantID int64, limit int) (int64, error)
+	ensureFn func(ctx context.Context, tenantID int64) error
+	purgeFn  func(ctx context.Context, tenantID int64, limit int) (int64, error)
 }
 
-func (s *tenantPurgeFuncStore) PurgeSoftDeletedTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
+func (s *tenantPurgeFuncStore) EnsureTenantSoftDeleted(ctx context.Context, tenantID int64) error {
+	if s.ensureFn != nil {
+		return s.ensureFn(ctx, tenantID)
+	}
+	return nil
+}
+
+func (s *tenantPurgeFuncStore) purgeStep(ctx context.Context, tenantID int64, limit int) (int64, error) {
 	s.tenantPurgeCalls++
-	return s.purgeFn(ctx, tenantID, limit)
+	if s.purgeFn != nil {
+		return s.purgeFn(ctx, tenantID, limit)
+	}
+	return 0, nil
 }
 
 func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
-	t.Run("missing tenant_id returns permanent without touching store", func(t *testing.T) {
-		store := &stubWorkerStore{}
+	t.Run("missing tenant_id returns permanent without touching store or steps", func(t *testing.T) {
+		store := &tenantPurgeFuncStore{}
 		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
-			store: store, identity: store, jobs: store, idempotency: store, audit: store,
+			store: store, identity: store,
+			tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
+			jobs:             store, idempotency: store, audit: store,
 			cleanupInterval: time.Hour, auditRetentionDays: 180,
 		})
 		if err != nil {
@@ -421,14 +439,16 @@ func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
 		}
 	})
 
-	t.Run("active or missing tenant returns job.Skip", func(t *testing.T) {
+	t.Run("active or missing tenant returns job.Skip with zero downstream step calls", func(t *testing.T) {
 		store := &tenantPurgeFuncStore{
-			purgeFn: func(context.Context, int64, int) (int64, error) {
-				return 0, identitypg.ErrTenantNotSoftDeleted
+			ensureFn: func(context.Context, int64) error {
+				return identitypg.ErrTenantNotSoftDeleted
 			},
 		}
 		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
-			store: store, identity: store, jobs: store, idempotency: store, audit: store,
+			store: store, identity: store,
+			tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
+			jobs:             store, idempotency: store, audit: store,
 			cleanupInterval: time.Hour, auditRetentionDays: 180,
 		})
 		if err != nil {
@@ -437,6 +457,9 @@ func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
 		err = assembled.handlers[job.KindTenantPurge](context.Background(), job.Job{Payload: []byte(`{"tenant_id":5}`)})
 		if !job.IsSkipped(err) {
 			t.Fatalf("err = %v, want job.Skip", err)
+		}
+		if store.tenantPurgeCalls != 0 {
+			t.Fatalf("downstream step calls = %d, want 0", store.tenantPurgeCalls)
 		}
 	})
 
@@ -447,7 +470,9 @@ func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
 			},
 		}
 		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
-			store: store, identity: store, jobs: store, idempotency: store, audit: store,
+			store: store, identity: store,
+			tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
+			jobs:             store, idempotency: store, audit: store,
 			cleanupInterval: time.Hour, auditRetentionDays: 180,
 		})
 		if err != nil {
@@ -462,6 +487,60 @@ func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
 			t.Fatalf("tenantPurgeCalls = %d, want %d", store.tenantPurgeCalls, maxPurgeStatsBatchesPerRun)
 		}
 	})
+
+	t.Run("ordered steps share remaining budget and short-circuit on step error", func(t *testing.T) {
+		var (
+			order       []string
+			gotLimits   []int
+			thirdCalls  int
+			stepFailure = errors.New("db write timeout")
+		)
+		steps := []TenantPurgeStep{
+			{
+				Name: "first",
+				PurgeBatch: func(_ context.Context, _ int64, limit int) (int64, error) {
+					order = append(order, "first")
+					gotLimits = append(gotLimits, limit)
+					return 4, nil
+				},
+			},
+			{
+				Name: "second",
+				PurgeBatch: func(_ context.Context, _ int64, limit int) (int64, error) {
+					order = append(order, "second")
+					gotLimits = append(gotLimits, limit)
+					return 6, nil
+				},
+			},
+			{
+				Name: "third",
+				PurgeBatch: func(_ context.Context, _ int64, limit int) (int64, error) {
+					thirdCalls++
+					order = append(order, "third")
+					gotLimits = append(gotLimits, limit)
+					return 0, nil
+				},
+			},
+		}
+		n, err := runTenantPurgeBatch(context.Background(), func(context.Context, int64) error { return nil }, steps, 9, 10)
+		if err != nil || n != 10 {
+			t.Fatalf("runTenantPurgeBatch = (%d, %v), want (10, nil)", n, err)
+		}
+		if !slices.Equal(order, []string{"first", "second"}) || !slices.Equal(gotLimits, []int{10, 6}) || thirdCalls != 0 {
+			t.Fatalf("order=%v limits=%v thirdCalls=%d, want [first second]/[10 6]/0", order, gotLimits, thirdCalls)
+		}
+
+		var afterErrCalls int
+		errSteps := []TenantPurgeStep{
+			{Name: "partial_ok", PurgeBatch: func(context.Context, int64, int) (int64, error) { return 2, nil }},
+			{Name: "broken", PurgeBatch: func(context.Context, int64, int) (int64, error) { return 0, stepFailure }},
+			{Name: "unreached", PurgeBatch: func(context.Context, int64, int) (int64, error) { afterErrCalls++; return 1, nil }},
+		}
+		nErr, err := runTenantPurgeBatch(context.Background(), func(context.Context, int64) error { return nil }, errSteps, 9, 10)
+		if !errors.Is(err, stepFailure) || !strings.Contains(err.Error(), "broken") || nErr != 2 || afterErrCalls != 0 {
+			t.Fatalf("short-circuit = (%d, %v, afterErrCalls=%d)", nErr, err, afterErrCalls)
+		}
+	})
 }
 
 func TestAssembleWorkerModulesValidation(t *testing.T) {
@@ -473,23 +552,27 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 	}{
 		{
 			name:    "nil core store",
-			modules: []WorkerModule{coreWorkerModule{identity: store, jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{identity: store, tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}}, jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil identity store",
-			modules: []WorkerModule{coreWorkerModule{store: store, jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{store: store, tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}}, jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+		},
+		{
+			name:    "empty tenant purge steps",
+			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, jobs: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil job store",
-			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}}, idempotency: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil idempotency store",
-			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, jobs: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}}, jobs: store, audit: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil audit store",
-			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, jobs: store, idempotency: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
+			modules: []WorkerModule{coreWorkerModule{store: store, identity: store, tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}}, jobs: store, idempotency: store, cleanupInterval: time.Hour, auditRetentionDays: 180}},
 		},
 		{
 			name:    "nil otp cleaner",
