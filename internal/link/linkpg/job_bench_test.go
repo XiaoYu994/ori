@@ -17,6 +17,7 @@ import (
 	"ori/internal/identity/identitypg"
 	"ori/internal/link"
 	"ori/internal/link/linkcache"
+	"ori/internal/pgtx"
 	"ori/internal/platform/job"
 	"ori/internal/platform/job/jobpg"
 	"ori/internal/platform/redisdb"
@@ -50,10 +51,10 @@ func BenchmarkEnqueueInCreate(b *testing.B) {
 	b.Run("link_only_baseline", func(b *testing.B) {
 		const linkOnlySQL = `WITH quota AS (
     UPDATE tenants
-    SET link_usage = (` + effectiveUsageSQL + `) + 1,
-        link_usage_month = GREATEST(link_usage_month, ` + currentMonthSQL + `)
+    SET link_usage = (` + pgtx.EffectiveLinkUsageSQL + `) + 1,
+        link_usage_month = GREATEST(link_usage_month, ` + pgtx.CurrentMonthSQL + `)
     WHERE id = $4
-      AND (` + effectiveUsageSQL + `) < link_quota
+      AND (` + pgtx.EffectiveLinkUsageSQL + `) < link_quota
     RETURNING 1
 )
 INSERT INTO links (code, url, expires_at, tenant_id)

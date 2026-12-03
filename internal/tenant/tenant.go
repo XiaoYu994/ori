@@ -21,3 +21,8 @@ type Tenant struct {
 	ExternalID string
 	RateLimit  int
 }
+
+// Entitlements 返回该租户当前生效的业务权益快照。
+func (t Tenant) Entitlements() Entitlements {
+	return DefaultEntitlements()
+}

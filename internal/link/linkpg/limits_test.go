@@ -11,6 +11,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
 	"ori/internal/link"
+	"ori/internal/pgtx"
 	"ori/internal/tenant"
 )
 
@@ -31,7 +32,7 @@ func setTenantUsage(t *testing.T, store *Store, tenantID, usage int64, monthOffs
 	t.Helper()
 	query := `UPDATE tenants
 SET link_usage = $2,
-    link_usage_month = (` + currentMonthSQL + ` + make_interval(months => $3::int))::date
+    link_usage_month = (` + pgtx.CurrentMonthSQL + ` + make_interval(months => $3::int))::date
 WHERE id = $1`
 	if _, err := store.db.Exec(query, tenantID, usage, monthOffset); err != nil {
 		t.Fatalf("set tenant usage: %v", err)
@@ -54,7 +55,7 @@ func monthAtOffset(t *testing.T, store *Store, offset int) string {
 	t.Helper()
 	var got time.Time
 	if err := store.db.QueryRow(
-		`SELECT (`+currentMonthSQL+` + make_interval(months => $1::int))::date`, offset).Scan(&got); err != nil {
+		`SELECT (`+pgtx.CurrentMonthSQL+` + make_interval(months => $1::int))::date`, offset).Scan(&got); err != nil {
 		t.Fatalf("query month: %v", err)
 	}
 	return got.UTC().Format(time.DateOnly)

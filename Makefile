@@ -382,7 +382,8 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^go\.opentelemetry\.io/'; \
 	check_internal_allow ./internal/pgtx \
 		ori/internal/platform/pgdb \
-		ori/internal/audit; \
+		ori/internal/audit \
+		ori/internal/tenant; \
 	check_absent ./internal/pgtx \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/prometheus/' \
@@ -406,7 +407,8 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 	check_internal_allow ./internal/audit/auditpg \
 		ori/internal/audit \
 		ori/internal/platform/pgdb \
-		ori/internal/pgtx; \
+		ori/internal/pgtx \
+		ori/internal/tenant; \
 	check_absent ./internal/audit/auditpg \
 		'^github\.com/redis/go-redis' \
 		'^github\.com/prometheus/' \

@@ -81,11 +81,6 @@ FROM import_jobs
 WHERE id = $1 AND tenant_id = $2
 FOR UPDATE`
 
-	lockTenantQuotaForBulkImportSQL = `SELECT link_quota, (` + pgtx.EffectiveLinkUsageSQL + `) AS effective_usage
-FROM tenants
-WHERE id = $1 AND deleted_at IS NULL
-FOR UPDATE`
-
 	lockTagsByLowerNameForBulkImportSQL = `SELECT id, name, color
 FROM tags
 WHERE tenant_id = $1 AND lower(name) = ANY($2::text[])
@@ -97,11 +92,6 @@ SELECT u.code, u.url, u.title, u.expires_at, $1, $2
 FROM unnest($3::text[], $4::text[], $5::text[], $6::timestamptz[]) AS u(code, url, title, expires_at)
 ON CONFLICT (COALESCE(domain_id, 0), code) DO NOTHING
 RETURNING id, code, url, title, expires_at, created_at, version`
-
-	consumeTenantLinkQuotaBatchSQL = `UPDATE tenants
-SET link_usage = (` + pgtx.EffectiveLinkUsageSQL + `) + $2,
-    link_usage_month = GREATEST(link_usage_month, ` + pgtx.CurrentMonthSQL + `)
-WHERE id = $1`
 
 	insertLinkTagsBatchUnnestSQL = `INSERT INTO link_tags (tenant_id, link_id, tag_id)
 SELECT $1, lt.link_id, lt.tag_id
@@ -208,15 +198,28 @@ func WithTxHooks(hooks ...pgtx.TxHook) StoreOption {
 	}
 }
 
+// WithQuotaAllocator 替换事务内短链配额分配策略；nil 策略会被忽略。
+func WithQuotaAllocator(a pgtx.LinkQuotaAllocator) StoreOption {
+	return func(s *Store) {
+		if a != nil {
+			s.quota = a
+		}
+	}
+}
+
 // Store 提供 CSV 批量导入作业与失败明细的 PostgreSQL 仓储实现（租户表受 RLS 约束，清理任务以表所有者运行）。
 type Store struct {
 	db      *sql.DB
 	txHooks []pgtx.TxHook
+	quota   pgtx.LinkQuotaAllocator
 }
 
 // NewStore 构造 bulkimport PostgreSQL 仓储实例。
 func NewStore(db *sql.DB, opts ...StoreOption) *Store {
-	s := &Store{db: db}
+	s := &Store{
+		db:    db,
+		quota: pgtx.MonthlyColumnQuotaAllocator{},
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -579,15 +582,9 @@ func (s *Store) ProcessChunk(
 
 		var createdLinks []link.Link
 		if len(validRows) > 0 {
-			var (
-				linkQuota      int
-				effectiveUsage int
-			)
-			if qErr := tx.QueryRowContext(ctx, lockTenantQuotaForBulkImportSQL, tenantID).Scan(&linkQuota, &effectiveUsage); qErr != nil {
-				if errors.Is(qErr, sql.ErrNoRows) {
-					return tenant.ErrNotFound
-				}
-				return fmt.Errorf("process import chunk: lock tenant quota: %w", qErr)
+			snap, qErr := s.quota.LockSnapshot(ctx, tx, tenantID)
+			if qErr != nil {
+				return qErr
 			}
 
 			tagMap, tagErr := loadTagsForBulkImportTx(ctx, tx, tenantID, collectUniqueLowerTags(validRows))
@@ -596,14 +593,14 @@ func (s *Store) ProcessChunk(
 			}
 
 			admitted := make([]admittedImportRow, 0, len(validRows))
-			remaining := max(linkQuota-effectiveUsage, 0)
+			remaining := snap.Remaining()
 			for _, vr := range validRows {
 				resolvedTags, missingTag := resolveRowTags(vr.TagNames, tagMap)
 				if missingTag != "" {
 					failures = append(failures, newRowFailureFromValidated(vr, "TAG_NOT_FOUND", "tag not found: "+missingTag))
 					continue
 				}
-				if len(admitted) >= remaining {
+				if int64(len(admitted)) >= remaining {
 					failures = append(failures, newRowFailureFromValidated(vr, "LINK_QUOTA_EXCEEDED", link.ErrQuotaExceeded.Error()))
 					continue
 				}
@@ -621,8 +618,8 @@ func (s *Store) ProcessChunk(
 				createdLinks = inserted
 
 				if len(createdLinks) > 0 {
-					if _, uErr := tx.ExecContext(ctx, consumeTenantLinkQuotaBatchSQL, tenantID, len(createdLinks)); uErr != nil {
-						return fmt.Errorf("process import chunk: consume quota: %w", uErr)
+					if uErr := s.quota.ConsumeBatch(ctx, tx, tenantID, len(createdLinks)); uErr != nil {
+						return uErr
 					}
 					if len(linkTagsToInsert.linkIDs) > 0 {
 						if _, tErr := tx.ExecContext(ctx, insertLinkTagsBatchUnnestSQL, tenantID, linkTagsToInsert.linkIDs, linkTagsToInsert.tagIDs); tErr != nil {

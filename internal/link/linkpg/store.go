@@ -25,21 +25,6 @@ import (
 const (
 	linksTable = "links"
 
-	currentMonthSQL = pgtx.CurrentMonthSQL
-
-	effectiveUsageSQL = pgtx.EffectiveLinkUsageSQL
-
-	/*
-		claimLinkQuotaSQL 在租户事务内原子占一个本月配额，并同步推进用量月份。
-		租户不存在或本月配额已满时返回 0 行，由 checkCreateQuotaTx 区分原因，
-		在无数据库外键约束下守住应用层引用完整性。
-	*/
-	claimLinkQuotaSQL = `UPDATE tenants
-SET link_usage = (` + effectiveUsageSQL + `) + 1,
-    link_usage_month = GREATEST(link_usage_month, ` + currentMonthSQL + `)
-WHERE id = $1
-  AND (` + effectiveUsageSQL + `) < link_quota`
-
 	insertLinkRowSQL = `INSERT INTO links (domain_id, code, url, title, expires_at, tenant_id, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING id, version, created_at`
@@ -49,9 +34,6 @@ FROM domains
 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL
 FOR SHARE`
 
-	// quotaExceededSQL 只在扣配额返回 0 行时执行，用同一有效已用量表达式区分配额不足与租户不存在。
-	quotaExceededSQL = `SELECT (` + effectiveUsageSQL + `) >= link_quota FROM tenants WHERE id = $1`
-
 	/*
 		maxCodeAttempts 是短码冲突或跨月竞态时的最大重试次数。
 		8 位 Base62 约有 2.18e14 种组合；已有 100 万条链接时，单次碰撞概率约为 4.6e-9，
@@ -60,10 +42,7 @@ FOR SHARE`
 	maxCodeAttempts = 5
 )
 
-var (
-	errCreateCodeCollision = errors.New("code collision")
-	errCreateQuotaRaced    = errors.New("quota check raced")
-)
+var errCreateCodeCollision = errors.New("code collision")
 
 var (
 	isUniqueConstraintViolation = pgdb.IsUniqueConstraintViolation
@@ -94,6 +73,15 @@ func WithAnalytics(enabled bool) StoreOption {
 	}
 }
 
+// WithQuotaAllocator 替换事务内月度短链配额分配策略；nil 策略会被忽略。
+func WithQuotaAllocator(a pgtx.LinkQuotaAllocator) StoreOption {
+	return func(s *Store) {
+		if a != nil {
+			s.quota = a
+		}
+	}
+}
+
 func (s *Store) dispatchTxHooks(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
 	return pgtx.DispatchHooks(ctx, tx, s.txHooks, ev)
 }
@@ -109,6 +97,7 @@ type Store struct {
 	generate         func() (string, error)
 	txHooks          []pgtx.TxHook
 	analyticsEnabled bool
+	quota            pgtx.LinkQuotaAllocator
 }
 
 // NewStore 包装已打开的连接池并按需挂载可选扩展钩子。
@@ -118,6 +107,7 @@ func NewStore(db *sql.DB, opts ...StoreOption) *Store {
 		db:               db,
 		generate:         link.GenerateCode,
 		analyticsEnabled: true,
+		quota:            pgtx.MonthlyColumnQuotaAllocator{},
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -206,7 +196,10 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 			createdTags    []link.TagSummary
 		)
 		err = s.withTenantTx(ctx, l.TenantID, nil, func(tx *sql.Tx) error {
-			if err := claimLinkQuotaTx(ctx, tx, l.TenantID); err != nil {
+			if err := s.quota.ReserveOne(ctx, tx, l.TenantID); err != nil {
+				if errors.Is(err, tenant.ErrQuotaExceeded) {
+					return link.ErrQuotaExceeded
+				}
 				return err
 			}
 			var domainHost string
@@ -293,42 +286,13 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 			l.Tags = createdTags
 			return nil
 		}
-		if errors.Is(err, errCreateCodeCollision) || errors.Is(err, errCreateQuotaRaced) {
+		if errors.Is(err, errCreateCodeCollision) || errors.Is(err, pgtx.ErrQuotaCheckRaced) {
 			lastRetryErr = err
 			continue
 		}
 		return err
 	}
 	return fmt.Errorf("insert link: %w after %d attempts", lastRetryErr, maxCodeAttempts)
-}
-
-func claimLinkQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64) error {
-	res, err := tx.ExecContext(ctx, claimLinkQuotaSQL, tenantID)
-	if err != nil {
-		return fmt.Errorf("insert link: claim quota: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("insert link: claim quota rows: %w", err)
-	}
-	if n > 0 {
-		return nil
-	}
-	exceeded, exists, err := checkCreateQuotaTx(ctx, tx, tenantID)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return tenant.ErrNotFound
-	}
-	if exceeded {
-		return link.ErrQuotaExceeded
-	}
-	/*
-		扣配额返回 0 行但补查时未满：两条语句之间配额被调高，或正好跨月。
-		交由外层回滚并重试，区分于短码碰撞。
-	*/
-	return errCreateQuotaRaced
 }
 
 func insertLinkRowTx(ctx context.Context, tx *sql.Tx, domainID *int64, code string, customCode bool, l *link.Link, createdBy *int64) (int64, int, time.Time, error) {
@@ -357,18 +321,4 @@ func insertLinkRowTx(ctx context.Context, tx *sql.Tx, domainID *int64, code stri
 		return 0, 0, time.Time{}, fmt.Errorf("insert link: %w", err)
 	}
 	return createdID, createdVersion, createdAt.UTC(), nil
-}
-
-/*
-checkCreateQuotaTx 用和扣配额语句相同的「有效已用量」区分租户不存在与本月配额已满。
-*/
-func checkCreateQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64) (exceeded, exists bool, err error) {
-	err = tx.QueryRowContext(ctx, quotaExceededSQL, tenantID).Scan(&exceeded)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, fmt.Errorf("check link quota: %w", err)
-	}
-	return exceeded, true, nil
 }
