@@ -244,6 +244,9 @@ WHERE tenant_id = $1 AND action = $2 AND target_type = $3 AND target_id = $4`,
 
 func TestStoreCleanupStaleAndExpiredAndExplainAnalyze(t *testing.T) {
 	db, tenantID, _ := openTestDB(t)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `TRUNCATE import_jobs, import_job_errors RESTART IDENTITY`)
+	})
 	store := NewStore(db)
 	ctx := context.Background()
 
