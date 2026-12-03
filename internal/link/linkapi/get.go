@@ -27,9 +27,14 @@ func (h *linkHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	domainID, err := parseOptionalDomainID(r.URL.Query().Get("domain_id"))
+	if err != nil {
+		console.WriteMappedError(h.logger, w, r, "parse domain_id", err)
+		return
+	}
 	logx.SetResource(r.Context(), "link", code)
 
-	got, err := h.admin.GetForTenant(r.Context(), p.Tenant.ID, code, nil)
+	got, err := h.admin.GetForTenant(r.Context(), p.Tenant.ID, code, domainID)
 	if err != nil {
 		h.handleAdminStoreError(w, r, "get link", err, code)
 		return

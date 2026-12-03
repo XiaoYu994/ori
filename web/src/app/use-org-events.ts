@@ -20,6 +20,8 @@ export type OrgSSEEvent = components['schemas']['SSEEvent'];
 export type OrgSSEEventType = components['schemas']['SSEEventType'];
 
 const KNOWN_SSE_EVENT_TYPES = new Set<string>([
+  'domain.verified',
+  'domain.verify_failed',
   'link.bulk_import.progress',
   'link.bulk_import.completed',
   'link.bulk_import.failed',
@@ -226,6 +228,16 @@ export function useOrgEvents(orgId: number, enabled: boolean): void {
         void queryClient.invalidateQueries({ queryKey: webhookKeys.list(orgId) });
         void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
         toast.warning(ev.summary);
+        break;
+
+      case 'domain.verified':
+        void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+        toast.success(ev.summary);
+        break;
+
+      case 'domain.verify_failed':
+        void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+        toast.error(ev.summary);
         break;
     }
   }

@@ -26,9 +26,14 @@ func (h *linkHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	domainID, err := parseOptionalDomainID(r.URL.Query().Get("domain_id"))
+	if err != nil {
+		console.WriteMappedError(h.logger, w, r, "parse domain_id", err)
+		return
+	}
 	logx.SetResource(r.Context(), "link", code)
 
-	if _, err := h.admin.Delete(r.Context(), p.Tenant.ID, code, nil); err != nil {
+	if _, err := h.admin.Delete(r.Context(), p.Tenant.ID, code, domainID); err != nil {
 		h.handleAdminStoreError(w, r, "delete link", err, code)
 		return
 	}
@@ -52,9 +57,14 @@ func (h *linkHandler) handleRestore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	domainID, err := parseOptionalDomainID(r.URL.Query().Get("domain_id"))
+	if err != nil {
+		console.WriteMappedError(h.logger, w, r, "parse domain_id", err)
+		return
+	}
 	logx.SetResource(r.Context(), "link", code)
 
-	restored, err := h.admin.Restore(r.Context(), p.Tenant.ID, code, nil)
+	restored, err := h.admin.Restore(r.Context(), p.Tenant.ID, code, domainID)
 	if err != nil {
 		h.handleAdminStoreError(w, r, "restore link", err, code)
 		return
@@ -84,9 +94,14 @@ func (h *linkHandler) handlePermanentDelete(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	domainID, err := parseOptionalDomainID(r.URL.Query().Get("domain_id"))
+	if err != nil {
+		console.WriteMappedError(h.logger, w, r, "parse domain_id", err)
+		return
+	}
 	logx.SetResource(r.Context(), "link", code)
 
-	if _, err := h.admin.PermanentDelete(r.Context(), p.Tenant.ID, code, nil); err != nil {
+	if _, err := h.admin.PermanentDelete(r.Context(), p.Tenant.ID, code, domainID); err != nil {
 		h.handleAdminStoreError(w, r, "permanent delete link", err, code)
 		return
 	}

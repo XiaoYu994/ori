@@ -392,6 +392,25 @@ func TestEventsStreamAuthTenantIsolationRBACAndLastEventID(t *testing.T) {
 		}
 	}
 
+	// 发布域名校验完成事件：admin、member、links:read API Key 应收到。
+	if err := broker.Publish(context.Background(), events.Event{
+		ID:           "evt-dom-1",
+		Type:         events.EventDomainVerified,
+		TenantID:     1,
+		ResourceType: events.ResourceDomain,
+		ResourceID:   "5",
+		Summary:      "domain verified: go.acme.com",
+		Data:         map[string]any{"host": "go.acme.com", "status": "verified"},
+	}); err != nil {
+		t.Fatalf("Publish domain event: %v", err)
+	}
+	for name, r := range map[string]*bufio.Reader{"admin": adminR, "member": memberR, "apikey": keyR} {
+		got := readNextSSEFrameWithTimeout(t, r, time.Second)
+		if got.Event != string(events.EventDomainVerified) || got.ID != "evt-dom-1" {
+			t.Fatalf("%s domain frame = %+v, want evt-dom-1", name, got)
+		}
+	}
+
 	// 租户 2 不应收到任何租户 1 的事件。
 	otherCh := make(chan sseFrame, 1)
 	go func() {

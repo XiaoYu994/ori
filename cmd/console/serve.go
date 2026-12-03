@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -182,6 +183,35 @@ func runServe(cliOpts serveCLIOptions) error {
 	if m := linkapi.NewLinksModule(store, linkapi.WithTitleFetcher(titleFetcher)); m != nil {
 		modules = append(modules, m)
 	}
+	var domainOpts []linkapi.DomainsOption
+	if cachedStore != nil {
+		domainOpts = append(domainOpts, linkapi.WithDomainCacheInvalidator(cachedStore))
+	}
+	var reservedHosts []string
+	consoleHost := extractNormalizedURLHost(cfg.PublicURL)
+	publicBaseHost := extractNormalizedURLHost(cfg.PublicBaseURL)
+	if consoleHost != "" {
+		reservedHosts = append(reservedHosts, consoleHost)
+	}
+	if publicBaseHost != "" {
+		reservedHosts = append(reservedHosts, publicBaseHost)
+	}
+	if len(reservedHosts) > 0 {
+		domainOpts = append(domainOpts, linkapi.WithReservedDomainHosts(reservedHosts...))
+	}
+	cnameTarget := publicBaseHost
+	if !link.IsCustomDomainHost(cnameTarget) {
+		cnameTarget = ""
+	}
+	if cnameTarget == "" && link.IsCustomDomainHost(consoleHost) {
+		cnameTarget = consoleHost
+	}
+	if cnameTarget != "" {
+		domainOpts = append(domainOpts, linkapi.WithDomainCNAMETarget(cnameTarget))
+	}
+	if m := linkapi.NewDomainsModule(pgStore, domainOpts...); m != nil {
+		modules = append(modules, m)
+	}
 	if m := analyticsConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
 		modules = append(modules, m)
 	}
@@ -313,6 +343,18 @@ func runServe(cliOpts serveCLIOptions) error {
 		ShutdownTimeout: cfg.ShutdownTimeout,
 		OnShutdown:      srv.SetDraining,
 	})
+}
+
+func extractNormalizedURLHost(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	return link.NormalizeRequestHost(u.Host)
 }
 
 /*

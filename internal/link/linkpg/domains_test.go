@@ -52,9 +52,12 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 		t.Fatalf("CreateDomain 3rd error = %v, want ErrDomainLimitExceeded", err)
 	}
 
-	// 跨租户不可见。
+	// 跨租户不可见；GetDomainForVerify 可按 ID 读取供后台 DNS worker 使用。
 	if _, err := store.GetDomain(ctx, tenantB, dom.ID); !errors.Is(err, link.ErrDomainNotFound) {
 		t.Fatalf("GetDomain other tenant = %v, want ErrDomainNotFound", err)
+	}
+	if workerDom, err := store.GetDomainForVerify(context.Background(), dom.ID); err != nil || workerDom.Host != "go.acme.com" {
+		t.Fatalf("GetDomainForVerify = (%+v, %v), want go.acme.com", workerDom, err)
 	}
 
 	// 2. 验证状态流转：failed（含超长错误 UTF-8 安全截断）-> RequestDomainVerify 重置 pending -> verified。
@@ -119,6 +122,9 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 	}
 	if ok, err := store.IsVerifiedDomain(ctx, "go.acme.com"); err != nil || ok {
 		t.Fatalf("IsVerifiedDomain after delete = (%v, %v), want (false, nil)", ok, err)
+	}
+	if _, err := store.GetDomainForVerify(context.Background(), dom.ID); !errors.Is(err, link.ErrDomainNotFound) {
+		t.Fatalf("GetDomainForVerify after delete = %v, want ErrDomainNotFound", err)
 	}
 
 	// 封禁链接不能同时 deleted_at IS NOT NULL，且域名下短链对跳转失效。

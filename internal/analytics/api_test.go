@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -242,6 +243,8 @@ func TestStatsBadRangeAndInvalidCode(t *testing.T) {
 		{"too wide daily", "?from=2026-01-01T00:00:00Z&to=2026-06-01T00:00:00Z", "must not exceed 90 days"},
 		{"hourly from after to", "?granularity=hour&from=2026-11-08T12:00:00Z&to=2026-11-08T10:00:00Z", "from must not be after to"},
 		{"too wide hourly", "?granularity=hour&from=2026-11-01T00:00:00Z&to=2026-11-10T00:00:00Z", "must not exceed 168 hours"},
+		{"negative domain_id", "?domain_id=-1", "invalid domain_id"},
+		{"non-numeric domain_id", "?domain_id=abc", "invalid domain_id"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -259,6 +262,26 @@ func TestStatsBadRangeAndInvalidCode(t *testing.T) {
 	badCodeRec := doAPIRequest(t, handler, http.MethodGet, "/api/v1/links/x/stats")
 	if badCodeRec.Code != http.StatusNotFound || reader.calls != 0 {
 		t.Fatalf("invalid code = (%d, calls=%d), want (404, 0)", badCodeRec.Code, reader.calls)
+	}
+
+	// domain_id=0 / 正整数透传到 Store；ErrAmbiguousCode 映射 409 LINK_CODE_AMBIGUOUS。
+	for _, rawID := range []string{"0", "5"} {
+		var gotDomainID *int64
+		passReader := &stubStatsReader{fn: func(_ context.Context, _ int64, _ string, opts StatsOptions) (*Stats, error) {
+			gotDomainID = opts.DomainID
+			return &Stats{Code: "AbC123xy", Granularity: StatsGranularityDay, From: opts.From, To: opts.To}, nil
+		}}
+		rec := doAPIRequest(t, newStatsTestHandler(passReader), http.MethodGet, "/api/v1/links/AbC123xy/stats?domain_id="+rawID)
+		if rec.Code != http.StatusOK || gotDomainID == nil || fmt.Sprintf("%d", *gotDomainID) != rawID {
+			t.Fatalf("domain_id=%s -> status=%d gotDomainID=%v", rawID, rec.Code, gotDomainID)
+		}
+	}
+	ambigReader := &stubStatsReader{fn: func(context.Context, int64, string, StatsOptions) (*Stats, error) {
+		return nil, link.ErrAmbiguousCode
+	}}
+	ambigRec := doAPIRequest(t, newStatsTestHandler(ambigReader), http.MethodGet, "/api/v1/links/AbC123xy/stats")
+	if ambigRec.Code != http.StatusConflict || !strings.Contains(ambigRec.Body.String(), console.CodeLinkCodeAmbiguous) {
+		t.Fatalf("ambiguous stats = (%d, %s), want 409 LINK_CODE_AMBIGUOUS", ambigRec.Code, ambigRec.Body.String())
 	}
 }
 

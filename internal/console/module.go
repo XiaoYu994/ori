@@ -35,6 +35,8 @@ const (
 	ModuleBulkImport = "bulk_import"
 	// ModuleEvents 是跨副本 SSE 实时事件流推送模块名。
 	ModuleEvents = "events"
+	// ModuleDomains 是自定义品牌域名绑定与 DNS 验证模块名。
+	ModuleDomains = "domains"
 )
 
 /*

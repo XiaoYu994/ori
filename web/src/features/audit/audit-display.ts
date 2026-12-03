@@ -41,6 +41,9 @@ export const ACTION_META: Record<AuditAction, { label: string; variant: BadgePro
   'webhook.rotate_secret': { label: '更换 Webhook 密钥', variant: 'secondary' },
   'webhook.test': { label: '发送 Webhook 测试', variant: 'outline' },
   'webhook.auto_disable': { label: '自动暂停 Webhook', variant: 'destructive' },
+  'domain.create': { label: '添加域名', variant: 'success' },
+  'domain.verify': { label: '验证域名', variant: 'secondary' },
+  'domain.delete': { label: '删除域名', variant: 'destructive' },
 };
 
 export const LINK_ACTIONS: readonly AuditAction[] = [
@@ -84,6 +87,10 @@ export const ACTION_GROUPS: ReadonlyArray<{ label: string; actions: AuditAction[
     ],
   },
   {
+    label: '自定义域名',
+    actions: ['domain.create', 'domain.verify', 'domain.delete'],
+  },
+  {
     label: '组织与配额',
     actions: ['org.create', 'org.update', 'org.delete', 'member.leave', 'tenant.limits_update'],
   },
@@ -98,12 +105,14 @@ export const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   invitation: '邀请',
   api_key: 'API Key',
   webhook: 'Webhook',
+  domain: '域名',
 };
 
 export const TARGET_TYPES: readonly AuditTargetType[] = [
   'link',
   'import_job',
   'tag',
+  'domain',
   'member',
   'invitation',
   'api_key',
@@ -120,11 +129,13 @@ export const META_FILTER_KEY_LABELS: Record<AuditMetaFilterKey, string> = {
   role: '角色',
   delivery_id: '投递编号',
   disabled_reason: '停用原因',
+  host: '域名',
 };
 
 export const META_FILTER_KEYS: readonly AuditMetaFilterKey[] = [
   'previous_url',
   'url',
+  'host',
   'reason',
   'source',
   'email',

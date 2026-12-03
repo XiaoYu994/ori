@@ -179,6 +179,29 @@ func (s *Store) GetDomain(ctx context.Context, tenantID, domainID int64) (*link.
 	return got, nil
 }
 
+// GetDomainForVerify 按主键查询未删除自定义域名供后台 DNS 校验 worker 使用（非 RLS 查询，不统计活跃短链数）。
+func (s *Store) GetDomainForVerify(ctx context.Context, domainID int64) (*link.Domain, error) {
+	if domainID <= 0 {
+		return nil, link.ErrDomainNotFound
+	}
+	var got *link.Domain
+	err := s.withTx(ctx, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
+		d, scanErr := scanDomain(tx.QueryRowContext(ctx, lockDomainByIDForWorkerSQL[:len(lockDomainByIDForWorkerSQL)-len("\nFOR UPDATE")], domainID), false)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return link.ErrDomainNotFound
+		}
+		if scanErr != nil {
+			return fmt.Errorf("get domain for verify: %w", scanErr)
+		}
+		got = d
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return got, nil
+}
+
 /*
 CreateDomain 为租户登记一条自定义品牌域名（初始状态 pending，生成随机 TXT 校验令牌），
 按 tenants FOR UPDATE -> 统计活跃域名上限 -> 插入 domains -> 写审计 -> 触发验证事件的固定顺序在同一事务内完成。

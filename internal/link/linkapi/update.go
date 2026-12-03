@@ -47,6 +47,11 @@ func (h *linkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	domainID, err := parseOptionalDomainID(r.URL.Query().Get("domain_id"))
+	if err != nil {
+		console.WriteMappedError(h.logger, w, r, "parse domain_id", err)
+		return
+	}
 	logx.SetResource(r.Context(), "link", code)
 
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
@@ -65,7 +70,7 @@ func (h *linkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		logx.AddAttrs(r.Context(), slog.Bool("disabled", *update.Disabled))
 	}
 
-	updated, err := h.admin.Update(r.Context(), p.Tenant.ID, code, nil, update)
+	updated, err := h.admin.Update(r.Context(), p.Tenant.ID, code, domainID, update)
 	if err != nil {
 		h.handleAdminStoreError(w, r, "update link", err, code)
 		return

@@ -68,10 +68,21 @@ const (
 	CodeLinkBanned               = "LINK_BANNED"
 	CodeLinkQuotaExceeded        = "LINK_QUOTA_EXCEEDED"
 	CodeLinkVersionConflict      = "LINK_VERSION_CONFLICT"
+	CodeLinkCodeConflict         = "LINK_CODE_CONFLICT"
+	CodeLinkCodeAmbiguous        = "LINK_CODE_AMBIGUOUS"
+	CodeInvalidCode              = "INVALID_CODE"
 	CodeInvalidURL               = "INVALID_URL"
 	CodeInvalidTitle             = "INVALID_TITLE"
 	CodeInvalidTagIDs            = "INVALID_TAG_IDS"
 	CodeInvalidExpectedVersion   = "INVALID_EXPECTED_VERSION"
+	CodeInvalidDomainID          = "INVALID_DOMAIN_ID"
+	CodeInvalidDomainHost        = "INVALID_DOMAIN_HOST"
+	CodeDomainNotFound           = "DOMAIN_NOT_FOUND"
+	CodeDomainNotVerified        = "DOMAIN_NOT_VERIFIED"
+	CodeDomainConflict           = "DOMAIN_CONFLICT"
+	CodeDomainLimitExceeded      = "DOMAIN_LIMIT_EXCEEDED"
+	CodeDomainInUse              = "DOMAIN_IN_USE"
+	CodeDomainReserved           = "DOMAIN_RESERVED"
 	CodeTagNotFound              = "TAG_NOT_FOUND"
 	CodeTagConflict              = "TAG_CONFLICT"
 	CodeTagLimitExceeded         = "TAG_LIMIT_EXCEEDED"
@@ -91,6 +102,12 @@ var allErrorCodes = []string{
 	CodeCSRFRejected,
 	CodeCannotRevokeCurrentSess,
 	CodeConflict,
+	CodeDomainConflict,
+	CodeDomainInUse,
+	CodeDomainLimitExceeded,
+	CodeDomainNotFound,
+	CodeDomainNotVerified,
+	CodeDomainReserved,
 	CodeForbidden,
 	CodeIdempotencyInProgress,
 	CodeIdempotencyKeyReused,
@@ -99,6 +116,9 @@ var allErrorCodes = []string{
 	CodeInternalError,
 	CodeInvalidAPIKeyName,
 	CodeInvalidAPIKeyScope,
+	CodeInvalidCode,
+	CodeInvalidDomainHost,
+	CodeInvalidDomainID,
 	CodeInvalidEmail,
 	CodeInvalidExpectedVersion,
 	CodeInvalidExpiresAt,
@@ -126,6 +146,8 @@ var allErrorCodes = []string{
 	CodeLastIdentityRequired,
 	CodeLastOwnerRequired,
 	CodeLinkBanned,
+	CodeLinkCodeAmbiguous,
+	CodeLinkCodeConflict,
 	CodeLinkNotFound,
 	CodeLinkQuotaExceeded,
 	CodeLinkVersionConflict,
@@ -234,6 +256,22 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 		return httpx.NewAPIError(http.StatusConflict, CodeLinkVersionConflict, link.ErrVersionConflict.Error()), true
 	case errors.Is(err, link.ErrURLChanged):
 		return httpx.NewAPIError(http.StatusConflict, CodeConflict, link.ErrURLChanged.Error()), true
+	case errors.Is(err, link.ErrCodeConflict):
+		return httpx.NewAPIError(http.StatusConflict, CodeLinkCodeConflict, link.ErrCodeConflict.Error()).WithField("code"), true
+	case errors.Is(err, link.ErrAmbiguousCode):
+		return httpx.NewAPIError(http.StatusConflict, CodeLinkCodeAmbiguous, link.ErrAmbiguousCode.Error()), true
+	case errors.Is(err, link.ErrDomainNotFound):
+		return httpx.NewAPIError(http.StatusNotFound, CodeDomainNotFound, link.ErrDomainNotFound.Error()), true
+	case errors.Is(err, link.ErrDomainNotVerified):
+		return httpx.NewAPIError(http.StatusConflict, CodeDomainNotVerified, link.ErrDomainNotVerified.Error()).WithField("domain_id"), true
+	case errors.Is(err, link.ErrDomainConflict):
+		return httpx.NewAPIError(http.StatusConflict, CodeDomainConflict, link.ErrDomainConflict.Error()).WithField("host"), true
+	case errors.Is(err, link.ErrDomainLimitExceeded):
+		return httpx.NewAPIError(http.StatusForbidden, CodeDomainLimitExceeded, link.ErrDomainLimitExceeded.Error()), true
+	case errors.Is(err, link.ErrDomainInUse):
+		return httpx.NewAPIError(http.StatusConflict, CodeDomainInUse, link.ErrDomainInUse.Error()), true
+	case errors.Is(err, link.ErrDomainReserved):
+		return InvalidFieldError(CodeDomainReserved, link.ErrDomainReserved.Error(), "host"), true
 	case errors.Is(err, link.ErrAnalyticsDisabled):
 		return httpx.NewAPIError(http.StatusBadRequest, CodeAnalyticsDisabled, link.ErrAnalyticsDisabled.Error()), true
 	case errors.Is(err, link.ErrTagNotFound):
@@ -342,6 +380,12 @@ func mapDomainError(err error) (*httpx.APIError, bool) {
 func mapLinkValidationError(verr *link.ValidationError) *httpx.APIError {
 	code := CodeInvalidRequest
 	switch verr.Field {
+	case "code":
+		code = CodeInvalidCode
+	case "host":
+		code = CodeInvalidDomainHost
+	case "domain_id":
+		code = CodeInvalidDomainID
 	case "url":
 		code = CodeInvalidURL
 	case "title":

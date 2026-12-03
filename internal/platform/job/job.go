@@ -32,6 +32,8 @@ const (
 	KindInvitationEmail = "invitation.email"
 	// KindTenantPurge 是组织解散（软删除）后异步分批清理租户残留数据的任务。
 	KindTenantPurge = "tenant.purge"
+	// KindDomainVerify 是自定义品牌域名创建或重触发后异步核验 DNS TXT 记录的任务。
+	KindDomainVerify = "domain.verify"
 
 	DefaultMaxAttempts   = 5
 	DefaultReapBatchSize = 500

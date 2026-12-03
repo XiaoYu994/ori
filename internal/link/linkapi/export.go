@@ -40,6 +40,7 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 
 	opts := link.ListOptions{
 		TenantID: p.Tenant.ID,
+		DomainID: filters.DomainID,
 		Limit:    linkExportBatchSize + 1,
 		Sort:     link.SortID,
 		Status:   filters.Status,
@@ -62,7 +63,7 @@ func (h *linkHandler) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	exportNow := time.Now().UTC()
-	header := []string{"code", "url", "title", "status", "expires_at", "disabled_at", "created_at", "deleted_at", "tags"}
+	header := []string{"code", "domain_host", "url", "title", "status", "expires_at", "disabled_at", "created_at", "deleted_at", "tags"}
 	if h.analyticsEnabled {
 		header = append(header, "clicks", "clicks_today", "unique_visitors")
 	}
@@ -134,6 +135,7 @@ func formatLinkCSVRow(item link.AdminLink, includeAnalytics bool, now time.Time)
 
 	row := []string{
 		item.Code,
+		item.DomainHost,
 		item.URL,
 		item.Title,
 		string(item.Status(now)),

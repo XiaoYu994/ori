@@ -188,22 +188,22 @@ func TestHandleExport(t *testing.T) {
 		if len(records) != linkExportBatchSize+2 {
 			t.Fatalf("record count = %d, want %d", len(records), linkExportBatchSize+2)
 		}
-		wantHeader := []string{"code", "url", "title", "status", "expires_at", "disabled_at", "created_at", "deleted_at", "tags", "clicks", "clicks_today", "unique_visitors"}
+		wantHeader := []string{"code", "domain_host", "url", "title", "status", "expires_at", "disabled_at", "created_at", "deleted_at", "tags", "clicks", "clicks_today", "unique_visitors"}
 		if strings.Join(records[0], ",") != strings.Join(wantHeader, ",") {
 			t.Fatalf("header = %v, want %v", records[0], wantHeader)
 		}
 		firstRow := records[1]
-		if firstRow[2] != "'=cmd|' /C calc'!A0" {
-			t.Fatalf("title not formula-sanitized: %q", firstRow[2])
+		if firstRow[3] != "'=cmd|' /C calc'!A0" {
+			t.Fatalf("title not formula-sanitized: %q", firstRow[3])
 		}
-		if firstRow[8] != "'+promo;vip" {
-			t.Fatalf("tags not sanitized/joined: %q", firstRow[8])
+		if firstRow[9] != "'+promo;vip" {
+			t.Fatalf("tags not sanitized/joined: %q", firstRow[9])
 		}
-		if firstRow[9] != "42" || firstRow[10] != "7" || firstRow[11] != "19" {
-			t.Fatalf("analytics columns = %q, %q, %q", firstRow[9], firstRow[10], firstRow[11])
+		if firstRow[10] != "42" || firstRow[11] != "7" || firstRow[12] != "19" {
+			t.Fatalf("analytics columns = %q, %q, %q", firstRow[10], firstRow[11], firstRow[12])
 		}
 		lastRow := records[len(records)-1]
-		if lastRow[0] != "c1499" || lastRow[2] != "'@SUM(1+1)" {
+		if lastRow[0] != "c1499" || lastRow[3] != "'@SUM(1+1)" {
 			t.Fatalf("last row = %v", lastRow)
 		}
 	})
@@ -230,8 +230,8 @@ func TestHandleExport(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse csv: %v", err)
 		}
-		if len(records) != 2 || len(records[0]) != 9 || len(records[1]) != 9 {
-			t.Fatalf("expected 9 columns without analytics, got %v", records)
+		if len(records) != 2 || len(records[0]) != 10 || len(records[1]) != 10 {
+			t.Fatalf("expected 10 columns without analytics, got %v", records)
 		}
 	})
 

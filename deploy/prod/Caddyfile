@@ -2,6 +2,10 @@
 # 运维端点（/metrics、/healthz、/readyz）留在各进程独立内网端口（:9090/:9091/:8082），网关绝不暴露。
 {
 	email {$ACME_EMAIL}
+	# 租户绑定并完成 DNS TXT 校验的自定义品牌域名按需签发 TLS 证书（先问 redirector 内网 /internal/tls-ask）。
+	on_demand_tls {
+		ask http://redirector:9090/internal/tls-ask
+	}
 }
 
 # 公开短链跳转域名：仅暴露 /r/*，隔离管理员会话 Cookie 与管理接口。
@@ -100,6 +104,42 @@
 	handle {
 		encode zstd gzip
 		reverse_proxy console:8081 {
+			header_up -traceparent
+			header_up -tracestate
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+}
+
+# 租户自定义品牌域名入口：按需 ACME 签发证书，放行 /{slug} 与 /r/{slug} 跳转，严格拦截运维与内部端点。
+https:// {
+	tls {
+		on_demand
+	}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	@ops path /metrics /healthz /readyz /debug/* /internal/*
+	handle @ops {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy {
+			dynamic a redirector 8080 {
+				refresh 5s
+			}
+			lb_policy round_robin
+			lb_try_duration 2s
+			fail_duration 10s
+			max_fails 3
 			header_up -traceparent
 			header_up -tracestate
 			header_up X-Forwarded-For {remote_host}

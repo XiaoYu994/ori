@@ -350,7 +350,9 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 func canReceiveEvent(authz console.Authorizer, p identity.Principal, eventType events.EventType) bool {
 	switch eventType {
-	case events.EventLinkRiskBanned,
+	case events.EventDomainVerified,
+		events.EventDomainVerifyFailed,
+		events.EventLinkRiskBanned,
 		events.EventLinkRiskPassed,
 		events.EventLinkBulkImportProgress,
 		events.EventLinkBulkImportCompleted,

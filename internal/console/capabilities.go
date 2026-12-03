@@ -14,6 +14,7 @@ type featureCapabilities struct {
 	RiskScan  bool `json:"risk_scan"`
 	Email     bool `json:"email"`
 	Events    bool `json:"events"`
+	Domains   bool `json:"domains"`
 }
 
 type authCapabilities struct {
@@ -50,6 +51,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			RiskScan:  s.riskScanEnabled,
 			Email:     s.emailEnabled,
 			Events:    s.hasModule(ModuleEvents),
+			Domains:   s.hasModule(ModuleDomains),
 		},
 		Auth:          authCaps,
 		PublicBaseURL: s.publicBaseURL,

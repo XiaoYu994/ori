@@ -207,7 +207,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 	check_absent ./cmd/redirector \
 		'^ori/internal/(console|identity|risk|audit|pgtx|webhook|sse|bulkimport)(/|$$)' \
 		'^ori/internal/analytics$$' \
-		'^ori/internal/link/(linkpg|linkapi|linkmem)(/|$$)' \
+		'^ori/internal/link/(linkpg|linkapi|linkmem|domainjob)(/|$$)' \
 		'^ori/internal/platform/(job|safehttp|mailer|sms|events|chaos)(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \

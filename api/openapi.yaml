@@ -67,6 +67,12 @@ components:
         - CANNOT_REVOKE_CURRENT_SESSION
         - CONFLICT
         - CSRF_REJECTED
+        - DOMAIN_CONFLICT
+        - DOMAIN_IN_USE
+        - DOMAIN_LIMIT_EXCEEDED
+        - DOMAIN_NOT_FOUND
+        - DOMAIN_NOT_VERIFIED
+        - DOMAIN_RESERVED
         - FORBIDDEN
         - IDEMPOTENCY_IN_PROGRESS
         - IDEMPOTENCY_KEY_REUSED
@@ -78,6 +84,9 @@ components:
         - INTERNAL_ERROR
         - INVALID_API_KEY_NAME
         - INVALID_API_KEY_SCOPE
+        - INVALID_CODE
+        - INVALID_DOMAIN_HOST
+        - INVALID_DOMAIN_ID
         - INVALID_EMAIL
         - INVALID_EXPECTED_VERSION
         - INVALID_EXPIRES_AT
@@ -109,6 +118,8 @@ components:
         - LAST_IDENTITY_REQUIRED
         - LAST_OWNER_REQUIRED
         - LINK_BANNED
+        - LINK_CODE_AMBIGUOUS
+        - LINK_CODE_CONFLICT
         - LINK_NOT_FOUND
         - LINK_QUOTA_EXCEEDED
         - LINK_VERSION_CONFLICT
@@ -265,7 +276,7 @@ components:
           type: string
     FeatureCapabilities:
       type: object
-      required: [analytics, webhooks, risk_scan, email, events]
+      required: [analytics, webhooks, risk_scan, email, events, domains]
       additionalProperties: false
       properties:
         analytics:
@@ -277,6 +288,8 @@ components:
         email:
           type: boolean
         events:
+          type: boolean
+        domains:
           type: boolean
     DemoPersonaDescriptor:
       type: object
@@ -551,10 +564,17 @@ components:
           $ref: "#/components/schemas/TagColor"
     LinkResponse:
       type: object
-      required: [code, url, version, status, created_at]
+      required: [code, short_path, url, version, status, created_at]
       additionalProperties: false
       properties:
         code:
+          type: string
+        domain_id:
+          type: integer
+          format: int64
+        domain_host:
+          type: string
+        short_path:
           type: string
         url:
           type: string
@@ -618,6 +638,14 @@ components:
         url:
           type: string
           maxLength: 2048
+        code:
+          type: string
+          minLength: 3
+          maxLength: 64
+        domain_id:
+          type: integer
+          format: int64
+          minimum: 1
         title:
           type: string
         expires_at:
@@ -671,6 +699,62 @@ components:
       properties:
         title:
           type: string
+    DomainStatus:
+      type: string
+      enum: [pending, verified, failed]
+    DomainResponse:
+      type: object
+      required: [id, host, status, txt_record_host, verification_token, active_link_count, created_at, updated_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+        host:
+          type: string
+        status:
+          $ref: "#/components/schemas/DomainStatus"
+        txt_record_host:
+          type: string
+        verification_token:
+          type: string
+        cname_target:
+          type: string
+        last_error:
+          type: string
+        verified_at:
+          type: string
+          format: date-time
+        last_checked_at:
+          type: string
+          format: date-time
+        active_link_count:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ListDomainsResponse:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DomainResponse"
+    CreateDomainRequest:
+      type: object
+      required: [host]
+      additionalProperties: false
+      properties:
+        host:
+          type: string
+          minLength: 4
+          maxLength: 253
     TagResponse:
       type: object
       required: [id, name, color, link_count, created_at, updated_at]
@@ -1603,6 +1687,10 @@ components:
           maxItems: 100
           items:
             type: string
+        domain_id:
+          type: integer
+          format: int64
+          minimum: 0
         tag_ids:
           type: array
           items:
@@ -1912,6 +2000,8 @@ components:
     SSEEventType:
       type: string
       enum:
+        - domain.verified
+        - domain.verify_failed
         - link.bulk_import.completed
         - link.bulk_import.failed
         - link.bulk_import.progress
@@ -1923,6 +2013,7 @@ components:
     SSEResourceType:
       type: string
       enum:
+        - domain
         - import_job
         - link
         - webhook
@@ -3159,6 +3250,114 @@ paths:
                 $ref: "#/components/schemas/ListWebhookDeliveriesResponse"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/domains:
+    parameters:
+      - $ref: "#/components/parameters/OrgID"
+    get:
+      summary: List custom brand domains of active organization
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: Custom domains
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDomainsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Register a custom brand domain for DNS TXT verification
+      security:
+        - SessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDomainRequest"
+      responses:
+        "201":
+          description: Domain created in pending state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DomainResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+  /api/v1/domains/{id}/verify:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    post:
+      summary: Enqueue asynchronous DNS TXT verification for a custom domain
+      security:
+        - SessionCookie: []
+      responses:
+        "202":
+          description: Verification job scheduled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DomainResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/domains/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - $ref: "#/components/parameters/OrgID"
+    delete:
+      summary: Remove a custom domain (requires force=true when active links remain)
+      security:
+        - SessionCookie: []
+      parameters:
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "204":
+          description: Domain deleted
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/tags:
     parameters:
       - $ref: "#/components/parameters/OrgID"
@@ -3297,6 +3496,14 @@ paths:
           schema:
             type: string
             enum: [all, any]
+        - name: domain_id
+          in: query
+          required: false
+          description: Optional domain scope (0 = platform default domain; >0 = specific custom domain ID)
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
         - name: cursor
           in: query
           required: false
@@ -3348,6 +3555,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
@@ -3445,6 +3654,14 @@ paths:
           schema:
             type: string
             enum: [all, any]
+        - name: domain_id
+          in: query
+          required: false
+          description: Optional domain scope (0 = platform default domain; >0 = specific custom domain ID)
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
       responses:
         "200":
           description: Formula-safe CSV export stream
@@ -3631,6 +3848,14 @@ paths:
         schema:
           type: string
       - $ref: "#/components/parameters/OrgID"
+      - name: domain_id
+        in: query
+        required: false
+        description: Optional domain scope when code exists on multiple domains (0 = platform default domain; >0 = custom domain ID)
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
     get:
       summary: Get single short link details
       security:
@@ -3646,8 +3871,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LinkResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
     patch:
       summary: Partially update link URL, title, expiration, status, tags, or optimistic version
       security:
@@ -3687,10 +3916,14 @@ paths:
       responses:
         "204":
           description: Moved to trash
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/links/{code}/restore:
     parameters:
       - name: code
@@ -3699,6 +3932,14 @@ paths:
         schema:
           type: string
       - $ref: "#/components/parameters/OrgID"
+      - name: domain_id
+        in: query
+        required: false
+        description: Optional domain scope (0 = platform default domain; >0 = custom domain ID)
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
     post:
       summary: Restore link from 30-day trash
       security:
@@ -3716,10 +3957,14 @@ paths:
                 $ref: "#/components/schemas/LinkResponse"
         "204":
           description: Restored (write-only API key)
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/links/{code}/permanent:
     parameters:
       - name: code
@@ -3728,6 +3973,14 @@ paths:
         schema:
           type: string
       - $ref: "#/components/parameters/OrgID"
+      - name: domain_id
+        in: query
+        required: false
+        description: Optional domain scope (0 = platform default domain; >0 = custom domain ID)
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
     delete:
       summary: Permanently purge a trashed link
       security:
@@ -3736,10 +3989,14 @@ paths:
       responses:
         "204":
           description: Purged permanently
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/links/{code}/stats:
     parameters:
       - name: code
@@ -3748,6 +4005,14 @@ paths:
         schema:
           type: string
       - $ref: "#/components/parameters/OrgID"
+      - name: domain_id
+        in: query
+        required: false
+        description: Optional domain scope (0 = platform default domain; >0 = custom domain ID)
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
       - name: granularity
         in: query
         required: false
@@ -3784,6 +4049,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/analytics/overview:
     parameters:
       - $ref: "#/components/parameters/OrgID"

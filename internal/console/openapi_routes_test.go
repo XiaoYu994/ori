@@ -309,6 +309,55 @@ func (c *contractTagStore) UpdateTag(_ context.Context, tenantID, tagID int64, u
 }
 func (c *contractTagStore) DeleteTag(context.Context, int64, int64) error { return nil }
 
+type contractDomainStore struct {
+	items []link.Domain
+}
+
+func (c *contractDomainStore) ListDomains(context.Context, int64) ([]link.Domain, error) {
+	return c.items, nil
+}
+
+func (c *contractDomainStore) CreateDomain(_ context.Context, tenantID int64, host string, _ *int64, _ int) (*link.Domain, error) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	d := link.Domain{
+		ID:                1,
+		TenantID:          tenantID,
+		Host:              host,
+		Status:            link.DomainStatusPending,
+		VerificationToken: "ori-verify-test",
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	c.items = append(c.items, d)
+	return &d, nil
+}
+
+func (c *contractDomainStore) RequestDomainVerify(_ context.Context, tenantID, domainID int64) (*link.Domain, error) {
+	if domainID != 1 {
+		return nil, link.ErrDomainNotFound
+	}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	return &link.Domain{
+		ID:                1,
+		TenantID:          tenantID,
+		Host:              "go.example.com",
+		Status:            link.DomainStatusPending,
+		VerificationToken: "ori-verify-test",
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}, nil
+}
+
+func (c *contractDomainStore) DeleteDomain(_ context.Context, _ int64, domainID int64, force bool) (string, []string, error) {
+	if domainID == 2 && !force {
+		return "", nil, link.ErrDomainInUse
+	}
+	if domainID == 1 || domainID == 2 {
+		return "go.example.com", nil, nil
+	}
+	return "", nil, link.ErrDomainNotFound
+}
+
 type contractRedirectAuthMethod struct{ id string }
 
 func (m contractRedirectAuthMethod) Descriptor() console.AuthMethodDescriptor {
@@ -496,6 +545,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 		[]console.AuthMethod{oidcMethod, githubMethod, emailMethod, phoneMethod, demoMethod},
 		linkapi.NewLinksModule(&contractLinkStore{mem: linkmem.New()}),
 		linkapi.NewTagsModule(&contractTagStore{}),
+		linkapi.NewDomainsModule(&contractDomainStore{}),
 		identityapi.NewOrgsModule(sessions, idStore),
 		identityapi.NewMembersModule(idStore),
 		identityapi.NewInvitationsModule(sessions, idStore),
@@ -835,6 +885,7 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 			linkapi.NewTagsModule(&contractTagStore{
 				items: []link.Tag{{ID: 1, TenantID: 1, Name: "promo", Color: link.TagColorMint, LinkCount: 1, CreatedAt: now, UpdatedAt: now}},
 			}),
+			linkapi.NewDomainsModule(&contractDomainStore{}, linkapi.WithDomainCNAMETarget("s.example.com")),
 		},
 	})
 	h := srv.Routes()
@@ -1054,6 +1105,105 @@ func TestOpenAPIBulkImportAndBulkActionLiveResponsesConformToSchemas(t *testing.
 		t.Fatalf("GET /link-imports/404 = %d, want 404", recNotFound.Code)
 	}
 	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyNotFound, "ErrorResponse")
+}
+
+func TestOpenAPIDomainsLiveResponsesConformToSchemas(t *testing.T) {
+	doc := console.LoadOpenAPISpecForTest(t)
+	components := console.AsMapForTest(t, doc["components"], "components")
+	schemas := console.AsMapForTest(t, components["schemas"], "components.schemas")
+
+	domStore := &contractDomainStore{}
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer:  identity.NewMapAuthorizer(),
+		Sessions:    contractAuditSessionStore{},
+		Idempotency: console.NewFakeIdempotencyStoreForTest(),
+		Modules: []console.Module{
+			linkapi.NewDomainsModule(domStore, linkapi.WithDomainCNAMETarget("s.example.com")),
+		},
+	})
+	h := srv.Routes()
+
+	sessionTok, _, _ := identity.SessionToken.Generate()
+	doSessionJSON := func(method, target, body string, hdrs ...[2]string) (*httptest.ResponseRecorder, any) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, target, bodyReader)
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessionTok})
+		req.Header.Set("X-Org-ID", "1")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for _, kv := range hdrs {
+			req.Header.Set(kv[0], kv[1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var decoded any
+		if rec.Body.Len() > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+				t.Fatalf("%s %s returned non-JSON (%d): %q: %v", method, target, rec.Code, rec.Body.String(), err)
+			}
+		}
+		return rec, decoded
+	}
+
+	// 1. GET /api/v1/domains -> 200
+	recList0, bodyList0 := doSessionJSON(http.MethodGet, "/api/v1/domains", "")
+	if recList0.Code != http.StatusOK {
+		t.Fatalf("GET /domains = %d, body = %s", recList0.Code, recList0.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ListDomainsResponse"}, bodyList0, "ListDomainsResponse")
+
+	// 2. POST /api/v1/domains -> 201 + Idempotency replay 201
+	domPayload := `{"host":"go.example.com"}`
+	recCreate, bodyCreate := doSessionJSON(http.MethodPost, "/api/v1/domains", domPayload, [2]string{console.IdempotencyHeader, "oa-dom-1"})
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("POST /domains = %d, body = %s", recCreate.Code, recCreate.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/DomainResponse"}, bodyCreate, "DomainResponse")
+
+	recReplay, bodyReplay := doSessionJSON(http.MethodPost, "/api/v1/domains", domPayload, [2]string{console.IdempotencyHeader, "oa-dom-1"})
+	if recReplay.Code != http.StatusCreated || recReplay.Header().Get(console.IdempotencyReplayedHeader) != "true" {
+		t.Fatalf("POST /domains replay = (%d, replayed=%q)", recReplay.Code, recReplay.Header().Get(console.IdempotencyReplayedHeader))
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/DomainResponse"}, bodyReplay, "DomainResponse")
+
+	// 3. Invalid host -> 400 INVALID_DOMAIN_HOST
+	recBadHost, bodyBadHost := doSessionJSON(http.MethodPost, "/api/v1/domains", `{"host":"localhost"}`)
+	if recBadHost.Code != http.StatusBadRequest {
+		t.Fatalf("POST /domains localhost = %d, want 400", recBadHost.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyBadHost, "ErrorResponse")
+	if errObj := console.AsMapForTest(t, bodyBadHost, "bad_host"); errObj["code"] != console.CodeInvalidDomainHost {
+		t.Fatalf("bad host code = %v, want %s", errObj["code"], console.CodeInvalidDomainHost)
+	}
+
+	// 4. POST /api/v1/domains/1/verify -> 202
+	recVerify, bodyVerify := doSessionJSON(http.MethodPost, "/api/v1/domains/1/verify", "")
+	if recVerify.Code != http.StatusAccepted {
+		t.Fatalf("POST /domains/1/verify = %d, body = %s", recVerify.Code, recVerify.Body.String())
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/DomainResponse"}, bodyVerify, "DomainResponse")
+
+	// 5. DELETE /api/v1/domains/2 without force -> 409 DOMAIN_IN_USE
+	recInUse, bodyInUse := doSessionJSON(http.MethodDelete, "/api/v1/domains/2", "")
+	if recInUse.Code != http.StatusConflict {
+		t.Fatalf("DELETE /domains/2 = %d, want 409", recInUse.Code)
+	}
+	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyInUse, "ErrorResponse")
+	if errObj := console.AsMapForTest(t, bodyInUse, "domain_in_use"); errObj["code"] != console.CodeDomainInUse {
+		t.Fatalf("domain in use code = %v, want %s", errObj["code"], console.CodeDomainInUse)
+	}
+
+	// 6. DELETE /api/v1/domains/1 -> 204
+	recDel, _ := doSessionJSON(http.MethodDelete, "/api/v1/domains/1", "")
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /domains/1 = %d, want 204", recDel.Code)
+	}
 }
 
 func collectStaticConsoleRoutes(t *testing.T, dirs ...string) []string {

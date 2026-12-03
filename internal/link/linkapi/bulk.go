@@ -11,9 +11,10 @@ import (
 )
 
 type bulkActionRequest struct {
-	Action string   `json:"action"`
-	Codes  []string `json:"codes"`
-	TagIDs []int64  `json:"tag_ids,omitempty"`
+	Action   string   `json:"action"`
+	DomainID *int64   `json:"domain_id,omitempty"`
+	Codes    []string `json:"codes"`
+	TagIDs   []int64  `json:"tag_ids,omitempty"`
 }
 
 type bulkActionFailureResponse struct {
@@ -52,7 +53,15 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var req bulkActionRequest
 	if err := console.DecodeStrict(body, &req); err != nil {
+		if console.IsJSONFieldError(err, "domain_id") {
+			httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id"))
+			return
+		}
 		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidRequestError(console.DecodeErrorMessage(err)))
+		return
+	}
+	if req.DomainID != nil && *req.DomainID < 0 {
+		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id"))
 		return
 	}
 	logx.AddAttrs(r.Context(),
@@ -61,9 +70,10 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 	)
 
 	res, err := h.admin.BulkAction(r.Context(), p.Tenant.ID, link.BulkActionRequest{
-		Action: link.BulkAction(req.Action),
-		Codes:  req.Codes,
-		TagIDs: req.TagIDs,
+		Action:   link.BulkAction(req.Action),
+		DomainID: req.DomainID,
+		Codes:    req.Codes,
+		TagIDs:   req.TagIDs,
 	})
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "bulk link action", err, "bulk_action", req.Action)

@@ -11,9 +11,6 @@ import (
 	"ori/internal/link"
 )
 
-// redirectPrefix 用于创建响应里的 Location 拼装（/r/{code}）。
-const redirectPrefix = "/r/"
-
 /*
 LinkCreator 是管理创建接口需要的存储能力。
 接口定义在使用方；内存版、PostgreSQL 版和装饰器都只要满足它。

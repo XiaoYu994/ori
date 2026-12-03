@@ -29,6 +29,9 @@ ban_source 只给平台看，不对外。
 */
 type linkResponse struct {
 	Code           string               `json:"code"`
+	DomainID       *int64               `json:"domain_id,omitempty"`
+	DomainHost     string               `json:"domain_host,omitempty"`
+	ShortPath      string               `json:"short_path"`
 	URL            string               `json:"url"`
 	Title          string               `json:"title,omitempty"`
 	Version        int                  `json:"version"`
@@ -55,6 +58,9 @@ func newLinkResponse(l link.AdminLink, includeAnalytics bool) linkResponse {
 	version := max(l.Version, 1)
 	resp := linkResponse{
 		Code:       l.Code,
+		DomainID:   l.DomainID,
+		DomainHost: l.DomainHost,
+		ShortPath:  l.ShortPath(),
 		URL:        l.URL,
 		Title:      l.Title,
 		Version:    version,

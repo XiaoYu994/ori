@@ -143,6 +143,7 @@ const (
 	PermLinksRead     Perm = "links:read"
 	PermLinksWrite    Perm = "links:write"
 	PermStatsRead     Perm = "stats:read"
+	PermDomainsWrite  Perm = "domains:write"
 	PermMembersRead   Perm = "members:read"
 	PermMembersWrite  Perm = "members:write"
 	PermAPIKeysRead   Perm = "apikeys:read"

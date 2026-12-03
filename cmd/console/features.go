@@ -8,6 +8,7 @@ import (
 	"ori/internal/analytics"
 	"ori/internal/identity/identitypg"
 	"ori/internal/identity/invitejob"
+	"ori/internal/link/domainjob"
 	"ori/internal/link/linkpg"
 	"ori/internal/pgtx"
 	"ori/internal/platform/config"
@@ -110,7 +111,7 @@ func loadLinkCLIStoreFeatures() (StoreFeatures, error) {
 }
 
 func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *linkpg.Store {
-	var hooks []pgtx.TxHook
+	hooks := []pgtx.TxHook{domainjob.VerifyHook()}
 	if f.RiskScan {
 		hooks = append(hooks, risk.ScanHook())
 	}

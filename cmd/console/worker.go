@@ -26,6 +26,7 @@ import (
 	"ori/internal/console/consolepg"
 	"ori/internal/identity"
 	"ori/internal/identity/identitypg"
+	"ori/internal/link/domainjob"
 	"ori/internal/link/linkmetrics"
 	"ori/internal/platform/buildinfo"
 	"ori/internal/platform/events"
@@ -152,6 +153,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	whStore := webhook.NewStore(db)
 	metricsStore := linkmetrics.New(pgStore, registry)
 	var banner risk.LinkBanner = metricsStore
+	var domainCache domainjob.DomainCacheInvalidator
 	cachedStore, rdb, closeRedis, err := openRedisCache(cfg.RedisURL, metricsStore, registry, cfg.CacheFetchTimeout, logger)
 	if err != nil {
 		return err
@@ -159,6 +161,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 	defer closeRedis()
 	if cachedStore != nil {
 		banner = cachedStore
+		domainCache = cachedStore
 	}
 	var eventPublisher events.Publisher = events.NoopPublisher{}
 	if rdb != nil {
@@ -247,6 +250,12 @@ func runWorker(cliOpts workerCLIOptions) error {
 			resetInterval:    cfg.DemoResetInterval,
 			webhookSecretKey: cfg.WebhookSecretKey,
 			logger:           logger,
+		},
+		domainVerifyWorkerModule{
+			store:  pgStore,
+			cache:  domainCache,
+			events: eventPublisher,
+			logger: logger,
 		},
 	)
 	if err != nil {

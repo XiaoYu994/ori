@@ -14,6 +14,8 @@ import (
 
 type createLinkRequest struct {
 	URL       string     `json:"url"`
+	Code      string     `json:"code"`
+	DomainID  *int64     `json:"domain_id"`
 	Title     string     `json:"title"`
 	ExpiresAt *time.Time `json:"expires_at"`
 	TagIDs    []int64    `json:"tag_ids"`
@@ -38,6 +40,10 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var apiErr *httpx.APIError
 		switch {
+		case console.IsJSONFieldError(err, "code"):
+			apiErr = console.InvalidFieldError(console.CodeInvalidCode, "invalid code", "code")
+		case console.IsJSONFieldError(err, "domain_id"):
+			apiErr = console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id")
 		case console.IsJSONFieldError(err, "title"):
 			apiErr = console.InvalidFieldError(console.CodeInvalidTitle, "invalid title", "title")
 		case console.IsJSONFieldError(err, "tag_ids"):
@@ -49,11 +55,28 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.DomainID != nil && *req.DomainID <= 0 {
+		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id"))
+		return
+	}
+
+	var customCode string
+	if req.Code != "" {
+		slug, slugErr := link.ValidateCustomSlug(req.Code)
+		if slugErr != nil {
+			console.WriteMappedError(h.logger, w, r, "validate code", slugErr)
+			return
+		}
+		customCode = slug
+	}
+
 	l, err := link.NewLink(req.URL, req.ExpiresAt)
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "new link", err)
 		return
 	}
+	l.Code = customCode
+	l.DomainID = req.DomainID
 
 	title, err := link.ValidateTitle(req.Title)
 	if err != nil {
@@ -91,8 +114,11 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		slog.String("dest_host", logx.URLHost(l.URL)),
 		slog.Int("tags_count", len(l.TagIDs)),
 	)
+	if l.DomainHost != "" {
+		logx.AddAttrs(r.Context(), slog.String("domain_host", l.DomainHost))
+	}
 
-	w.Header().Set("Location", redirectPrefix+l.Code)
+	w.Header().Set("Location", l.ShortPath())
 	w.Header().Set("ETag", formatLinkETag(l.Version))
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusCreated, newCreatedLinkResponse(l, nil, h.analyticsEnabled))
 }

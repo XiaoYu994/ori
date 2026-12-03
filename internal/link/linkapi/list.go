@@ -71,14 +71,31 @@ func (h *linkHandler) handleList(w http.ResponseWriter, r *http.Request) {
 }
 
 type linkFilterOptions struct {
-	Trashed bool
-	Status  link.Status
-	Query   string
-	TagIDs  []int64
-	TagMode link.TagMatchMode
+	DomainID *int64
+	Trashed  bool
+	Status   link.Status
+	Query    string
+	TagIDs   []int64
+	TagMode  link.TagMatchMode
+}
+
+func parseOptionalDomainID(raw string) (*int64, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	id, ok := console.ParseNonNegativeInt64(raw)
+	if !ok {
+		return nil, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id")
+	}
+	return &id, nil
 }
 
 func parseLinkFilterOptions(query url.Values) (linkFilterOptions, error) {
+	domainID, err := parseOptionalDomainID(query.Get("domain_id"))
+	if err != nil {
+		return linkFilterOptions{}, err
+	}
+
 	var trashed bool
 	if raw := query.Get("trashed"); raw != "" {
 		switch raw {
@@ -123,11 +140,12 @@ func parseLinkFilterOptions(query url.Values) (linkFilterOptions, error) {
 	}
 
 	return linkFilterOptions{
-		Trashed: trashed,
-		Status:  status,
-		Query:   q,
-		TagIDs:  tagIDs,
-		TagMode: tagMode,
+		DomainID: domainID,
+		Trashed:  trashed,
+		Status:   status,
+		Query:    q,
+		TagIDs:   tagIDs,
+		TagMode:  tagMode,
 	}, nil
 }
 
@@ -174,6 +192,7 @@ func parseListOptions(r *http.Request, tenantID int64, analyticsEnabled bool) (l
 
 	return link.ListOptions{
 		TenantID: tenantID,
+		DomainID: filters.DomainID,
 		Limit:    pageLimit + 1,
 		Sort:     sort,
 		Cursor:   cursor,

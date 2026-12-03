@@ -176,6 +176,14 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 
 func parseStatsOptions(r *http.Request, now time.Time) (StatsOptions, error) {
 	query := r.URL.Query()
+	var domainID *int64
+	if raw := query.Get("domain_id"); raw != "" {
+		id, ok := console.ParseNonNegativeInt64(raw)
+		if !ok {
+			return StatsOptions{}, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id")
+		}
+		domainID = &id
+	}
 	granularity, err := parseStatsGranularity(query.Get("granularity"))
 	if err != nil {
 		return StatsOptions{}, err
@@ -185,13 +193,13 @@ func parseStatsOptions(r *http.Request, now time.Time) (StatsOptions, error) {
 		if err != nil {
 			return StatsOptions{}, err
 		}
-		return StatsOptions{From: from, To: to, Granularity: granularity}, nil
+		return StatsOptions{DomainID: domainID, From: from, To: to, Granularity: granularity}, nil
 	}
 	from, to, err := parseDailyStatsRange(query.Get("from"), query.Get("to"), now)
 	if err != nil {
 		return StatsOptions{}, err
 	}
-	return StatsOptions{From: from, To: to, Granularity: granularity}, nil
+	return StatsOptions{DomainID: domainID, From: from, To: to, Granularity: granularity}, nil
 }
 
 func parseStatsGranularity(raw string) (StatsGranularity, error) {

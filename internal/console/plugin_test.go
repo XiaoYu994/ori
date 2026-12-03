@@ -208,6 +208,7 @@ func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
 		Modules: []Module{
 			stubNamedModule{name: ModuleAnalytics},
 			stubNamedModule{name: ModuleWebhooks},
+			stubNamedModule{name: ModuleDomains},
 		},
 		RiskScanEnabled: true,
 		EmailEnabled:    true,
@@ -225,7 +226,7 @@ func TestCapabilitiesDerivesFromRegisteredModules(t *testing.T) {
 	if len(caps.AuthMethods) != 2 || caps.AuthMethods[0].ID != "oidc" || caps.AuthMethods[1].ID != "phone" {
 		t.Fatalf("auth_methods = %+v", caps.AuthMethods)
 	}
-	wantFeat := featureCapabilities{Analytics: true, Webhooks: true, RiskScan: true, Email: true}
+	wantFeat := featureCapabilities{Analytics: true, Webhooks: true, RiskScan: true, Email: true, Domains: true}
 	if caps.Features != wantFeat {
 		t.Fatalf("features = %+v, want %+v", caps.Features, wantFeat)
 	}

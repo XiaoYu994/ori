@@ -2115,6 +2115,185 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/domains': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    /** List custom brand domains of active organization */
+    get: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Custom domains */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ListDomainsResponse'];
+          };
+        };
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+      };
+    };
+    put?: never;
+    /** Register a custom brand domain for DNS TXT verification */
+    post: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+          /** @description Optional visible-ASCII client key (1..128 bytes) enabling 2xx replay without duplicating writes or quota deductions. */
+          'Idempotency-Key'?: components['parameters']['IdempotencyKey'];
+        };
+        path?: never;
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['CreateDomainRequest'];
+        };
+      };
+      responses: {
+        /** @description Domain created in pending state */
+        201: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['DomainResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        409: components['responses']['Conflict'];
+        422: components['responses']['UnprocessableEntity'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/domains/{id}/verify': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path: {
+        id: number;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Enqueue asynchronous DNS TXT verification for a custom domain */
+    post: {
+      parameters: {
+        query?: never;
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path: {
+          id: number;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Verification job scheduled */
+        202: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['DomainResponse'];
+          };
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/domains/{id}': {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Positive target organization ID required when authenticating via `ori_session`. */
+        'X-Org-ID'?: components['parameters']['OrgID'];
+      };
+      path: {
+        id: number;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Remove a custom domain (requires force=true when active links remain) */
+    delete: {
+      parameters: {
+        query?: {
+          force?: boolean;
+        };
+        header?: {
+          /** @description Positive target organization ID required when authenticating via `ori_session`. */
+          'X-Org-ID'?: components['parameters']['OrgID'];
+        };
+        path: {
+          id: number;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description Domain deleted */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+        400: components['responses']['BadRequest'];
+        401: components['responses']['Unauthorized'];
+        403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
+        409: components['responses']['Conflict'];
+      };
+    };
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/v1/tags': {
     parameters: {
       query?: never;
@@ -2290,6 +2469,8 @@ export interface paths {
           q?: string;
           tag_id?: string;
           tag_mode?: 'all' | 'any';
+          /** @description Optional domain scope (0 = platform default domain; >0 = specific custom domain ID) */
+          domain_id?: number;
           cursor?: string;
         };
         header?: {
@@ -2350,6 +2531,7 @@ export interface paths {
         400: components['responses']['BadRequest'];
         401: components['responses']['Unauthorized'];
         403: components['responses']['Forbidden'];
+        404: components['responses']['NotFound'];
         409: components['responses']['Conflict'];
         422: components['responses']['UnprocessableEntity'];
         429: components['responses']['TooManyRequests'];
@@ -2479,6 +2661,8 @@ export interface paths {
           q?: string;
           tag_id?: string;
           tag_mode?: 'all' | 'any';
+          /** @description Optional domain scope (0 = platform default domain; >0 = specific custom domain ID) */
+          domain_id?: number;
         };
         header?: {
           /** @description Positive target organization ID required when authenticating via `ori_session`. */
@@ -2747,7 +2931,10 @@ export interface paths {
   };
   '/api/v1/links/{code}': {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Optional domain scope when code exists on multiple domains (0 = platform default domain; >0 = custom domain ID) */
+        domain_id?: number;
+      };
       header?: {
         /** @description Positive target organization ID required when authenticating via `ori_session`. */
         'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2760,7 +2947,10 @@ export interface paths {
     /** Get single short link details */
     get: {
       parameters: {
-        query?: never;
+        query?: {
+          /** @description Optional domain scope when code exists on multiple domains (0 = platform default domain; >0 = custom domain ID) */
+          domain_id?: number;
+        };
         header?: {
           /** @description Positive target organization ID required when authenticating via `ori_session`. */
           'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2782,7 +2972,9 @@ export interface paths {
             'application/json': components['schemas']['LinkResponse'];
           };
         };
+        400: components['responses']['BadRequest'];
         404: components['responses']['NotFound'];
+        409: components['responses']['Conflict'];
       };
     };
     put?: never;
@@ -2790,7 +2982,10 @@ export interface paths {
     /** Soft-delete link into 30-day trash */
     delete: {
       parameters: {
-        query?: never;
+        query?: {
+          /** @description Optional domain scope when code exists on multiple domains (0 = platform default domain; >0 = custom domain ID) */
+          domain_id?: number;
+        };
         header?: {
           /** @description Positive target organization ID required when authenticating via `ori_session`. */
           'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2809,8 +3004,10 @@ export interface paths {
           };
           content?: never;
         };
+        400: components['responses']['BadRequest'];
         403: components['responses']['Forbidden'];
         404: components['responses']['NotFound'];
+        409: components['responses']['Conflict'];
       };
     };
     options?: never;
@@ -2818,7 +3015,10 @@ export interface paths {
     /** Partially update link URL, title, expiration, status, tags, or optimistic version */
     patch: {
       parameters: {
-        query?: never;
+        query?: {
+          /** @description Optional domain scope when code exists on multiple domains (0 = platform default domain; >0 = custom domain ID) */
+          domain_id?: number;
+        };
         header?: {
           /** @description Positive target organization ID required when authenticating via `ori_session`. */
           'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2861,7 +3061,10 @@ export interface paths {
   };
   '/api/v1/links/{code}/restore': {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Optional domain scope (0 = platform default domain; >0 = custom domain ID) */
+        domain_id?: number;
+      };
       header?: {
         /** @description Positive target organization ID required when authenticating via `ori_session`. */
         'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2876,7 +3079,10 @@ export interface paths {
     /** Restore link from 30-day trash */
     post: {
       parameters: {
-        query?: never;
+        query?: {
+          /** @description Optional domain scope (0 = platform default domain; >0 = custom domain ID) */
+          domain_id?: number;
+        };
         header?: {
           /** @description Positive target organization ID required when authenticating via `ori_session`. */
           'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2905,8 +3111,10 @@ export interface paths {
           };
           content?: never;
         };
+        400: components['responses']['BadRequest'];
         403: components['responses']['Forbidden'];
         404: components['responses']['NotFound'];
+        409: components['responses']['Conflict'];
       };
     };
     delete?: never;
@@ -2917,7 +3125,10 @@ export interface paths {
   };
   '/api/v1/links/{code}/permanent': {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Optional domain scope (0 = platform default domain; >0 = custom domain ID) */
+        domain_id?: number;
+      };
       header?: {
         /** @description Positive target organization ID required when authenticating via `ori_session`. */
         'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2933,7 +3144,10 @@ export interface paths {
     /** Permanently purge a trashed link */
     delete: {
       parameters: {
-        query?: never;
+        query?: {
+          /** @description Optional domain scope (0 = platform default domain; >0 = custom domain ID) */
+          domain_id?: number;
+        };
         header?: {
           /** @description Positive target organization ID required when authenticating via `ori_session`. */
           'X-Org-ID'?: components['parameters']['OrgID'];
@@ -2952,8 +3166,10 @@ export interface paths {
           };
           content?: never;
         };
+        400: components['responses']['BadRequest'];
         403: components['responses']['Forbidden'];
         404: components['responses']['NotFound'];
+        409: components['responses']['Conflict'];
       };
     };
     options?: never;
@@ -2964,6 +3180,8 @@ export interface paths {
   '/api/v1/links/{code}/stats': {
     parameters: {
       query?: {
+        /** @description Optional domain scope (0 = platform default domain; >0 = custom domain ID) */
+        domain_id?: number;
         granularity?: 'day' | 'hour';
         /** @description Inclusive start timestamp in RFC3339 (aligned to UTC day or hour start; from <= to, max span 90 days / 168 hours) */
         from?: string;
@@ -2983,6 +3201,8 @@ export interface paths {
     get: {
       parameters: {
         query?: {
+          /** @description Optional domain scope (0 = platform default domain; >0 = custom domain ID) */
+          domain_id?: number;
           granularity?: 'day' | 'hour';
           /** @description Inclusive start timestamp in RFC3339 (aligned to UTC day or hour start; from <= to, max span 90 days / 168 hours) */
           from?: string;
@@ -3011,6 +3231,7 @@ export interface paths {
         };
         400: components['responses']['BadRequest'];
         404: components['responses']['NotFound'];
+        409: components['responses']['Conflict'];
       };
     };
     put?: never;
@@ -3106,6 +3327,12 @@ export interface components {
       | 'CANNOT_REVOKE_CURRENT_SESSION'
       | 'CONFLICT'
       | 'CSRF_REJECTED'
+      | 'DOMAIN_CONFLICT'
+      | 'DOMAIN_IN_USE'
+      | 'DOMAIN_LIMIT_EXCEEDED'
+      | 'DOMAIN_NOT_FOUND'
+      | 'DOMAIN_NOT_VERIFIED'
+      | 'DOMAIN_RESERVED'
       | 'FORBIDDEN'
       | 'IDEMPOTENCY_IN_PROGRESS'
       | 'IDEMPOTENCY_KEY_REUSED'
@@ -3117,6 +3344,9 @@ export interface components {
       | 'INTERNAL_ERROR'
       | 'INVALID_API_KEY_NAME'
       | 'INVALID_API_KEY_SCOPE'
+      | 'INVALID_CODE'
+      | 'INVALID_DOMAIN_HOST'
+      | 'INVALID_DOMAIN_ID'
       | 'INVALID_EMAIL'
       | 'INVALID_EXPECTED_VERSION'
       | 'INVALID_EXPIRES_AT'
@@ -3148,6 +3378,8 @@ export interface components {
       | 'LAST_IDENTITY_REQUIRED'
       | 'LAST_OWNER_REQUIRED'
       | 'LINK_BANNED'
+      | 'LINK_CODE_AMBIGUOUS'
+      | 'LINK_CODE_CONFLICT'
       | 'LINK_NOT_FOUND'
       | 'LINK_QUOTA_EXCEEDED'
       | 'LINK_VERSION_CONFLICT'
@@ -3235,10 +3467,21 @@ export interface components {
       | 'webhook.delete'
       | 'webhook.rotate_secret'
       | 'webhook.test'
-      | 'webhook.auto_disable';
+      | 'webhook.auto_disable'
+      | 'domain.create'
+      | 'domain.verify'
+      | 'domain.delete';
     /** @enum {string} */
     AuditTargetType:
-      'org' | 'link' | 'import_job' | 'tag' | 'member' | 'invitation' | 'api_key' | 'webhook';
+      | 'org'
+      | 'link'
+      | 'import_job'
+      | 'tag'
+      | 'member'
+      | 'invitation'
+      | 'api_key'
+      | 'webhook'
+      | 'domain';
     /** @enum {string} */
     AuditMetaFilterKey:
       | 'url'
@@ -3248,7 +3491,8 @@ export interface components {
       | 'email'
       | 'role'
       | 'delivery_id'
-      | 'disabled_reason';
+      | 'disabled_reason'
+      | 'host';
     /** @enum {string} */
     AuthFlowKind: 'redirect' | 'phone_otp' | 'email_otp' | 'demo';
     AuthMethodDescriptor: {
@@ -3266,6 +3510,7 @@ export interface components {
       risk_scan: boolean;
       email: boolean;
       events: boolean;
+      domains: boolean;
     };
     DemoPersonaDescriptor: {
       /** @enum {string} */
@@ -3396,6 +3641,10 @@ export interface components {
     };
     LinkResponse: {
       code: string;
+      /** Format: int64 */
+      domain_id?: number;
+      domain_host?: string;
+      short_path: string;
       url: string;
       title?: string;
       version: number;
@@ -3428,6 +3677,9 @@ export interface components {
     };
     CreateLinkRequest: {
       url: string;
+      code?: string;
+      /** Format: int64 */
+      domain_id?: number;
       title?: string;
       expires_at?: string | null;
       tag_ids?: number[];
@@ -3445,6 +3697,34 @@ export interface components {
     };
     FetchLinkTitleResponse: {
       title: string;
+    };
+    /** @enum {string} */
+    DomainStatus: 'pending' | 'verified' | 'failed';
+    DomainResponse: {
+      /** Format: int64 */
+      id: number;
+      host: string;
+      status: components['schemas']['DomainStatus'];
+      txt_record_host: string;
+      verification_token: string;
+      cname_target?: string;
+      last_error?: string;
+      /** Format: date-time */
+      verified_at?: string;
+      /** Format: date-time */
+      last_checked_at?: string;
+      /** Format: int64 */
+      active_link_count: number;
+      /** Format: date-time */
+      created_at: string;
+      /** Format: date-time */
+      updated_at: string;
+    };
+    ListDomainsResponse: {
+      items: components['schemas']['DomainResponse'][];
+    };
+    CreateDomainRequest: {
+      host: string;
     };
     TagResponse: {
       /** Format: int64 */
@@ -3871,6 +4151,8 @@ export interface components {
     BulkLinkActionRequest: {
       action: components['schemas']['BulkLinkAction'];
       codes: string[];
+      /** Format: int64 */
+      domain_id?: number;
       tag_ids?: number[];
     };
     BulkLinkActionFailure: {
@@ -4016,6 +4298,8 @@ export interface components {
     };
     /** @enum {string} */
     SSEEventType:
+      | 'domain.verified'
+      | 'domain.verify_failed'
       | 'link.bulk_import.completed'
       | 'link.bulk_import.failed'
       | 'link.bulk_import.progress'
@@ -4025,7 +4309,7 @@ export interface components {
       | 'webhook.delivery.failed'
       | 'webhook.delivery.succeeded';
     /** @enum {string} */
-    SSEResourceType: 'import_job' | 'link' | 'webhook';
+    SSEResourceType: 'domain' | 'import_job' | 'link' | 'webhook';
     SSEEvent: {
       id: string;
       type: components['schemas']['SSEEventType'];

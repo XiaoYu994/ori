@@ -31,19 +31,20 @@ import (
 const testWebhookSecretHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
 type stubWorkerStore struct {
-	purgeCalls       int
-	tenantPurgeCalls int
-	statsCalls       int
-	hourlyDropCalls  int
-	auditCalls       int
-	whClean          int
-	otpClean         int
-	idemClean        int
-	banCalls         int
-	whReads          int
-	emailReads       int
-	bulkImportReads  int
-	bulkImportClean  int
+	purgeCalls        int
+	tenantPurgeCalls  int
+	statsCalls        int
+	hourlyDropCalls   int
+	auditCalls        int
+	whClean           int
+	otpClean          int
+	idemClean         int
+	banCalls          int
+	whReads           int
+	emailReads        int
+	bulkImportReads   int
+	bulkImportClean   int
+	domainVerifyReads int
 }
 
 func (s *stubWorkerStore) CleanupExpiredSessionsByExpiry(context.Context, time.Duration, int) (int64, error) {
@@ -107,6 +108,13 @@ func (s *stubWorkerStore) GetInvitationEmailTarget(context.Context, int64) (mail
 func (s *stubWorkerStore) BanIfURL(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
 	s.banCalls++
 	return nil, nil
+}
+func (s *stubWorkerStore) GetDomainForVerify(context.Context, int64) (*link.Domain, error) {
+	s.domainVerifyReads++
+	return nil, link.ErrDomainNotFound
+}
+func (s *stubWorkerStore) UpdateDomainVerification(context.Context, int64, bool, string) (*link.Domain, error) {
+	return nil, link.ErrDomainNotFound
 }
 func (s *stubWorkerStore) PurgeLinkStatsBatch(context.Context, int64, int) (int64, error) {
 	s.purgeCalls++
@@ -930,5 +938,28 @@ func TestDemoWorkerModule(t *testing.T) {
 		!slices.Equal(invalidatedOut, wantTargets) {
 		t.Fatalf("demo.reset state: n=%d seedCalls=%d reset=%v key=%q invalidated=%+v",
 			n, seedCalls, gotReset, gotSecretKey, invalidatedOut)
+	}
+}
+
+func TestDomainVerifyWorkerModuleRegistersHandler(t *testing.T) {
+	if _, err := assembleWorkerModules(nil, domainVerifyWorkerModule{}); err == nil {
+		t.Fatal("expected error when domainVerifyWorkerModule store is nil")
+	}
+	store := &stubWorkerStore{}
+	assembled, err := assembleWorkerModules(nil, domainVerifyWorkerModule{store: store})
+	if err != nil {
+		t.Fatalf("assemble domainVerifyWorkerModule: %v", err)
+	}
+	h, ok := assembled.handlers[job.KindDomainVerify]
+	if !ok {
+		t.Fatalf("missing handler for %q", job.KindDomainVerify)
+	}
+	err = h(context.Background(), job.Job{
+		ID:      1,
+		Kind:    job.KindDomainVerify,
+		Payload: []byte(`{"domain_id":9,"host":"go.acme.com"}`),
+	})
+	if !job.IsSkipped(err) || store.domainVerifyReads != 1 {
+		t.Fatalf("handler err=%v reads=%d, want skip and 1 store read", err, store.domainVerifyReads)
 	}
 }

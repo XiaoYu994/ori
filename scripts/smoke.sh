@@ -1055,6 +1055,7 @@ grep -Fq '"webhooks":true' "$TMP/body" || fail "capabilities 缺少 webhooks=tru
 grep -Fq '"risk_scan":true' "$TMP/body" || fail "capabilities 缺少 risk_scan=true: $(cat "$TMP/body")"
 grep -Fq '"email":true' "$TMP/body" || fail "capabilities 缺少 email=true: $(cat "$TMP/body")"
 grep -Fq '"events":true' "$TMP/body" || fail "capabilities 缺少 events=true: $(cat "$TMP/body")"
+grep -Fq '"domains":true' "$TMP/body" || fail "capabilities 缺少 domains=true: $(cat "$TMP/body")"
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-X POST -H 'Content-Type: application/json' \
@@ -2220,7 +2221,7 @@ case "$(header Content-Type)" in
 	*text/csv*) ;;
 	*) fail "links export Content-Type 异常: $(header Content-Type)" ;;
 esac
-grep -Fq 'code,url,title,status' "$TMP/c3_links.csv" || fail "links export 缺少 CSV 表头: $(head -n 3 "$TMP/c3_links.csv")"
+grep -Fq 'code,domain_host,url,title,status' "$TMP/c3_links.csv" || fail "links export 缺少 CSV 表头: $(head -n 3 "$TMP/c3_links.csv")"
 grep -Fq "$c3_code1" "$TMP/c3_links.csv" || fail "links export 缺少短链 $c3_code1"
 grep -Fq "'=cmd|calc" "$TMP/c3_links.csv" || fail "links export 未对公式前缀转义"
 
@@ -2290,6 +2291,62 @@ assert_eq "$status" 200 'GET /api/v1/audit-logs/export 状态码'
 assert_eq "$(header Cache-Control)" 'no-store' 'audit-logs export Cache-Control'
 grep -Fq 'id,created_at,actor_kind' "$TMP/c3_audit.csv" || fail "audit-logs export 缺少表头"
 grep -Fq 'link.bulk_import' "$TMP/c3_audit.csv" || fail "audit-logs export 缺少 link.bulk_import 审计记录"
+
+echo 'smoke: custom slugs and domains'
+smoke_slug="smoke-slug-1"
+status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"https://example.com/smoke-slug\",\"code\":\"$smoke_slug\"}")
+assert_eq "$status" 201 '自定义短码创建短链状态码'
+assert_eq "$(header Location)" "/r/$smoke_slug" '自定义短码 Location 响应头'
+grep -Fq "\"code\":\"$smoke_slug\"" "$TMP/body" || fail "自定义短码响应缺少 code: $(cat "$TMP/body")"
+grep -Fq "\"short_path\":\"/r/$smoke_slug\"" "$TMP/body" || fail "自定义短码响应缺少 short_path: $(cat "$TMP/body")"
+
+status=$(request "$CONSOLE_BASE" POST /api/v1/links "{\"url\":\"https://example.com/smoke-slug-dup\",\"code\":\"$smoke_slug\"}")
+assert_eq "$status" 409 '重复自定义短码冲突状态码'
+grep -Fq '"code":"LINK_CODE_CONFLICT"' "$TMP/body" || fail "重复自定义短码缺少 LINK_CODE_CONFLICT: $(cat "$TMP/body")"
+
+status=$(request "$REDIRECTOR_BASE" GET "/r/$smoke_slug")
+assert_eq "$status" 302 '自定义短码跳转状态码'
+assert_eq "$(header Location)" 'https://example.com/smoke-slug' '自定义短码跳转目标 Location'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$return_cookies" \
+	-d '{"host":"go.smoke-example.test"}' \
+	"$CONSOLE_BASE/api/v1/domains")
+assert_eq "$status" 201 '创建自定义域名状态码'
+grep -Fq '"status":"pending"' "$TMP/body" || fail "创建自定义域名状态不为 pending: $(cat "$TMP/body")"
+grep -Fq '"txt_record_host":"_ori-verify.go.smoke-example.test"' "$TMP/body" || fail "创建自定义域名缺少 txt_record_host: $(cat "$TMP/body")"
+smoke_domain_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <"$TMP/body")
+[ -n "$smoke_domain_id" ] || fail "解析自定义域名 ID 失败: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-H "X-Org-ID: $smoke_tenant_id" \
+	-b "$return_cookies" \
+	"$CONSOLE_BASE/api/v1/domains")
+assert_eq "$status" 200 '列举自定义域名状态码'
+grep -Fq '"host":"go.smoke-example.test"' "$TMP/body" || fail "自定义域名列表缺少新建域名: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H "X-Org-ID: $smoke_tenant_id" \
+	-b "$return_cookies" \
+	"$CONSOLE_BASE/api/v1/domains/$smoke_domain_id/verify")
+assert_eq "$status" 202 '触发自定义域名 DNS TXT 验证状态码'
+
+status=$(request "$REDIRECTOR_OPS_BASE" GET '/internal/tls-ask?domain=go.smoke-example.test')
+assert_eq "$status" 403 '未验证自定义域名访问 /internal/tls-ask 应返回 403'
+
+status=$(request "$REDIRECTOR_OPS_BASE" GET '/internal/tls-ask?domain=invalid_host')
+assert_eq "$status" 400 '非法主机名访问 /internal/tls-ask 应返回 400'
+
+status=$(request "$REDIRECTOR_BASE" GET '/internal/tls-ask?domain=go.smoke-example.test')
+assert_eq "$status" 404 '业务端口访问 /internal/tls-ask 必须返回 404'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X DELETE -H "X-Org-ID: $smoke_tenant_id" \
+	-b "$return_cookies" \
+	"$CONSOLE_BASE/api/v1/domains/$smoke_domain_id")
+assert_eq "$status" 204 '删除自定义域名状态码'
 
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)
