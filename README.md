@@ -10,8 +10,9 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=1F1E1B)](web/package.json)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white)](migrations/)
 [![Self-Hosted](https://img.shields.io/badge/Deploy-Self--Hosted-FEF08A?style=flat-square&labelColor=1F1E1B)](docs/runbook.md)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-hub.smallfish.cloud-22C55E?style=flat-square&labelColor=1F1E1B)](https://hub.smallfish.cloud/)
 
-[核心体验](#核心体验) · [界面预览](#界面预览) · [快速上手](#快速上手) · [部署档位](#从小团队到高并发按需部署) · [文档中心](#文档中心)
+[在线体验](https://hub.smallfish.cloud/) · [核心体验](#核心体验) · [界面预览](#界面预览) · [快速上手](#快速上手) · [部署档位](#从小团队到高并发按需部署) · [文档中心](#文档中心)
 
 </div>
 
@@ -105,6 +106,8 @@
 
 ## 快速上手
 
+> **在线体验**：公网已部署实例 **[hub.smallfish.cloud](https://hub.smallfish.cloud/)**（公开短链跳转域名为 `https://su.smallfish.cloud`），支持通过 **GitHub** 或 **邮箱验证码（Email OTP）** 登录后直接体验完整控制台与实时分析能力。
+
 ### 方式一：一键启动完整演示环境（推荐，仅需 Docker）
 
 一条命令即可拉起包含预置组织、短链、60 天多维统计、审计日志、API Key 与 Webhook 的完整前后端演示环境，并启用免密一键角色切换登录：
@@ -123,7 +126,7 @@ make demo
 
 ```bash
 # 1. 克隆仓库并准备本地配置
-git clone https://github.com/XiaoYu994/shortlink-go.git && cd shortlink-go
+git clone https://github.com/XiaoYu994/ori.git && cd ori
 cp .env.example .env
 
 # 2. 启动本地数据库、Redis 与模拟登录服务，并初始化表结构
@@ -199,21 +202,22 @@ Ori 支持通过配置自由裁剪组件，既能零负担跑在一台小主机�
 
 ### 实测性能参考
 
-在单实例（8 vCPU / 5.8 GiB）与 10 万短链 / 184 万点击数据集上的 v1.0 实测标杆：
+在单实例（8 vCPU / 5.8 GiB）与 10 万短链 / 184 万点击数据集上的 v1.0 标杆及后续 L1 缓存、点击分片与预聚合实证：
 
 | 场景 | 实测结果 |
 | --- | --- |
-| 热链跳转吞吐（`/r/{code}`） | 峰值 **22,778 req/s**；稳态 **18,430 ~ 19,635 req/s**（P99 **7.5 ms**，内存 ~65 MB） |
+| 热链跳转吞吐（`/r/{code}`） | 纯 L2 Redis 稳态 **18,430 ~ 19,635 req/s**（峰值 **22,778 req/s**，P99 **7.5 ms**）；开启 `otter/v2` L1 近端缓存 + Pub/Sub 失效后，64 并发端到端 HTTP 302 达 **71,956 ~ 72,985 req/s**（P50 **0.69 ms**，Redis 读命令直降 **-99.999%**） |
+| 点击分片落库 & 看板聚合 | 按 `LinkID` 4 分片并行 + 事务级异步提交实测 **40,414 ~ 86,836 clicks/s**（较单协程提速 **3.71x ~ 8.29x**）；`tenant_dimension_daily` 预聚合将 36 万维度行组织看板查询从 `199.61 ms` 压至 **1.11 ms**（提速 **180.5x**） |
 | 缓存防击穿 / 防穿透 | 冷击穿 **100 : 1** 合并回源；负缓存 **331,727 : 1** 挡回源（22,112 req/s） |
 | Redis 宕机容灾降级 | 350,382 次请求 **100% `302` 零报错**（直查 PG 稳定 ~1,500 req/s，恢复 `< 1s`） |
 | 批量 CSV 导入 / 流式导出 | 5,000 行导入 **1.04 秒**；4 并发 23.6 万行流式导出 **1.33 秒**（内存仅增 +11.8 MB） |
 
-完整压测方法、基线与边界说明见 [v1.0 发布边界与压测报告](docs/postmortems/2026-11-30-v1-release-boundary-and-load-benchmark.md)。
+完整压测方法、基线与边界说明见 [v1.0 发布边界与压测报告](docs/postmortems/2026-11-30-v1-release-boundary-and-load-benchmark.md)、[L1 近端缓存实证](docs/postmortems/2026-12-02-l1-local-cache-and-pubsub-invalidation.md) 与 [点击分片与预聚合调优复盘](docs/postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)。
 
 ### 仓库目录与验证命令
 
 ```text
-shortlink-go/
+ori/
 ├── cmd/           # 三个独立进程入口：redirector（跳转）、console（管理+后台任务）、migrate（迁移）
 ├── internal/      # 领域模型、存储实现、多租户隔离、点击分析、风控与平台底座
 ├── migrations/    # PostgreSQL 增量迁移脚本（支持 up / down 双向验证）
