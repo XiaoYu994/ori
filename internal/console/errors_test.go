@@ -17,7 +17,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"ori/internal/identity"
-	"ori/internal/link"
 	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 )
@@ -45,7 +44,18 @@ func TestAllErrorCodesSortedUniqueAndValid(t *testing.T) {
 	}
 }
 
-func TestMapDomainErrorAndFieldDetails(t *testing.T) {
+type stubErrorMapperModule struct {
+	name string
+	fn   func(err error) (*httpx.APIError, bool)
+}
+
+func (m stubErrorMapperModule) Name() string                  { return m.name }
+func (m stubErrorMapperModule) RegisterRoutes(RouteRegistrar) {}
+func (m stubErrorMapperModule) MapError(err error) (*httpx.APIError, bool) {
+	return m.fn(err)
+}
+
+func TestMapCoreErrorAndModuleErrorMapperChain(t *testing.T) {
 	tests := []struct {
 		name       string
 		err        error
@@ -54,32 +64,16 @@ func TestMapDomainErrorAndFieldDetails(t *testing.T) {
 		wantField  string
 	}{
 		{
-			name:       "link validation url",
-			err:        &link.ValidationError{Field: "url", Reason: "url is required"},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeInvalidURL,
-			wantField:  "url",
+			name:       "unauthenticated",
+			err:        identity.ErrUnauthenticated,
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   CodeUnauthorized,
 		},
 		{
-			name:       "link validation tag_ids",
-			err:        &link.ValidationError{Field: "tag_ids", Reason: "too many tags"},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeInvalidTagIDs,
-			wantField:  "tag_ids",
-		},
-		{
-			name:       "tag conflict sets name field",
-			err:        fmt.Errorf("rename tag: %w", link.ErrTagConflict),
-			wantStatus: http.StatusConflict,
-			wantCode:   CodeTagConflict,
-			wantField:  "name",
-		},
-		{
-			name:       "invalid email sets email field",
-			err:        identity.ErrInvalidEmail,
-			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeInvalidEmail,
-			wantField:  "email",
+			name:       "forbidden",
+			err:        identity.ErrForbidden,
+			wantStatus: http.StatusForbidden,
+			wantCode:   CodeForbidden,
 		},
 		{
 			name:       "org not found",
@@ -88,98 +82,105 @@ func TestMapDomainErrorAndFieldDetails(t *testing.T) {
 			wantCode:   CodeOrgNotFound,
 		},
 		{
-			name:       "link validation code",
-			err:        &link.ValidationError{Field: "code", Reason: "invalid slug"},
+			name:       "expires not future sets expires_at field",
+			err:        identity.ErrExpiresNotFuture,
 			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeInvalidCode,
-			wantField:  "code",
-		},
-		{
-			name:       "link validation host",
-			err:        &link.ValidationError{Field: "host", Reason: "invalid host"},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeInvalidDomainHost,
-			wantField:  "host",
-		},
-		{
-			name:       "link validation domain_id",
-			err:        &link.ValidationError{Field: "domain_id", Reason: "invalid domain_id"},
-			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeInvalidDomainID,
-			wantField:  "domain_id",
-		},
-		{
-			name:       "link code conflict",
-			err:        link.ErrCodeConflict,
-			wantStatus: http.StatusConflict,
-			wantCode:   CodeLinkCodeConflict,
-			wantField:  "code",
-		},
-		{
-			name:       "link code ambiguous",
-			err:        link.ErrAmbiguousCode,
-			wantStatus: http.StatusConflict,
-			wantCode:   CodeLinkCodeAmbiguous,
-		},
-		{
-			name:       "domain not found",
-			err:        link.ErrDomainNotFound,
-			wantStatus: http.StatusNotFound,
-			wantCode:   CodeDomainNotFound,
-		},
-		{
-			name:       "domain not verified",
-			err:        link.ErrDomainNotVerified,
-			wantStatus: http.StatusConflict,
-			wantCode:   CodeDomainNotVerified,
-			wantField:  "domain_id",
-		},
-		{
-			name:       "domain conflict",
-			err:        link.ErrDomainConflict,
-			wantStatus: http.StatusConflict,
-			wantCode:   CodeDomainConflict,
-			wantField:  "host",
-		},
-		{
-			name:       "domain limit exceeded",
-			err:        link.ErrDomainLimitExceeded,
-			wantStatus: http.StatusForbidden,
-			wantCode:   CodeDomainLimitExceeded,
-		},
-		{
-			name:       "domain in use",
-			err:        link.ErrDomainInUse,
-			wantStatus: http.StatusConflict,
-			wantCode:   CodeDomainInUse,
-		},
-		{
-			name:       "domain reserved",
-			err:        link.ErrDomainReserved,
-			wantStatus: http.StatusBadRequest,
-			wantCode:   CodeDomainReserved,
-			wantField:  "host",
+			wantCode:   CodeInvalidExpiresAt,
+			wantField:  "expires_at",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mapped, ok := mapDomainError(tt.err)
+			mapped, ok := mapCoreError(tt.err)
 			if !ok {
-				t.Fatalf("mapDomainError(%v) = false, want true", tt.err)
+				t.Fatalf("mapCoreError(%v) = false, want true", tt.err)
 			}
-			if mapped.Status != tt.wantStatus {
-				t.Errorf("status = %d, want %d", mapped.Status, tt.wantStatus)
-			}
-			if mapped.Code != tt.wantCode {
-				t.Errorf("code = %q, want %q", mapped.Code, tt.wantCode)
+			if mapped.Status != tt.wantStatus || mapped.Code != tt.wantCode {
+				t.Fatalf("mapped = (%d, %q), want (%d, %q)", mapped.Status, mapped.Code, tt.wantStatus, tt.wantCode)
 			}
 			gotField, _ := mapped.Details["field"].(string)
 			if gotField != tt.wantField {
-				t.Errorf("details.field = %q, want %q", gotField, tt.wantField)
+				t.Fatalf("details.field = %q, want %q", gotField, tt.wantField)
 			}
 		})
 	}
+
+	t.Run("Server wires ErrorMapper from modules onto request context and skips deadline errors", func(t *testing.T) {
+		errDomain := errors.New("custom module failure")
+		errBackendDown := errors.New("module 502 failure")
+		var mapperCalls int
+		srv := New(slog.New(slog.DiscardHandler), 2*time.Second, prometheus.NewRegistry(), Options{
+			Modules: []Module{
+				stubErrorMapperModule{
+					name: "first",
+					fn: func(err error) (*httpx.APIError, bool) {
+						mapperCalls++
+						if errors.Is(err, errDomain) {
+							return InvalidFieldError("CUSTOM_INVALID", "bad widget", "widget"), true
+						}
+						// 验证误匹配的 mapper 无法截获 context.DeadlineExceeded（该分支应根本不被调用）。
+						if errors.Is(err, context.DeadlineExceeded) {
+							return httpx.NewAPIError(http.StatusBadRequest, "SWALLOWED_TIMEOUT", "swallowed"), true
+						}
+						return nil, false
+					},
+				},
+				stubErrorMapperModule{
+					name: "second",
+					fn: func(err error) (*httpx.APIError, bool) {
+						mapperCalls++
+						if errors.Is(err, errBackendDown) {
+							return httpx.NewAPIError(http.StatusBadGateway, "UPSTREAM_DOWN", "upstream down"), true
+						}
+						return nil, false
+					},
+				},
+				&stubErrorMapperProbeRouteModule{errDomain: errDomain, errBackendDown: errBackendDown},
+			},
+		})
+		handler := srv.Routes()
+
+		recDomain := httptest.NewRecorder()
+		handler.ServeHTTP(recDomain, httptest.NewRequest(http.MethodGet, "/api/v1/probe/domain", nil))
+		if recDomain.Code != http.StatusBadRequest || !strings.Contains(recDomain.Body.String(), `"code":"CUSTOM_INVALID"`) {
+			t.Fatalf("domain error = (%d, %s)", recDomain.Code, recDomain.Body.String())
+		}
+
+		mapperCalls = 0
+		recTimeout := httptest.NewRecorder()
+		handler.ServeHTTP(recTimeout, httptest.NewRequest(http.MethodGet, "/api/v1/probe/timeout", nil))
+		if recTimeout.Code != http.StatusGatewayTimeout || !strings.Contains(recTimeout.Body.String(), `"code":"REQUEST_TIMEOUT"`) {
+			t.Fatalf("timeout error = (%d, %s), want 504 REQUEST_TIMEOUT", recTimeout.Code, recTimeout.Body.String())
+		}
+		if mapperCalls != 0 {
+			t.Fatalf("module mappers called %d times for context.DeadlineExceeded, want 0", mapperCalls)
+		}
+
+		rec502 := httptest.NewRecorder()
+		handler.ServeHTTP(rec502, httptest.NewRequest(http.MethodGet, "/api/v1/probe/down", nil))
+		if rec502.Code != http.StatusBadGateway || !strings.Contains(rec502.Body.String(), `"code":"UPSTREAM_DOWN"`) {
+			t.Fatalf("502 error = (%d, %s), want 502 UPSTREAM_DOWN", rec502.Code, rec502.Body.String())
+		}
+	})
+}
+
+type stubErrorMapperProbeRouteModule struct {
+	errDomain      error
+	errBackendDown error
+}
+
+func (m *stubErrorMapperProbeRouteModule) Name() string { return "probe_routes" }
+func (m *stubErrorMapperProbeRouteModule) RegisterRoutes(r RouteRegistrar) {
+	r.Mux.HandleFunc("GET "+APIV1Prefix+"/probe/domain", func(w http.ResponseWriter, req *http.Request) {
+		WriteMappedError(r.Logger, w, req, "probe domain", m.errDomain)
+	})
+	r.Mux.HandleFunc("GET "+APIV1Prefix+"/probe/timeout", func(w http.ResponseWriter, req *http.Request) {
+		WriteMappedError(r.Logger, w, req, "probe timeout", fmt.Errorf("wrap: %w", context.DeadlineExceeded))
+	})
+	r.Mux.HandleFunc("GET "+APIV1Prefix+"/probe/down", func(w http.ResponseWriter, req *http.Request) {
+		WriteMappedError(r.Logger, w, req, "probe down", m.errBackendDown)
+	})
 }
 
 func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
@@ -222,7 +223,7 @@ func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
 
 		WriteMappedError(
 			logger, rec, req, "login",
-			InvalidFieldError(CodeInvalidEmail, "please enter a valid work email", "email"),
+			InvalidFieldError("INVALID_EMAIL", "please enter a valid work email", "email"),
 		)
 
 		if rec.Code != http.StatusBadRequest {
@@ -236,7 +237,7 @@ func TestWriteMappedErrorOverrideAndCauseRedaction(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if body.Code != CodeInvalidEmail || body.Message != "please enter a valid work email" || body.Details["field"] != "email" {
+		if body.Code != "INVALID_EMAIL" || body.Message != "please enter a valid work email" || body.Details["field"] != "email" {
 			t.Errorf("body = %+v", body)
 		}
 	})

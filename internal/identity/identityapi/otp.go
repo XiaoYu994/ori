@@ -125,7 +125,7 @@ func dispatchOTPChallenge(
 		} else {
 			logger.ErrorContext(ctx, "send "+string(channel)+" otp", targetLogKey, maskedTarget, "err", err)
 		}
-		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusBadGateway, console.CodeProviderUnavailable, providerUnavailableMsg).WithCause(err))
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusBadGateway, CodeProviderUnavailable, providerUnavailableMsg).WithCause(err))
 		return
 	}
 
@@ -219,7 +219,7 @@ func otpDecodeError(err error, targetField, targetCode, invalidTargetMsg string)
 	case console.IsJSONFieldError(err, targetField):
 		return console.InvalidFieldError(targetCode, invalidTargetMsg, targetField)
 	case console.IsJSONFieldError(err, "code"):
-		return console.InvalidFieldError(console.CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code")
+		return console.InvalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code")
 	default:
 		return console.InvalidRequestError(console.DecodeErrorMessage(err))
 	}

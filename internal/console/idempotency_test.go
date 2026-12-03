@@ -250,7 +250,7 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 	h := requireIdempotency(logger, store, IdempotencyScopeTenant, "POST /api/v1/links", func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if shouldFail {
-			httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidURL, "bad url")
+			httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, "INVALID_URL", "bad url")
 			return
 		}
 		w.WriteHeader(http.StatusCreated)

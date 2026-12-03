@@ -227,7 +227,7 @@ func (h *orgHandler) decodeOrgNameBody(w http.ResponseWriter, r *http.Request) (
 	if err := console.DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
 		if console.IsJSONFieldError(err, "name") {
-			apiErr = console.InvalidFieldError(console.CodeInvalidOrgName, identity.ErrInvalidOrgName.Error(), "name")
+			apiErr = console.InvalidFieldError(CodeInvalidOrgName, identity.ErrInvalidOrgName.Error(), "name")
 		} else {
 			apiErr = console.InvalidRequestError(console.DecodeErrorMessage(err))
 		}

@@ -280,7 +280,7 @@ func TestStatsBadRangeAndInvalidCode(t *testing.T) {
 		return nil, link.ErrAmbiguousCode
 	}}
 	ambigRec := doAPIRequest(t, newStatsTestHandler(ambigReader), http.MethodGet, "/api/v1/links/AbC123xy/stats")
-	if ambigRec.Code != http.StatusConflict || !strings.Contains(ambigRec.Body.String(), console.CodeLinkCodeAmbiguous) {
+	if ambigRec.Code != http.StatusConflict || !strings.Contains(ambigRec.Body.String(), codeLinkCodeAmbiguous) {
 		t.Fatalf("ambiguous stats = (%d, %s), want 409 LINK_CODE_AMBIGUOUS", ambigRec.Code, ambigRec.Body.String())
 	}
 }

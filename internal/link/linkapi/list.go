@@ -85,7 +85,7 @@ func parseOptionalDomainID(raw string) (*int64, error) {
 	}
 	id, ok := console.ParseNonNegativeInt64(raw)
 	if !ok {
-		return nil, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id")
+		return nil, console.InvalidFieldError(CodeInvalidDomainID, "invalid domain_id", "domain_id")
 	}
 	return &id, nil
 }

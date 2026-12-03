@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -13,6 +14,27 @@ import (
 	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 )
+
+const (
+	// CodeAnalyticsDisabled 表示点击统计特性未启用，向 OpenAPI 契约暴露。
+	CodeAnalyticsDisabled = "ANALYTICS_DISABLED"
+	codeLinkNotFound      = "LINK_NOT_FOUND"
+	codeLinkCodeAmbiguous = "LINK_CODE_AMBIGUOUS"
+	codeInvalidDomainID   = "INVALID_DOMAIN_ID"
+)
+
+func mapAnalyticsError(err error) (*httpx.APIError, bool) {
+	switch {
+	case errors.Is(err, link.ErrAnalyticsDisabled):
+		return httpx.NewAPIError(http.StatusBadRequest, CodeAnalyticsDisabled, link.ErrAnalyticsDisabled.Error()), true
+	case errors.Is(err, link.ErrNotFound):
+		return httpx.NewAPIError(http.StatusNotFound, codeLinkNotFound, "link not found"), true
+	case errors.Is(err, link.ErrAmbiguousCode):
+		return httpx.NewAPIError(http.StatusConflict, codeLinkCodeAmbiguous, link.ErrAmbiguousCode.Error()), true
+	default:
+		return nil, false
+	}
+}
 
 // StatsReader 定义单链点击统计查询所需的只读存储能力。
 type StatsReader interface {
@@ -32,6 +54,10 @@ func NewStatsModule(stats StatsReader) console.Module {
 }
 
 func (m *statsModule) Name() string { return console.ModuleAnalytics }
+
+func (m *statsModule) ErrorCodes() []string { return []string{CodeAnalyticsDisabled} }
+
+func (m *statsModule) MapError(err error) (*httpx.APIError, bool) { return mapAnalyticsError(err) }
 
 func (m *statsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newStatsHandler(r.Logger, m.stats)
@@ -151,7 +177,7 @@ func (h *statsHandler) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 	code := r.PathValue("code")
 	if !link.ValidLookupCode(code) {
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, console.CodeLinkNotFound, "link not found")
+		httpx.WriteError(h.logger, r.Context(), w, http.StatusNotFound, codeLinkNotFound, "link not found")
 		return
 	}
 	logx.SetResource(r.Context(), "link", code)
@@ -180,7 +206,7 @@ func parseStatsOptions(r *http.Request, now time.Time) (StatsOptions, error) {
 	if raw := query.Get("domain_id"); raw != "" {
 		id, ok := console.ParseNonNegativeInt64(raw)
 		if !ok {
-			return StatsOptions{}, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id")
+			return StatsOptions{}, console.InvalidFieldError(codeInvalidDomainID, "invalid domain_id", "domain_id")
 		}
 		domainID = &id
 	}

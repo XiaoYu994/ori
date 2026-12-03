@@ -117,6 +117,9 @@ func (m *DemoAuthMethod) SecureCookies() bool {
 	return m.secureCookies
 }
 
+// MapError 将演示认证相关错误映射为结构化 HTTP 错误。
+func (m *DemoAuthMethod) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+
 // RegisterRoutes 挂载演示登录路由，统一接入底座 IP 限流、no-store 与 CSRF 中间件。
 func (m *DemoAuthMethod) RegisterRoutes(tk console.AuthToolkit) {
 	wrap := tk.IPRateLimit
@@ -147,7 +150,7 @@ func (m *DemoAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, log
 	if err := console.DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
 		if console.IsJSONFieldError(err, "role") {
-			apiErr = console.InvalidFieldError(console.CodeInvalidRole, identity.ErrInvalidRole.Error(), "role")
+			apiErr = console.InvalidFieldError(CodeInvalidRole, identity.ErrInvalidRole.Error(), "role")
 		} else {
 			apiErr = console.InvalidRequestError(console.DecodeErrorMessage(err))
 		}
@@ -158,7 +161,7 @@ func (m *DemoAuthMethod) handleLogin(w http.ResponseWriter, r *http.Request, log
 	role := identity.Role(strings.ToLower(strings.TrimSpace(req.Role)))
 	persona, exists := m.byRole[role]
 	if !exists {
-		httpx.WriteAPIError(logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidRole, identity.ErrInvalidRole.Error(), "role"))
+		httpx.WriteAPIError(logger, r.Context(), w, console.InvalidFieldError(CodeInvalidRole, identity.ErrInvalidRole.Error(), "role"))
 		return
 	}
 

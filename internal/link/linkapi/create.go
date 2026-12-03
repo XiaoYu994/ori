@@ -41,13 +41,13 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		var apiErr *httpx.APIError
 		switch {
 		case console.IsJSONFieldError(err, "code"):
-			apiErr = console.InvalidFieldError(console.CodeInvalidCode, "invalid code", "code")
+			apiErr = console.InvalidFieldError(CodeInvalidCode, "invalid code", "code")
 		case console.IsJSONFieldError(err, "domain_id"):
-			apiErr = console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id")
+			apiErr = console.InvalidFieldError(CodeInvalidDomainID, "invalid domain_id", "domain_id")
 		case console.IsJSONFieldError(err, "title"):
-			apiErr = console.InvalidFieldError(console.CodeInvalidTitle, "invalid title", "title")
+			apiErr = console.InvalidFieldError(CodeInvalidTitle, "invalid title", "title")
 		case console.IsJSONFieldError(err, "tag_ids"):
-			apiErr = console.InvalidFieldError(console.CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
+			apiErr = console.InvalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		default:
 			apiErr = console.DecodeExpiresAtError(err)
 		}
@@ -56,7 +56,7 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.DomainID != nil && *req.DomainID <= 0 {
-		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id"))
+		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(CodeInvalidDomainID, "invalid domain_id", "domain_id"))
 		return
 	}
 

@@ -49,12 +49,21 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) Routes() http.Handler {
-	return s.base.Handler(s.registerRoutes)
+	return s.wrapErrorMappers(s.base.Handler(s.registerRoutes))
 }
 
 // RoutesBusiness 只返回管理 API 与前端路由（供启用 CONSOLE_OPS_ADDR 时使用）。
 func (s *Server) RoutesBusiness() http.Handler {
-	return s.base.BusinessHandler(s.registerRoutes)
+	return s.wrapErrorMappers(s.base.BusinessHandler(s.registerRoutes))
+}
+
+func (s *Server) wrapErrorMappers(next http.Handler) http.Handler {
+	if len(s.errorMappers) == 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(withErrorMappers(r.Context(), s.errorMappers)))
+	})
 }
 
 // OpsHandler 只返回 /healthz、/readyz、/metrics 运维端点。

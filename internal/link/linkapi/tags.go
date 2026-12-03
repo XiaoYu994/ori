@@ -99,9 +99,9 @@ func (h *tagHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		var apiErr *httpx.APIError
 		switch {
 		case console.IsJSONFieldError(err, "name"):
-			apiErr = console.InvalidFieldError(console.CodeInvalidTagName, "invalid name", "name")
+			apiErr = console.InvalidFieldError(CodeInvalidTagName, "invalid name", "name")
 		case console.IsJSONFieldError(err, "color"):
-			apiErr = console.InvalidFieldError(console.CodeInvalidTagColor, "invalid color", "color")
+			apiErr = console.InvalidFieldError(CodeInvalidTagColor, "invalid color", "color")
 		default:
 			apiErr = console.InvalidRequestError(console.DecodeErrorMessage(err))
 		}
@@ -194,7 +194,7 @@ func decodeUpdateTagRequest(body []byte) (link.TagUpdate, error) {
 	if req.Name.Set {
 		raw, ok := req.Name.Value()
 		if !ok {
-			return link.TagUpdate{}, console.InvalidFieldError(console.CodeInvalidTagName, "invalid name", "name")
+			return link.TagUpdate{}, console.InvalidFieldError(CodeInvalidTagName, "invalid name", "name")
 		}
 		valid, err := link.ValidateTagName(raw)
 		if err != nil {
@@ -205,7 +205,7 @@ func decodeUpdateTagRequest(body []byte) (link.TagUpdate, error) {
 	if req.Color.Set {
 		raw, ok := req.Color.Value()
 		if !ok || raw == "" {
-			return link.TagUpdate{}, console.InvalidFieldError(console.CodeInvalidTagColor, "invalid color", "color")
+			return link.TagUpdate{}, console.InvalidFieldError(CodeInvalidTagColor, "invalid color", "color")
 		}
 		valid, err := link.ValidateTagColor(raw)
 		if err != nil {

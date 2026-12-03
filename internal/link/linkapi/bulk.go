@@ -54,14 +54,14 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 	var req bulkActionRequest
 	if err := console.DecodeStrict(body, &req); err != nil {
 		if console.IsJSONFieldError(err, "domain_id") {
-			httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id"))
+			httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(CodeInvalidDomainID, "invalid domain_id", "domain_id"))
 			return
 		}
 		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidRequestError(console.DecodeErrorMessage(err)))
 		return
 	}
 	if req.DomainID != nil && *req.DomainID < 0 {
-		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain_id", "domain_id"))
+		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(CodeInvalidDomainID, "invalid domain_id", "domain_id"))
 		return
 	}
 	logx.AddAttrs(r.Context(),
@@ -88,7 +88,7 @@ func (h *linkHandler) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 	for _, f := range res.Failed {
 		errCode := console.CodeInternalError
 		msg := "internal error"
-		if mapped, ok := console.MapDomainError(f.Err); ok {
+		if mapped, ok := MapError(f.Err); ok {
 			errCode = mapped.Code
 			msg = mapped.Message
 		}

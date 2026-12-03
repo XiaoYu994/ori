@@ -823,7 +823,7 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 	// 4. leave 返回 ErrLastOwner -> 409 LAST_OWNER_REQUIRED。
 	orgStore.leaveFn = func(context.Context, int64, int64) error { return identity.ErrLastOwner }
 	leaveErrRec := doReq(http.MethodPost, "/api/v1/org/leave", "", orgHeader, sessionCookie)
-	if leaveErrRec.Code != http.StatusConflict || !strings.Contains(leaveErrRec.Body.String(), console.CodeLastOwnerRequired) {
+	if leaveErrRec.Code != http.StatusConflict || !strings.Contains(leaveErrRec.Body.String(), CodeLastOwnerRequired) {
 		t.Fatalf("last owner leave = %d body=%s", leaveErrRec.Code, leaveErrRec.Body.String())
 	}
 

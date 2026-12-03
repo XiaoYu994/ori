@@ -108,7 +108,7 @@ func (h *accountHandler) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	if err := console.DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
 		if console.IsJSONFieldError(err, "name") {
-			apiErr = console.InvalidFieldError(console.CodeInvalidUserName, identity.ErrInvalidUserName.Error(), "name")
+			apiErr = console.InvalidFieldError(CodeInvalidUserName, identity.ErrInvalidUserName.Error(), "name")
 		} else {
 			apiErr = console.InvalidRequestError(console.DecodeErrorMessage(err))
 		}

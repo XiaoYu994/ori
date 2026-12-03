@@ -120,7 +120,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 	if err := console.DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
 		if console.IsJSONFieldError(err, "role") {
-			apiErr = console.InvalidFieldError(console.CodeInvalidRole, "invalid role", "role")
+			apiErr = console.InvalidFieldError(CodeInvalidRole, "invalid role", "role")
 		} else {
 			apiErr = console.InvalidRequestError(console.DecodeErrorMessage(err))
 		}
@@ -130,7 +130,7 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 
 	newRole := identity.Role(req.Role)
 	if !newRole.Valid() {
-		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidRole, "invalid role", "role"))
+		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(CodeInvalidRole, "invalid role", "role"))
 		return
 	}
 	if !identity.CanAssignMemberRole(p.Role, newRole) {

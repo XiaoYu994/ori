@@ -46,6 +46,11 @@ func (m *consoleModule) Name() string { return console.ModuleBulkImport }
 // ErrorCodes 返回 bulkimport 模块向 OpenAPI 契约暴露的全部稳定错误码。
 func (m *consoleModule) ErrorCodes() []string { return ErrorCodes() }
 
+// MapError 将 bulkimport 领域与 CSV 校验错误映射为结构化 HTTP 错误。
+func (m *consoleModule) MapError(err error) (*httpx.APIError, bool) {
+	return mapError(err)
+}
+
 // StreamRoutes 声明需要豁免全局短超时的失败行流式 CSV 导出路由。
 func (m *consoleModule) StreamRoutes() []string {
 	return []string{"GET " + console.APIV1Prefix + "/link-imports/{id}/errors.csv"}
@@ -176,13 +181,13 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, parseErr := ParseCSV(body)
 	if parseErr != nil {
-		writeImportError(h.logger, w, r, "parse import csv", parseErr)
+		console.WriteMappedError(h.logger, w, r, "parse import csv", parseErr)
 		return
 	}
 
 	created, err := h.store.CreateImportJob(r.Context(), p.Tenant.ID, filename, body, len(rows))
 	if err != nil {
-		writeImportError(h.logger, w, r, "create import job", err)
+		console.WriteMappedError(h.logger, w, r, "create import job", err)
 		return
 	}
 	logx.SetResource(r.Context(), "import_job", strconv.FormatInt(created.ID, 10))
@@ -211,7 +216,7 @@ func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		CursorID: cursorVal,
 	})
 	if err != nil {
-		writeImportError(h.logger, w, r, "list import jobs", err)
+		console.WriteMappedError(h.logger, w, r, "list import jobs", err)
 		return
 	}
 
@@ -251,7 +256,7 @@ func (h *apiHandler) handleGet(w http.ResponseWriter, r *http.Request) {
 
 	item, err := h.store.GetImportJob(r.Context(), p.Tenant.ID, jobID)
 	if err != nil {
-		writeImportError(h.logger, w, r, "get import job", err)
+		console.WriteMappedError(h.logger, w, r, "get import job", err)
 		return
 	}
 	logx.AddAttrs(r.Context(), slog.String("job_status", string(item.Status)))
@@ -286,7 +291,7 @@ func (h *apiHandler) handleListErrors(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.store.ListImportJobErrors(r.Context(), p.Tenant.ID, jobID, int(cursorVal), pageLimit+1)
 	if err != nil {
-		writeImportError(h.logger, w, r, "list import job errors", err)
+		console.WriteMappedError(h.logger, w, r, "list import job errors", err)
 		return
 	}
 
@@ -332,7 +337,7 @@ func (h *apiHandler) handleExportErrorsCSV(w http.ResponseWriter, r *http.Reques
 			httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, httpx.CodeServiceOverloaded, "server is shutting down")
 			return
 		}
-		writeImportError(h.logger, w, r, "export import job errors csv", err)
+		console.WriteMappedError(h.logger, w, r, "export import job errors csv", err)
 		return
 	}
 
@@ -406,17 +411,17 @@ func parsePaginationParams(logger *slog.Logger, w http.ResponseWriter, r *http.R
 	return pageLimit, cursor, true
 }
 
-func writeImportError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error) {
+func mapError(err error) (*httpx.APIError, bool) {
 	switch {
 	case errors.Is(err, ErrNotFound):
-		httpx.WriteError(logger, r.Context(), w, http.StatusNotFound, CodeImportJobNotFound, ErrNotFound.Error())
+		return httpx.NewAPIError(http.StatusNotFound, CodeImportJobNotFound, ErrNotFound.Error()), true
 	case errors.Is(err, ErrActiveLimitExceeded):
-		httpx.WriteError(logger, r.Context(), w, http.StatusTooManyRequests, CodeImportActiveLimitExceeded, ErrActiveLimitExceeded.Error())
+		return httpx.NewAPIError(http.StatusTooManyRequests, CodeImportActiveLimitExceeded, ErrActiveLimitExceeded.Error()), true
 	case errors.Is(err, ErrRowLimitExceeded):
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeImportRowLimitExceeded, ErrRowLimitExceeded.Error())
+		return httpx.NewAPIError(http.StatusBadRequest, CodeImportRowLimitExceeded, ErrRowLimitExceeded.Error()), true
 	case errors.Is(err, ErrInvalidCSV), errors.Is(err, ErrInvalidFilename):
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidImportCSV, err.Error())
+		return httpx.NewAPIError(http.StatusBadRequest, CodeInvalidImportCSV, err.Error()), true
 	default:
-		console.WriteMappedError(logger, w, r, op, err)
+		return nil, false
 	}
 }

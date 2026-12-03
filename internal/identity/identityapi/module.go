@@ -6,6 +6,7 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 )
 
 type orgsModule struct {
@@ -52,6 +53,10 @@ func NewOrgsModule(sessions console.SessionManager, orgs OrgStore, opts ...OrgsO
 
 func (m *orgsModule) Name() string { return console.ModuleOrgs }
 
+func (m *orgsModule) ErrorCodes() []string { return OrgErrorCodes() }
+
+func (m *orgsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+
 func (m *orgsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newOrgHandler(r.Logger, m.orgs, m.cache, m.protectedExternalIDs...)
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/orgs", r.IPRateLimit(console.RequireSession(r.Logger, m.sessions, r.CSRF, console.SessionGuardOptions{WriteAction: true})(http.HandlerFunc(console.WrapModuleIdempotency(r, console.IdempotencyScopeUser, "POST "+console.APIV1Prefix+"/orgs", h.handleCreate)))))
@@ -74,6 +79,10 @@ func NewMembersModule(members MemberStore) console.Module {
 
 func (m *membersModule) Name() string { return console.ModuleMembers }
 
+func (m *membersModule) ErrorCodes() []string { return MemberErrorCodes() }
+
+func (m *membersModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+
 func (m *membersModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newMemberHandler(r.Logger, m.members)
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/members", r.UserConsole(identity.PermMembersRead, h.handleList))
@@ -95,6 +104,10 @@ func NewInvitationsModule(sessions console.SessionManager, invitations Invitatio
 }
 
 func (m *invitationsModule) Name() string { return console.ModuleInvitations }
+
+func (m *invitationsModule) ErrorCodes() []string { return InvitationErrorCodes() }
+
+func (m *invitationsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
 
 func (m *invitationsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newInvitationHandler(r.Logger, m.sessions, m.invitations)
@@ -119,6 +132,10 @@ func NewAPIKeysModule(apiKeys APIKeyStore) console.Module {
 
 func (m *apiKeysModule) Name() string { return console.ModuleAPIKeys }
 
+func (m *apiKeysModule) ErrorCodes() []string { return APIKeyErrorCodes() }
+
+func (m *apiKeysModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+
 func (m *apiKeysModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newAPIKeyHandler(r.Logger, m.apiKeys)
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/api-keys", r.UserConsole(identity.PermAPIKeysRead, h.handleList))
@@ -140,6 +157,10 @@ func NewAccountModule(sessions console.SessionManager, store AccountStore) conso
 }
 
 func (m *accountModule) Name() string { return console.ModuleAccount }
+
+func (m *accountModule) ErrorCodes() []string { return AccountErrorCodes() }
+
+func (m *accountModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
 
 func (m *accountModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newAccountHandler(r.Logger, m.store)

@@ -414,23 +414,73 @@ func TestOpenAPISpecVersionAndErrorCodeSync(t *testing.T) {
 	specCodes := readSchemaEnumStrings(t, schemas, "ErrorCode")
 	slices.Sort(specCodes)
 
-	whMod := webhook.NewConsoleModule(contractWebhookStore{}, newContractWebhookCipher(t), safehttp.URLValidationOptions{})
-	bulkMod := bulkimport.NewConsoleModule(contractBulkImportStore{})
+	sessions := contractAuditSessionStore{}
+	idStore := contractIdentityStore{}
+	anStore := contractAnalyticsStore{}
+	oidcMethod, err := identityapi.NewOAuthAuthMethod("oidc", contractOAuthClient{})
+	if err != nil {
+		t.Fatalf("NewOAuthAuthMethod(oidc): %v", err)
+	}
+	emailMethod, err := identityapi.NewEmailOTPAuthMethod("email", identityapi.EmailOTPOptions{Store: idStore, Sender: contractMailer{}})
+	if err != nil {
+		t.Fatalf("NewEmailOTPAuthMethod: %v", err)
+	}
+	phoneMethod, err := identityapi.NewPhoneOTPAuthMethod("phone", identityapi.PhoneOTPOptions{Store: idStore, Sender: contractSMSSender{}})
+	if err != nil {
+		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
+	}
+
+	modules := []console.Module{
+		linkapi.NewLinksModule(&contractLinkStore{mem: linkmem.New()}),
+		linkapi.NewTagsModule(&contractTagStore{}),
+		linkapi.NewDomainsModule(&contractDomainStore{}),
+		identityapi.NewOrgsModule(sessions, idStore),
+		identityapi.NewMembersModule(idStore),
+		identityapi.NewInvitationsModule(sessions, idStore),
+		identityapi.NewAPIKeysModule(idStore),
+		identityapi.NewAccountModule(sessions, idStore),
+		analytics.NewStatsModule(anStore),
+		webhook.NewConsoleModule(contractWebhookStore{}, newContractWebhookCipher(t), safehttp.URLValidationOptions{}),
+		bulkimport.NewConsoleModule(contractBulkImportStore{}),
+	}
+
 	var combined []string
 	combined = append(combined, console.AllErrorCodes()...)
-	for _, mod := range []console.Module{whMod, bulkMod} {
+	moduleAndCoreSeen := make(map[string]struct{}, len(combined))
+	for _, code := range combined {
+		if _, dup := moduleAndCoreSeen[code]; dup {
+			t.Fatalf("duplicate error code %q in console core", code)
+		}
+		moduleAndCoreSeen[code] = struct{}{}
+	}
+	for _, mod := range modules {
 		ep, ok := mod.(console.ErrorCodeProvider)
 		if !ok {
 			t.Fatalf("console module %q must implement console.ErrorCodeProvider", mod.Name())
 		}
-		combined = append(combined, ep.ErrorCodes()...)
-	}
-	seen := make(map[string]struct{}, len(combined))
-	for _, code := range combined {
-		if _, dup := seen[code]; dup {
-			t.Fatalf("duplicate error code %q across console and modules", code)
+		for _, code := range ep.ErrorCodes() {
+			if _, dup := moduleAndCoreSeen[code]; dup {
+				t.Fatalf("duplicate error code %q across console core and module %q", code, mod.Name())
+			}
+			moduleAndCoreSeen[code] = struct{}{}
+			combined = append(combined, code)
 		}
-		seen[code] = struct{}{}
+	}
+	authSeen := make(map[string]struct{})
+	for _, am := range []console.AuthMethod{oidcMethod, emailMethod, phoneMethod} {
+		ep, ok := am.(console.ErrorCodeProvider)
+		if !ok {
+			t.Fatalf("auth method %q must implement console.ErrorCodeProvider", am.Descriptor().ID)
+		}
+		for _, code := range ep.ErrorCodes() {
+			if _, dup := moduleAndCoreSeen[code]; dup {
+				t.Fatalf("auth method %q error code %q collides with console/module", am.Descriptor().ID, code)
+			}
+			if _, seen := authSeen[code]; !seen {
+				authSeen[code] = struct{}{}
+				combined = append(combined, code)
+			}
+		}
 	}
 	slices.Sort(combined)
 
@@ -978,14 +1028,14 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 
 	// 4. Validation error 400 with details.field
 	recBadURL, bodyBadURL := doJSON(http.MethodPost, "/api/v1/links", `{"url":"ftp://bad"}`)
-	badURLObj := assertErrorConformance(t, recBadURL, bodyBadURL, http.StatusBadRequest, console.CodeInvalidURL)
+	badURLObj := assertErrorConformance(t, recBadURL, bodyBadURL, http.StatusBadRequest, linkapi.CodeInvalidURL)
 	if details, _ := badURLObj["details"].(map[string]any); details["field"] != "url" {
 		t.Errorf("bad url details = %#v, want field=url", badURLObj["details"])
 	}
 
 	// 5. Optimistic version conflict 409
 	recVer, bodyVer := doJSON(http.MethodPatch, "/api/v1/links/"+createdCode, `{"title":"v2","expected_version":1}`)
-	assertErrorConformance(t, recVer, bodyVer, http.StatusConflict, console.CodeLinkVersionConflict)
+	assertErrorConformance(t, recVer, bodyVer, http.StatusConflict, linkapi.CodeLinkVersionConflict)
 
 	// 6. List links 200 & Not found 404
 	recList, bodyList := doJSON(http.MethodGet, "/api/v1/links", "")
@@ -995,7 +1045,7 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ListLinksResponse"}, bodyList, "ListLinksResponse")
 
 	recNotFound, bodyNotFound := doJSON(http.MethodGet, "/api/v1/links/NotFound1", "")
-	assertErrorConformance(t, recNotFound, bodyNotFound, http.StatusNotFound, console.CodeLinkNotFound)
+	assertErrorConformance(t, recNotFound, bodyNotFound, http.StatusNotFound, linkapi.CodeLinkNotFound)
 
 	// 7. Tags list 200 + create/replay 201
 	recTags, bodyTags := doJSON(http.MethodGet, "/api/v1/tags", "")
@@ -1178,8 +1228,8 @@ func TestOpenAPIDomainsLiveResponsesConformToSchemas(t *testing.T) {
 		t.Fatalf("POST /domains localhost = %d, want 400", recBadHost.Code)
 	}
 	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyBadHost, "ErrorResponse")
-	if errObj := console.AsMapForTest(t, bodyBadHost, "bad_host"); errObj["code"] != console.CodeInvalidDomainHost {
-		t.Fatalf("bad host code = %v, want %s", errObj["code"], console.CodeInvalidDomainHost)
+	if errObj := console.AsMapForTest(t, bodyBadHost, "bad_host"); errObj["code"] != linkapi.CodeInvalidDomainHost {
+		t.Fatalf("bad host code = %v, want %s", errObj["code"], linkapi.CodeInvalidDomainHost)
 	}
 
 	// 4. POST /api/v1/domains/1/verify -> 202
@@ -1195,8 +1245,8 @@ func TestOpenAPIDomainsLiveResponsesConformToSchemas(t *testing.T) {
 		t.Fatalf("DELETE /domains/2 = %d, want 409", recInUse.Code)
 	}
 	console.ValidateSchemaForTest(t, schemas, map[string]any{"$ref": "#/components/schemas/ErrorResponse"}, bodyInUse, "ErrorResponse")
-	if errObj := console.AsMapForTest(t, bodyInUse, "domain_in_use"); errObj["code"] != console.CodeDomainInUse {
-		t.Fatalf("domain in use code = %v, want %s", errObj["code"], console.CodeDomainInUse)
+	if errObj := console.AsMapForTest(t, bodyInUse, "domain_in_use"); errObj["code"] != linkapi.CodeDomainInUse {
+		t.Fatalf("domain in use code = %v, want %s", errObj["code"], linkapi.CodeDomainInUse)
 	}
 
 	// 6. DELETE /api/v1/domains/1 -> 204

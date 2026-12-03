@@ -108,6 +108,12 @@ func (m *OAuthAuthMethod) SecureCookies() bool {
 	return m.client.SecureCookies()
 }
 
+// ErrorCodes 返回 OAuth/OIDC 登录插件向 OpenAPI 契约暴露的稳定错误码。
+func (m *OAuthAuthMethod) ErrorCodes() []string { return OAuthErrorCodes() }
+
+// MapError 将外部身份提供方及认证域错误映射为结构化 HTTP 错误。
+func (m *OAuthAuthMethod) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+
 // RegisterRoutes 在 /api/v1/auth/{id}/login·callback（及绑定启用时的 /link）挂载处理器。
 func (m *OAuthAuthMethod) RegisterRoutes(tk console.AuthToolkit) {
 	wrap := tk.IPRateLimit
@@ -267,14 +273,14 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 	w.Header().Set("Cache-Control", "no-store")
 	flow, ok := m.readFlowCookie(r, spec)
 	if !ok {
-		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, console.CodeInvalidLoginState, "invalid login state", "invalid_state", "")
+		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, CodeInvalidLoginState, "invalid login state", "invalid_state", "")
 		return
 	}
 
 	q := r.URL.Query()
 	state := q.Get("state")
 	if subtle.ConstantTimeCompare([]byte(state), []byte(flow.State)) != 1 {
-		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, console.CodeInvalidLoginState, "invalid login state", "invalid_state", "")
+		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, CodeInvalidLoginState, "invalid login state", "invalid_state", "")
 		return
 	}
 	// state 已经对上，这次回调消费掉流程 Cookie。对不上的请求不能删，否则跨站访问会清掉正在进行的登录。
@@ -291,13 +297,13 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 		if authErr == "access_denied" {
 			redirectErrCode = "cancelled"
 		}
-		m.writeLoginCallbackError(w, r, logger, http.StatusUnauthorized, console.CodeAuthenticationFailed, "authentication failed", redirectErrCode, flow.ReturnTo)
+		m.writeLoginCallbackError(w, r, logger, http.StatusUnauthorized, CodeAuthenticationFailed, "authentication failed", redirectErrCode, flow.ReturnTo)
 		return
 	}
 
 	code := q.Get("code")
 	if code == "" {
-		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, console.CodeMissingAuthorizationCode, "missing authorization code", "auth_failed", flow.ReturnTo)
+		m.writeLoginCallbackError(w, r, logger, http.StatusBadRequest, CodeMissingAuthorizationCode, "missing authorization code", "auth_failed", flow.ReturnTo)
 		return
 	}
 
@@ -531,14 +537,14 @@ func handleProviderError(logger *slog.Logger, w http.ResponseWriter, r *http.Req
 		} else {
 			logger.WarnContext(ctx, "external authentication failed", "err", err)
 		}
-		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusUnauthorized, console.CodeAuthenticationFailed, "authentication failed").WithCause(err))
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusUnauthorized, CodeAuthenticationFailed, "authentication failed").WithCause(err))
 	case errors.Is(err, identity.ErrProviderUnavailable):
 		if hasEvent {
 			logx.SetOp(ctx, "identity provider unavailable")
 		} else {
 			logger.ErrorContext(ctx, "identity provider unavailable", "err", err)
 		}
-		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusBadGateway, console.CodeProviderUnavailable, "identity provider unavailable").WithCause(err))
+		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusBadGateway, CodeProviderUnavailable, "identity provider unavailable").WithCause(err))
 	default:
 		if hasEvent {
 			logx.SetOp(ctx, "auth callback error")

@@ -12,15 +12,13 @@ import (
 	"net/http"
 	"os"
 
-	"ori/internal/link"
 	"ori/internal/platform/httpx"
 )
 
 /*
-MaxRequestBodyBytes 限制创建与轻量管理 JSON 请求体的大小。
-JSON 可以把每个字符写成 \uXXXX，最坏情况下 URL 的一个字节占 6 字节。
-结构按 {"url":"...","expires_at":"..."} 算，时间用最长的 RFC3339
-（9 位小数加数值时区）。再留 64 字节给空白，避免误杀合法请求。
+MaxRequestBodyBytes 限制创建与轻量管理 JSON 请求体的大小（16 KiB）。
+JSON 可以把每个字符写成 \uXXXX，2048 字节 URL 与 200 字节标题最坏膨胀约 13.8 KiB，
+16 KiB 在留足合法裕度的同时避免 console 壳层反向依赖 link 包常量。
 */
 const (
 	// DefaultListLimit 是管理列表接口的默认分页条数。
@@ -28,9 +26,8 @@ const (
 	// MaxListLimit 是管理列表接口允许的最大分页条数。
 	MaxListLimit = 100
 
-	maxExpiresAtJSON = len("2006-01-02T15:04:05.999999999-07:00")
 	// MaxRequestBodyBytes 是 ReadSmallRequestBody 允许的最大单次请求体字节数。
-	MaxRequestBodyBytes = link.MaxURLLength*6 + link.MaxTitleBytes*6 + len(`{"url":"","title":"","expires_at":"","expected_version":2147483647,"tag_ids":[]}`) + maxExpiresAtJSON + 256
+	MaxRequestBodyBytes = 16 << 10
 )
 
 /*

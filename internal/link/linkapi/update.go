@@ -104,7 +104,7 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	if req.URL.Set {
 		raw, ok := req.URL.Value()
 		if !ok {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidURL, "invalid url", "url")
+			return link.Update{}, console.InvalidFieldError(CodeInvalidURL, "invalid url", "url")
 		}
 		valid, err := link.ValidateURL(raw)
 		if err != nil {
@@ -116,7 +116,7 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	if req.Title.Set {
 		raw, ok := req.Title.Value()
 		if !ok {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidTitle, "invalid title", "title")
+			return link.Update{}, console.InvalidFieldError(CodeInvalidTitle, "invalid title", "title")
 		}
 		valid, err := link.ValidateTitle(raw)
 		if err != nil {
@@ -156,7 +156,7 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	if req.TagIDs.Set {
 		raw, ok := req.TagIDs.Value()
 		if !ok {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
+			return link.Update{}, console.InvalidFieldError(CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		}
 		norm, err := link.NormalizeTagIDs(raw, link.MaxTagsPerLink)
 		if err != nil {
@@ -171,7 +171,7 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	if req.ExpectedVersion.Set {
 		ver, ok := req.ExpectedVersion.Value()
 		if !ok || ver <= 0 {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
+			return link.Update{}, console.InvalidFieldError(CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
 		}
 		update.ExpectedVersion = &ver
 	}

@@ -207,28 +207,28 @@ func TestDomainsValidationErrorsVerifyAndForceDelete(t *testing.T) {
 		return rec
 	}
 
-	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"127.0.0.1"}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), console.CodeInvalidDomainHost) {
+	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"127.0.0.1"}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), CodeInvalidDomainHost) {
 		t.Errorf("ip host = (%d, %s)", rec.Code, rec.Body.String())
 	}
-	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"S.EXAMPLE.COM"}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), console.CodeDomainReserved) {
+	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"S.EXAMPLE.COM"}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), CodeDomainReserved) {
 		t.Errorf("reserved host = (%d, %s)", rec.Code, rec.Body.String())
 	}
-	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"dup.example.com"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), console.CodeDomainConflict) {
+	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"dup.example.com"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), CodeDomainConflict) {
 		t.Errorf("dup host = (%d, %s)", rec.Code, rec.Body.String())
 	}
-	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"limit.example.com"}`); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), console.CodeDomainLimitExceeded) {
+	if rec := doSess(http.MethodPost, "/api/v1/domains", `{"host":"limit.example.com"}`); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), CodeDomainLimitExceeded) {
 		t.Errorf("limit = (%d, %s)", rec.Code, rec.Body.String())
 	}
-	if rec := doSess(http.MethodPost, "/api/v1/domains/abc/verify", ""); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), console.CodeInvalidDomainID) {
+	if rec := doSess(http.MethodPost, "/api/v1/domains/abc/verify", ""); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), CodeInvalidDomainID) {
 		t.Errorf("bad id verify = (%d, %s)", rec.Code, rec.Body.String())
 	}
-	if rec := doSess(http.MethodPost, "/api/v1/domains/404/verify", ""); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), console.CodeDomainNotFound) {
+	if rec := doSess(http.MethodPost, "/api/v1/domains/404/verify", ""); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), CodeDomainNotFound) {
 		t.Errorf("missing verify = (%d, %s)", rec.Code, rec.Body.String())
 	}
 	if rec := doSess(http.MethodPost, "/api/v1/domains/3/verify", ""); rec.Code != http.StatusAccepted {
 		t.Errorf("verify 202 = (%d, %s)", rec.Code, rec.Body.String())
 	}
-	if rec := doSess(http.MethodDelete, "/api/v1/domains/3", ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), console.CodeDomainInUse) || cache.calls != 0 {
+	if rec := doSess(http.MethodDelete, "/api/v1/domains/3", ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), CodeDomainInUse) || cache.calls != 0 {
 		t.Errorf("in-use delete = (%d, %s, cache=%d)", rec.Code, rec.Body.String(), cache.calls)
 	}
 	if rec := doSess(http.MethodDelete, "/api/v1/domains/3?force=invalid", ""); rec.Code != http.StatusBadRequest || cache.calls != 0 {
@@ -316,16 +316,16 @@ func TestMultiDomainLinksAndCustomSlugsAPI(t *testing.T) {
 	}
 
 	// 2. 校验与冲突映射。
-	if rBad := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","code":"healthz"}`); rBad.Code != http.StatusBadRequest || !strings.Contains(rBad.Body.String(), console.CodeInvalidCode) {
+	if rBad := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","code":"healthz"}`); rBad.Code != http.StatusBadRequest || !strings.Contains(rBad.Body.String(), CodeInvalidCode) {
 		t.Errorf("reserved slug = (%d, %s)", rBad.Code, rBad.Body.String())
 	}
-	if rNegDom := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","domain_id":0}`); rNegDom.Code != http.StatusBadRequest || !strings.Contains(rNegDom.Body.String(), console.CodeInvalidDomainID) {
+	if rNegDom := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","domain_id":0}`); rNegDom.Code != http.StatusBadRequest || !strings.Contains(rNegDom.Body.String(), CodeInvalidDomainID) {
 		t.Errorf("domain_id=0 create = (%d, %s)", rNegDom.Code, rNegDom.Body.String())
 	}
-	if rDup := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","code":"taken1"}`); rDup.Code != http.StatusConflict || !strings.Contains(rDup.Body.String(), console.CodeLinkCodeConflict) {
+	if rDup := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","code":"taken1"}`); rDup.Code != http.StatusConflict || !strings.Contains(rDup.Body.String(), CodeLinkCodeConflict) {
 		t.Errorf("code conflict = (%d, %s)", rDup.Code, rDup.Body.String())
 	}
-	if rUnv := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","domain_id":99}`); rUnv.Code != http.StatusConflict || !strings.Contains(rUnv.Body.String(), console.CodeDomainNotVerified) {
+	if rUnv := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links", `{"url":"https://acme.example","domain_id":99}`); rUnv.Code != http.StatusConflict || !strings.Contains(rUnv.Body.String(), CodeDomainNotVerified) {
 		t.Errorf("unverified domain = (%d, %s)", rUnv.Code, rUnv.Body.String())
 	}
 
@@ -333,10 +333,10 @@ func TestMultiDomainLinksAndCustomSlugsAPI(t *testing.T) {
 	if rList := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links?domain_id=0", ""); rList.Code != http.StatusOK || gotListOpts.DomainID == nil || *gotListOpts.DomainID != 0 {
 		t.Errorf("list domain_id=0 = (%d, got=%v)", rList.Code, gotListOpts.DomainID)
 	}
-	if rBadList := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links?domain_id=-1", ""); rBadList.Code != http.StatusBadRequest || !strings.Contains(rBadList.Body.String(), console.CodeInvalidDomainID) {
+	if rBadList := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links?domain_id=-1", ""); rBadList.Code != http.StatusBadRequest || !strings.Contains(rBadList.Body.String(), CodeInvalidDomainID) {
 		t.Errorf("list domain_id=-1 = (%d, %s)", rBadList.Code, rBadList.Body.String())
 	}
-	if rAmb := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links/dup01", ""); rAmb.Code != http.StatusConflict || !strings.Contains(rAmb.Body.String(), console.CodeLinkCodeAmbiguous) {
+	if rAmb := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links/dup01", ""); rAmb.Code != http.StatusConflict || !strings.Contains(rAmb.Body.String(), CodeLinkCodeAmbiguous) {
 		t.Errorf("ambiguous get = (%d, %s)", rAmb.Code, rAmb.Body.String())
 	}
 	if rDis := doAdminRequest(t, handler, http.MethodGet, "/api/v1/links/dup01?domain_id=5", ""); rDis.Code != http.StatusOK || gotGetDomID == nil || *gotGetDomID != 5 {
@@ -345,7 +345,7 @@ func TestMultiDomainLinksAndCustomSlugsAPI(t *testing.T) {
 	if rBulk := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links/bulk", `{"action":"disable","domain_id":5,"codes":["docs"]}`); rBulk.Code != http.StatusOK || gotBulkReq.DomainID == nil || *gotBulkReq.DomainID != 5 {
 		t.Errorf("bulk domain_id = (%d, got=%v)", rBulk.Code, gotBulkReq.DomainID)
 	}
-	if rBadBulk := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links/bulk", `{"action":"disable","domain_id":-1,"codes":["docs"]}`); rBadBulk.Code != http.StatusBadRequest || !strings.Contains(rBadBulk.Body.String(), console.CodeInvalidDomainID) {
+	if rBadBulk := doAdminRequest(t, handler, http.MethodPost, "/api/v1/links/bulk", `{"action":"disable","domain_id":-1,"codes":["docs"]}`); rBadBulk.Code != http.StatusBadRequest || !strings.Contains(rBadBulk.Body.String(), CodeInvalidDomainID) {
 		t.Errorf("bulk negative domain_id = (%d, %s)", rBadBulk.Code, rBadBulk.Body.String())
 	}
 	// 默认平台短链用 linkmem 兜底确保无 domain_id 字段时 Location 为 /r/<code>。

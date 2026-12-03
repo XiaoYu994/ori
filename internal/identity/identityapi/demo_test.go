@@ -116,8 +116,8 @@ func TestDemoAuthMethodDisabledVsEnabled(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid role status = %d, want 400, body = %s", badRec.Code, badRec.Body.String())
 	}
-	if !strings.Contains(badRec.Body.String(), console.CodeInvalidRole) {
-		t.Errorf("invalid role body = %s, want %s", badRec.Body.String(), console.CodeInvalidRole)
+	if !strings.Contains(badRec.Body.String(), CodeInvalidRole) {
+		t.Errorf("invalid role body = %s, want %s", badRec.Body.String(), CodeInvalidRole)
 	}
 	if sessStore.lastID.Issuer != "" {
 		t.Fatalf("invalid role must not issue session, got %+v", sessStore.lastID)

@@ -34,6 +34,8 @@ func NewOverviewModule(overview OverviewReader) console.Module {
 
 func (m *overviewModule) Name() string { return console.ModuleOverview }
 
+func (m *overviewModule) MapError(err error) (*httpx.APIError, bool) { return mapAnalyticsError(err) }
+
 func (m *overviewModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newOverviewHandler(r.Logger, m.overview)
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/analytics/overview", r.Console(identity.PermStatsRead, h.handleOverview))

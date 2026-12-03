@@ -57,7 +57,7 @@ func TestHandleBulkAction(t *testing.T) {
 		if len(body.SucceededCodes) != 1 || body.SucceededCodes[0] != "ok1" {
 			t.Fatalf("unexpected succeeded_codes: %+v", body.SucceededCodes)
 		}
-		if len(body.Failed) != 2 || body.Failed[0].ErrorCode != console.CodeLinkNotFound || body.Failed[1].ErrorCode != console.CodeLinkBanned {
+		if len(body.Failed) != 2 || body.Failed[0].ErrorCode != CodeLinkNotFound || body.Failed[1].ErrorCode != CodeLinkBanned {
 			t.Fatalf("unexpected failed items: %+v", body.Failed)
 		}
 	})

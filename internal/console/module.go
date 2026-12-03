@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 )
 
 const (
@@ -85,6 +86,12 @@ type Module interface {
 // ErrorCodeProvider 允许可选业务模块向 OpenAPI 契约测试暴露自有稳定错误码。
 type ErrorCodeProvider interface {
 	ErrorCodes() []string
+}
+
+// ErrorMapper 允许可选业务模块或登录插件将本域领域错误映射为结构化 HTTP 错误，
+// 使控制台壳层不再维护跨业务域的集中错误映射表。
+type ErrorMapper interface {
+	MapError(err error) (*httpx.APIError, bool)
 }
 
 // StreamRouteProvider 允许长连接模块声明需要豁免全局短超时的路由模式（如 "GET /api/v1/events"）。

@@ -80,6 +80,12 @@ func (m *EmailOTPAuthMethod) SecureCookies() bool {
 	return m.settings.secureCookies
 }
 
+// ErrorCodes 返回邮箱验证码登录插件向 OpenAPI 契约暴露的稳定错误码。
+func (m *EmailOTPAuthMethod) ErrorCodes() []string { return EmailOTPErrorCodes() }
+
+// MapError 将邮箱验证码登录及绑定错误映射为结构化 HTTP 错误。
+func (m *EmailOTPAuthMethod) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+
 // RegisterRoutes 挂载发码、核验（及绑定启用时的 /bind）路由，统一接入底座 IP 限流、no-store 与 CSRF 中间件。
 func (m *EmailOTPAuthMethod) RegisterRoutes(tk console.AuthToolkit) {
 	wrap := tk.IPRateLimit
@@ -124,7 +130,7 @@ func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	}
 	var req sendEmailOTPRequest
 	if err := console.DecodeStrict(body, &req); err != nil {
-		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", console.CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
+		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
 		return
 	}
 
@@ -154,7 +160,7 @@ func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 	}
 	var req verifyEmailOTPRequest
 	if err := console.DecodeStrict(body, &req); err != nil {
-		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", console.CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
+		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 
@@ -164,7 +170,7 @@ func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 		return "", "", identity.ExternalIdentity{}, false
 	}
 	if !identity.ValidOTPCode(req.Code) {
-		httpx.WriteAPIError(logger, r.Context(), w, console.InvalidFieldError(console.CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
+		httpx.WriteAPIError(logger, r.Context(), w, console.InvalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
 		return "", "", identity.ExternalIdentity{}, false
 	}
 

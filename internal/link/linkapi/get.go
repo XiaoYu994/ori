@@ -58,5 +58,5 @@ func validLinkCode(logger *slog.Logger, w http.ResponseWriter, r *http.Request) 
 
 // writeLinkNotFound 统一管理接口找不到或无权访问时的 404 正文，不区分不存在、已下线和其他租户。
 func writeLinkNotFound(logger *slog.Logger, r *http.Request, w http.ResponseWriter) {
-	httpx.WriteError(logger, r.Context(), w, http.StatusNotFound, console.CodeLinkNotFound, "link not found")
+	httpx.WriteError(logger, r.Context(), w, http.StatusNotFound, CodeLinkNotFound, "link not found")
 }

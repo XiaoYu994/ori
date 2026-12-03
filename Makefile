@@ -460,7 +460,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^ori/internal/console/consolepg(/|$$)' \
 		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
 		'^ori/internal/identity/(identitypg|identityapi|invitejob)(/|$$)' \
-		'^ori/internal/link/(redirect|linkcache|linkmetrics|linkmem|linkpg|linkapi)(/|$$)'; \
+		'^ori/internal/link(/|$$)'; \
 	check_absent ./internal/console/consolepg \
 		'^ori/internal/(webhook|risk|sse)(/|$$)' \
 		'^ori/internal/platform/(job|events)(/|$$)' \

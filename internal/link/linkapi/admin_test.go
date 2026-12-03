@@ -372,8 +372,8 @@ func TestBannedLinkForbidden(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 				t.Fatalf("decode: %v", err)
 			}
-			if resp.Code != console.CodeLinkBanned || resp.Message != "link is banned" {
-				t.Errorf("resp = %+v, want code=%q message=%q", resp, console.CodeLinkBanned, "link is banned")
+			if resp.Code != CodeLinkBanned || resp.Message != "link is banned" {
+				t.Errorf("resp = %+v, want code=%q message=%q", resp, CodeLinkBanned, "link is banned")
 			}
 		})
 	}

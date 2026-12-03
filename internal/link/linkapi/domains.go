@@ -95,6 +95,10 @@ func NewDomainsModule(store DomainStore, opts ...DomainsOption) console.Module {
 
 func (m *domainsModule) Name() string { return console.ModuleDomains }
 
+func (m *domainsModule) ErrorCodes() []string { return DomainErrorCodes() }
+
+func (m *domainsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+
 func (m *domainsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := &domainHandler{
 		logger:        r.Logger,
@@ -198,7 +202,7 @@ func (h *domainHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if err := console.DecodeStrict(body, &req); err != nil {
 		var apiErr *httpx.APIError
 		if console.IsJSONFieldError(err, "host") {
-			apiErr = console.InvalidFieldError(console.CodeInvalidDomainHost, "invalid host", "host")
+			apiErr = console.InvalidFieldError(CodeInvalidDomainHost, "invalid host", "host")
 		} else {
 			apiErr = console.InvalidRequestError(console.DecodeErrorMessage(err))
 		}
@@ -243,7 +247,7 @@ func (h *domainHandler) handleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	domainID, ok := console.ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain id", "domain_id"))
+		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(CodeInvalidDomainID, "invalid domain id", "domain_id"))
 		return
 	}
 	logx.SetResource(r.Context(), "domain", strconv.FormatInt(domainID, 10))
@@ -268,7 +272,7 @@ func (h *domainHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	domainID, ok := console.ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
-		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidDomainID, "invalid domain id", "domain_id"))
+		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(CodeInvalidDomainID, "invalid domain id", "domain_id"))
 		return
 	}
 	force, apiErr := parseBoolQueryParam(r.URL.Query().Get("force"))

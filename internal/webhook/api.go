@@ -80,6 +80,8 @@ func (m *consoleModule) Name() string { return console.ModuleWebhooks }
 
 func (m *consoleModule) ErrorCodes() []string { return ErrorCodes() }
 
+func (m *consoleModule) MapError(err error) (*httpx.APIError, bool) { return mapError(err) }
+
 func (m *consoleModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newAPIHandler(r.Logger, m.store, m.cipher, m.urlOpts)
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/webhooks", r.UserConsole(identity.PermWebhooksRead, h.handleList))
@@ -231,13 +233,6 @@ func mapError(err error) (*httpx.APIError, bool) {
 	}
 }
 
-func writeError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, attrs ...any) {
-	if mapped, ok := mapError(err); ok {
-		err = mapped
-	}
-	console.WriteMappedError(logger, w, r, op, err, attrs...)
-}
-
 func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
 	if httpx.IsClientGone(h.logger, r) {
 		return
@@ -250,7 +245,7 @@ func (h *apiHandler) handleList(w http.ResponseWriter, r *http.Request) {
 
 	items, err := h.webhooks.ListWebhooks(r.Context(), p.Tenant.ID)
 	if err != nil {
-		writeError(h.logger, w, r, "list webhooks", err)
+		console.WriteMappedError(h.logger, w, r, "list webhooks", err)
 		return
 	}
 	resp := listWebhooksResponse{Items: make([]webhookResponse, 0, len(items))}
@@ -287,12 +282,12 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	desc, err := NormalizeDescription(req.Description)
 	if err != nil {
-		writeError(h.logger, w, r, "validate webhook description", err)
+		console.WriteMappedError(h.logger, w, r, "validate webhook description", err)
 		return
 	}
 	events, err := normalizeRequestEvents(req.Events)
 	if err != nil {
-		writeError(h.logger, w, r, "validate webhook events", err)
+		console.WriteMappedError(h.logger, w, r, "validate webhook events", err)
 		return
 	}
 
@@ -318,7 +313,7 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		CreatedBy:        &createdBy,
 	})
 	if err != nil {
-		writeError(h.logger, w, r, "create webhook", err)
+		console.WriteMappedError(h.logger, w, r, "create webhook", err)
 		return
 	}
 	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(created.ID, 10))
@@ -369,7 +364,7 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.URL.Set {
 		rawURL, ok := req.URL.Value()
 		if !ok {
-			writeError(h.logger, w, r, "validate webhook url", ErrInvalidURL)
+			console.WriteMappedError(h.logger, w, r, "validate webhook url", ErrInvalidURL)
 			return
 		}
 		normURL, ok := h.validateWebhookURL(w, r, rawURL)
@@ -381,12 +376,12 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.Description.Set {
 		rawDesc, ok := req.Description.Value()
 		if !ok {
-			writeError(h.logger, w, r, "validate webhook description", ErrInvalidDescription)
+			console.WriteMappedError(h.logger, w, r, "validate webhook description", ErrInvalidDescription)
 			return
 		}
 		desc, err := NormalizeDescription(rawDesc)
 		if err != nil {
-			writeError(h.logger, w, r, "validate webhook description", err)
+			console.WriteMappedError(h.logger, w, r, "validate webhook description", err)
 			return
 		}
 		params.Description = &desc
@@ -394,12 +389,12 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.Events.Set {
 		rawEvents, ok := req.Events.Value()
 		if !ok {
-			writeError(h.logger, w, r, "validate webhook events", ErrInvalidEvents)
+			console.WriteMappedError(h.logger, w, r, "validate webhook events", ErrInvalidEvents)
 			return
 		}
 		events, err := normalizeRequestEvents(rawEvents)
 		if err != nil {
-			writeError(h.logger, w, r, "validate webhook events", err)
+			console.WriteMappedError(h.logger, w, r, "validate webhook events", err)
 			return
 		}
 		params.Events = events
@@ -415,7 +410,7 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 
 	updated, err := h.webhooks.UpdateWebhook(r.Context(), params)
 	if err != nil {
-		writeError(h.logger, w, r, "update webhook", err)
+		console.WriteMappedError(h.logger, w, r, "update webhook", err)
 		return
 	}
 	logx.AddAttrs(r.Context(),
@@ -442,7 +437,7 @@ func (h *apiHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	if err := h.webhooks.DeleteWebhook(r.Context(), p.Tenant.ID, webhookID); err != nil {
-		writeError(h.logger, w, r, "delete webhook", err)
+		console.WriteMappedError(h.logger, w, r, "delete webhook", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -476,7 +471,7 @@ func (h *apiHandler) handleRotateSecret(w http.ResponseWriter, r *http.Request) 
 	}
 	updated, err := h.webhooks.RotateWebhookSecret(r.Context(), p.Tenant.ID, webhookID, ct, prefix)
 	if err != nil {
-		writeError(h.logger, w, r, "rotate webhook secret", err)
+		console.WriteMappedError(h.logger, w, r, "rotate webhook secret", err)
 		return
 	}
 	httpx.WriteJSON(h.logger, r.Context(), w, http.StatusOK, webhookWithSecretResponse{
@@ -503,7 +498,7 @@ func (h *apiHandler) handleTest(w http.ResponseWriter, r *http.Request) {
 	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	res, err := h.webhooks.EnqueueWebhookTest(r.Context(), p.Tenant.ID, webhookID)
 	if err != nil {
-		writeError(h.logger, w, r, "test webhook", err)
+		console.WriteMappedError(h.logger, w, r, "test webhook", err)
 		return
 	}
 	logx.AddAttrs(r.Context(), slog.String("delivery_id", res.DeliveryID))
@@ -528,13 +523,13 @@ func (h *apiHandler) handleListDeliveries(w http.ResponseWriter, r *http.Request
 	logx.SetResource(r.Context(), "webhook", strconv.FormatInt(webhookID, 10))
 	opts, err := parseWebhookDeliveryListOptions(r, p.Tenant.ID, webhookID)
 	if err != nil {
-		writeError(h.logger, w, r, "parse webhook deliveries", err)
+		console.WriteMappedError(h.logger, w, r, "parse webhook deliveries", err)
 		return
 	}
 	pageLimit := opts.Limit - 1
 	items, err := h.webhooks.ListWebhookDeliveries(r.Context(), opts)
 	if err != nil {
-		writeError(h.logger, w, r, "list webhook deliveries", err)
+		console.WriteMappedError(h.logger, w, r, "list webhook deliveries", err)
 		return
 	}
 	hasNext := len(items) > pageLimit
@@ -556,7 +551,7 @@ func (h *apiHandler) handleListDeliveries(w http.ResponseWriter, r *http.Request
 
 func (h *apiHandler) validateWebhookURL(w http.ResponseWriter, r *http.Request, raw string) (string, bool) {
 	if _, err := safehttp.ValidateURL(raw, h.urlOpts); err != nil {
-		writeError(h.logger, w, r, "validate webhook url", ErrInvalidURL)
+		console.WriteMappedError(h.logger, w, r, "validate webhook url", ErrInvalidURL)
 		return "", false
 	}
 	return strings.TrimSpace(raw), true

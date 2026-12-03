@@ -39,7 +39,7 @@ func (h *linkHandler) handleFetchTitle(w http.ResponseWriter, r *http.Request) {
 	var req fetchTitleRequest
 	if err := console.DecodeStrict(body, &req); err != nil {
 		if console.IsJSONFieldError(err, "url") {
-			httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(console.CodeInvalidURL, "invalid url", "url"))
+			httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidFieldError(CodeInvalidURL, "invalid url", "url"))
 			return
 		}
 		httpx.WriteAPIError(h.logger, r.Context(), w, console.InvalidRequestError(console.DecodeErrorMessage(err)))
