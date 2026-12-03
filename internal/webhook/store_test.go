@@ -19,6 +19,7 @@ import (
 	"ori/internal/pgtx"
 	"ori/internal/platform/job"
 	"ori/internal/platform/pgdb"
+	"ori/internal/tenant"
 )
 
 func testAuditCtx(ctx context.Context) context.Context {
@@ -134,8 +135,8 @@ func TestWebhookCRUDRotationCapAndAudit(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 	c := testWebhookCipher(t)
 
-	// 1. 并发创建超过上限（MaxPerTenant = 5）时严格只允许 5 条成功。
-	const workers = MaxPerTenant + 3
+	// 1. 并发创建超过上限（tenant.DefaultMaxWebhooks = 5）时严格只允许 5 条成功。
+	const workers = tenant.DefaultMaxWebhooks + 3
 	var wg sync.WaitGroup
 	errs := make([]error, workers)
 	for i := range workers {
@@ -172,13 +173,13 @@ func TestWebhookCRUDRotationCapAndAudit(t *testing.T) {
 			t.Fatalf("unexpected CreateWebhook error: %v", err)
 		}
 	}
-	if okCount != MaxPerTenant || limitCount != workers-MaxPerTenant {
-		t.Fatalf("concurrent create ok=%d limit=%d, want (%d, %d)", okCount, limitCount, MaxPerTenant, workers-MaxPerTenant)
+	if okCount != tenant.DefaultMaxWebhooks || limitCount != workers-tenant.DefaultMaxWebhooks {
+		t.Fatalf("concurrent create ok=%d limit=%d, want (%d, %d)", okCount, limitCount, tenant.DefaultMaxWebhooks, workers-tenant.DefaultMaxWebhooks)
 	}
 
 	subs, err := store.ListWebhooks(ctx, tenantID)
-	if err != nil || len(subs) != MaxPerTenant {
-		t.Fatalf("ListWebhooks = (%d, %v), want %d", len(subs), err, MaxPerTenant)
+	if err != nil || len(subs) != tenant.DefaultMaxWebhooks {
+		t.Fatalf("ListWebhooks = (%d, %v), want %d", len(subs), err, tenant.DefaultMaxWebhooks)
 	}
 	target := subs[0]
 

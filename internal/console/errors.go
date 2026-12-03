@@ -68,12 +68,12 @@ func AllErrorCodes() []string {
 
 type errorMappersContextKey struct{}
 
-func withErrorMappers(ctx context.Context, mappers []ErrorMapper) context.Context {
+func withErrorMappers(ctx context.Context, mappers []*ErrorMapper) context.Context {
 	return context.WithValue(ctx, errorMappersContextKey{}, mappers)
 }
 
-func errorMappersFrom(ctx context.Context) []ErrorMapper {
-	mappers, _ := ctx.Value(errorMappersContextKey{}).([]ErrorMapper)
+func errorMappersFrom(ctx context.Context) []*ErrorMapper {
+	mappers, _ := ctx.Value(errorMappersContextKey{}).([]*ErrorMapper)
 	return mappers
 }
 

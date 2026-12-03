@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	MaxPerTenant        = 5
 	MaxDescriptionBytes = 200
 	MaxURLLength        = 2048
 

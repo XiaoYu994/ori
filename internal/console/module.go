@@ -88,10 +88,33 @@ type ErrorCodeProvider interface {
 	ErrorCodes() []string
 }
 
-// ErrorMapper 允许可选业务模块或登录插件将本域领域错误映射为结构化 HTTP 错误，
+// ErrorMapper 将单个业务域的领域错误映射为结构化 HTTP 错误。
+// 同一业务域下的多个 Module / AuthMethod 可共享同一个包级 *ErrorMapper 单例指针，
+// 控制台启动装配时按指针去重，避免重复执行同一映射函数。
+type ErrorMapper struct {
+	fn func(err error) (*httpx.APIError, bool)
+}
+
+// NewErrorMapper 构造一个可复用的域级错误映射器；fn 为 nil 时返回 nil。
+func NewErrorMapper(fn func(err error) (*httpx.APIError, bool)) *ErrorMapper {
+	if fn == nil {
+		return nil
+	}
+	return &ErrorMapper{fn: fn}
+}
+
+// MapError 调用内部错误映射函数；接收者或映射函数为 nil 时返回 (nil, false)。
+func (m *ErrorMapper) MapError(err error) (*httpx.APIError, bool) {
+	if m == nil || m.fn == nil {
+		return nil, false
+	}
+	return m.fn(err)
+}
+
+// ErrorMapperProvider 允许可选业务模块或登录插件向控制台注册域级错误映射器，
 // 使控制台壳层不再维护跨业务域的集中错误映射表。
-type ErrorMapper interface {
-	MapError(err error) (*httpx.APIError, bool)
+type ErrorMapperProvider interface {
+	ErrorMapper() *ErrorMapper
 }
 
 // StreamRouteProvider 允许长连接模块声明需要豁免全局短超时的路由模式（如 "GET /api/v1/events"）。

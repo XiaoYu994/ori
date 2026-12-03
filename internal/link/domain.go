@@ -13,8 +13,6 @@ import (
 )
 
 const (
-	// DefaultMaxDomainsPerTenant 限制单租户最多绑定的活跃自定义品牌域名数量。
-	DefaultMaxDomainsPerTenant = 10
 	// MaxDomainHostBytes 遵循 DNS 全域名最大长度上限。
 	MaxDomainHostBytes = 253
 	// VerifyTXTParentPrefix 是所有权校验 DNS TXT 记录的固定子域前缀。

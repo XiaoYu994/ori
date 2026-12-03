@@ -34,7 +34,7 @@
 
 ## 3. 自定义品牌域名管理与 DNS 验证（`domains`）
 
-- **约束与配额（第 17 张 RLS 表）**：`domains`（迁移 `034`）受 `ori_tenant` RLS 隔离，按规范化小写主机名建立部分唯一索引 `uq_domains_active_host (host) WHERE deleted_at IS NULL`（软删即释放活跃域名占坑以便重新绑定）。单组织最多绑定 `10` 个活跃域名（`link.DefaultMaxDomainsPerTenant`，锁 `tenants` 父行防并发超限）；禁止绑定平台控制台/默认短链保留域名（`DOMAIN_RESERVED`）、IP 与泛域名；仅 `owner` / `admin` 浏览器会话可管理（`PermDomainsWrite`，刻意排除出 API Key 作用域）。
+- **约束与配额（第 17 张 RLS 表）**：`domains`（迁移 `034`）受 `ori_tenant` RLS 隔离，按规范化小写主机名建立部分唯一索引 `uq_domains_active_host (host) WHERE deleted_at IS NULL`（软删即释放活跃域名占坑以便重新绑定）。单组织最多绑定 `10` 个活跃域名（`tenant.DefaultEntitlements().MaxDomains`，锁 `tenants` 父行防并发超限）；禁止绑定平台控制台/默认短链保留域名（`DOMAIN_RESERVED`）、IP 与泛域名；仅 `owner` / `admin` 浏览器会话可管理（`PermDomainsWrite`，刻意排除出 API Key 作用域）。
 - **DNS TXT 异步核验（`domain.verify`）**：创建域名生成随机 `ori-verify=...` 令牌并在同事务触发 `domainjob.VerifyHook()` 入队 `domain.verify`；`POST /api/v1/domains/{id}/verify` 允许手动重触发并重置状态为 `pending`。`worker` 以独立 `5s` 超时查询 `_ori-verify.<host>` TXT 记录，匹配后置为 `verified`、失效域缓存并发布 SSE `domain.verified`；末次重试耗尽仍失败写 `failed` + `last_error` 并发布 `domain.verify_failed`；使用已删除或未验证域名创建短链分别返回 `404 DOMAIN_NOT_FOUND` 或 `409 DOMAIN_NOT_VERIFIED`。
 - **删除与级联下线**：域名下存在活跃短链时普通 `DELETE /api/v1/domains/{id}` 返回 `409 DOMAIN_IN_USE`；传 `?force=true` 则在同事务软删域名并将受影响短链统一移入 30 天回收站，随后调用 `linkcache.InvalidateDomain` 同步失效域缓存与关联短链缓存。
 

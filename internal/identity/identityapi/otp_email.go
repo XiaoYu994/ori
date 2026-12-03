@@ -83,8 +83,8 @@ func (m *EmailOTPAuthMethod) SecureCookies() bool {
 // ErrorCodes 返回邮箱验证码登录插件向 OpenAPI 契约暴露的稳定错误码。
 func (m *EmailOTPAuthMethod) ErrorCodes() []string { return EmailOTPErrorCodes() }
 
-// MapError 将邮箱验证码登录及绑定错误映射为结构化 HTTP 错误。
-func (m *EmailOTPAuthMethod) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+// ErrorMapper 返回身份域共享错误映射器。
+func (m *EmailOTPAuthMethod) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 // RegisterRoutes 挂载发码、核验（及绑定启用时的 /bind）路由，统一接入底座 IP 限流、no-store 与 CSRF 中间件。
 func (m *EmailOTPAuthMethod) RegisterRoutes(tk console.AuthToolkit) {

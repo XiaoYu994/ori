@@ -84,6 +84,8 @@ func DomainErrorCodes() []string {
 	}
 }
 
+var sharedErrorMapper = console.NewErrorMapper(MapError)
+
 // MapError 将短链、标签与域名领域错误映射为结构化 HTTP 错误，供控制台错误映射链及批量操作共用。
 func MapError(err error) (*httpx.APIError, bool) {
 	if err == nil {

@@ -92,6 +92,7 @@ func TenantDeleteHook(cache LinkCacheInvalidator) pgtx.TxHook {
 
 // PurgeTenantBatch 分批物理清理已解散租户在短链/标签/域名域下的外围控制面记录
 // （刻意保留 links 行，交由保留期清理与封禁记录追溯）。
+// 调用方须先通过 identitypg.EnsureTenantSoftDeleted 校验目标组织已软删。
 func (s *Store) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
 	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge link tenant batch", []string{
 		purgeTenantLinkTagsBatchSQL,

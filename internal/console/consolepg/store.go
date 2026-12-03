@@ -62,6 +62,11 @@ WHERE id IN (
     ORDER BY expires_at ASC
     LIMIT $1
 )`
+
+	purgeTenantIdempotencyKeysBatchSQL = `DELETE FROM idempotency_keys
+WHERE id IN (
+    SELECT id FROM idempotency_keys WHERE scope_kind = 'tenant' AND scope_id = $1 ORDER BY id ASC LIMIT $2
+)`
 )
 
 // IdempotencyStore 实现 console.IdempotencyStore 与过期幂等键分批清理。
@@ -289,12 +294,10 @@ func (s *IdempotencyStore) CleanupExpiredIdempotencyKeys(ctx context.Context, li
 }
 
 // PurgeTenantBatch 分批物理删除已解散租户作用域（scope_kind='tenant'）下的幂等键记录。
+// 调用方须先通过 identitypg.EnsureTenantSoftDeleted 校验目标组织已软删。
 func (s *IdempotencyStore) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
 	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge idempotency tenant batch", []string{
-		`DELETE FROM idempotency_keys
-WHERE id IN (
-    SELECT id FROM idempotency_keys WHERE scope_kind = 'tenant' AND scope_id = $1 ORDER BY id ASC LIMIT $2
-)`,
+		purgeTenantIdempotencyKeysBatchSQL,
 	}, tenantID, limit)
 }
 

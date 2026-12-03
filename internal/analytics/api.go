@@ -23,6 +23,8 @@ const (
 	codeInvalidDomainID   = "INVALID_DOMAIN_ID"
 )
 
+var sharedErrorMapper = console.NewErrorMapper(mapAnalyticsError)
+
 func mapAnalyticsError(err error) (*httpx.APIError, bool) {
 	switch {
 	case errors.Is(err, link.ErrAnalyticsDisabled):
@@ -57,7 +59,7 @@ func (m *statsModule) Name() string { return console.ModuleAnalytics }
 
 func (m *statsModule) ErrorCodes() []string { return []string{CodeAnalyticsDisabled} }
 
-func (m *statsModule) MapError(err error) (*httpx.APIError, bool) { return mapAnalyticsError(err) }
+func (m *statsModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *statsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newStatsHandler(r.Logger, m.stats)

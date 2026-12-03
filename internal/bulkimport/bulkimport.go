@@ -15,15 +15,12 @@ import (
 	"unicode/utf8"
 
 	"ori/internal/link"
+	"ori/internal/tenant"
 )
 
 const (
 	// MaxCSVBytes 限制单次 CSV 上传请求体与存储源文上限（2 MiB）。
 	MaxCSVBytes = 2 << 20
-	// MaxImportRows 限制单个导入作业最多包含的数据行数（不含表头）。
-	MaxImportRows = 5000
-	// MaxActiveJobsPerTenant 限制单个租户同时处于 pending 或 running 的导入作业并发数。
-	MaxActiveJobsPerTenant = 3
 	// DefaultChunkSize 是后台 worker 每次事务内分块校验并批量写入的行数。
 	DefaultChunkSize = 200
 	// MaxChunksPerWorkerRun 限制单次队列任务执行连续处理的最大分块数，超出后让渡租约重新排队。
@@ -67,7 +64,7 @@ var (
 	ErrNotFound = errors.New("import job not found")
 	// ErrInvalidCSV 表示 CSV 编码、表头、格式或空数据不符合导入要求，HTTP 层映射为 400。
 	ErrInvalidCSV = errors.New("invalid import csv")
-	// ErrRowLimitExceeded 表示 CSV 数据行数超过 MaxImportRows（5000 行），HTTP 层映射为 400。
+	// ErrRowLimitExceeded 表示 CSV 数据行数超过租户导入行数上限，HTTP 层映射为 400。
 	ErrRowLimitExceeded = errors.New("import csv row limit exceeded")
 	// ErrActiveLimitExceeded 表示租户当前未完成导入任务数量已达上限，HTTP 层映射为 429。
 	ErrActiveLimitExceeded = errors.New("too many active import jobs")
@@ -267,7 +264,7 @@ func ParseCSV(raw []byte) ([]ParsedRow, error) {
 		if len(rec) > len(headerRec) {
 			return nil, fmt.Errorf("%w: row %d has too many columns", ErrInvalidCSV, len(rows)+1)
 		}
-		if len(rows) >= MaxImportRows {
+		if len(rows) >= tenant.DefaultEntitlements().MaxImportRows {
 			return nil, ErrRowLimitExceeded
 		}
 		rows = append(rows, ParsedRow{

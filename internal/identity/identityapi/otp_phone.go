@@ -82,8 +82,8 @@ func (m *PhoneOTPAuthMethod) SecureCookies() bool {
 // ErrorCodes 返回短信验证码登录插件向 OpenAPI 契约暴露的稳定错误码。
 func (m *PhoneOTPAuthMethod) ErrorCodes() []string { return PhoneOTPErrorCodes() }
 
-// MapError 将短信验证码登录及绑定错误映射为结构化 HTTP 错误。
-func (m *PhoneOTPAuthMethod) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+// ErrorMapper 返回身份域共享错误映射器。
+func (m *PhoneOTPAuthMethod) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 // RegisterRoutes 挂载发码、核验（及绑定启用时的 /bind）路由，统一接入底座 IP 限流、no-store 与 CSRF 中间件。
 func (m *PhoneOTPAuthMethod) RegisterRoutes(tk console.AuthToolkit) {

@@ -368,8 +368,10 @@ func (s *Store) DeleteOrg(ctx context.Context, p identity.DeleteOrgParams) error
 	if err != nil {
 		return err
 	}
+	// 事务已提交，剥离请求取消信号，避免临界超时中断提交后的幂等清理/缓存失效回调。
+	postCtx := context.WithoutCancel(ctx)
 	for _, fn := range *afterCommit {
-		fn(ctx)
+		fn(postCtx)
 	}
 	return nil
 }

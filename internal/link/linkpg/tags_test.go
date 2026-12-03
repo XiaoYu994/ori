@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ori/internal/link"
+	"ori/internal/tenant"
 )
 
 func TestTagsCRUDAndLimits(t *testing.T) {
@@ -82,8 +83,8 @@ func TestTagsCRUDAndLimits(t *testing.T) {
 		t.Fatalf("DeleteTag cross-tenant err = %v, want ErrTagNotFound", err)
 	}
 
-	// 租户标签数量上限（MaxTagsPerTenant = 100）。
-	for i := 2; i < link.MaxTagsPerTenant-1; i++ {
+	// 租户标签数量上限（tenant.DefaultMaxTags = 100）。
+	for i := 2; i < tenant.DefaultMaxTags-1; i++ {
 		if _, err := store.db.ExecContext(ctx, `INSERT INTO tags (tenant_id, name, color) VALUES ($1, $2, 'slate')`, tenantID, fmt.Sprintf("bulk-%03d", i)); err != nil {
 			t.Fatalf("seed tag %d: %v", i, err)
 		}

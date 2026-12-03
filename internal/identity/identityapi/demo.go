@@ -117,8 +117,8 @@ func (m *DemoAuthMethod) SecureCookies() bool {
 	return m.secureCookies
 }
 
-// MapError 将演示认证相关错误映射为结构化 HTTP 错误。
-func (m *DemoAuthMethod) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+// ErrorMapper 返回身份域共享错误映射器。
+func (m *DemoAuthMethod) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 // RegisterRoutes 挂载演示登录路由，统一接入底座 IP 限流、no-store 与 CSRF 中间件。
 func (m *DemoAuthMethod) RegisterRoutes(tk console.AuthToolkit) {

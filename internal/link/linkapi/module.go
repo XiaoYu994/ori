@@ -9,7 +9,6 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/link"
-	"ori/internal/platform/httpx"
 )
 
 /*
@@ -105,7 +104,7 @@ func (m *linksModule) Name() string { return console.ModuleLinks }
 
 func (m *linksModule) ErrorCodes() []string { return LinkErrorCodes() }
 
-func (m *linksModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *linksModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 // StreamRoutes 声明需要豁免全局短超时的短链流式 CSV 导出路由。
 func (m *linksModule) StreamRoutes() []string {
@@ -150,7 +149,7 @@ func (m *tagsModule) Name() string { return console.ModuleTags }
 
 func (m *tagsModule) ErrorCodes() []string { return TagErrorCodes() }
 
-func (m *tagsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *tagsModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *tagsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newTagHandler(r.Logger, m.tags)

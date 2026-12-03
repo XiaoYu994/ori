@@ -218,7 +218,7 @@ func (s *Store) CreateDomain(ctx context.Context, tenantID int64, host string, c
 		return nil, fmt.Errorf("create domain: invalid created_by %d", *createdBy)
 	}
 	if maxDomains <= 0 {
-		maxDomains = link.DefaultMaxDomainsPerTenant
+		maxDomains = tenant.DefaultEntitlements().MaxDomains
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

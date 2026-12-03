@@ -15,6 +15,7 @@ import (
 	"ori/internal/link"
 	"ori/internal/pgtx"
 	"ori/internal/platform/pgdb"
+	"ori/internal/tenant"
 )
 
 func openTestDB(t testing.TB) (*sql.DB, int64, int64) {
@@ -112,8 +113,8 @@ func TestStoreLifecycleQuotaTagsHooksAuditAndResume(t *testing.T) {
 
 	initiatorCtx := audit.WithMeta(ctx, audit.UserMeta(userID, "req-import-123"))
 
-	// Create 3 active jobs to test MaxActiveJobsPerTenant = 3 enforcement on 4th.
-	for i := range MaxActiveJobsPerTenant {
+	// Create 3 active jobs to test tenant.DefaultMaxActiveImports = 3 enforcement on 4th.
+	for i := range tenant.DefaultMaxActiveImports {
 		if _, err := store.CreateImportJob(initiatorCtx, tenantID, "extra.csv", []byte("url\nhttps://example.com\n"), 1); err != nil {
 			t.Fatalf("CreateImportJob %d: %v", i, err)
 		}

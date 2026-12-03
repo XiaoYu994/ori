@@ -111,8 +111,8 @@ func (m *OAuthAuthMethod) SecureCookies() bool {
 // ErrorCodes 返回 OAuth/OIDC 登录插件向 OpenAPI 契约暴露的稳定错误码。
 func (m *OAuthAuthMethod) ErrorCodes() []string { return OAuthErrorCodes() }
 
-// MapError 将外部身份提供方及认证域错误映射为结构化 HTTP 错误。
-func (m *OAuthAuthMethod) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+// ErrorMapper 返回身份域共享错误映射器。
+func (m *OAuthAuthMethod) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 // RegisterRoutes 在 /api/v1/auth/{id}/login·callback（及绑定启用时的 /link）挂载处理器。
 func (m *OAuthAuthMethod) RegisterRoutes(tk console.AuthToolkit) {

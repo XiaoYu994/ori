@@ -15,6 +15,7 @@ import (
 	"ori/internal/pgtx"
 	"ori/internal/platform/job"
 	"ori/internal/platform/pgdb"
+	"ori/internal/tenant"
 )
 
 const (
@@ -137,6 +138,16 @@ WHERE id IN (
     ORDER BY created_at, id
     LIMIT $2
 )`
+
+	purgeTenantWebhookDeliveriesBatchSQL = `DELETE FROM webhook_deliveries
+WHERE id IN (
+    SELECT id FROM webhook_deliveries WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`
+
+	purgeTenantWebhooksBatchSQL = `DELETE FROM webhooks
+WHERE id IN (
+    SELECT id FROM webhooks WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`
 )
 
 // Store 实现 Webhook 订阅管理、投递目标查询、投递明细落库与清理的 PostgreSQL 仓储。
@@ -215,7 +226,7 @@ func (s *Store) CreateWebhook(ctx context.Context, p CreateParams) (Subscription
 		if err := tx.QueryRowContext(ctx, countWebhooksByTenantSQL, p.TenantID).Scan(&count); err != nil {
 			return fmt.Errorf("create webhook: count webhooks: %w", err)
 		}
-		if count >= MaxPerTenant {
+		if count >= tenant.DefaultEntitlements().MaxWebhooks {
 			return ErrLimitExceeded
 		}
 
@@ -705,16 +716,11 @@ func requireWebhookManagerTx(ctx context.Context, tx *sql.Tx, tenantID int64, ex
 }
 
 // PurgeTenantBatch 按子表到父表顺序分批物理删除已解散租户的 Webhook 投递记录与订阅配置。
+// 调用方须先通过 identitypg.EnsureTenantSoftDeleted 校验目标组织已软删。
 func (s *Store) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
 	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge webhook tenant batch", []string{
-		`DELETE FROM webhook_deliveries
-WHERE id IN (
-    SELECT id FROM webhook_deliveries WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`,
-		`DELETE FROM webhooks
-WHERE id IN (
-    SELECT id FROM webhooks WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`,
+		purgeTenantWebhookDeliveriesBatchSQL,
+		purgeTenantWebhooksBatchSQL,
 	}, tenantID, limit)
 }
 

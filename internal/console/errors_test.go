@@ -45,15 +45,13 @@ func TestAllErrorCodesSortedUniqueAndValid(t *testing.T) {
 }
 
 type stubErrorMapperModule struct {
-	name string
-	fn   func(err error) (*httpx.APIError, bool)
+	name   string
+	mapper *ErrorMapper
 }
 
 func (m stubErrorMapperModule) Name() string                  { return m.name }
 func (m stubErrorMapperModule) RegisterRoutes(RouteRegistrar) {}
-func (m stubErrorMapperModule) MapError(err error) (*httpx.APIError, bool) {
-	return m.fn(err)
-}
+func (m stubErrorMapperModule) ErrorMapper() *ErrorMapper     { return m.mapper }
 
 func TestMapCoreErrorAndModuleErrorMapperChain(t *testing.T) {
 	tests := []struct {
@@ -106,39 +104,39 @@ func TestMapCoreErrorAndModuleErrorMapperChain(t *testing.T) {
 		})
 	}
 
-	t.Run("Server wires ErrorMapper from modules onto request context and skips deadline errors", func(t *testing.T) {
+	t.Run("Server wires ErrorMapper from modules onto request context, deduplicates shared pointers and skips deadline errors", func(t *testing.T) {
 		errDomain := errors.New("custom module failure")
 		errBackendDown := errors.New("module 502 failure")
 		var mapperCalls int
+		sharedFirst := NewErrorMapper(func(err error) (*httpx.APIError, bool) {
+			mapperCalls++
+			if errors.Is(err, errDomain) {
+				return InvalidFieldError("CUSTOM_INVALID", "bad widget", "widget"), true
+			}
+			// 验证误匹配的 mapper 无法截获 context.DeadlineExceeded（该分支应根本不被调用）。
+			if errors.Is(err, context.DeadlineExceeded) {
+				return httpx.NewAPIError(http.StatusBadRequest, "SWALLOWED_TIMEOUT", "swallowed"), true
+			}
+			return nil, false
+		})
+		secondMapper := NewErrorMapper(func(err error) (*httpx.APIError, bool) {
+			mapperCalls++
+			if errors.Is(err, errBackendDown) {
+				return httpx.NewAPIError(http.StatusBadGateway, "UPSTREAM_DOWN", "upstream down"), true
+			}
+			return nil, false
+		})
 		srv := New(slog.New(slog.DiscardHandler), 2*time.Second, prometheus.NewRegistry(), Options{
 			Modules: []Module{
-				stubErrorMapperModule{
-					name: "first",
-					fn: func(err error) (*httpx.APIError, bool) {
-						mapperCalls++
-						if errors.Is(err, errDomain) {
-							return InvalidFieldError("CUSTOM_INVALID", "bad widget", "widget"), true
-						}
-						// 验证误匹配的 mapper 无法截获 context.DeadlineExceeded（该分支应根本不被调用）。
-						if errors.Is(err, context.DeadlineExceeded) {
-							return httpx.NewAPIError(http.StatusBadRequest, "SWALLOWED_TIMEOUT", "swallowed"), true
-						}
-						return nil, false
-					},
-				},
-				stubErrorMapperModule{
-					name: "second",
-					fn: func(err error) (*httpx.APIError, bool) {
-						mapperCalls++
-						if errors.Is(err, errBackendDown) {
-							return httpx.NewAPIError(http.StatusBadGateway, "UPSTREAM_DOWN", "upstream down"), true
-						}
-						return nil, false
-					},
-				},
+				stubErrorMapperModule{name: "first", mapper: sharedFirst},
+				stubErrorMapperModule{name: "first_sibling", mapper: sharedFirst},
+				stubErrorMapperModule{name: "second", mapper: secondMapper},
 				&stubErrorMapperProbeRouteModule{errDomain: errDomain, errBackendDown: errBackendDown},
 			},
 		})
+		if len(srv.errorMappers) != 2 {
+			t.Fatalf("len(srv.errorMappers) = %d, want 2 (deduplicated)", len(srv.errorMappers))
+		}
 		handler := srv.Routes()
 
 		recDomain := httptest.NewRecorder()
@@ -157,10 +155,14 @@ func TestMapCoreErrorAndModuleErrorMapperChain(t *testing.T) {
 			t.Fatalf("module mappers called %d times for context.DeadlineExceeded, want 0", mapperCalls)
 		}
 
+		mapperCalls = 0
 		rec502 := httptest.NewRecorder()
 		handler.ServeHTTP(rec502, httptest.NewRequest(http.MethodGet, "/api/v1/probe/down", nil))
 		if rec502.Code != http.StatusBadGateway || !strings.Contains(rec502.Body.String(), `"code":"UPSTREAM_DOWN"`) {
 			t.Fatalf("502 error = (%d, %s), want 502 UPSTREAM_DOWN", rec502.Code, rec502.Body.String())
+		}
+		if mapperCalls != 2 {
+			t.Fatalf("deduplicated mappers called %d times for second mapper hit, want 2", mapperCalls)
 		}
 	})
 }

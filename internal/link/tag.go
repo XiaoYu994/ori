@@ -13,8 +13,6 @@ import (
 const (
 	// MaxTagNameBytes 限制单个标签名的 UTF-8 字节长度，与 tags.ck_tags_name 对齐。
 	MaxTagNameBytes = 50
-	// MaxTagsPerTenant 限制单个组织可创建的标签总数。
-	MaxTagsPerTenant = 100
 	// MaxTagsPerLink 限制单条短链最多绑定的标签数。
 	MaxTagsPerLink = 10
 	// MaxTagFilterIDs 限制列表查询一次传入的筛选标签 ID 数量。
@@ -26,7 +24,7 @@ var (
 	ErrTagNotFound = errors.New("tag not found")
 	// ErrTagConflict 表示同租户下存在大小写不敏感重名标签，HTTP 层映射为 409。
 	ErrTagConflict = errors.New("tag name already exists")
-	// ErrTagLimitExceeded 表示租户标签数达到 MaxTagsPerTenant 上限，HTTP 层映射为 403。
+	// ErrTagLimitExceeded 表示租户标签数达到租户权益上限，HTTP 层映射为 403。
 	ErrTagLimitExceeded = errors.New("tag limit exceeded")
 	// ErrInvalidTagIDs 表示传入的 tag_ids 存在不存在或不属于当前租户的标签，HTTP 层映射为 400。
 	ErrInvalidTagIDs = errors.New("one or more tags not found")

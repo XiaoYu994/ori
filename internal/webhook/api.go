@@ -78,9 +78,11 @@ func NewConsoleModule(store APIStore, cipher *SecretCipher, urlOpts safehttp.URL
 
 func (m *consoleModule) Name() string { return console.ModuleWebhooks }
 
+var sharedErrorMapper = console.NewErrorMapper(mapError)
+
 func (m *consoleModule) ErrorCodes() []string { return ErrorCodes() }
 
-func (m *consoleModule) MapError(err error) (*httpx.APIError, bool) { return mapError(err) }
+func (m *consoleModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *consoleModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newAPIHandler(r.Logger, m.store, m.cipher, m.urlOpts)

@@ -65,7 +65,7 @@ type Server struct {
 	auth            *authHandler
 	modules         []Module
 	moduleSet       map[string]struct{}
-	errorMappers    []ErrorMapper
+	errorMappers    []*ErrorMapper
 	shutdownOnce    sync.Once
 	shutdownCh      chan struct{}
 	idempotency     IdempotencyStore
@@ -171,19 +171,30 @@ func newServer(d serverDeps) *Server {
 
 	modules, moduleSet := indexModules(d.modules)
 	var streamRoutes []string
-	var errorMappers []ErrorMapper
+	var errorMappers []*ErrorMapper
+	seenMappers := make(map[*ErrorMapper]struct{})
+	addMapper := func(m *ErrorMapper) {
+		if m == nil {
+			return
+		}
+		if _, exists := seenMappers[m]; exists {
+			return
+		}
+		seenMappers[m] = struct{}{}
+		errorMappers = append(errorMappers, m)
+	}
 	for _, m := range modules {
 		if sr, ok := m.(StreamRouteProvider); ok {
 			streamRoutes = append(streamRoutes, sr.StreamRoutes()...)
 		}
-		if em, ok := m.(ErrorMapper); ok {
-			errorMappers = append(errorMappers, em)
+		if ep, ok := m.(ErrorMapperProvider); ok {
+			addMapper(ep.ErrorMapper())
 		}
 	}
 	if auth != nil {
 		for _, m := range auth.methods {
-			if em, ok := m.(ErrorMapper); ok {
-				errorMappers = append(errorMappers, em)
+			if ep, ok := m.(ErrorMapperProvider); ok {
+				addMapper(ep.ErrorMapper())
 			}
 		}
 	}

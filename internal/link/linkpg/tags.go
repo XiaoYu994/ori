@@ -170,8 +170,8 @@ func (s *Store) ListTags(ctx context.Context, tenantID int64) ([]link.Tag, error
 }
 
 /*
-CreateTag 在租户事务内先锁 tenants 父行校验 MaxTagsPerTenant 上限，再创建标签并写必选审计日志。
-同租户下大小写不敏感重名返回 link.ErrTagConflict；超过 MaxTagsPerTenant 返回 link.ErrTagLimitExceeded。
+CreateTag 在租户事务内先锁 tenants 父行校验租户标签上限，再创建标签并写必选审计日志。
+同租户下大小写不敏感重名返回 link.ErrTagConflict；超过上限返回 link.ErrTagLimitExceeded。
 */
 func (s *Store) CreateTag(ctx context.Context, tenantID int64, rawName string, rawColor link.TagColor) (*link.Tag, error) {
 	name, err := link.ValidateTagName(rawName)
@@ -203,7 +203,7 @@ func (s *Store) CreateTag(ctx context.Context, tenantID int64, rawName string, r
 		if err := tx.QueryRowContext(ctx, countTagsByTenantSQL, tenantID).Scan(&count); err != nil {
 			return fmt.Errorf("create tag: count tags: %w", err)
 		}
-		if count >= link.MaxTagsPerTenant {
+		if count >= tenant.DefaultEntitlements().MaxTags {
 			return link.ErrTagLimitExceeded
 		}
 

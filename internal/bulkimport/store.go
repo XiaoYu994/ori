@@ -181,6 +181,16 @@ deleted_errors AS (
 )
 SELECT count(*) FROM deleted_jobs`
 
+	purgeTenantImportJobErrorsBatchSQL = `DELETE FROM import_job_errors
+WHERE id IN (
+    SELECT id FROM import_job_errors WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`
+
+	purgeTenantImportJobsBatchSQL = `DELETE FROM import_jobs
+WHERE id IN (
+    SELECT id FROM import_jobs WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
+)`
+
 	maxBatchCodeAttempts = 5
 )
 
@@ -307,7 +317,8 @@ func (s *Store) CreateImportJob(ctx context.Context, tenantID int64, filename st
 	if err != nil {
 		return ImportJob{}, err
 	}
-	if len(sourceCSV) == 0 || len(sourceCSV) > MaxCSVBytes || totalRows <= 0 || totalRows > MaxImportRows {
+	entitlements := tenant.DefaultEntitlements()
+	if len(sourceCSV) == 0 || len(sourceCSV) > MaxCSVBytes || totalRows <= 0 || totalRows > entitlements.MaxImportRows {
 		return ImportJob{}, ErrInvalidCSV
 	}
 	actorKind, actorID, reqID, err := pgtx.RequireAuditMeta(ctx)
@@ -335,7 +346,7 @@ func (s *Store) CreateImportJob(ctx context.Context, tenantID int64, filename st
 		if cntErr := tx.QueryRowContext(ctx, countActiveImportJobsSQL, tenantID).Scan(&activeCount); cntErr != nil {
 			return fmt.Errorf("create import job: count active jobs: %w", cntErr)
 		}
-		if activeCount >= MaxActiveJobsPerTenant {
+		if activeCount >= entitlements.MaxActiveImports {
 			return ErrActiveLimitExceeded
 		}
 
@@ -827,16 +838,11 @@ func (s *Store) CleanupExpiredImportJobs(ctx context.Context, expiredBefore time
 }
 
 // PurgeTenantBatch 按子表到父表顺序分批物理删除已解散租户的导入行错误明细与导入作业。
+// 调用方须先通过 identitypg.EnsureTenantSoftDeleted 校验目标组织已软删。
 func (s *Store) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int) (int64, error) {
 	return pgtx.PurgeTenantBatchSQL(ctx, s.db, "purge bulkimport tenant batch", []string{
-		`DELETE FROM import_job_errors
-WHERE id IN (
-    SELECT id FROM import_job_errors WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`,
-		`DELETE FROM import_jobs
-WHERE id IN (
-    SELECT id FROM import_jobs WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`,
+		purgeTenantImportJobErrorsBatchSQL,
+		purgeTenantImportJobsBatchSQL,
 	}, tenantID, limit)
 }
 

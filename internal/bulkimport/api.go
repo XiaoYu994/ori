@@ -43,12 +43,14 @@ func NewConsoleModule(store APIStore) console.Module {
 
 func (m *consoleModule) Name() string { return console.ModuleBulkImport }
 
+var sharedErrorMapper = console.NewErrorMapper(mapError)
+
 // ErrorCodes 返回 bulkimport 模块向 OpenAPI 契约暴露的全部稳定错误码。
 func (m *consoleModule) ErrorCodes() []string { return ErrorCodes() }
 
-// MapError 将 bulkimport 领域与 CSV 校验错误映射为结构化 HTTP 错误。
-func (m *consoleModule) MapError(err error) (*httpx.APIError, bool) {
-	return mapError(err)
+// ErrorMapper 返回 bulkimport 领域与 CSV 校验错误映射器。
+func (m *consoleModule) ErrorMapper() *console.ErrorMapper {
+	return sharedErrorMapper
 }
 
 // StreamRoutes 声明需要豁免全局短超时的失败行流式 CSV 导出路由。

@@ -6,7 +6,6 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
-	"ori/internal/platform/httpx"
 )
 
 type orgsModule struct {
@@ -47,7 +46,7 @@ func (m *orgsModule) Name() string { return console.ModuleOrgs }
 
 func (m *orgsModule) ErrorCodes() []string { return OrgErrorCodes() }
 
-func (m *orgsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *orgsModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *orgsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newOrgHandler(r.Logger, m.orgs, m.protectedExternalIDs...)
@@ -73,7 +72,7 @@ func (m *membersModule) Name() string { return console.ModuleMembers }
 
 func (m *membersModule) ErrorCodes() []string { return MemberErrorCodes() }
 
-func (m *membersModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *membersModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *membersModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newMemberHandler(r.Logger, m.members)
@@ -99,7 +98,7 @@ func (m *invitationsModule) Name() string { return console.ModuleInvitations }
 
 func (m *invitationsModule) ErrorCodes() []string { return InvitationErrorCodes() }
 
-func (m *invitationsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *invitationsModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *invitationsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newInvitationHandler(r.Logger, m.sessions, m.invitations)
@@ -126,7 +125,7 @@ func (m *apiKeysModule) Name() string { return console.ModuleAPIKeys }
 
 func (m *apiKeysModule) ErrorCodes() []string { return APIKeyErrorCodes() }
 
-func (m *apiKeysModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *apiKeysModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *apiKeysModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newAPIKeyHandler(r.Logger, m.apiKeys)
@@ -152,7 +151,7 @@ func (m *accountModule) Name() string { return console.ModuleAccount }
 
 func (m *accountModule) ErrorCodes() []string { return AccountErrorCodes() }
 
-func (m *accountModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *accountModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *accountModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := newAccountHandler(r.Logger, m.store)

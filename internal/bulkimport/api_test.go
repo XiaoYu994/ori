@@ -220,7 +220,7 @@ func TestBulkImportAPICreateIdempotencyAndErrors(t *testing.T) {
 	// Row count > 5000 -> 400 IMPORT_ROW_LIMIT_EXCEEDED.
 	var many strings.Builder
 	many.WriteString("url\n")
-	for range MaxImportRows + 1 {
+	for range tenant.DefaultMaxImportRows + 1 {
 		many.WriteString("https://a.com\n")
 	}
 	recRows := doCSVPost("text/csv", "", []byte(many.String()), "")

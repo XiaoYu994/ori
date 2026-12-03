@@ -82,8 +82,7 @@ func NewDomainsModule(store DomainStore, opts ...DomainsOption) console.Module {
 		return nil
 	}
 	m := &domainsModule{
-		store:        store,
-		maxPerTenant: link.DefaultMaxDomainsPerTenant,
+		store: store,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -97,7 +96,7 @@ func (m *domainsModule) Name() string { return console.ModuleDomains }
 
 func (m *domainsModule) ErrorCodes() []string { return DomainErrorCodes() }
 
-func (m *domainsModule) MapError(err error) (*httpx.APIError, bool) { return MapError(err) }
+func (m *domainsModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *domainsModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := &domainHandler{
@@ -225,7 +224,11 @@ func (h *domainHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		uid := p.ActorID
 		createdBy = &uid
 	}
-	created, err := h.domains.CreateDomain(r.Context(), p.Tenant.ID, host, createdBy, h.maxPerTenant)
+	maxDomains := h.maxPerTenant
+	if maxDomains <= 0 {
+		maxDomains = p.Tenant.Entitlements().MaxDomains
+	}
+	created, err := h.domains.CreateDomain(r.Context(), p.Tenant.ID, host, createdBy, maxDomains)
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "create domain", err, "domain_host", host)
 		return

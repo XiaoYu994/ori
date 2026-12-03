@@ -134,6 +134,8 @@ func PhoneOTPErrorCodes() []string {
 	}
 }
 
+var sharedErrorMapper = console.NewErrorMapper(MapError)
+
 // MapError 将身份认证、账号、组织、成员、邀请、API Key 与 OTP 领域错误映射为结构化 HTTP 错误。
 func MapError(err error) (*httpx.APIError, bool) {
 	if err == nil {

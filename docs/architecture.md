@@ -60,7 +60,7 @@ ori/
 │   │   └── webmeta/     # 零业务依赖网页元信息抓取（复用 safehttp 防 SSRF 与流式 HTML <title> 解析）
 │   ├── pgtx/            # 应用级事务原语：RLS 降权事务、必选审计、Outbox 入队、TxHook、LinkQuotaAllocator、PurgeTenantBatchSQL 与月分区 DDL 辅助
 │   ├── redirector/      # 公开跳转 HTTP 层（/r/{code}、GeoIP 离线解析与只读接口）
-│   ├── console/         # 控制面 HTTP 壳层（路由、capabilities、AuthMethod/Module/ErrorMapper 扩展点、鉴权、CSRF、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
+│   ├── console/         # 控制面 HTTP 壳层（路由、capabilities、AuthMethod/Module/ErrorMapperProvider 扩展点、鉴权、CSRF、限流与幂等）；子包 consolepg/（幂等 PG 仓储）
 │   ├── demo/            # 演示环境种子初始化与隔离清理（console demo seed [--reset]）
 │   ├── tenant/          # 租户（组织）领域模型、Entitlements 权益快照与 DeletedEvent/OnAfterCommit 生命周期事件
 │   ├── audit/           # 审计领域模型、32 类动作与 9 键元数据白名单（零 PG/HTTP 依赖）；子包 auditpg/（PG 仓储与月分区）与 auditapi/（HTTP 模块含流式导出）

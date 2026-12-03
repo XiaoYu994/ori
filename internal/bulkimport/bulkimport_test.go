@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ori/internal/tenant"
 )
 
 func TestErrorCodesSorted(t *testing.T) {
@@ -79,7 +81,7 @@ func TestParseCSV(t *testing.T) {
 
 		var b strings.Builder
 		b.WriteString("url\n")
-		for range MaxImportRows + 1 {
+		for range tenant.DefaultMaxImportRows + 1 {
 			b.WriteString("https://example.com\n")
 		}
 		if _, err := ParseCSV([]byte(b.String())); !errors.Is(err, ErrRowLimitExceeded) {
