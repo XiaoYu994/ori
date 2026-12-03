@@ -1,9 +1,7 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -144,14 +142,10 @@ type createWebhookRequest struct {
 }
 
 type updateWebhookRequest struct {
-	URL         json.RawMessage `json:"url"`
-	Description json.RawMessage `json:"description"`
-	Events      json.RawMessage `json:"events"`
-	Enabled     json.RawMessage `json:"enabled"`
-}
-
-func isJSONNull(raw json.RawMessage) bool {
-	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+	URL         httpx.PatchField[string]   `json:"url"`
+	Description httpx.PatchField[string]   `json:"description"`
+	Events      httpx.PatchField[[]string] `json:"events"`
+	Enabled     httpx.PatchField[bool]     `json:"enabled"`
 }
 
 type testWebhookResponse struct {
@@ -363,7 +357,7 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, console.DecodeErrorMessage(err))
 		return
 	}
-	if len(req.URL) == 0 && len(req.Description) == 0 && len(req.Events) == 0 && len(req.Enabled) == 0 {
+	if !req.URL.Set && !req.Description.Set && !req.Events.Set && !req.Enabled.Set {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusBadRequest, console.CodeInvalidRequest, "at least one field is required")
 		return
 	}
@@ -372,9 +366,9 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		TenantID:  p.Tenant.ID,
 		WebhookID: webhookID,
 	}
-	if len(req.URL) > 0 {
-		var rawURL string
-		if isJSONNull(req.URL) || json.Unmarshal(req.URL, &rawURL) != nil {
+	if req.URL.Set {
+		rawURL, ok := req.URL.Value()
+		if !ok {
 			writeError(h.logger, w, r, "validate webhook url", ErrInvalidURL)
 			return
 		}
@@ -384,9 +378,9 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		params.URL = &normURL
 	}
-	if len(req.Description) > 0 {
-		var rawDesc string
-		if isJSONNull(req.Description) || json.Unmarshal(req.Description, &rawDesc) != nil {
+	if req.Description.Set {
+		rawDesc, ok := req.Description.Value()
+		if !ok {
 			writeError(h.logger, w, r, "validate webhook description", ErrInvalidDescription)
 			return
 		}
@@ -397,9 +391,9 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		params.Description = &desc
 	}
-	if len(req.Events) > 0 {
-		var rawEvents []string
-		if isJSONNull(req.Events) || json.Unmarshal(req.Events, &rawEvents) != nil {
+	if req.Events.Set {
+		rawEvents, ok := req.Events.Value()
+		if !ok {
 			writeError(h.logger, w, r, "validate webhook events", ErrInvalidEvents)
 			return
 		}
@@ -410,9 +404,9 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		params.Events = events
 	}
-	if len(req.Enabled) > 0 {
-		var enabled bool
-		if isJSONNull(req.Enabled) || json.Unmarshal(req.Enabled, &enabled) != nil {
+	if req.Enabled.Set {
+		enabled, ok := req.Enabled.Value()
+		if !ok {
 			console.WriteMappedError(h.logger, w, r, "validate webhook enabled", console.InvalidFieldError(console.CodeInvalidRequest, "enabled must be a boolean", "enabled"))
 			return
 		}

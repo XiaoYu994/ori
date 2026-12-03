@@ -1,8 +1,6 @@
 package linkapi
 
 import (
-	"bytes"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -15,17 +13,17 @@ import (
 )
 
 /*
-updateLinkRequest 用 RawMessage 保留「字段没传」和「传了 null」的区别。
+updateLinkRequest 用 httpx.PatchField 保留「字段没传」和「传了 null」的区别。
 *time.Time、*bool 区分不了这两种情况；PATCH 三态与封禁只读语义见 docs/domains/links.md，
 解析放在 decodeUpdateRequest。
 */
 type updateLinkRequest struct {
-	URL             json.RawMessage `json:"url"`
-	Title           json.RawMessage `json:"title"`
-	ExpiresAt       json.RawMessage `json:"expires_at"`
-	Disabled        json.RawMessage `json:"disabled"`
-	TagIDs          json.RawMessage `json:"tag_ids"`
-	ExpectedVersion json.RawMessage `json:"expected_version"`
+	URL             httpx.PatchField[string]  `json:"url"`
+	Title           httpx.PatchField[string]  `json:"title"`
+	ExpiresAt       httpx.PatchField[string]  `json:"expires_at"`
+	Disabled        httpx.PatchField[bool]    `json:"disabled"`
+	TagIDs          httpx.PatchField[[]int64] `json:"tag_ids"`
+	ExpectedVersion httpx.PatchField[int]     `json:"expected_version"`
 }
 
 /*
@@ -103,9 +101,9 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 	}
 
 	var update link.Update
-	if req.URL != nil {
-		var raw string
-		if err := json.Unmarshal(req.URL, &raw); err != nil {
+	if req.URL.Set {
+		raw, ok := req.URL.Value()
+		if !ok {
 			return link.Update{}, console.InvalidFieldError(console.CodeInvalidURL, "invalid url", "url")
 		}
 		valid, err := link.ValidateURL(raw)
@@ -115,12 +113,9 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		update.URL = &valid
 	}
 
-	if req.Title != nil {
-		if string(bytes.TrimSpace(req.Title)) == "null" {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidTitle, "invalid title", "title")
-		}
-		var raw string
-		if err := json.Unmarshal(req.Title, &raw); err != nil {
+	if req.Title.Set {
+		raw, ok := req.Title.Value()
+		if !ok {
 			return link.Update{}, console.InvalidFieldError(console.CodeInvalidTitle, "invalid title", "title")
 		}
 		valid, err := link.ValidateTitle(raw)
@@ -130,12 +125,12 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		update.Title = &valid
 	}
 
-	if req.ExpiresAt != nil {
-		if string(bytes.TrimSpace(req.ExpiresAt)) == "null" {
+	if req.ExpiresAt.Set {
+		if req.ExpiresAt.Null {
 			update.ClearExpiresAt = true
 		} else {
-			var raw string
-			if err := json.Unmarshal(req.ExpiresAt, &raw); err != nil {
+			raw, ok := req.ExpiresAt.Value()
+			if !ok {
 				return link.Update{}, console.InvalidFieldError(console.CodeInvalidExpiresAt, "invalid expires_at", "expires_at")
 			}
 			at, err := time.Parse(time.RFC3339, raw)
@@ -150,24 +145,17 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		}
 	}
 
-	if req.Disabled != nil {
-		// encoding/json 把 null 解进 bool 时返回 nil 并保持零值，必须显式区分。
-		if string(bytes.TrimSpace(req.Disabled)) == "null" {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidRequest, "invalid disabled", "disabled")
-		}
-		var raw bool
-		if err := json.Unmarshal(req.Disabled, &raw); err != nil {
+	if req.Disabled.Set {
+		raw, ok := req.Disabled.Value()
+		if !ok {
 			return link.Update{}, console.InvalidFieldError(console.CodeInvalidRequest, "invalid disabled", "disabled")
 		}
 		update.Disabled = &raw
 	}
 
-	if req.TagIDs != nil {
-		if string(bytes.TrimSpace(req.TagIDs)) == "null" {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
-		}
-		var raw []int64
-		if err := json.Unmarshal(req.TagIDs, &raw); err != nil {
+	if req.TagIDs.Set {
+		raw, ok := req.TagIDs.Value()
+		if !ok {
 			return link.Update{}, console.InvalidFieldError(console.CodeInvalidTagIDs, "invalid tag_ids", "tag_ids")
 		}
 		norm, err := link.NormalizeTagIDs(raw, link.MaxTagsPerLink)
@@ -180,12 +168,9 @@ func decodeUpdateRequest(body []byte) (link.Update, error) {
 		update.TagIDs = &norm
 	}
 
-	if req.ExpectedVersion != nil {
-		if string(bytes.TrimSpace(req.ExpectedVersion)) == "null" {
-			return link.Update{}, console.InvalidFieldError(console.CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
-		}
-		var ver int
-		if err := json.Unmarshal(req.ExpectedVersion, &ver); err != nil || ver <= 0 {
+	if req.ExpectedVersion.Set {
+		ver, ok := req.ExpectedVersion.Value()
+		if !ok || ver <= 0 {
 			return link.Update{}, console.InvalidFieldError(console.CodeInvalidExpectedVersion, "invalid expected_version", "expected_version")
 		}
 		update.ExpectedVersion = &ver

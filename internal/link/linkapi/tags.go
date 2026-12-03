@@ -1,8 +1,6 @@
 package linkapi
 
 import (
-	"bytes"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -45,8 +43,8 @@ type createTagRequest struct {
 }
 
 type updateTagRequest struct {
-	Name  json.RawMessage `json:"name"`
-	Color json.RawMessage `json:"color"`
+	Name  httpx.PatchField[string] `json:"name"`
+	Color httpx.PatchField[string] `json:"color"`
 }
 
 func newTagResponse(t link.Tag) tagResponse {
@@ -193,12 +191,9 @@ func decodeUpdateTagRequest(body []byte) (link.TagUpdate, error) {
 		return link.TagUpdate{}, console.InvalidRequestError(console.DecodeErrorMessage(err))
 	}
 	var out link.TagUpdate
-	if req.Name != nil {
-		if string(bytes.TrimSpace(req.Name)) == "null" {
-			return link.TagUpdate{}, console.InvalidFieldError(console.CodeInvalidTagName, "invalid name", "name")
-		}
-		var raw string
-		if err := json.Unmarshal(req.Name, &raw); err != nil {
+	if req.Name.Set {
+		raw, ok := req.Name.Value()
+		if !ok {
 			return link.TagUpdate{}, console.InvalidFieldError(console.CodeInvalidTagName, "invalid name", "name")
 		}
 		valid, err := link.ValidateTagName(raw)
@@ -207,12 +202,9 @@ func decodeUpdateTagRequest(body []byte) (link.TagUpdate, error) {
 		}
 		out.Name = &valid
 	}
-	if req.Color != nil {
-		if string(bytes.TrimSpace(req.Color)) == "null" {
-			return link.TagUpdate{}, console.InvalidFieldError(console.CodeInvalidTagColor, "invalid color", "color")
-		}
-		var raw string
-		if err := json.Unmarshal(req.Color, &raw); err != nil || raw == "" {
+	if req.Color.Set {
+		raw, ok := req.Color.Value()
+		if !ok || raw == "" {
 			return link.TagUpdate{}, console.InvalidFieldError(console.CodeInvalidTagColor, "invalid color", "color")
 		}
 		valid, err := link.ValidateTagColor(raw)

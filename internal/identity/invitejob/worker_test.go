@@ -13,11 +13,11 @@ import (
 )
 
 type fakeInvEmailStore struct {
-	target mailer.InvitationEmailTarget
+	target identity.InvitationEmailTarget
 	err    error
 }
 
-func (f fakeInvEmailStore) GetInvitationEmailTarget(context.Context, int64) (mailer.InvitationEmailTarget, error) {
+func (f fakeInvEmailStore) GetInvitationEmailTarget(context.Context, int64) (identity.InvitationEmailTarget, error) {
 	return f.target, f.err
 }
 
@@ -51,7 +51,7 @@ func TestInvitationEmailHandler(t *testing.T) {
 		}
 
 		now := time.Now().UTC()
-		hRevoked := NewHandler(fakeInvEmailStore{target: mailer.InvitationEmailTarget{
+		hRevoked := NewHandler(fakeInvEmailStore{target: identity.InvitationEmailTarget{
 			InvitationID: 2,
 			Email:        "a@example.com",
 			RevokedAt:    &now,
@@ -64,7 +64,7 @@ func TestInvitationEmailHandler(t *testing.T) {
 	t.Run("sends message and maps permanent smtp error", func(t *testing.T) {
 		sender := &fakeMailer{}
 		future := time.Now().UTC().Add(time.Hour)
-		target := mailer.InvitationEmailTarget{
+		target := identity.InvitationEmailTarget{
 			InvitationID: 5,
 			TenantID:     7,
 			TenantName:   "Acme",

@@ -1,44 +1,17 @@
-package mailer
+package invitejob
 
 import (
 	"fmt"
 	"net/url"
 	"strings"
 	"time"
+
+	"ori/internal/identity"
+	"ori/internal/platform/mailer"
 )
 
-// InvitationEmailTarget 描述后台发送成员邀请邮件时从数据库回表读取的实时邀请信息。
-type InvitationEmailTarget struct {
-	InvitationID int64
-	TenantID     int64
-	TenantName   string
-	Email        string
-	Role         string
-	InviterName  string
-	InviterEmail string
-	CreatedAt    time.Time
-	ExpiresAt    *time.Time
-	AcceptedAt   *time.Time
-	RevokedAt    *time.Time
-	SupersededAt *time.Time
-}
-
-// Pending 报告该邀请在 now 时刻是否仍处于待兑现有效状态。
-func (t InvitationEmailTarget) Pending(now time.Time) bool {
-	if t.InvitationID <= 0 || t.Email == "" {
-		return false
-	}
-	if t.AcceptedAt != nil || t.RevokedAt != nil || t.SupersededAt != nil {
-		return false
-	}
-	if t.ExpiresAt != nil && !t.ExpiresAt.After(now) {
-		return false
-	}
-	return true
-}
-
 // BuildInvitationMessage 构造成员邀请通知纯文本邮件，根据 consolePublicURL 与 inviteToken 生成直兑链接或降级提示。
-func BuildInvitationMessage(target InvitationEmailTarget, consolePublicURL, inviteToken string) Message {
+func BuildInvitationMessage(target identity.InvitationEmailTarget, consolePublicURL, inviteToken string) mailer.Message {
 	orgName := strings.TrimSpace(target.TenantName)
 	if orgName == "" {
 		orgName = fmt.Sprintf("组织 #%d", target.TenantID)
@@ -75,7 +48,7 @@ func BuildInvitationMessage(target InvitationEmailTarget, consolePublicURL, invi
 		fmt.Fprintf(&b, "\n请向管理员获取 Ori 控制台地址，并使用邮箱 %s 登录，系统将自动兑现该邀请。\n", target.Email)
 	}
 
-	return Message{
+	return mailer.Message{
 		To:      target.Email,
 		Subject: fmt.Sprintf("Ori 邀请：加入组织「%s」", orgName),
 		Body:    b.String(),

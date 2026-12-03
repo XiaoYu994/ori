@@ -64,6 +64,36 @@ type AcceptedInvitation struct {
 	AlreadyMember bool
 }
 
+// InvitationEmailTarget 描述后台发送成员邀请邮件时从数据库回表读取的实时邀请信息。
+type InvitationEmailTarget struct {
+	InvitationID int64
+	TenantID     int64
+	TenantName   string
+	Email        string
+	Role         string
+	InviterName  string
+	InviterEmail string
+	CreatedAt    time.Time
+	ExpiresAt    *time.Time
+	AcceptedAt   *time.Time
+	RevokedAt    *time.Time
+	SupersededAt *time.Time
+}
+
+// Pending 报告该邀请在 now 时刻是否仍处于待兑现有效状态。
+func (t InvitationEmailTarget) Pending(now time.Time) bool {
+	if t.InvitationID <= 0 || t.Email == "" {
+		return false
+	}
+	if t.AcceptedAt != nil || t.RevokedAt != nil || t.SupersededAt != nil {
+		return false
+	}
+	if t.ExpiresAt != nil && !t.ExpiresAt.After(now) {
+		return false
+	}
+	return true
+}
+
 // Status 按固定优先级派生邀请当前状态：accepted、revoked、expired、pending。
 func (inv Invitation) Status(now time.Time) string {
 	switch {

@@ -101,9 +101,9 @@ func (s *stubWorkerStore) GetWebhookForDelivery(context.Context, int64) (webhook
 func (s *stubWorkerStore) RecordWebhookDelivery(context.Context, webhook.RecordDeliveryParams) (bool, error) {
 	return false, nil
 }
-func (s *stubWorkerStore) GetInvitationEmailTarget(context.Context, int64) (mailer.InvitationEmailTarget, error) {
+func (s *stubWorkerStore) GetInvitationEmailTarget(context.Context, int64) (identity.InvitationEmailTarget, error) {
 	s.emailReads++
-	return mailer.InvitationEmailTarget{}, identity.ErrInvitationNotFound
+	return identity.InvitationEmailTarget{}, identity.ErrInvitationNotFound
 }
 func (s *stubWorkerStore) BanIfURL(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
 	s.banCalls++

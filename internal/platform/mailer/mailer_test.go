@@ -191,14 +191,11 @@ func TestSMTPSenderSendModesAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSMTPSender: %v", err)
 		}
-		msg := BuildInvitationMessage(InvitationEmailTarget{
-			InvitationID: 12,
-			TenantID:     7,
-			TenantName:   "Acme",
-			Email:        "alice@example.com",
-			Role:         "admin",
-			InviterName:  "Bob",
-		}, "https://console.example.com", "orii_testtoken123")
+		msg := Message{
+			To:      "alice@example.com",
+			Subject: "Ori 邀请：加入组织「Acme」",
+			Body:    "Bob 邀请你加入 Acme，链接：https://console.example.com/invitations/accept?token=orii_testtoken123",
+		}
 		if err := sender.Send(context.Background(), msg); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
@@ -207,16 +204,6 @@ func TestSMTPSenderSendModesAndErrors(t *testing.T) {
 		}
 		if !strings.Contains(srv.gotData, "https://console.example.com/invitations/accept?token=orii_testtoken123") || !strings.Contains(srv.gotData, "Acme") {
 			t.Errorf("unexpected DATA payload:\n%s", srv.gotData)
-		}
-		fallbackMsg := BuildInvitationMessage(InvitationEmailTarget{
-			InvitationID: 12,
-			TenantID:     7,
-			TenantName:   "Acme",
-			Email:        "alice@example.com",
-			Role:         "admin",
-		}, "https://console.example.com", "")
-		if !strings.Contains(fallbackMsg.Body, "https://console.example.com/login") {
-			t.Errorf("fallback message missing /login: %s", fallbackMsg.Body)
 		}
 	})
 
@@ -316,26 +303,6 @@ func TestSMTPSenderSendModesAndErrors(t *testing.T) {
 			t.Fatalf("SMTPConfig.String() leaked password: %s", cfg.String())
 		}
 	})
-}
-
-func TestInvitationEmailTargetPending(t *testing.T) {
-	now := time.Now().UTC()
-	future := now.Add(time.Hour)
-	past := now.Add(-time.Minute)
-	base := InvitationEmailTarget{InvitationID: 1, Email: "a@example.com", ExpiresAt: &future}
-	if !base.Pending(now) {
-		t.Fatal("active invitation should be pending")
-	}
-	exp := base
-	exp.ExpiresAt = &past
-	if exp.Pending(now) {
-		t.Fatal("expired invitation should not be pending")
-	}
-	rev := base
-	rev.RevokedAt = &now
-	if rev.Pending(now) {
-		t.Fatal("revoked invitation should not be pending")
-	}
 }
 
 func TestBuildOTPMessageAndLogSender(t *testing.T) {

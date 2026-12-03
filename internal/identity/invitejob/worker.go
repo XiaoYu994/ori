@@ -16,7 +16,7 @@ import (
 
 // EmailTargetStore 定义 invitation.email 任务处理器依赖的最小只读查询接口。
 type EmailTargetStore interface {
-	GetInvitationEmailTarget(ctx context.Context, invitationID int64) (mailer.InvitationEmailTarget, error)
+	GetInvitationEmailTarget(ctx context.Context, invitationID int64) (identity.InvitationEmailTarget, error)
 }
 
 type invitationEmailPayload struct {
@@ -55,7 +55,7 @@ func NewHandler(store EmailTargetStore, sender mailer.Sender, consolePublicURL s
 			return job.Skip("invitation is no longer pending")
 		}
 
-		msg := mailer.BuildInvitationMessage(target, consolePublicURL, p.Token)
+		msg := BuildInvitationMessage(target, consolePublicURL, p.Token)
 		if err := sender.Send(ctx, msg); err != nil {
 			if mailer.IsPermanent(err) {
 				return job.Permanent(err)

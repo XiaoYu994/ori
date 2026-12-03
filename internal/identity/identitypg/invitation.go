@@ -11,7 +11,6 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/identity"
-	"ori/internal/platform/mailer"
 	"ori/internal/platform/pgdb"
 )
 
@@ -728,12 +727,12 @@ func (s *Store) CleanupSupersededInvitations(ctx context.Context, retention time
 }
 
 // GetInvitationEmailTarget 按邀请 ID 查询发信所需的实时状态、组织名与邀请人展示信息。
-func (s *Store) GetInvitationEmailTarget(ctx context.Context, invitationID int64) (mailer.InvitationEmailTarget, error) {
+func (s *Store) GetInvitationEmailTarget(ctx context.Context, invitationID int64) (identity.InvitationEmailTarget, error) {
 	if invitationID <= 0 {
-		return mailer.InvitationEmailTarget{}, identity.ErrInvitationNotFound
+		return identity.InvitationEmailTarget{}, identity.ErrInvitationNotFound
 	}
 	var (
-		t            mailer.InvitationEmailTarget
+		t            identity.InvitationEmailTarget
 		expiresAt    sql.NullTime
 		acceptedAt   sql.NullTime
 		revokedAt    sql.NullTime
@@ -745,10 +744,10 @@ func (s *Store) GetInvitationEmailTarget(ctx context.Context, invitationID int64
 		&t.CreatedAt, &expiresAt, &acceptedAt, &revokedAt, &supersededAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return mailer.InvitationEmailTarget{}, identity.ErrInvitationNotFound
+		return identity.InvitationEmailTarget{}, identity.ErrInvitationNotFound
 	}
 	if err != nil {
-		return mailer.InvitationEmailTarget{}, fmt.Errorf("get invitation email target: %w", err)
+		return identity.InvitationEmailTarget{}, fmt.Errorf("get invitation email target: %w", err)
 	}
 	t.CreatedAt = t.CreatedAt.UTC()
 	t.ExpiresAt = nullTimeUTC(expiresAt)

@@ -425,7 +425,6 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		ori/internal/audit \
 		ori/internal/identity \
 		ori/internal/platform/logx \
-		ori/internal/platform/mailer \
 		ori/internal/platform/pgdb \
 		ori/internal/pgtx \
 		ori/internal/tenant; \
