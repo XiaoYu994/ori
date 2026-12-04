@@ -283,13 +283,43 @@ func (c *Consumer) Run(ctx context.Context) error {
 		}
 		drainCtx, cancel := context.WithTimeout(context.Background(), c.shutdownTimeout)
 		defer cancel()
-		err := c.flushAndCommit(drainCtx, buf)
+		written, err := c.flushAndCommit(drainCtx, buf)
+		if written {
+			clear(buf)
+			buf = buf[:0]
+		}
 		if err == nil {
 			clear(buf)
 			buf = buf[:0]
 			uncommitted = 0
 		}
 		return err
+	}
+
+	/*
+		flushCurrent 提交当前批次；若 ClickHouse 已写盘成功但随后因 ctx 取消导致位点提交中断，
+		立刻清空 buf，确保 drainAndFlush 只补提交偏移量而绝不重复写入 ClickHouse。
+	*/
+	flushCurrent := func() (stopped bool, err error) {
+		written, flushErr := c.flushAndCommit(ctx, buf)
+		if written {
+			clear(buf)
+			buf = buf[:0]
+		}
+		if flushErr != nil {
+			if ctx.Err() != nil {
+				if drainErr := drainAndFlush(); drainErr != nil && c.logger != nil {
+					c.logger.Error("olap consumer drain flush failed", "err", drainErr, "buffered_clicks", len(buf))
+				}
+				return true, nil
+			}
+			return false, flushErr
+		}
+		clear(buf)
+		buf = buf[:0]
+		uncommitted = 0
+		flushDeadline = time.Time{}
+		return false, nil
 	}
 
 	for {
@@ -302,19 +332,13 @@ func (c *Consumer) Run(ctx context.Context) error {
 
 		// 已到刷盘窗口时先刷盘，避免低流量积压。
 		if (len(buf) > 0 || uncommitted > 0) && !flushDeadline.IsZero() && !time.Now().Before(flushDeadline) {
-			if err := c.flushAndCommit(ctx, buf); err != nil {
-				if ctx.Err() != nil {
-					if drainErr := drainAndFlush(); drainErr != nil && c.logger != nil {
-						c.logger.Error("olap consumer drain flush failed", "err", drainErr, "buffered_clicks", len(buf))
-					}
-					return nil
-				}
+			stopped, err := flushCurrent()
+			if err != nil {
 				return err
 			}
-			clear(buf)
-			buf = buf[:0]
-			uncommitted = 0
-			flushDeadline = time.Time{}
+			if stopped {
+				return nil
+			}
 			continue
 		}
 
@@ -374,19 +398,13 @@ func (c *Consumer) Run(ctx context.Context) error {
 		})
 
 		if len(buf) >= c.batchSize || uncommitted >= c.batchSize || ((len(buf) > 0 || uncommitted > 0) && !flushDeadline.IsZero() && !time.Now().Before(flushDeadline)) {
-			if err := c.flushAndCommit(ctx, buf); err != nil {
-				if ctx.Err() != nil {
-					if drainErr := drainAndFlush(); drainErr != nil && c.logger != nil {
-						c.logger.Error("olap consumer drain flush failed", "err", drainErr, "buffered_clicks", len(buf))
-					}
-					return nil
-				}
+			stopped, err := flushCurrent()
+			if err != nil {
 				return err
 			}
-			clear(buf)
-			buf = buf[:0]
-			uncommitted = 0
-			flushDeadline = time.Time{}
+			if stopped {
+				return nil
+			}
 			continue
 		}
 
@@ -401,20 +419,29 @@ func (c *Consumer) Run(ctx context.Context) error {
 	}
 }
 
-// flushAndCommit 先将合法点击批量写入 ClickHouse（失败指数退避重试，绝不提前提交位点），
-// 写入成功后才提交当前未提交偏移量。
-func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) error {
+/*
+flushAndCommit 先将合法点击批量写入 ClickHouse（失败指数退避重试，绝不提前提交位点），
+写入成功后才提交当前未提交偏移量；返回的 written 指示本次 clicks 是否已落盘，供停机排空去重。
+
+单次已发出的 WriteClicks 与 CommitUncommittedOffsets 使用 context.WithoutCancel 搭配 shutdownTimeout 上限，
+防止优雅停机信号恰好打在 ClickHouse batch.Send() 已发出数据、尚未收到 EndOfStream ACK 的窗口内，
+导致客户端提前断开误判失败并在排空阶段通过新连接重复写入同一批次。
+*/
+func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) (written bool, err error) {
 	if len(clicks) > 0 {
 		delay := c.retryBaseDelay
 		for attempt := 1; ; attempt++ {
 			if err := ctx.Err(); err != nil {
-				return err
+				return false, err
 			}
 			start := time.Now()
-			err := c.writer.WriteClicks(ctx, clicks)
+			writeCtx, cancelWrite := attemptContext(ctx, c.shutdownTimeout)
+			err := c.writer.WriteClicks(writeCtx, clicks)
+			cancelWrite()
 			if err == nil {
 				c.flushDuration.Observe(time.Since(start).Seconds())
 				c.ingested.WithLabelValues(ingestResultSuccess).Add(float64(len(clicks)))
+				written = true
 				break
 			}
 			c.ingested.WithLabelValues(ingestResultError).Add(float64(len(clicks)))
@@ -427,22 +454,38 @@ func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) err
 				)
 			}
 			if !sleepWithContext(ctx, delay) {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
 			delay = min(delay*2, c.retryMaxDelay)
 		}
 	}
 
-	if err := c.client.CommitUncommittedOffsets(ctx); err != nil {
+	commitCtx, cancelCommit := attemptContext(ctx, c.shutdownTimeout)
+	err = c.client.CommitUncommittedOffsets(commitCtx)
+	cancelCommit()
+	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return written, ctx.Err()
 		}
 		// 写入 ClickHouse 已成功，仅提交位点失败：打日志并允许后续重放（At-Least-Once），不阻塞主循环。
 		if c.logger != nil {
 			c.logger.WarnContext(ctx, "olap commit kafka offsets failed after clickhouse write", "err", err)
 		}
 	}
-	return nil
+	return written, nil
+}
+
+/*
+attemptContext 剥离外部停机取消信号、保留已有截止时间（或绑定 maxDur 上限），
+保证已发出的单次 ClickHouse 写盘或位点提交能完成 ACK 而不超过停机总预算。
+*/
+func attemptContext(ctx context.Context, maxDur time.Duration) (context.Context, context.CancelFunc) {
+	base := context.WithoutCancel(ctx)
+	deadline := time.Now().Add(maxDur)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	return context.WithDeadline(base, deadline)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {

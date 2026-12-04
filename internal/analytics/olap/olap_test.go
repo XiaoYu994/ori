@@ -163,7 +163,10 @@ func (f *fakeConsumerKafka) PollRecords(ctx context.Context, _ int) kgo.Fetches 
 	return kgo.NewErrFetch(ctx.Err())
 }
 
-func (f *fakeConsumerKafka) CommitUncommittedOffsets(context.Context) error {
+func (f *fakeConsumerKafka) CommitUncommittedOffsets(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	f.commitCalls++
 	f.mu.Unlock()
@@ -203,17 +206,28 @@ func makeFetch(records ...*kgo.Record) kgo.Fetches {
 }
 
 type fakeClickWriter struct {
-	mu         sync.Mutex
-	failCount  int
-	failErr    error
-	writeCalls int
-	written    [][]click.Click
+	mu           sync.Mutex
+	failCount    int
+	failErr      error
+	writeCalls   int
+	written      [][]click.Click
+	onWriteStart func()
 }
 
-func (w *fakeClickWriter) WriteClicks(_ context.Context, clicks []click.Click) error {
+func (w *fakeClickWriter) WriteClicks(ctx context.Context, clicks []click.Click) error {
+	w.mu.Lock()
+	w.writeCalls++
+	startCB := w.onWriteStart
+	w.mu.Unlock()
+	if startCB != nil {
+		startCB()
+		// 模拟收到停机信号后仍在等待 ClickHouse 服务端返回 ACK：若 writeCtx 被意外取消则立即报错触发重发。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.writeCalls++
 	if w.failCount > 0 {
 		w.failCount--
 		return w.failErr
@@ -409,6 +423,40 @@ func TestConsumerBatchingPoisonPillAndRetrySemantics(t *testing.T) {
 		}
 		if kf.commits() != 1 {
 			t.Fatalf("commitCalls = %d, want 1", kf.commits())
+		}
+	})
+
+	t.Run("cancel mid-flight during ClickHouse write completes ACK and commits without duplicate write", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		r1 := mustEncodeRecord(t, 1, click.Click{TenantID: 1, LinkID: 10, At: at, Device: click.DeviceDesktop})
+		r2 := mustEncodeRecord(t, 2, click.Click{TenantID: 1, LinkID: 11, At: at, Device: click.DeviceMobile})
+		kf := &fakeConsumerKafka{
+			batches: []kgo.Fetches{makeFetch(r1, r2)},
+		}
+		wr := &fakeClickWriter{
+			onWriteStart: cancel,
+		}
+		c := newConsumerWithDeps(kf, wr, ConsumerOptions{
+			BatchSize:       2,
+			FlushInterval:   time.Second,
+			RetryBaseDelay:  time.Millisecond,
+			ShutdownTimeout: time.Second,
+			Logger:          discardLogger,
+		})
+
+		if err := c.Run(ctx); err != nil {
+			t.Fatalf("Consumer.Run: %v", err)
+		}
+		if wr.writeCalls != 1 {
+			t.Fatalf("writeCalls = %d, want 1 (in-flight write must finish ACK without duplicate retry)", wr.writeCalls)
+		}
+		if kf.commits() != 1 {
+			t.Fatalf("commitCalls = %d, want 1", kf.commits())
+		}
+		if got := testutil.ToFloat64(c.ingested.WithLabelValues(ingestResultSuccess)); got != 2 {
+			t.Errorf("ingested{success} = %v, want 2", got)
 		}
 	})
 }
