@@ -17,6 +17,7 @@ README 只保留项目概览与快速启动；这里维护唯一事实源分工�
 | — [domains/jobs-integrations.md](domains/jobs-integrations.md) | `jobs` Outbox、4 层风控漏斗、Webhook、异步邮件、审计日志检索 | 改动后台任务、风控、Webhook、邮件或审计时先读并更新 |
 | — [domains/platform.md](domains/platform.md) | 运维端口、HTTP 中间件与错误模型、OpenAPI、写幂等、分布式限流、配置与可观测 | 改动底座中间件、错误模型、幂等、限流或观测时先读并更新 |
 | [api.md](api.md) | 横向 API 协议（鉴权、幂等、Webhook 签名、跳转）与 `/metrics` 指标目录 | 仅横向协议、公开跳转规则或指标清单变化时更新 |
+| [mcp.md](mcp.md) | 独立纯 Go MCP Server（`cmd/ori-mcp`）接入指南、API Key 权限边界与客户端配置 | 增改 MCP Tools / Resources 或启动参数时更新 |
 | [runbook.md](runbook.md) | 本地启动、联调、管理员 CLI、线上诊断 SOP 与测试命令 | 运行步骤、CLI、排障手法或告警变化时更新 |
 | [deploy/README.md](../deploy/README.md) | 生产级 Docker Compose（自动 TLS）、轻量 K8s Kustomize 清单与 Grafana 看板指南 | 部署编排、资源/GC 基线或监控看板变化时更新 |
 | [conventions.md](conventions.md) | Go 工程规范与 Java 对照（面向人类与新项目参考） | 工程规范演进时更新 |

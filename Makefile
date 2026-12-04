@@ -85,10 +85,11 @@ run-worker:
 	go run ./cmd/console $(strip worker $(ARGS))
 endif
 
-build: ## 编译到 bin/redirector、bin/console 和 bin/migrate
+build: ## 编译到 bin/redirector、bin/console、bin/migrate 和 bin/ori-mcp
 	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/redirector ./cmd/redirector
 	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/console ./cmd/console
 	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/migrate ./cmd/migrate
+	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/ori-mcp ./cmd/ori-mcp
 
 clean: ## 清理本地编译产物与热更新临时目录
 	rm -rf bin tmp
@@ -205,7 +206,7 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		fi; \
 	done; \
 	check_absent ./cmd/redirector \
-		'^ori/internal/(console|identity|risk|audit|pgtx|webhook|sse|bulkimport)(/|$$)' \
+		'^ori/internal/(console|identity|risk|audit|pgtx|webhook|sse|bulkimport|mcpserver)(/|$$)' \
 		'^ori/internal/analytics$$' \
 		'^ori/internal/analytics/olap(/|$$)' \
 		'^ori/internal/link/(linkpg|linkapi|linkmem|domainjob)(/|$$)' \
@@ -275,11 +276,32 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_absent ./internal/analytics/olap \
-		'^ori/internal/(webhook|risk|sse|bulkimport)(/|$$)' \
+		'^ori/internal/(webhook|risk|sse|bulkimport|mcpserver)(/|$$)' \
 		'^ori/internal/link/(linkpg|linkapi|linkcache|linkmetrics|linkmem|domainjob)(/|$$)' \
 		'^ori/internal/platform/chaos(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/mcpserver \
+		ori/internal/platform/buildinfo; \
+	check_absent ./internal/mcpserver \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/ClickHouse/clickhouse-go' \
+		'^github\.com/twmb/franz-go' \
+		'^github\.com/prometheus/' \
+		'^github\.com/coreos/go-oidc' \
+		'^go\.opentelemetry\.io/'; \
+	check_direct_absent ./internal/mcpserver \
+		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./cmd/ori-mcp \
+		ori/internal/mcpserver \
+		ori/internal/platform/buildinfo; \
+	check_absent ./cmd/ori-mcp \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/ClickHouse/clickhouse-go' \
+		'^github\.com/twmb/franz-go' \
+		'^ori/internal/platform/chaos(/|$$)'; \
 	check_internal_allow ./internal/link; \
 	check_absent ./internal/link \
 		'^github\.com/jackc/pgx' \

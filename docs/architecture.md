@@ -10,13 +10,14 @@
 
 ## 进程边界
 
-同一个 Go module 产出三个独立运行的进程（互不发 HTTP/RPC 调用，共享 PostgreSQL、可选 Redis/OLAP 与 `internal/` 包）：
+同一个 Go module 产出三个服务端进程及一个独立 AI Agent 客户端进程（服务端间互不发 HTTP/RPC 调用，共享 PostgreSQL、可选 Redis/OLAP 与 `internal/` 包；`ori-mcp` 仅通过公开 REST API 访问 `console`）：
 
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
-| `redirector` | `GET /r/{code}`（平台默认域）与 `GET /{slug}`（已验证自定义品牌域名，均同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动；配置 `KAFKA_BROKERS` 时切至 `clickkafka.Producer`，否则直写 PG）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`analytics`（`analytics/click` 与 `analytics/clickkafka` 除外）、`analytics/olap`、`link/(linkpg|linkapi|linkmem|domainjob)`、`clickhouse-go` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
+| `redirector` | `GET /r/{code}`（平台默认域）与 `GET /{slug}`（已验证自定义品牌域名，均同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动；配置 `KAFKA_BROKERS` 时切至 `clickkafka.Producer`，否则直写 PG）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`mcpserver`/`analytics`（`analytics/click` 与 `analytics/clickkafka` 除外）、`analytics/olap`、`link/(linkpg|linkapi|linkmem|domainjob)`、`clickhouse-go` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
 | `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 ClickHouse（`CLICKHOUSE_URL` 非空时 `olap.Reader` 接管统计与看板重型查询，[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)） |
 | `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0010](adr/0010-postgres-outbox-jobs-and-worker-isolation.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）、可选 Kafka + ClickHouse（`olap.Consumer` 攒批落 ClickHouse 与删链清理，[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）与 SMTP |
+| `ori-mcp` | 标准输入输出 stdio JSON-RPC（面向 Claude Desktop / Cursor / Antigravity 等 MCP 宿主，见 [mcp.md](mcp.md)） | 纯薄 REST 客户端（仅依赖标准库、`platform/buildinfo` 与官方 Go MCP SDK），经 `ORI_API_URL` + `ORI_API_KEY`（复用既有 `links:read`/`links:write`/`stats:read` 权限）访问 `console`，严格零数据库与业务存储依赖 |
 
 反向代理将 `/r/` 转到 `redirector`、将 `/api/v1/`（与前端 `/`）转到 `console`：`deploy/nginx.conf`（宿主机）与 `deploy/nginx.stack.conf`（容器栈）。
 
@@ -37,6 +38,7 @@ ori/
 ├── cmd/redirector/      # 公开跳转进程
 ├── cmd/console/         # 管理进程：serve / worker（按 feature_*.go 垂直装配）与运维 CLI
 ├── cmd/migrate/         # 数据库迁移（HTTP 进程启动时不执行迁移）
+├── cmd/ori-mcp/         # 独立纯 Go MCP Server（stdio JSON-RPC，仅调控制面 REST API）
 ├── api/openapi.yaml     # 【唯一契约源】全量 HTTP 路由、Schema 与 85 个 ErrorCode
 ├── config.example.yaml  # 【唯一默认配置模板】结构化 YAML 参数与内置默认值
 ├── migrations/          # 【唯一 DDL 源】golang-migrate up/down SQL 与 RLS/分区定义
@@ -67,7 +69,8 @@ ori/
 │   ├── identity/        # Principal、令牌格式、RBAC、成员规则、OTP 规范化；子包 oauth/、identitypg/、identityapi/、invitejob/ 与测试假提供方
 │   ├── link/            # 短链垂直域：模型/短码与域名校验/状态机；子包 redirect/、linkpg/、linkapi/、domainjob/、linkcache/、linkmetrics/、linkmem/
 │   ├── bulkimport/      # CSV 批量导入垂直切片：上传受理、分块 unnest 落库、错误明细导出、清理任务与 HTTP/Worker 模块
-│   ├── analytics/       # 点击分析垂直切片：单链统计、组织看板、StatsPartitions、PurgeHook；子包 analytics/click/ 为 Bot 过滤/6 维分类/异步 ClickRecorder
+│   ├── analytics/       # 点击分析垂直切片：单链统计、组织看板、StatsPartitions、PurgeHook；子包 click/ 为 Bot 过滤/6 维分类/异步 ClickRecorder；clickkafka/ 为可选 Kafka 生产者；olap/ 为可选 ClickHouse 消费者与混合事实源只读查询
+│   ├── mcpserver/       # 独立 MCP Server（仅依赖标准库、buildinfo 与官方 MCP SDK，封装 Ori REST API）
 │   ├── risk/            # 分层 URL 风控漏斗（L0 规则 + L1 GSB + L2 HTML 净文本 + L3 LLM）、scan 作业与 TxHook
 │   ├── webhook/         # Webhook 垂直切片：订阅校验、AES-256-GCM 加解密、HMAC 签名、PostgreSQL 仓储、TxHook 扇出、HTTP 模块与投递熔断
 │   └── sse/             # SSE 实时事件流 HTTP 模块（订阅 tenantHub 并推流，与 console 核心路由解耦）
@@ -82,6 +85,8 @@ ori/
 platform/*            -> 仅允许标准库、第三方库与 platform/* 内部单向依赖（严格零业务包依赖）
 cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,redisdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/(click,clickkafka)
 cmd/console           -> console(/consolepg), demo, platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/domainjob,/linkcache,/linkmetrics), bulkimport, analytics(/olap), risk, webhook, sse
+cmd/ori-mcp           -> mcpserver, platform/buildinfo（严格零数据库/存储/业务内部包依赖）
+mcpserver             -> platform/buildinfo, modelcontextprotocol/go-sdk（零数据库/PG/Redis/Kafka/ClickHouse/OTel 依赖）
 analytics/clickkafka  -> analytics/click, franz-go, prometheus（零 PG/Redis/ClickHouse/console 依赖）
 analytics/olap        -> analytics(/click,/clickkafka), pgtx, platform/(pgdb,logx), clickhouse-go/v2, franz-go（零 webhook/risk/sse/bulkimport/linkpg 依赖）
 platform/buildinfo    -> 标准库
@@ -151,7 +156,7 @@ GET /r/{code} 或 <custom-host>/{slug} (同配 HEAD)
 
 采用**「代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag」**分层模型（[ADR 0002](adr/0002-layered-config-and-secret-separation.md)），三进程按 `yaml.Node` 仅解码各自节点；可用 `make console ARGS="config dump"` 校验并脱敏输出生效配置。
 
-- **Env-only 连接串与密钥（严禁写入 YAML）**：`DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`（可选，`cmd/migrate` 专用 DDL 账号覆盖）、`REDIS_URL`（留空禁用缓存与分布式限流）、`KAFKA_BROKERS` 与 `CLICKHOUSE_URL`（可选，启用 OLAP 扩展管线，附可选 `KAFKA_CLICKS_TOPIC`/`KAFKA_CONSUMER_GROUP`/`OLAP_BATCH_SIZE`/`OLAP_FLUSH_INTERVAL`）、`VISITOR_SALT`（开统计时 `redirector` 必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`。
+- **Env-only 连接串与密钥（严禁写入 YAML）**：`DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`（可选，`cmd/migrate` 专用 DDL 账号覆盖）、`REDIS_URL`（留空禁用缓存与分布式限流）、`KAFKA_BROKERS` 与 `CLICKHOUSE_URL`（可选，启用 OLAP 扩展管线，附可选 `KAFKA_CLICKS_TOPIC`/`KAFKA_CONSUMER_GROUP`/`OLAP_BATCH_SIZE`/`OLAP_FLUSH_INTERVAL`）、`VISITOR_SALT`（开统计时 `redirector` 必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`（另 `ori-mcp` 独立读取 `ORI_API_URL` 与 `ORI_API_KEY`）。
 - **配置入口与高频覆盖（13 个）**：`ORI_CONFIG`、`ADDR`、`OPS_ADDR`、`CONSOLE_ADDR`、`CONSOLE_OPS_ADDR`、`WORKER_ADDR`、`LOG_LEVEL`、`LOG_FORMAT`、`DRAIN_DELAY`、`TRUSTED_PROXIES`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`FEATURE_ANALYTICS`、`FEATURE_RISK_SCAN`。
 - **结构化与低频调优参数**：全部默认键值与注释以 [config.example.yaml](../config.example.yaml) 为唯一模板（受单测校验与代码默认值一致）。
 
