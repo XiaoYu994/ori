@@ -36,6 +36,12 @@ func baseRedirectorTestEnv() map[string]string {
 		"OTEL_EXPORTER_OTLP_ENDPOINT": "",
 		"FEATURE_ANALYTICS":           "",
 		"FEATURE_RISK_SCAN":           "",
+		"KAFKA_BROKERS":               "",
+		"KAFKA_CLICKS_TOPIC":          "",
+		"KAFKA_CONSUMER_GROUP":        "",
+		"CLICKHOUSE_URL":              "",
+		"OLAP_BATCH_SIZE":             "",
+		"OLAP_FLUSH_INTERVAL":         "",
 	}
 }
 
@@ -72,6 +78,7 @@ func defaultRedirectorConfig() RedirectorConfig {
 			FlushInterval: click.DefaultFlushInterval,
 			AsyncCommit:   click.DefaultAsyncCommit,
 		},
+		OLAP: config.DefaultOLAPConfig(),
 	}
 }
 
@@ -207,6 +214,7 @@ console:
 					FlushInterval: 2 * time.Second,
 					AsyncCommit:   false,
 				},
+				OLAP: config.DefaultOLAPConfig(),
 			},
 		},
 		{
@@ -373,7 +381,13 @@ func redirectorConfigEqual(a, b RedirectorConfig) bool {
 		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold &&
 		a.GeoIP == b.GeoIP &&
 		a.LocalCache == b.LocalCache &&
-		a.Clicks == b.Clicks
+		a.Clicks == b.Clicks &&
+		slices.Equal(a.OLAP.KafkaBrokers, b.OLAP.KafkaBrokers) &&
+		a.OLAP.KafkaTopic == b.OLAP.KafkaTopic &&
+		a.OLAP.KafkaConsumerGroup == b.OLAP.KafkaConsumerGroup &&
+		a.OLAP.ClickHouseURL == b.OLAP.ClickHouseURL &&
+		a.OLAP.BatchSize == b.OLAP.BatchSize &&
+		a.OLAP.FlushInterval == b.OLAP.FlushInterval
 }
 
 func TestRedirectorConfigRedaction(t *testing.T) {

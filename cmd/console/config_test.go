@@ -56,6 +56,12 @@ func baseConsoleTestEnv() map[string]string {
 		"ALLOW_DEMO_IN_PRODUCTION":    "",
 		"DEMO_RESET_INTERVAL":         "",
 		"ORI_ENV":                     "",
+		"KAFKA_BROKERS":               "",
+		"KAFKA_CLICKS_TOPIC":          "",
+		"KAFKA_CONSUMER_GROUP":        "",
+		"CLICKHOUSE_URL":              "",
+		"OLAP_BATCH_SIZE":             "",
+		"OLAP_FLUSH_INTERVAL":         "",
 	}
 }
 
@@ -100,6 +106,7 @@ func defaultConsoleConfig() ConsoleConfig {
 		IPRateLimit:            defaultConsoleIPRateLimit,
 		IPRateBurst:            defaultConsoleIPRateBurst,
 		AccessLogSlowThreshold: console.DefaultAccessLogSlowThreshold,
+		OLAP:                   config.DefaultOLAPConfig(),
 	}
 }
 
@@ -141,6 +148,7 @@ func defaultWorkerConfig() WorkerConfig {
 			TLSMode: mailer.TLSModeStartTLS,
 			Timeout: mailer.DefaultSMTPTimeout,
 		},
+		OLAP: config.DefaultOLAPConfig(),
 	}
 }
 
@@ -646,6 +654,7 @@ worker:
 					TLSMode: mailer.TLSModeStartTLS,
 					Timeout: mailer.DefaultSMTPTimeout,
 				},
+				OLAP: config.DefaultOLAPConfig(),
 			},
 		},
 		{
@@ -1009,6 +1018,15 @@ func phoneOTPConfigEqual(a, b PhoneOTPConfig) bool {
 		a.SecureCookies == b.SecureCookies
 }
 
+func olapConfigEqual(a, b config.OLAPConfig) bool {
+	return slices.Equal(a.KafkaBrokers, b.KafkaBrokers) &&
+		a.KafkaTopic == b.KafkaTopic &&
+		a.KafkaConsumerGroup == b.KafkaConsumerGroup &&
+		a.ClickHouseURL == b.ClickHouseURL &&
+		a.BatchSize == b.BatchSize &&
+		a.FlushInterval == b.FlushInterval
+}
+
 func consoleConfigEqual(a, b ConsoleConfig) bool {
 	return a.BaseConfig == b.BaseConfig &&
 		a.PprofAddr == b.PprofAddr &&
@@ -1029,7 +1047,8 @@ func consoleConfigEqual(a, b ConsoleConfig) bool {
 		slices.Equal(a.Proxy.TrustedCIDRs, b.Proxy.TrustedCIDRs) &&
 		a.IPRateLimit == b.IPRateLimit &&
 		a.IPRateBurst == b.IPRateBurst &&
-		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold
+		a.AccessLogSlowThreshold == b.AccessLogSlowThreshold &&
+		olapConfigEqual(a.OLAP, b.OLAP)
 }
 
 func workerConfigEqual(a, b WorkerConfig) bool {
@@ -1060,7 +1079,8 @@ func workerConfigEqual(a, b WorkerConfig) bool {
 		a.WebhookMaxConsecutiveFailures == b.WebhookMaxConsecutiveFailures &&
 		a.ConsolePublicURL == b.ConsolePublicURL &&
 		a.SMTP == b.SMTP &&
-		a.DemoResetInterval == b.DemoResetInterval
+		a.DemoResetInterval == b.DemoResetInterval &&
+		olapConfigEqual(a.OLAP, b.OLAP)
 }
 
 func TestConsoleConfigRedaction(t *testing.T) {
@@ -1219,6 +1239,40 @@ func TestLoadWorkerDemoResetIntervalAndProductionGuard(t *testing.T) {
 	if gotAck.DemoResetInterval != 6*time.Hour {
 		t.Fatalf("DemoResetInterval = %s, want 6h", gotAck.DemoResetInterval)
 	}
+}
+
+func TestLoadWorkerOLAPHalfOpenRejected(t *testing.T) {
+	t.Run("only KAFKA_BROKERS rejected when analytics enabled", func(t *testing.T) {
+		applyEnv(t, baseConsoleTestEnv(), map[string]string{
+			"KAFKA_BROKERS": "127.0.0.1:19092",
+		})
+		if _, err := loadWorkerConfig(""); err == nil || !strings.Contains(err.Error(), "KAFKA_BROKERS and CLICKHOUSE_URL") {
+			t.Fatalf("expected half-open OLAP error, got %v", err)
+		}
+	})
+
+	t.Run("only CLICKHOUSE_URL rejected when analytics enabled", func(t *testing.T) {
+		applyEnv(t, baseConsoleTestEnv(), map[string]string{
+			"CLICKHOUSE_URL": "clickhouse://127.0.0.1:19000/ori_olap",
+		})
+		if _, err := loadWorkerConfig(""); err == nil || !strings.Contains(err.Error(), "KAFKA_BROKERS and CLICKHOUSE_URL") {
+			t.Fatalf("expected half-open OLAP error, got %v", err)
+		}
+	})
+
+	t.Run("both set accepted", func(t *testing.T) {
+		applyEnv(t, baseConsoleTestEnv(), map[string]string{
+			"KAFKA_BROKERS":  "127.0.0.1:19092",
+			"CLICKHOUSE_URL": "clickhouse://127.0.0.1:19000/ori_olap",
+		})
+		got, err := loadWorkerConfig("")
+		if err != nil {
+			t.Fatalf("loadWorkerConfig with full OLAP: %v", err)
+		}
+		if !got.OLAP.KafkaEnabled() || !got.OLAP.ClickHouseEnabled() {
+			t.Fatalf("expected both Kafka and ClickHouse enabled, got %+v", got.OLAP)
+		}
+	})
 }
 
 func applyEnv(t *testing.T, base, override map[string]string) {

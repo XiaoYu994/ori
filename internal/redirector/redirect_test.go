@@ -253,7 +253,7 @@ func (s *cancelOnGetStore) IsVerifiedDomain(context.Context, string) (bool, erro
 
 func TestRedirectRecordsClickMetadata(t *testing.T) {
 	store := &stubStore{links: map[string]*link.Link{
-		"AbC123xy": {ID: 42, Code: "AbC123xy", URL: "https://example.com/target"},
+		"AbC123xy": {ID: 42, TenantID: 7, Code: "AbC123xy", URL: "https://example.com/target"},
 	}}
 	sink := &recordSink{}
 	srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), store, 5*time.Second, newTestRegistry(), Options{
@@ -278,8 +278,8 @@ func TestRedirectRecordsClickMetadata(t *testing.T) {
 		t.Fatalf("clicks = %d, want 1", len(sink.clicks))
 	}
 	got := sink.clicks[0]
-	if got.LinkID != 42 || got.Referrer != "news.example.com" {
-		t.Errorf("click = %+v, want link 42 and referrer news.example.com", got)
+	if got.TenantID != 7 || got.LinkID != 42 || got.Referrer != "news.example.com" {
+		t.Errorf("click = %+v, want tenant 7, link 42 and referrer news.example.com", got)
 	}
 	if got.Device != click.DeviceMobile || got.OS != click.OSIOS || got.Browser != click.BrowserSafari ||
 		got.Trigger != click.TriggerClick || got.Country != click.CountryUnknown {

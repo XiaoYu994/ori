@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-03 -->
+<!-- last-reviewed: 2026-12-04 -->
 
 # 架构
 
@@ -10,13 +10,13 @@
 
 ## 进程边界
 
-同一个 Go module 产出三个独立运行的进程（互不发 HTTP/RPC 调用，共享 PostgreSQL、可选 Redis 与 `internal/` 包）：
+同一个 Go module 产出三个独立运行的进程（互不发 HTTP/RPC 调用，共享 PostgreSQL、可选 Redis/OLAP 与 `internal/` 包）：
 
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
-| `redirector` | `GET /r/{code}`（平台默认域）与 `GET /{slug}`（已验证自定义品牌域名，均同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`analytics`（`analytics/click` 除外）、`link/(linkpg|linkapi|linkmem|domainjob)` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
-| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)） |
-| `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0010](adr/0010-postgres-outbox-jobs-and-worker-isolation.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）与 SMTP |
+| `redirector` | `GET /r/{code}`（平台默认域）与 `GET /{slug}`（已验证自定义品牌域名，均同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动；配置 `KAFKA_BROKERS` 时切至 `clickkafka.Producer`，否则直写 PG）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`analytics`（`analytics/click` 与 `analytics/clickkafka` 除外）、`analytics/olap`、`link/(linkpg|linkapi|linkmem|domainjob)`、`clickhouse-go` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
+| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 ClickHouse（`CLICKHOUSE_URL` 非空时 `olap.Reader` 接管统计与看板重型查询，[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)） |
+| `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0010](adr/0010-postgres-outbox-jobs-and-worker-isolation.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）、可选 Kafka + ClickHouse（`olap.Consumer` 攒批落 ClickHouse 与删链清理，[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）与 SMTP |
 
 反向代理将 `/r/` 转到 `redirector`、将 `/api/v1/`（与前端 `/`）转到 `console`：`deploy/nginx.conf`（宿主机）与 `deploy/nginx.stack.conf`（容器栈）。
 
@@ -80,8 +80,10 @@ ori/
 
 ```txt
 platform/*            -> 仅允许标准库、第三方库与 platform/* 内部单向依赖（严格零业务包依赖）
-cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,redisdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/click
-cmd/console           -> console(/consolepg), demo, platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/domainjob,/linkcache,/linkmetrics), bulkimport, analytics, risk, webhook, sse
+cmd/redirector        -> redirector, platform/(httpx,logx,tracex,buildinfo,pgdb,redisdb,config), link(/redirect,/linkcache,/linkmetrics), analytics/(click,clickkafka)
+cmd/console           -> console(/consolepg), demo, platform/*(除 chaos), pgtx, tenant, audit(/auditpg,/auditapi), identity(/oauth,/identitypg,/identityapi,/invitejob), link(/linkpg,/linkapi,/domainjob,/linkcache,/linkmetrics), bulkimport, analytics(/olap), risk, webhook, sse
+analytics/clickkafka  -> analytics/click, franz-go, prometheus（零 PG/Redis/ClickHouse/console 依赖）
+analytics/olap        -> analytics(/click,/clickkafka), pgtx, platform/(pgdb,logx), clickhouse-go/v2, franz-go（零 webhook/risk/sse/bulkimport/linkpg 依赖）
 platform/buildinfo    -> 标准库
 platform/csvx         -> 标准库（零 internal/* 与存储/OTel 依赖）
 audit/link/tenant     -> 标准库（零 OTel）
@@ -149,7 +151,7 @@ GET /r/{code} 或 <custom-host>/{slug} (同配 HEAD)
 
 采用**「代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag」**分层模型（[ADR 0002](adr/0002-layered-config-and-secret-separation.md)），三进程按 `yaml.Node` 仅解码各自节点；可用 `make console ARGS="config dump"` 校验并脱敏输出生效配置。
 
-- **Env-only 连接串与密钥（11 个，严禁写入 YAML）**：`DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`（可选，`cmd/migrate` 专用 DDL 账号覆盖）、`REDIS_URL`（留空禁用缓存与分布式限流）、`VISITOR_SALT`（开统计时 `redirector` 必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`。
+- **Env-only 连接串与密钥（严禁写入 YAML）**：`DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`（可选，`cmd/migrate` 专用 DDL 账号覆盖）、`REDIS_URL`（留空禁用缓存与分布式限流）、`KAFKA_BROKERS` 与 `CLICKHOUSE_URL`（可选，启用 OLAP 扩展管线，附可选 `KAFKA_CLICKS_TOPIC`/`KAFKA_CONSUMER_GROUP`/`OLAP_BATCH_SIZE`/`OLAP_FLUSH_INTERVAL`）、`VISITOR_SALT`（开统计时 `redirector` 必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`。
 - **配置入口与高频覆盖（13 个）**：`ORI_CONFIG`、`ADDR`、`OPS_ADDR`、`CONSOLE_ADDR`、`CONSOLE_OPS_ADDR`、`WORKER_ADDR`、`LOG_LEVEL`、`LOG_FORMAT`、`DRAIN_DELAY`、`TRUSTED_PROXIES`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`FEATURE_ANALYTICS`、`FEATURE_RISK_SCAN`。
 - **结构化与低频调优参数**：全部默认键值与注释以 [config.example.yaml](../config.example.yaml) 为唯一模板（受单测校验与代码默认值一致）。
 
@@ -157,6 +159,6 @@ GET /r/{code} 或 <custom-host>/{slug} (同配 HEAD)
 
 - **优雅退出**：收到 `SIGINT`/`SIGTERM` 后，`/readyz` 先返回 `503`（`/healthz` 保持 `200`）等待 `drain_delay`（默认 `5s`），随后进入 `http.Server.Shutdown`（上限 `shutdown_timeout` `10s`）；`redirector` 在 `Shutdown` 后另用 `shutdown_timeout` 排空点击缓冲，`worker` 等待在途任务回写，最后由最外层 LIFO `defer` 刷盘 OTel Span。再次信号立即强制退出。
 - **监控三支柱**：
-  - **Metrics & Alerting**：各进程通过自建 Registry 暴露 `/metrics`（`deploy/alerts.yml` 配置 28 条告警，经 Alertmanager `deploy/alertmanager/` 分级推送飞书与邮件，指标清单见 [api.md](api.md)）；外部黑盒与单机 PG 备份闭环见 [deploy/README.md](../deploy/README.md)；
+  - **Metrics & Alerting**：各进程通过自建 Registry 暴露 `/metrics`（`deploy/alerts.yml` 配置 29 条告警，含 `OriOverviewHighLatency` OLAP 拐点预警，经 Alertmanager `deploy/alertmanager/` 分级推送飞书与邮件，指标清单见 [api.md](api.md)）；外部黑盒与单机 PG 备份闭环见 [deploy/README.md](../deploy/README.md)；
   - **Logs**：`internal/platform/logx` 输出彩色 `text` 或严格 `json`，自动注入顶层关联 ID 并脱敏凭据；支持在三进程各自的回环 `pprof_addr`（`redirector`/`console`/`worker`）上动态调整 `/debug/log/level`；
   - **Traces**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 后经 `internal/platform/tracex` 上报 OTLP/HTTP（未配置零开销 Noop），本地可用 `make tracing` 起 Jaeger。

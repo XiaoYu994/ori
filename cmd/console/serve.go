@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/analytics"
+	"ori/internal/analytics/olap"
 	"ori/internal/audit/auditapi"
 	"ori/internal/audit/auditpg"
 	"ori/internal/bulkimport"
@@ -215,12 +216,37 @@ func runServe(cliOpts serveCLIOptions) error {
 	if m := linkapi.NewDomainsModule(pgStore, domainOpts...); m != nil {
 		modules = append(modules, m)
 	}
-	if m := analyticsConsoleModule(cfg.Features.Analytics, analyticsStore); m != nil {
+	var (
+		statsReader     analytics.StatsReader    = analyticsStore
+		overviewBackend analytics.OverviewReader = analyticsStore
+	)
+	if cfg.Features.Analytics && cfg.OLAP.ClickHouseEnabled() {
+		chCtx, chCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		chConn, err := olap.Open(chCtx, cfg.OLAP.ClickHouseURL)
+		chCancel()
+		if err != nil {
+			return fmt.Errorf("connect clickhouse for analytics: %w", err)
+		}
+		defer func() { _ = chConn.Close() }()
+
+		schemaCtx, schemaCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = olap.EnsureSchema(schemaCtx, chConn, 0, 0)
+		schemaCancel()
+		if err != nil {
+			return fmt.Errorf("ensure clickhouse schema: %w", err)
+		}
+
+		olapReader := olap.NewReader(db, chConn, olap.WithEnabled(cfg.Features.Analytics))
+		statsReader = olapReader
+		overviewBackend = olapReader
+		logger.Info("analytics_olap_clickhouse enabled", "clickhouse_url", logx.RedactURL(cfg.OLAP.ClickHouseURL))
+	}
+	if m := analyticsConsoleModule(cfg.Features.Analytics, statsReader); m != nil {
 		modules = append(modules, m)
 	}
-	var overviewReader analytics.OverviewReader = analyticsStore
+	overviewReader := overviewBackend
 	if cfg.Features.Analytics {
-		overviewReader = analytics.NewCachedOverviewReader(analyticsStore, rdb, registry, analytics.OverviewCacheOptions{
+		overviewReader = analytics.NewCachedOverviewReader(overviewBackend, rdb, registry, analytics.OverviewCacheOptions{
 			FetchTimeout: cfg.RequestTimeout,
 			Logger:       logger,
 		})
@@ -275,6 +301,9 @@ func runServe(cliOpts serveCLIOptions) error {
 	}
 
 	enabledFeatures, disabledFeatures := storeFeatures.consoleEnabledDisabled(cfg.RedisURL != "", cfg.WebDistDir != "")
+	if cfg.Features.Analytics && cfg.OLAP.ClickHouseEnabled() {
+		enabledFeatures = append(enabledFeatures, "analytics_olap_clickhouse")
+	}
 	enabledAuthMethods := make([]string, 0, len(authMethods))
 	for _, m := range authMethods {
 		enabledAuthMethods = append(enabledAuthMethods, m.Descriptor().ID)

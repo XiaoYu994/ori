@@ -57,6 +57,8 @@ type RedirectorConfig struct {
 	LocalCache LocalCacheConfig
 	// Clicks 控制异步点击采集器的有界缓冲容量与聚合刷库策略。
 	Clicks ClicksConfig
+	// OLAP 控制可选的 Kafka 点击输出管线（全部通过环境变量读取，留空保持单 PG 默认模式）。
+	OLAP config.OLAPConfig
 }
 
 // LocalCacheConfig 配置公开跳转进程内有界 L1 缓存与安全 TTL 上限。
@@ -159,6 +161,7 @@ func (cfg RedirectorConfig) LogValue() slog.Value {
 		slog.Any("geoip", cfg.GeoIP.LogValue()),
 		slog.Any("local_cache", cfg.LocalCache.LogValue()),
 		slog.Any("clicks", cfg.Clicks.LogValue()),
+		slog.Any("olap", cfg.OLAP.LogValue()),
 	)
 }
 
@@ -205,6 +208,10 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 		return RedirectorConfig{}, err
 	}
 	proxy, err := config.LoadProxyConfig(file)
+	if err != nil {
+		return RedirectorConfig{}, err
+	}
+	olapCfg, err := config.LoadOLAPConfig()
 	if err != nil {
 		return RedirectorConfig{}, err
 	}
@@ -260,6 +267,7 @@ func loadRedirectorConfig(configPath string) (RedirectorConfig, error) {
 			FlushInterval: click.DefaultFlushInterval,
 			AsyncCommit:   click.DefaultAsyncCommit,
 		},
+		OLAP: olapCfg,
 	}
 	if cfg.GeoIP.CountryHeader != "" {
 		cfg.GeoIP.CountryHeader = http.CanonicalHeaderKey(cfg.GeoIP.CountryHeader)

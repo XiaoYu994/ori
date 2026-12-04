@@ -48,6 +48,8 @@ type ConsoleConfig struct {
 	IPRateBurst int
 	// AccessLogSlowThreshold 是判定管理面慢请求并升为 Warn 的耗时门槛（默认 500ms）。
 	AccessLogSlowThreshold time.Duration
+	// OLAP 控制可选的 ClickHouse 分析查询后端（全部通过环境变量读取，留空保持单 PG 默认模式）。
+	OLAP config.OLAPConfig
 }
 
 // StoreFeatures 推导管理进程写路径需要挂载的事务钩子特性集。
@@ -223,6 +225,7 @@ func (cfg ConsoleConfig) LogValue() slog.Value {
 		slog.Int("ip_rate_limit", cfg.IPRateLimit),
 		slog.Int("ip_rate_burst", cfg.IPRateBurst),
 		slog.Duration("access_log_slow_threshold", cfg.AccessLogSlowThreshold),
+		slog.Any("olap", cfg.OLAP.LogValue()),
 	)
 }
 
@@ -336,6 +339,10 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	if err != nil {
 		return ConsoleConfig{}, err
 	}
+	olapCfg, err := config.LoadOLAPConfig()
+	if err != nil {
+		return ConsoleConfig{}, err
+	}
 	outboundPorts, err := config.LoadOutboundAllowedPorts(file)
 	if err != nil {
 		return ConsoleConfig{}, err
@@ -406,6 +413,7 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 		IPRateLimit:            defaultConsoleIPRateLimit,
 		IPRateBurst:            defaultConsoleIPRateBurst,
 		AccessLogSlowThreshold: console.DefaultAccessLogSlowThreshold,
+		OLAP:                   olapCfg,
 	}
 
 	if sec.Auth.PhoneOTP.Timeout != nil {

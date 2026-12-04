@@ -41,6 +41,7 @@ analyticsWorkerModule 收口点击统计特性的后台生命周期：
 type analyticsWorkerModule struct {
 	enabled             bool
 	store               statsMaintenanceStore
+	olapPurge           func(ctx context.Context, linkID int64) error
 	cleanupInterval     time.Duration
 	retentionDays       int
 	hourlyRetentionDays int
@@ -70,6 +71,9 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 				return err
 			}
 			if n < purgeStatsBatchLimit {
+				if m.olapPurge != nil {
+					return m.olapPurge(ctx, p.LinkID)
+				}
 				return nil
 			}
 		}

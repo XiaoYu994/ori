@@ -100,7 +100,7 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request, rootPath
 		return
 	}
 	if r.Method == http.MethodGet {
-		s.recordClick(r, l.ID)
+		s.recordClick(r, l.TenantID, l.ID)
 	}
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
@@ -145,7 +145,7 @@ recordClick 在知道链接存在之后调用，构造来源、设备、客户�
 clicks 为 nil 时跳过。这里认的是接口本身为 nil，
 (*click.Recorder)(nil) 放进接口后不等于 nil，调用 Record 会 panic。
 */
-func (s *Server) recordClick(r *http.Request, id int64) {
+func (s *Server) recordClick(r *http.Request, tenantID, id int64) {
 	if s.clicks == nil || id <= 0 {
 		return
 	}
@@ -159,6 +159,7 @@ func (s *Server) recordClick(r *http.Request, id int64) {
 		}
 	}
 	s.clicks.Record(click.NewClick(click.Input{
+		TenantID:  tenantID,
 		LinkID:    id,
 		At:        time.Now().UTC(),
 		Referer:   r.Referer(),

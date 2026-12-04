@@ -22,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/analytics/click"
+	"ori/internal/analytics/clickkafka"
 	"ori/internal/link/linkcache"
 	"ori/internal/link/linkmetrics"
 	"ori/internal/link/redirect"
@@ -210,7 +211,28 @@ func run(configPath string) error {
 			geoLookup = resolver
 			logger.Info("geoip mmdb loaded", "path", cfg.GeoIP.MMDBPath)
 		}
-		rec := click.New(pgStore, logger, registry, click.Options{
+		var clickStore click.Store = pgStore
+		if cfg.OLAP.KafkaEnabled() {
+			kafkaCtx, kafkaCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			producer, err := clickkafka.NewProducer(kafkaCtx, clickkafka.ProducerOptions{
+				Brokers:  cfg.OLAP.KafkaBrokers,
+				Topic:    cfg.OLAP.KafkaTopic,
+				Logger:   logger,
+				Registry: registry,
+			})
+			kafkaCancel()
+			if err != nil {
+				return fmt.Errorf("connect kafka for analytics: %w", err)
+			}
+			// LIFO：声明在 rec.Close 之前，确保停机先排空点击内存缓冲写入 Kafka 再关闭连接。
+			defer producer.Close()
+			clickStore = producer
+			logger.Info("analytics_olap_kafka enabled",
+				"brokers", cfg.OLAP.KafkaBrokers,
+				"topic", cfg.OLAP.KafkaTopic,
+			)
+		}
+		rec := click.New(clickStore, logger, registry, click.Options{
 			Buffer:    cfg.Clicks.Buffer,
 			BatchSize: cfg.Clicks.BatchSize,
 			Shards:    cfg.Clicks.Shards,
@@ -242,6 +264,9 @@ func run(configPath string) error {
 	}
 	if cfg.Features.Analytics {
 		enabledFeatures = append(enabledFeatures, "analytics")
+		if cfg.OLAP.KafkaEnabled() {
+			enabledFeatures = append(enabledFeatures, "analytics_olap_kafka")
+		}
 	} else {
 		disabledFeatures = append(disabledFeatures, "analytics")
 	}

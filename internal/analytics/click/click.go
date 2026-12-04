@@ -124,6 +124,7 @@ IsBot 为 true 时，点击计入总数与 bot_clicks 及 device=bot，不写入
 VisitorHash 是 16 字节的按天伪匿名哈希，没有访客信息或为爬虫时为 nil。
 */
 type Click struct {
+	TenantID    int64
 	LinkID      int64
 	At          time.Time
 	IsBot       bool
@@ -142,6 +143,7 @@ Referer 和 UserAgent 为原始请求头，ClientIP 为已经校验过的客户�
 Country 为代理头或离线 MMDB 解析出的国家代码，Trigger 为访问触发方式。
 */
 type Input struct {
+	TenantID  int64
 	LinkID    int64
 	At        time.Time
 	Referer   string
@@ -182,10 +184,11 @@ func NewClick(in Input) Click {
 	summary, bot := classifyUserAgent(in.UserAgent)
 	if bot {
 		return Click{
-			LinkID: in.LinkID,
-			At:     at,
-			IsBot:  true,
-			Device: DeviceBot,
+			TenantID: in.TenantID,
+			LinkID:   in.LinkID,
+			At:       at,
+			IsBot:    true,
+			Device:   DeviceBot,
 		}
 	}
 
@@ -195,6 +198,7 @@ func NewClick(in Input) Click {
 	}
 
 	return Click{
+		TenantID:    in.TenantID,
 		LinkID:      in.LinkID,
 		At:          at,
 		IsBot:       false,

@@ -299,6 +299,7 @@ func TestNewClickUserAgentClassification(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := NewClick(Input{
+				TenantID:  7,
 				LinkID:    42,
 				At:        at,
 				Referer:   "https://news.ycombinator.com/item?id=1",
@@ -308,6 +309,9 @@ func TestNewClickUserAgentClassification(t *testing.T) {
 				Trigger:   tt.trigger,
 				Salt:      salt,
 			})
+			if got.TenantID != 7 || got.LinkID != 42 {
+				t.Fatalf("TenantID/LinkID = (%d, %d), want (7, 42)", got.TenantID, got.LinkID)
+			}
 			if got.IsBot != tt.wantBot {
 				t.Fatalf("IsBot = %v, want %v (click=%+v)", got.IsBot, tt.wantBot, got)
 			}

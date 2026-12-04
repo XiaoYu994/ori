@@ -207,8 +207,10 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 	check_absent ./cmd/redirector \
 		'^ori/internal/(console|identity|risk|audit|pgtx|webhook|sse|bulkimport)(/|$$)' \
 		'^ori/internal/analytics$$' \
+		'^ori/internal/analytics/olap(/|$$)' \
 		'^ori/internal/link/(linkpg|linkapi|linkmem|domainjob)(/|$$)' \
 		'^ori/internal/platform/(job|safehttp|mailer|sms|events|chaos)(/|$$)' \
+		'^github\.com/ClickHouse/clickhouse-go' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/platform/csvx; \
@@ -259,6 +261,23 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 	check_absent ./internal/analytics/click \
 		'^github\.com/jackc/pgx' \
 		'^github\.com/redis/go-redis' \
+		'^github\.com/ClickHouse/clickhouse-go' \
+		'^github\.com/twmb/franz-go' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2'; \
+	check_internal_allow ./internal/analytics/clickkafka \
+		ori/internal/analytics/click \
+		ori/internal/link; \
+	check_absent ./internal/analytics/clickkafka \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/redis/go-redis' \
+		'^github\.com/ClickHouse/clickhouse-go' \
+		'^github\.com/coreos/go-oidc' \
+		'^golang\.org/x/oauth2'; \
+	check_absent ./internal/analytics/olap \
+		'^ori/internal/(webhook|risk|sse|bulkimport)(/|$$)' \
+		'^ori/internal/link/(linkpg|linkapi|linkcache|linkmetrics|linkmem|domainjob)(/|$$)' \
+		'^ori/internal/platform/chaos(/|$$)' \
 		'^github\.com/coreos/go-oidc' \
 		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./internal/link; \

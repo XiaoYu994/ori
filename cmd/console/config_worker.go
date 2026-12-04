@@ -127,6 +127,7 @@ type WorkerConfig struct {
 	ConsolePublicURL              string
 	SMTP                          mailer.SMTPConfig
 	DemoResetInterval             time.Duration
+	OLAP                          config.OLAPConfig
 }
 
 // StoreFeatures 推导后台任务进程写路径（如风控 BanIfURL）需要挂载的事务钩子特性集。
@@ -174,6 +175,7 @@ func (cfg WorkerConfig) LogValue() slog.Value {
 		slog.String("console_public_url", cfg.ConsolePublicURL),
 		slog.Any("smtp", cfg.SMTP.LogValue()),
 		slog.Duration("demo_reset_interval", cfg.DemoResetInterval),
+		slog.Any("olap", cfg.OLAP.LogValue()),
 	)
 }
 
@@ -274,6 +276,10 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 	if err != nil {
 		return WorkerConfig{}, err
 	}
+	olapCfg, err := config.LoadOLAPConfig()
+	if err != nil {
+		return WorkerConfig{}, err
+	}
 	outboundPorts, err := config.LoadOutboundAllowedPorts(file)
 	if err != nil {
 		return WorkerConfig{}, err
@@ -342,6 +348,7 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 		WebhookMaxConsecutiveFailures: webhook.DefaultMaxConsecutiveFailures,
 		ConsolePublicURL:              consolePublicURL,
 		SMTP:                          smtpCfg,
+		OLAP:                          olapCfg,
 	}
 
 	applyWorkerYAML(&cfg, sec)
@@ -542,6 +549,9 @@ func validateWorker(cfg WorkerConfig) error {
 	}
 	if err := validateDemoProductionGuard(cfg.DemoResetInterval > 0, "demo periodic reset"); err != nil {
 		return err
+	}
+	if cfg.Features.Analytics && cfg.OLAP.KafkaEnabled() != cfg.OLAP.ClickHouseEnabled() {
+		return errors.New("KAFKA_BROKERS and CLICKHOUSE_URL must both be set or both be empty when analytics is enabled")
 	}
 	return nil
 }

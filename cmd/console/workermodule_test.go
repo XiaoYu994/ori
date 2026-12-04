@@ -167,6 +167,7 @@ func (stubOTPConsoleStore) VerifyOTPChallenge(context.Context, identity.OTPChann
 func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	store := &stubWorkerStore{}
 	reg := prometheus.NewRegistry()
+	var olapPurgedID int64
 
 	assembled, err := assembleWorkerModules(
 		nil,
@@ -217,6 +218,7 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 		analyticsWorkerModule{
 			enabled:             true,
 			store:               store,
+			olapPurge:           func(_ context.Context, linkID int64) error { olapPurgedID = linkID; return nil },
 			cleanupInterval:     time.Hour,
 			retentionDays:       90,
 			hourlyRetentionDays: 30,
@@ -255,6 +257,9 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	}
 	if err := handlers[job.KindLinkPurgeStats](context.Background(), job.Job{Payload: []byte(`{"link_id":7}`)}); err != nil {
 		t.Fatalf("purge stats handler: %v", err)
+	}
+	if olapPurgedID != 7 {
+		t.Fatalf("olapPurgedID = %d, want 7", olapPurgedID)
 	}
 	if err := handlers[job.KindLinkBulkImport](context.Background(), job.Job{Payload: []byte(`{"import_job_id":9,"tenant_id":1}`)}); !job.IsSkipped(err) {
 		t.Fatalf("bulk import handler on missing job = %v, want job.Skip", err)

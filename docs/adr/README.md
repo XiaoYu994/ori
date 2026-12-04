@@ -13,7 +13,7 @@ ADR（Architecture Decision Record）只记录**跨模块、高逆转成本的�
 - 状态：`Proposed`（提议中）、`Accepted`（已采纳）、`Superseded by ADR NNNN`（已被取代）、`Deprecated`（不再推荐）。
 - 命名：`NNNN-短标题.md`，按架构主题正交收敛并保持连续四位编号；源码与配置文件注释只写就地 Why，不绑定 ADR 编号（由 `make doc-check` 守门）。
 
-## 核心 ADR 索引（11 篇）
+## 核心 ADR 索引（12 篇）
 
 ### 1. 顶层架构、配置与 HTTP 契约底座
 
@@ -40,6 +40,7 @@ ADR（Architecture Decision Record）只记录**跨模块、高逆转成本的�
 | [0009](0009-click-recording-and-analytics-storage.md) | 异步分片记录点击与 OLTP 统计存储边界 | Accepted |
 | [0010](0010-postgres-outbox-jobs-and-worker-isolation.md) | PostgreSQL Outbox 可靠后台任务、按 Kind 抢占与死信分流 | Accepted |
 | [0011](0011-opentelemetry-tracing-and-log-correlation.md) | OpenTelemetry 分布式追踪与日志关联 | Accepted |
+| [0012](0012-optional-kafka-clickhouse-olap-pipeline.md) | 可选 Kafka + ClickHouse OLAP 点击分析扩展管线 | Accepted |
 
 ## 模板与准入门槛
 

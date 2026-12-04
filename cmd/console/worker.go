@@ -21,6 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 
 	"ori/internal/analytics"
+	"ori/internal/analytics/olap"
 	"ori/internal/audit/auditpg"
 	"ori/internal/bulkimport"
 	"ori/internal/console/consolepg"
@@ -141,6 +142,9 @@ func runWorker(cliOpts workerCLIOptions) error {
 
 	storeFeatures := cfg.StoreFeatures()
 	enabledFeatures, disabledFeatures := storeFeatures.enabledDisabled(cfg.RedisURL != "")
+	if cfg.Features.Analytics && cfg.OLAP.KafkaEnabled() && cfg.OLAP.ClickHouseEnabled() {
+		enabledFeatures = append(enabledFeatures, "analytics_olap")
+	}
 	logger.Info("worker features configured", "enabled_features", enabledFeatures, "disabled_features", disabledFeatures)
 
 	pgStore := newConfiguredPostgresStore(db, storeFeatures)
@@ -166,6 +170,57 @@ func runWorker(cliOpts workerCLIOptions) error {
 	var eventPublisher events.Publisher = events.NoopPublisher{}
 	if rdb != nil {
 		eventPublisher = events.NewRedisPublisher(rdb, registry)
+	}
+
+	var (
+		olapConsumer *olap.Consumer
+		olapPurge    func(ctx context.Context, linkID int64) error
+	)
+	if cfg.Features.Analytics && cfg.OLAP.KafkaEnabled() && cfg.OLAP.ClickHouseEnabled() {
+		chCtx, chCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		chConn, err := olap.Open(chCtx, cfg.OLAP.ClickHouseURL)
+		chCancel()
+		if err != nil {
+			return fmt.Errorf("connect clickhouse for worker: %w", err)
+		}
+		defer func() { _ = chConn.Close() }()
+
+		schemaCtx, schemaCancel := context.WithTimeout(context.Background(), workerStartupTimeout)
+		err = olap.EnsureSchema(schemaCtx, chConn, cfg.StatsRetentionDays, cfg.HourlyStatsRetentionDays)
+		schemaCancel()
+		if err != nil {
+			return fmt.Errorf("ensure clickhouse schema: %w", err)
+		}
+
+		kafkaCtx, kafkaCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		olapConsumer, err = olap.NewConsumer(kafkaCtx, chConn, olap.ConsumerOptions{
+			Brokers:         cfg.OLAP.KafkaBrokers,
+			Topic:           cfg.OLAP.KafkaTopic,
+			Group:           cfg.OLAP.KafkaConsumerGroup,
+			BatchSize:       cfg.OLAP.BatchSize,
+			FlushInterval:   cfg.OLAP.FlushInterval,
+			ShutdownTimeout: cfg.ShutdownTimeout,
+			Logger:          logger,
+			Registry:        registry,
+		})
+		kafkaCancel()
+		if err != nil {
+			return fmt.Errorf("init olap kafka consumer: %w", err)
+		}
+		// LIFO 顺序位于 chConn.Close 之前，保证早期初始化失败退出时先关闭消费组再关 ClickHouse；
+		// 正常路径下 olapConsumer.Run 内部已幂等 Close。
+		defer olapConsumer.Close()
+		olapPurge = func(ctx context.Context, linkID int64) error {
+			return olap.PurgeLink(ctx, chConn, linkID)
+		}
+		logger.Info("analytics_olap_worker enabled",
+			"brokers", cfg.OLAP.KafkaBrokers,
+			"topic", cfg.OLAP.KafkaTopic,
+			"group", cfg.OLAP.KafkaConsumerGroup,
+			"clickhouse_url", logx.RedactURL(cfg.OLAP.ClickHouseURL),
+			"batch_size", cfg.OLAP.BatchSize,
+			"flush_interval", cfg.OLAP.FlushInterval,
+		)
 	}
 
 	assembled, err := assembleWorkerModules(
@@ -238,6 +293,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		analyticsWorkerModule{
 			enabled:             cfg.Features.Analytics,
 			store:               analyticsStore,
+			olapPurge:           olapPurge,
 			cleanupInterval:     cfg.CleanupInterval,
 			retentionDays:       cfg.StatsRetentionDays,
 			hourlyRetentionDays: cfg.HourlyStatsRetentionDays,
@@ -300,12 +356,15 @@ func runWorker(cliOpts workerCLIOptions) error {
 		defer stopPprof()
 	}
 
+	runCtx, cancelRun := context.WithCancel(signalCtx)
+	defer cancelRun()
+
 	var (
 		opsErrCh chan error
 		opsDone  bool
 	)
 	if cfg.Addr != "" {
-		ln, err := (&net.ListenConfig{}).Listen(signalCtx, "tcp", cfg.Addr)
+		ln, err := (&net.ListenConfig{}).Listen(runCtx, "tcp", cfg.Addr)
 		if err != nil {
 			return err
 		}
@@ -314,7 +373,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 		opsErrCh = make(chan error, 1)
 		opsDone = true
 		go func() {
-			opsErrCh <- httpx.Serve(signalCtx, ln, opsSrv.Handler(nil), logger, httpx.ServeConfig{
+			opsErrCh <- httpx.Serve(runCtx, ln, opsSrv.Handler(nil), logger, httpx.ServeConfig{
 				Addr:            cfg.Addr,
 				RequestTimeout:  cfg.RequestTimeout,
 				DrainDelay:      0, // worker 运维端口只给探活和抓取指标，随信号尽快收敛
@@ -324,14 +383,35 @@ func runWorker(cliOpts workerCLIOptions) error {
 		}()
 	}
 
-	runErr := runner.Run(signalCtx)
+	var (
+		olapErrCh chan error
+		olapDone  bool
+	)
+	if olapConsumer != nil {
+		olapErrCh = make(chan error, 1)
+		olapDone = true
+		go func() {
+			err := olapConsumer.Run(runCtx)
+			if err != nil {
+				cancelRun()
+			}
+			olapErrCh <- err
+		}()
+	}
+
+	runErr := runner.Run(runCtx)
+	cancelRun()
 	stop()
 
+	var olapErr error
+	if olapDone {
+		olapErr = <-olapErrCh
+	}
 	var opsErr error
 	if opsDone {
 		opsErr = <-opsErrCh
 	}
-	return errors.Join(runErr, opsErr)
+	return errors.Join(runErr, olapErr, opsErr)
 }
 
 func registerWorkerStartupDegradedGauge(registry prometheus.Registerer) prometheus.Gauge {
