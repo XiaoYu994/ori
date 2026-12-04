@@ -207,8 +207,10 @@ func runWorker(cliOpts workerCLIOptions) error {
 		if err != nil {
 			return fmt.Errorf("init olap kafka consumer: %w", err)
 		}
-		// LIFO 顺序位于 chConn.Close 之前，保证早期初始化失败退出时先关闭消费组再关 ClickHouse；
-		// 正常路径下 olapConsumer.Run 内部已幂等 Close。
+		/*
+			LIFO 顺序位于 chConn.Close 之前，保证早期初始化失败退出时先关闭消费组再关 ClickHouse；
+			正常路径下 olapConsumer.Run 内部已幂等 Close。
+		*/
 		defer olapConsumer.Close()
 		olapPurge = func(ctx context.Context, linkID int64) error {
 			return olap.PurgeLink(ctx, chConn, linkID)

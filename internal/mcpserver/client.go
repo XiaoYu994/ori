@@ -55,8 +55,10 @@ type Client struct {
 	httpClient *http.Client
 }
 
-// NewClient 校验基地址与 API Key 并构造 Ori REST 客户端。
-// API Key 仅保存于未导出字段，所有错误消息与日志均做脱敏处理。
+/*
+NewClient 校验基地址与 API Key 并构造 Ori REST 客户端。
+API Key 仅保存于未导出字段，所有错误消息与日志均做脱敏处理。
+*/
 func NewClient(baseURL, apiKey string, opts ClientOptions) (*Client, error) {
 	trimmedURL := strings.TrimSpace(baseURL)
 	if trimmedURL == "" {
@@ -154,8 +156,10 @@ type LinkTag struct {
 	Color string `json:"color"`
 }
 
-// Link 表示控制面返回的短链资源（对齐 LinkResponse）。
-// 统计字段使用指针以忠实保留后端关闭 analytics 特性时的省略语义，避免伪造 0。
+/*
+Link 表示控制面返回的短链资源（对齐 LinkResponse）。
+统计字段使用指针以忠实保留后端关闭 analytics 特性时的省略语义，避免伪造 0。
+*/
 type Link struct {
 	Code           string       `json:"code"`
 	DomainID       *int64       `json:"domain_id,omitempty"`
@@ -532,9 +536,11 @@ func (c *Client) GetLink(ctx context.Context, in GetLinkInput) (*Link, error) {
 	return &out, nil
 }
 
-// UpdateLink 调用 PATCH /api/v1/links/{code} 局部更新短链。
-// 仅序列化显式传入的字段；ClearExpiresAt=true 时显式写入 "expires_at": null。
-// 当 API Key 仅具备 links:write 而无 links:read 时，服务端返回 204 No Content，本方法返回 (nil, nil)。
+/*
+UpdateLink 调用 PATCH /api/v1/links/{code} 局部更新短链。
+仅序列化显式传入的字段；ClearExpiresAt=true 时显式写入 "expires_at": null。
+当 API Key 仅具备 links:write 而无 links:read 时，服务端返回 204 No Content，本方法返回 (nil, nil)。
+*/
 func (c *Client) UpdateLink(ctx context.Context, in UpdateLinkInput) (*Link, error) {
 	if strings.TrimSpace(in.Code) == "" {
 		return nil, errors.New("code is required")

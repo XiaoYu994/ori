@@ -26,8 +26,10 @@ type ServerOptions struct {
 	Version string
 }
 
-// NewServer 基于已配置的 Ori REST 客户端构造 MCP Server，
-// 注册 6 个短链与分析工具以及 1 个近 30 天组织概览只读资源。
+/*
+NewServer 基于已配置的 Ori REST 客户端构造 MCP Server，
+注册 6 个短链与分析工具以及 1 个近 30 天组织概览只读资源。
+*/
 func NewServer(client *Client, opts ServerOptions) (*mcp.Server, error) {
 	if client == nil {
 		return nil, errors.New("ori client is required")
@@ -206,8 +208,10 @@ func jsonToolResult(v any) (*mcp.CallToolResult, any, error) {
 	}, nil, nil
 }
 
-// toolErrorResult 将业务与网络错误包装为 IsError=true 的工具结果返还给 LLM，
-// 避免以 JSON-RPC 协议级错误中断会话，同时保留 Ori 稳定错误码便于 Agent 自主纠错。
+/*
+toolErrorResult 将业务与网络错误包装为 IsError=true 的工具结果返还给 LLM，
+避免以 JSON-RPC 协议级错误中断会话，同时保留 Ori 稳定错误码便于 Agent 自主纠错。
+*/
 func toolErrorResult(err error) (*mcp.CallToolResult, any, error) {
 	var text string
 	var apiErr *APIError
