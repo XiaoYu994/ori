@@ -1,6 +1,7 @@
 package olap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -364,39 +366,56 @@ func TestConsumerBatchingPoisonPillAndRetrySemantics(t *testing.T) {
 		}
 	})
 
-	t.Run("persistent write failure never commits offsets on shutdown", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		r1 := mustEncodeRecord(t, 1, click.Click{TenantID: 1, LinkID: 10, At: at})
-		kf := &fakeConsumerKafka{
-			batches: []kgo.Fetches{makeFetch(r1)},
-		}
-		wr := &fakeClickWriter{
-			failCount: 1000,
-			failErr:   errors.New("clickhouse down"),
-		}
-		c := newConsumerWithDeps(kf, wr, ConsumerOptions{
-			BatchSize:       1,
-			FlushInterval:   time.Second,
-			RetryBaseDelay:  2 * time.Millisecond,
-			RetryMaxDelay:   5 * time.Millisecond,
-			ShutdownTimeout: 15 * time.Millisecond,
-			Logger:          discardLogger,
-		})
+	t.Run("persistent write failure throttles error logs and never commits offsets on shutdown", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			r1 := mustEncodeRecord(t, 1, click.Click{TenantID: 1, LinkID: 10, At: at})
+			kf := &fakeConsumerKafka{
+				batches: []kgo.Fetches{makeFetch(r1)},
+			}
+			wr := &fakeClickWriter{
+				failCount: 1000,
+				failErr:   errors.New("clickhouse down"),
+			}
+			var logBuf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logBuf, nil))
+			c := newConsumerWithDeps(kf, wr, ConsumerOptions{
+				BatchSize:       1,
+				FlushInterval:   time.Second,
+				RetryBaseDelay:  time.Second,
+				RetryMaxDelay:   2 * time.Second,
+				ShutdownTimeout: 3 * time.Second,
+				Logger:          log,
+			})
 
-		go func() {
-			time.Sleep(15 * time.Millisecond)
+			done := make(chan error, 1)
+			go func() {
+				done <- c.Run(ctx)
+			}()
+
+			// 跨越一个 10s 节流窗口以验证失败日志被抑制并在再次放行时携带 suppressed，再触发停机。
+			time.Sleep(12 * time.Second)
 			cancel()
-		}()
 
-		if err := c.Run(ctx); err != nil {
-			t.Fatalf("Consumer.Run: %v", err)
-		}
-		if kf.commits() != 0 {
-			t.Fatalf("commitCalls = %d, want 0 when ClickHouse writes never succeeded", kf.commits())
-		}
-		if wr.writeCalls == 0 {
-			t.Fatal("expected at least one ClickHouse write attempt")
-		}
+			if err := <-done; err != nil {
+				t.Fatalf("Consumer.Run: %v", err)
+			}
+			if kf.commits() != 0 {
+				t.Fatalf("commitCalls = %d, want 0 when ClickHouse writes never succeeded", kf.commits())
+			}
+			if wr.writeCalls < 4 {
+				t.Fatalf("writeCalls = %d, want >= 4 retries across backoff window", wr.writeCalls)
+			}
+			logs := logBuf.String()
+			errLines := strings.Count(logs, "olap clickhouse batch write failed")
+			if errLines < 2 || errLines >= wr.writeCalls {
+				t.Fatalf("throttled error log count = %d for %d write attempts; want >= 2 and < %d\nlogs:\n%s",
+					errLines, wr.writeCalls, wr.writeCalls, logs)
+			}
+			if !strings.Contains(logs, "suppressed=") {
+				t.Fatalf("expected suppressed count in throttled logs, got:\n%s", logs)
+			}
+		})
 	})
 
 	t.Run("partial buffer drains on shutdown", func(t *testing.T) {

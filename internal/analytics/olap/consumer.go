@@ -16,15 +16,17 @@ import (
 	"ori/internal/analytics/click"
 	"ori/internal/analytics/clickkafka"
 	"ori/internal/link"
+	"ori/internal/platform/logx"
 )
 
 const (
-	defaultConsumerBatchSize       = 5000
-	defaultConsumerFlushInterval   = 2 * time.Second
-	defaultConsumerRetryBaseDelay  = 200 * time.Millisecond
-	defaultConsumerRetryMaxDelay   = 5 * time.Second
-	defaultConsumerShutdownTimeout = 10 * time.Second
-	maxClickDimensionValueBytes    = 255
+	defaultConsumerBatchSize        = 5000
+	defaultConsumerFlushInterval    = 2 * time.Second
+	defaultConsumerRetryBaseDelay   = 200 * time.Millisecond
+	defaultConsumerRetryMaxDelay    = 5 * time.Second
+	defaultConsumerShutdownTimeout  = 10 * time.Second
+	defaultConsumerErrorLogInterval = 10 * time.Second
+	maxClickDimensionValueBytes     = 255
 
 	ingestedMetricName      = "ori_olap_ingested_clicks_total"
 	flushDurationMetricName = "ori_olap_flush_duration_seconds"
@@ -166,17 +168,19 @@ Consumer 以消费组模式订阅 Kafka 点击主题，按 BatchSize 或 FlushIn
 ClickHouse 写入失败时按指数退避重试且绝不提交位点，停机时先排空已拉取缓冲再关闭 Kafka 客户端。
 */
 type Consumer struct {
-	client          consumerKafkaClient
-	writer          clickBatchWriter
-	batchSize       int
-	flushInterval   time.Duration
-	retryBaseDelay  time.Duration
-	retryMaxDelay   time.Duration
-	shutdownTimeout time.Duration
-	logger          *slog.Logger
-	ingested        *prometheus.CounterVec
-	flushDuration   prometheus.Histogram
-	closeOnce       sync.Once
+	client           consumerKafkaClient
+	writer           clickBatchWriter
+	batchSize        int
+	flushInterval    time.Duration
+	retryBaseDelay   time.Duration
+	retryMaxDelay    time.Duration
+	shutdownTimeout  time.Duration
+	logger           *slog.Logger
+	fetchErrThrottle *logx.Throttler
+	writeErrThrottle *logx.Throttler
+	ingested         *prometheus.CounterVec
+	flushDuration    prometheus.Histogram
+	closeOnce        sync.Once
 }
 
 // NewConsumer 构造 Kafka -> ClickHouse 消费者并在启动期 Ping Kafka Broker（fail-fast）。
@@ -247,16 +251,18 @@ func newConsumerWithDeps(client consumerKafkaClient, writer clickBatchWriter, op
 	}
 
 	return &Consumer{
-		client:          client,
-		writer:          writer,
-		batchSize:       opts.BatchSize,
-		flushInterval:   opts.FlushInterval,
-		retryBaseDelay:  opts.RetryBaseDelay,
-		retryMaxDelay:   opts.RetryMaxDelay,
-		shutdownTimeout: opts.ShutdownTimeout,
-		logger:          opts.Logger,
-		ingested:        ingested,
-		flushDuration:   flushDuration,
+		client:           client,
+		writer:           writer,
+		batchSize:        opts.BatchSize,
+		flushInterval:    opts.FlushInterval,
+		retryBaseDelay:   opts.RetryBaseDelay,
+		retryMaxDelay:    opts.RetryMaxDelay,
+		shutdownTimeout:  opts.ShutdownTimeout,
+		logger:           opts.Logger,
+		fetchErrThrottle: logx.NewThrottler(defaultConsumerErrorLogInterval),
+		writeErrThrottle: logx.NewThrottler(defaultConsumerErrorLogInterval),
+		ingested:         ingested,
+		flushDuration:    flushDuration,
 	}
 }
 
@@ -372,7 +378,13 @@ func (c *Consumer) Run(ctx context.Context) error {
 			}
 			hadNonTimeoutErr = true
 			if c.logger != nil {
-				c.logger.WarnContext(ctx, "olap kafka fetch error", "topic", topic, "partition", partition, "err", err)
+				if allowed, suppressed := c.fetchErrThrottle.Allow(); allowed {
+					attrs := []any{"topic", topic, "partition", partition, "err", err}
+					if suppressed > 0 {
+						attrs = append(attrs, "suppressed", suppressed)
+					}
+					c.logger.WarnContext(ctx, "olap kafka fetch error", attrs...)
+				}
 			}
 		})
 
@@ -446,12 +458,18 @@ func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) (wr
 			}
 			c.ingested.WithLabelValues(ingestResultError).Add(float64(len(clicks)))
 			if c.logger != nil {
-				c.logger.ErrorContext(ctx, "olap clickhouse batch write failed; retrying without committing offsets",
-					"attempt", attempt,
-					"batch_size", len(clicks),
-					"retry_in", delay,
-					"err", err,
-				)
+				if allowed, suppressed := c.writeErrThrottle.Allow(); allowed {
+					attrs := []any{
+						"attempt", attempt,
+						"batch_size", len(clicks),
+						"retry_in", delay,
+						"err", err,
+					}
+					if suppressed > 0 {
+						attrs = append(attrs, "suppressed", suppressed)
+					}
+					c.logger.ErrorContext(ctx, "olap clickhouse batch write failed; retrying without committing offsets", attrs...)
+				}
 			}
 			if !sleepWithContext(ctx, delay) {
 				return false, ctx.Err()
