@@ -36,7 +36,7 @@
 ## 按需读取地图
 
 - **业务域活文档（按需先读对应 1 份）**：[短链与缓存](docs/domains/links.md)、[认证与租户隔离](docs/domains/auth-tenancy.md)、[点击分析与分区](docs/domains/analytics.md)、[后台任务与审计集成](docs/domains/jobs-integrations.md)、[平台底座与契约](docs/domains/platform.md)。
-- [docs/conventions.md](docs/conventions.md)：完整 Go 工程规范、日志（`logx`）、测试（`synctest`）与新项目参考。
+- [docs/conventions.md](docs/conventions.md)：完整 Go 工程规范、日志（`logx.Throttler`）、测试（`testing/synctest`）与注释约定（**新增或重构 Go 源码及派发编码子代理前必读**）。
 - [internal/pgtx/AGENTS.md](internal/pgtx/AGENTS.md)：存储层、SQL、RLS 与分区红线（改动 PostgreSQL 存储或 `migrations/` 时必读）。
 - [web/AGENTS.md](web/AGENTS.md) & [web/README.md](web/README.md)：前端控制台约束与导读（改动 `web/` 时必读）。
 - [docs/README.md](docs/README.md)：唯一事实源地图与文档更新规则（含 `architecture.md`、`api.md`、`runbook.md`、`roadmap.md`、`adr/`、`postmortems/`）。

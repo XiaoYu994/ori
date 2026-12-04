@@ -7,7 +7,7 @@ AI 助手每次对话必读的协作边界、验证命令与反模式红线见�
 
 - **按业务领域或底座边界分包**：包名短小全小写（如 `link`、`tenant`、`click`、`httpx`），避开标准库重名，且不加 `ori` 项目名前缀（`module ori` 已提供命名空间）。对照 Java 常见按 `handler/`、`service/`、`dto/` 技术层横向切分的习惯，Go 更强调按领域聚拢依赖，避免跨包循环依赖与无意义的数据搬运。
 - **固定角色文件名与单下划线分组**：垂直模块使用固定角色文件名（`<pkg>.go` 模型与错误、`store.go` 仓储、`api.go` HTTP 模块、`worker.go` 后台任务、`hook.go` 事务钩子、`metrics.go` 指标）。独立单职责文件用全小写连写（如 `clientip.go`、`ratelimit.go`），同角色拆出多文件时用单下划线作前缀分组（如 `store_query.go` / `store_write.go`、`feature_webhooks.go`、`config_serve.go` / `config_worker.go`）；不用 `doc.go`、`utils.go`、`common.go` 等泛化名。
-- **注释格式与职责**：单行注释用 `//`；多行注释用 `/* ... */`，块内行首不加 `*`。注释写“为什么”和“注意什么”，不复述代码。
+- **注释格式与职责**：单行及 2–3 行简短说明用 `//`；较长或分段的块说明（如包注释、类型与函数设计契约）用 `/* ... */`，块内行首不加 `*`。注释写“为什么”和“注意什么”，不复述代码。
 - **包注释**：写在包主文件顶部，以 `Package 包名` 开头（`main` 包以 `Command 命令名` 开头）。
 - **路由命名空间**：管理 API 走 `/api/v1`，公开跳转固定 `/r/{code}`，运维端点（`/healthz`、`/readyz`、`/metrics`）不版本化。
 
