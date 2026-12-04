@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"golang.org/x/sync/errgroup"
 
 	"ori/internal/analytics"
 	"ori/internal/analytics/click"
@@ -323,11 +324,42 @@ func (r *Reader) Stats(ctx context.Context, tenantID int64, code string, opts an
 		To:            to,
 	}
 
-	// Kafka 模式下不再每笔点击回写 PG links.clicks，因此合并 ClickHouse 累计计数取较大值与最新点击时间。
-	chTotal, chLastAt, err := r.readLinkLifetimeCH(ctx, tenantID, linkID)
-	if err != nil {
+	// PG RLS 校验通过后，并发执行互不依赖的 ClickHouse 统计查询（各自写入独立局部变量，等待全部完成后统一合并）。
+	fromDayKey, toDayKey := link.DayKey(from), link.DayKey(to)
+	var (
+		chTotal      int64
+		chLastAt     time.Time
+		trendStats   analytics.Stats
+		visitorStats analytics.Stats
+		dimStats     analytics.Stats
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		// Kafka 模式下不再每笔点击回写 PG links.clicks，因此合并 ClickHouse 累计计数取较大值与最新点击时间。
+		var err error
+		chTotal, chLastAt, err = r.readLinkLifetimeCH(gctx, tenantID, linkID)
+		return err
+	})
+	switch granularity {
+	case analytics.StatsGranularityHour:
+		g.Go(func() error {
+			return r.readLinkHourlyCH(gctx, tenantID, linkID, from, to, &trendStats)
+		})
+		g.Go(func() error {
+			return r.readLinkDailyVisitorsCH(gctx, tenantID, linkID, fromDayKey, toDayKey, &visitorStats)
+		})
+	case analytics.StatsGranularityDay:
+		g.Go(func() error {
+			return r.readLinkDailyCH(gctx, tenantID, linkID, fromDayKey, toDayKey, &trendStats)
+		})
+	}
+	g.Go(func() error {
+		return r.readLinkDimensionsCH(gctx, tenantID, linkID, fromDayKey, toDayKey, &dimStats)
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+
 	if chTotal > stats.TotalClicks {
 		stats.TotalClicks = chTotal
 	}
@@ -335,24 +367,23 @@ func (r *Reader) Stats(ctx context.Context, tenantID int64, code string, opts an
 		t := chLastAt.UTC()
 		stats.LastClickedAt = &t
 	}
-
-	fromDayKey, toDayKey := link.DayKey(from), link.DayKey(to)
-	switch granularity {
-	case analytics.StatsGranularityHour:
-		if err := r.readLinkHourlyCH(ctx, tenantID, linkID, from, to, stats); err != nil {
-			return nil, err
-		}
-		if err := r.readLinkDailyVisitorsCH(ctx, tenantID, linkID, fromDayKey, toDayKey, stats); err != nil {
-			return nil, err
-		}
-	case analytics.StatsGranularityDay:
-		if err := r.readLinkDailyCH(ctx, tenantID, linkID, fromDayKey, toDayKey, stats); err != nil {
-			return nil, err
-		}
+	stats.Clicks = trendStats.Clicks
+	stats.HourlyClicks = trendStats.HourlyClicks
+	stats.RangeClicks = trendStats.RangeClicks
+	stats.RangeBotClicks = trendStats.RangeBotClicks
+	if granularity == analytics.StatsGranularityHour {
+		stats.DailyVisitors = visitorStats.DailyVisitors
+		stats.UniqueVisitors = visitorStats.UniqueVisitors
+	} else {
+		stats.DailyVisitors = trendStats.DailyVisitors
+		stats.UniqueVisitors = trendStats.UniqueVisitors
 	}
-	if err := r.readLinkDimensionsCH(ctx, tenantID, linkID, fromDayKey, toDayKey, stats); err != nil {
-		return nil, err
-	}
+	stats.Referrers = dimStats.Referrers
+	stats.Countries = dimStats.Countries
+	stats.Browsers = dimStats.Browsers
+	stats.Devices = dimStats.Devices
+	stats.OS = dimStats.OS
+	stats.Triggers = dimStats.Triggers
 	return stats, nil
 }
 
@@ -606,11 +637,32 @@ func (r *Reader) OrgOverview(ctx context.Context, tenantID int64, opts analytics
 		return nil, err
 	}
 
-	// 阶段 2：直查 ClickHouse 物化视图与明细，获取日趋势、6 维分布及按链期间点击。
-	dailyBuckets, err := r.readOverviewDailyCH(ctx, tenantID, prevFromKey, toKey)
-	if err != nil {
+	// 阶段 2：并发直查 ClickHouse 3 条互不依赖的聚合查询（日趋势 MV、6 维分布 MV、按链期间点击）。
+	var (
+		dailyBuckets map[string]dailyBucket
+		dimRows      []chDimensionRow
+		periodByLink map[int64]linkPeriodClicks
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		dailyBuckets, err = r.readOverviewDailyCH(gctx, tenantID, prevFromKey, toKey)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		dimRows, err = r.readOverviewDimensionsCH(gctx, tenantID, prevFromKey, fromKey, toKey)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		periodByLink, err = r.readOverviewLinkPeriodsCH(gctx, tenantID, prevFromKey, fromKey, toKey)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+
 	dailySeries, totals := buildOverviewDaily(days, prevFrom, dailyBuckets)
 	out.Daily = dailySeries
 	out.Summary.Clicks = totals.clicks
@@ -625,17 +677,7 @@ func (r *Reader) OrgOverview(ctx context.Context, tenantID int64, opts analytics
 		max(0, out.Summary.PreviousClicks-out.Summary.PreviousBotClicks),
 	)
 	out.Summary.UniqueVisitorsChangePct = analytics.ComputeChangePct(out.Summary.UniqueVisitors, out.Summary.PreviousUniqueVisitors)
-
-	dimRows, err := r.readOverviewDimensionsCH(ctx, tenantID, prevFromKey, fromKey, toKey)
-	if err != nil {
-		return nil, err
-	}
 	out.Dimensions = buildOverviewDimensions(dimRows, analytics.OverviewTopDimensionsLimit)
-
-	periodByLink, err := r.readOverviewLinkPeriodsCH(ctx, tenantID, prevFromKey, fromKey, toKey)
-	if err != nil {
-		return nil, err
-	}
 
 	// 阶段 3：用 PG RLS 对活跃短链（deleted_at IS NULL）做二次过滤，补齐 TopLinks 详情与标签归属。
 	var activeLinkTags []linkTagPair
