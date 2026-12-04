@@ -28,6 +28,7 @@
 | 2026-11-30 | [Go 运行时剖析、逃逸分析与跳转热路径低分配优化实证](2026-11-30-go-runtime-escape-analysis-and-hotpath-optimization.md) | Go 性能与运行时专题 | [v1.0 标杆压测报告](2026-11-30-v1-release-boundary-and-load-benchmark.md)、[ADR 0011](../adr/0011-opentelemetry-tracing-and-log-correlation.md)、[platform.md](../domains/platform.md) |
 | 2026-12-02 | [点击按链分片并行落库、PostgreSQL HOT 盲区与租户维度预聚合调优实证](2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md) | 架构审查与压测实证 | [ADR 0006](../adr/0006-postgres-rls-tenant-isolation.md)、[ADR 0007](../adr/0007-timeseries-partitioning-and-retention.md)、[ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)、[analytics.md](../domains/analytics.md) |
 | 2026-12-02 | [跳转读路径 L1 近端缓存、Pub/Sub 毫秒级失效与并发防脏回填实证](2026-12-02-l1-local-cache-and-pubsub-invalidation.md) | 百倍性能推演与压测实证 | [ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)、[ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)、[links.md](../domains/links.md) |
+| 2026-12-04 | [容量边界全景评估、24 表设计审查、亿级演进推演与 1 亿行 ClickHouse vs PostgreSQL 17 实测对比](2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md) | 容量规划与 OLAP 实证压测 | [ADR 0004](../adr/0004-random-short-codes.md)、[ADR 0005](../adr/0005-app-level-referential-integrity.md)、[ADR 0008](../adr/0008-redis-cache-ratelimit-and-pubsub.md)、[ADR 0009](../adr/0009-click-recording-and-analytics-storage.md)、[ADR 0010](../adr/0010-postgres-outbox-jobs-and-worker-isolation.md)、[analytics.md](../domains/analytics.md) |
 
 ## 模板
 

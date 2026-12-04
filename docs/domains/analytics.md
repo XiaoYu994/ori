@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-02 -->
+<!-- last-reviewed: 2026-12-04 -->
 
 # 点击采集、多维分析与分区治理域
 
@@ -48,7 +48,7 @@
   - 由 `analytics.NewOverviewModule` 挂载（鉴权 `stats:read`，支持会话与 API Key），在 `console serve` 入口经 `analytics.NewCachedOverviewReader` 包装；
   - **短 TTL Redis 缓存 + 进程内 `singleflight`**：按 `ori:analytics:overview:v1:<tenant_id>:<days>:<utc_day>` 缓存 `30s`（显式编入 UTC 自然日防跨零点脏读），fail-open 降级（Redis 不可达时不回写，指标记入 `ori_overview_cache_lookups_total{result}`），无 Redis 模式下仍保留进程内 `singleflight` 合并并发回源；
   - **租户维度预聚合 + 覆盖索引实时汇总**：回源时在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、命中 `INCLUDE (bot_clicks, unique_visitors)` 覆盖索引的 `generate_series` 日历补零 + `LAG` 环比 + `MA7` 7 日移动平均、直查 `tenant_dimension_daily` 的 `GROUPING SETS + FILTER` 零 Join 单遍维度汇总［36 万维度行下从 `199.61ms` 降至 `1.11ms`，提速 **`180.5x`**］、Top 10 热门短链 + 批量回填标签、多对多标签聚合与 `untagged` 汇总）；口径上 `Summary`/`Daily`/`Dimensions` 反映保留期内租户真实历史流量（含已进回收站的短链），`TopLinks`/`Tags` 聚焦当前未软删短链；
-  - **已知升级门槛**：10 万链 / 184 万点击实测加短 TTL 缓存后 `c=16` 稳态达 `2,142 QPS`（P50 `5.8ms` / 零 `504`）；仅当单租户单次回源 `OV_2` 日序列聚合 P95 持续超过数秒或单季 `link_clicks_daily` 超 `100 万` 行时，再另立 ADR 与迁移引入增量汇总表 `tenant_clicks_daily`。
+  - **已知升级门槛**：10 万链 / 184 万点击实测加短 TTL 缓存后 `c=16` 稳态达 `2,142 QPS`（P50 `5.8ms` / 零 `504`）；单租户 90 天实证达 `115 万` `link_clicks_daily` 行 + `515 万` `link_visitors_daily` 行时 `OV_2` 触发 `156 MB` 外排耗时 `6.2s~6.4s` 击穿 `5s` 超时，而同规格 ClickHouse 1 亿原始行裸扫 `uniqCombined` 仅 `550ms`、物化视图 `36ms`（详见 [1 亿行 ClickHouse vs PG 17 容量拐点实测](../postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md)）；仅当实际触及该门槛时再另立 ADR 迁出 OLAP。
 
 ## 5. 关键源码
 
