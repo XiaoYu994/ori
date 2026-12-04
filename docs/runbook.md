@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-03 -->
+<!-- last-reviewed: 2026-12-04 -->
 
 # 运行与排障手册（Runbook）
 
@@ -83,7 +83,7 @@ console:
 
 ### Prometheus、Grafana & Jaeger 链路追踪
 
-- **Prometheus（http://localhost:9090）与 Alertmanager（http://localhost:9093）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（28 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriDBPoolSaturated`、`OriLowTraffic5xxSpike`、`OriPGBackupFailed`/`Stale`、`OriWorkerStartupDegraded`、`OriPeriodicTaskFailed`、`OriRateLimitFallback`、`OriHostDiskHigh`、`OriHostMemoryHigh` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
+- **Prometheus（http://localhost:9090）与 Alertmanager（http://localhost:9093）**：运行 `make prometheus` 按 `.env` 中端口生成 `deploy/prometheus.local.yml` 并加载 `deploy/alerts.yml`（29 条告警，含 `OriClicksLost`、`OriClickRecorderStopped`、`OriOverviewHighLatency`、`OriDBPoolSaturated`、`OriLowTraffic5xxSpike`、`OriPGBackupFailed`/`Stale`、`OriWorkerStartupDegraded`、`OriPeriodicTaskFailed`、`OriRateLimitFallback`、`OriHostDiskHigh`、`OriHostMemoryHigh` 等）。常用指标抓取检查（完整指标目录见 [api.md](api.md)）：
   ```bash
   curl -s localhost:8080/metrics | grep -E '^(ori_http_|ori_cache_|ori_clicks_|go_sql_)'
   curl -s localhost:8081/metrics | grep -E '^(ori_http_|ori_rate_|ori_ratelimit_|ori_sse_|ori_store_|go_sql_)'
@@ -132,7 +132,7 @@ make console ARGS="link unban --code abc12345"
 make psql   # Compose 数据库（本机库直接用 psql "$DATABASE_URL"）
 ```
 
-在事务内模拟控制面 16 张受保护表（`tenants`/`links`/`link_clicks_daily`/`tenant_dimension_daily`/`tags`/`link_tags`/`api_keys`/`memberships`/`invitations`/`audit_logs`/`webhooks`/`webhook_deliveries`/`idempotency_keys`/`import_jobs`/`import_job_errors`/`jobs`）的 RLS 视角（事务结束自动还原，绝不污染连接池）：
+在事务内模拟控制面 17 张受保护表（`tenants`/`links`/`domains`/`link_clicks_daily`/`tenant_dimension_daily`/`tags`/`link_tags`/`api_keys`/`memberships`/`invitations`/`audit_logs`/`webhooks`/`webhook_deliveries`/`idempotency_keys`/`import_jobs`/`import_job_errors`/`jobs`）的 RLS 视角（事务结束自动还原，绝不污染连接池）：
 
 ```sql
 BEGIN;
@@ -180,7 +180,13 @@ ROLLBACK;
    SELECT name, custom_plans, generic_plans, left(statement, 100) FROM pg_prepared_statements ORDER BY (custom_plans + generic_plans) DESC;
    ```
    若数据严重偏斜的租户查在 `generic_plans > 0` 后出现误选计划，优先优化索引选择性或拆分查询，勿盲目全局改 `plan_cache_mode`。
-4. **三进程回环剖析、Execution Trace 与动态日志调级**（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`，如 `"127.0.0.1:6060"` / `"6061"` / `"6062"`）：
+4. **容器化 PG 并行查询报 `could not resize shared memory segment: No space left on device`**：
+   - **定位**：Docker 默认只给容器挂载 `64 MB` 的 `/dev/shm`；PostgreSQL 对百万级数据执行 Parallel Hash Join 或并行聚合时，动态共享内存段扩张会直接撞穿上限（实证见 [2026-12-04 容量复盘](postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md)）。进入容器核对挂载上限与使用率：
+     ```bash
+     docker compose -f deploy/prod/docker-compose.prod.yml exec postgres df -h /dev/shm
+     ```
+   - **处置**：在 Compose 的 `postgres` 服务显式配置 `shm_size >= 512m`（如 `shm_size: 512m`；K8s StatefulSet 需将 `medium: Memory`、`sizeLimit: 512Mi` 的 `emptyDir` 挂载至 `/dev/shm`）并重建 PG 容器；若在变更窗口前需紧急临时止血，可在慢查询会话内执行 `SET LOCAL max_parallel_workers_per_gather = 0;` 临时关闭并行计划。
+5. **三进程回环剖析、Execution Trace 与动态日志调级**（`redirector.pprof_addr` / `console.pprof_addr` / `worker.pprof_addr`，如 `"127.0.0.1:6060"` / `"6061"` / `"6062"`）：
    ```bash
    go tool pprof -http :0 'http://127.0.0.1:6060/debug/pprof/profile?seconds=10'
    curl -s 'http://127.0.0.1:6060/debug/pprof/trace?seconds=2' -o run.trace && go tool trace -pprof=sched run.trace | go tool pprof -top -

@@ -47,6 +47,16 @@ groups:
           summary: 跳转接口 P99 延迟高于 200ms
           description: redirector GET /r/{code} 5 分钟内 P99 超过 200ms，排查缓存命中率或 PostgreSQL 延迟。
 
+      - alert: OriOverviewHighLatency
+        expr: |
+          histogram_quantile(0.95, sum by (le, job) (rate(ori_http_request_duration_seconds_bucket{job="console",route="GET /api/v1/analytics/overview"}[5m]))) > 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 组织数据看板 P95 延迟高于 2s
+          description: console GET /api/v1/analytics/overview 5 分钟内 P95 超过 2s，单租户统计量可能逼近单 PG 拐点，请排查慢查询或评估启用可选 Kafka+ClickHouse OLAP 后端。
+
       - alert: OriCacheFallback
         expr: sum(rate(ori_cache_gets_total{result="fallback"}[5m])) > 0
         for: 1m

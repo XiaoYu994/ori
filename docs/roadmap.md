@@ -1,17 +1,23 @@
 # 路线图与 SaaS 演进规划
 
-本文件是项目**唯一的进度与规划事实源**：上半部分记录待建闭环、上线前自检清单与 SQL 能力索引；下半部分为已完成里程碑总览（功能细节见 [领域活文档](domains/links.md)，架构取舍见 [ADR](adr/README.md)，压测实证见 [postmortems](postmortems/README.md)）。
+本文件是项目**唯一的进度与规划事实源**：上半部分记录后续演进方向、暂缓项归档、上线前自检清单与 SQL 能力索引；下半部分为已完成里程碑总览（功能细节见 [领域活文档](domains/links.md)，架构取舍见 [ADR](adr/README.md)，压测实证见 [postmortems](postmortems/README.md)）。
 
 ---
 
-## 一、待做演进规划（阶段 D）
+## 一、后续演进方向与暂缓项归档（阶段 D 收官）
 
-每个需求开工前必须打通：**UI 入口（含能力降级） → `api/openapi.yaml` 契约 → 事务与 RLS/审计/缓存 → 异步清理 → 并发/异常/实证测试**，收尾运行 `make selfcheck` 与 `make web-check` 并 Upsert 对应域文档。
+后续新增扩展线或功能迭代开工前，仍需打通：**入口与能力降级 → `api/openapi.yaml` 契约（如涉 HTTP） → 事务与 RLS/审计/缓存 → 异步清理 → 并发/异常/实证测试**，收尾运行 `make selfcheck`（改动前端时同步运行 `make web-check`）并 Upsert 对应域文档。
 
-### 闭环 D2：套餐订阅、额度包账本与平台级租户治理
+### 后续优先演进方向
 
-- **目标**：由套餐与不可变账本动态驱动配额/限流/保留期，补齐平台冻结与动态风控规则。
-- **核心设计**：
+- **可选 Kafka + ClickHouse OLAP 扩展线**：单 PG + 可丢失 Redis 已覆盖千万级甜点区（实证见 [1 亿行 ClickHouse vs PG 17 容量复盘](postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md)）；后续沿 `click.Store` 与分析存储边界提供可选 OLAP 后端，应对单租户百万日行 / 数百万 UV 行拐点。
+- **AI Agent 接入（规划入口 cmd/ori-mcp）**：基于现有 API Key、OpenAPI 契约与租户隔离边界，构建 MCP Server 供 AI Agent 受控调用短链管理与数据分析能力。
+
+### 闭环 D2：套餐订阅、额度包账本与平台级租户治理（已暂缓 / 放弃）
+
+- **状态**：已暂缓 / 放弃（2026-12-04 战略收官归档）。
+- **原因**：当前核心多租户 SaaS 闭环（17 表 RLS、RBAC、多方式认证、批量导入导出、自定义品牌域名）与高并发/容灾/可观测能力已完备，D2 偏重商业计费 CRUD，投入产出比低；后续演进优先聚焦上述可选 Kafka + ClickHouse OLAP 扩展线与 AI Agent（cmd/ori-mcp）接入。
+- **保留技术参考线索**（日后如确需商业计费再按需查阅）：
   - `plans`、`subscriptions`（利用 **`EXCLUDE USING gist` + `tstzrange(starts_at, ends_at)`** 从数据库底层杜绝同租户时间重叠有效订阅）、`billing_events` 幂等事件去重与乱序版本号处理、本地 `fakebilling` 模拟网关；
   - `quota_ledger` Append-Only 不可变流水表（发放/消费/过期/冲红）+ 余额快照对账 SQL；
   - `tenants.suspended_at` 平台级冻结、动态 `risk_rules` 热刷新；前端权益页、**`Cmd+K` 全局命令面板**与**无首屏闪烁深色模式**。
@@ -33,11 +39,11 @@
 | 窗口函数、7 日均线、`GROUPING SETS` + `FILTER`、`generate_series` | 闭环 C1（已实现，见 [analytics.md](domains/analytics.md)） |
 | 批量写入吞吐（`unnest` vs `COPY`）与 Keyset 流式分页 | 闭环 C3（已实现，见 [links.md](domains/links.md) 与 [C3 复盘](postmortems/2026-11-29-c3-bulk-import-unnest-vs-copy-and-streaming-export.md)） |
 | Expand-Contract 零停机迁移、`CONCURRENTLY`、`NOT VALID` / `VALIDATE` | 闭环 D1（已实现，见 [links.md](domains/links.md)） |
-| `EXCLUDE USING gist` 时间区间排他约束与 Append-Only 账本流水 | 闭环 D2（订阅与额度账本） |
+| `EXCLUDE USING gist` 时间区间排他约束与 Append-Only 账本流水 | 闭环 D2（已暂缓 / 放弃，保留技术线索见上文） |
 
 ---
 
-## 三、已完成里程碑总览（阶段 1–16 & SaaS 闭环 A1–C3）
+## 三、已完成里程碑总览（阶段 1–16 & SaaS 闭环 A1–D1）
 
 ### 核心工程阶段（阶段 1–16）
 
@@ -50,7 +56,7 @@
 - [x] 架构审查加固 & 模块化插件演进：四批系统加固（`arch-check`、运维端口、可信代理、按月分区与 `DROP TABLE`）、`TxHook`/`AuthMethod`/`Module`/`WorkerModule` 插件架构、5 分钟短 TTL 减法、分层 YAML+Env 配置与分层 URL 风控漏斗（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0002](adr/0002-layered-config-and-secret-separation.md)、[ADR 0007](adr/0007-timeseries-partitioning-and-retention.md)、[jobs-integrations.md](domains/jobs-integrations.md)）
 - [ ] （可选练习）将 `Authorizer` 替换为 Casbin 实现验证策略模式边界
 
-### SaaS 闭环演进（A1–C3）
+### SaaS 闭环演进（A1–D1）
 
 - [x] **闭环 A1 + 多通道 OTP**：全登录方式通用的直兑邀请链接（`orii_` 令牌 `token_hash`、终态剥离邮件载荷令牌）、Phone OTP 与 Email OTP 及统一 `otp_challenges` 模型（[auth-tenancy.md](domains/auth-tenancy.md)）
 - [x] **点击分析 V2**：Bot 去噪、6 维体系（淘汰 `client`）、零 I/O GeoIP、24h 小时分区表、扫码归因 `?qr=1` 与 PG UV 边界锁定（[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)、[analytics.md](domains/analytics.md)）

@@ -232,6 +232,8 @@ services:
     profiles: ["local-db"]
     image: postgres:17-alpine
     restart: unless-stopped
+    # 防止大查询 Parallel Hash Join 撞穿 Docker 默认 64 MB /dev/shm 导致 No space left on device（实证见 2026-12-04 复盘）。
+    shm_size: 512m
     command:
       - postgres
       - -c

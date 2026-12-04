@@ -2,6 +2,8 @@
 services:
   postgres:
     image: postgres:17-alpine
+    # 提高 /dev/shm 上限，避免百万行级并行 Hash Join 撞穿 Docker 默认 64MB 共享内存段。
+    shm_size: 512m
     environment:
       POSTGRES_USER: ori
       POSTGRES_PASSWORD: ori
