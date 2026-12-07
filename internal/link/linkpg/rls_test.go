@@ -709,6 +709,15 @@ ANALYZE webhook_deliveries;
 		t.Fatalf("find targetDomainID: %v", err)
 	}
 
+	defaultScope := int64(0)
+	domainScopes := []struct {
+		name     string
+		domainID *int64
+	}{
+		{name: "default domain", domainID: &defaultScope},
+		{name: "custom domain", domainID: &targetDomainID},
+	}
+
 	err := store.withTenantReadTx(ctx, targetTenant, func(tx *sql.Tx) error {
 		linksQuery, linksArgs, err := buildListLinksQuery(link.SortID, nil, targetTenant, 20, "", nil, "", nil, false, nil, "", true)
 		if err != nil {
@@ -728,9 +737,15 @@ ANALYZE webhook_deliveries;
 			t.Errorf("links domain list query missed idx_links_tenant_domain_id under RLS:\n%s", domainLinksPlan)
 		}
 
-		uniqueCodePlan := explainTxQuery(t, ctx, tx, `SELECT id FROM links WHERE COALESCE(domain_id, 0) = $1 AND code = $2`, targetDomainID, "rl000004")
-		if !strings.Contains(uniqueCodePlan, "uq_links_domain_code") || strings.Contains(uniqueCodePlan, "Seq Scan on links") {
-			t.Errorf("links domain_code lookup missed uq_links_domain_code:\n%s", uniqueCodePlan)
+		for _, tc := range domainScopes {
+			getQ, getArgs, err := buildGetForTenantQuery("rl000004", targetTenant, tc.domainID, true)
+			if err != nil {
+				return err
+			}
+			getPlan := explainTxQuery(t, ctx, tx, getQ, getArgs...)
+			if !strings.Contains(getPlan, "uq_links_domain_code") || strings.Contains(getPlan, "Seq Scan on links") {
+				t.Errorf("GetForTenant(%s) missed uq_links_domain_code:\n%s", tc.name, getPlan)
+			}
 		}
 
 		hooksPlan := explainTxQuery(t, ctx, tx, `SELECT id FROM webhooks WHERE tenant_id = $1 AND enabled = TRUE AND 'link.created' = ANY(events)`, targetTenant)
@@ -753,10 +768,44 @@ ANALYZE webhook_deliveries;
 		t.Fatalf("withTenantReadTx: %v", err)
 	}
 
+	// FOR UPDATE 写锁查询必须在读写事务内执行 EXPLAIN (ANALYZE)，否则 PG 返回 SQLSTATE 25006。
+	if err := store.withTenantTx(ctx, targetTenant, nil, func(tx *sql.Tx) error {
+		for _, tc := range domainScopes {
+			lockUpdQ, lockUpdArgs, err := buildLockLinkForTenantQuery(lockLinkForTenantUpdateBaseSQL, "rl000004", targetTenant, tc.domainID, true)
+			if err != nil {
+				return err
+			}
+			lockUpdPlan := explainTxQuery(t, ctx, tx, lockUpdQ, lockUpdArgs...)
+			if !strings.Contains(lockUpdPlan, "uq_links_domain_code") || strings.Contains(lockUpdPlan, "Seq Scan on links") {
+				t.Errorf("lockLinkForTenantUpdate(%s) missed uq_links_domain_code:\n%s", tc.name, lockUpdPlan)
+			}
+
+			bulkQ, bulkArgs, err := buildLockLinksForBulkQuery(targetTenant, []string{"rl000004", "rl000005"}, tc.domainID)
+			if err != nil {
+				return err
+			}
+			bulkPlan := explainTxQuery(t, ctx, tx, bulkQ, bulkArgs...)
+			if !strings.Contains(bulkPlan, "uq_links_domain_code") || strings.Contains(bulkPlan, "Seq Scan on links") {
+				t.Errorf("BulkAction(%s) missed uq_links_domain_code:\n%s", tc.name, bulkPlan)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("withTenantTx write-lock plans: %v", err)
+	}
+
 	if err := store.withTx(ctx, nil, func(tx *sql.Tx) error {
-		domainHostPlan := explainTxQuery(t, ctx, tx, `SELECT id FROM domains WHERE host = $1 AND deleted_at IS NULL`, "go-1.example.com")
+		domainHostPlan := explainTxQuery(t, ctx, tx, lockActiveDomainByHostForShareSQL, "go-1.example.com")
 		if !strings.Contains(domainHostPlan, "uq_domains_active_host") || strings.Contains(domainHostPlan, "Seq Scan on domains") {
-			t.Errorf("domains active host lookup missed uq_domains_active_host:\n%s", domainHostPlan)
+			t.Errorf("lockActiveDomainByHostForShareSQL missed uq_domains_active_host:\n%s", domainHostPlan)
+		}
+		lockDefPlan := explainTxQuery(t, ctx, tx, lockDefaultLinkForUpdateSQL, "rl000004")
+		if !strings.Contains(lockDefPlan, "uq_links_domain_code") || strings.Contains(lockDefPlan, "Seq Scan on links") {
+			t.Errorf("lockDefaultLinkForUpdateSQL missed uq_links_domain_code:\n%s", lockDefPlan)
+		}
+		lockCusPlan := explainTxQuery(t, ctx, tx, lockCustomLinkForUpdateSQL, targetDomainID, "rl000004")
+		if !strings.Contains(lockCusPlan, "uq_links_domain_code") || strings.Contains(lockCusPlan, "Seq Scan on links") {
+			t.Errorf("lockCustomLinkForUpdateSQL missed uq_links_domain_code:\n%s", lockCusPlan)
 		}
 		return nil
 	}); err != nil {

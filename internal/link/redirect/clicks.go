@@ -47,10 +47,12 @@ FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::bigint[])
 ON CONFLICT (link_id, day, dimension, value) DO UPDATE
 SET clicks = link_dimension_daily.clicks + EXCLUDED.clicks`
 
+	// 在 SQL 侧按数据库默认排序规则对完整主键排序，确保与 analytics.lockTenantDimensionBatchSQL 的锁序在任意 collation 下严格一致。
 	recordTenantDimensionSQL = `INSERT INTO tenant_dimension_daily (tenant_id, day, dimension, value, clicks)
 SELECT d.tenant_id, d.day::date, d.dimension, d.value, d.clicks
 FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::bigint[])
     AS d(tenant_id, day, dimension, value, clicks)
+ORDER BY 1 ASC, 2 ASC, 3 ASC, 4 ASC
 ON CONFLICT (tenant_id, day, dimension, value) DO UPDATE
 SET clicks = tenant_dimension_daily.clicks + EXCLUDED.clicks`
 

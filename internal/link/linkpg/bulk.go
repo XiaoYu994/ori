@@ -10,9 +10,24 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/link"
+	"ori/internal/platform/pgdb"
 )
 
 const (
+	peekBulkLinkDomainIDsSQL = `SELECT DISTINCT l.domain_id
+FROM links l
+WHERE l.tenant_id = $1
+  AND l.code = ANY($2::text[])
+  AND l.domain_id IS NOT NULL
+ORDER BY l.domain_id ASC`
+
+	lockTenantDomainsForShareSQL = `SELECT id, host, status, (deleted_at IS NOT NULL)
+FROM domains
+WHERE tenant_id = $1
+  AND id = ANY($2::bigint[])
+ORDER BY id ASC
+FOR SHARE`
+
 	lockLinksByCodesForBulkBaseSQL = `SELECT ` + aliasedLinkColumns + `
 FROM links l` + domainJoin + `
 WHERE l.tenant_id = $1 AND l.code = ANY($2::text[])`
@@ -93,6 +108,11 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 	}
 
 	err = s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+		// 严格按 domains (id ASC) FOR SHARE -> links (id ASC) FOR UPDATE 锁序加锁，与 Create / DeleteDomain 对齐防 AB-BA 死锁。
+		lockedDomains, domErr := lockDomainsForBulkTx(ctx, tx, tenantID, codes, req.DomainID)
+		if domErr != nil {
+			return domErr
+		}
 		lockedByCode, ambiguousCodes, lockedIDs, lockErr := lockLinksForBulkTx(ctx, tx, tenantID, codes, req.DomainID)
 		if lockErr != nil {
 			return lockErr
@@ -140,6 +160,26 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrNotFound})
 				continue
 			}
+			if cur.DomainID != nil {
+				domState, locked := lockedDomains[*cur.DomainID]
+				if req.Action == link.BulkActionRestore || req.Action == link.BulkActionEnable {
+					if !locked {
+						res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrDomainNotFound})
+						continue
+					}
+					if domErr := domState.verifyActive(); domErr != nil {
+						res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: domErr})
+						continue
+					}
+				}
+				if locked {
+					if host, ok := domState.cacheHost(); ok {
+						cur.DomainHost = host
+					} else {
+						cur.DomainHost = ""
+					}
+				}
+			}
 
 			updated, itemFailErr, execErr := s.applyBulkItemTx(ctx, tx, tenantID, req.Action, cur, normTagIDs, existingTagSets[cur.ID])
 			if execErr != nil {
@@ -171,16 +211,79 @@ func isTrashedBulkAction(action link.BulkAction) bool {
 	return action == link.BulkActionRestore || action == link.BulkActionPermanentDelete
 }
 
-func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64) (map[string]link.Link, map[string]struct{}, []int64, error) {
+func scanInt64Column(scanner rowScanner) (int64, error) {
+	var v int64
+	if err := scanner.Scan(&v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
+func lockDomainsForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64) (map[int64]lockedDomainState, error) {
+	var domainIDs []int64
+	switch {
+	case domainID != nil && *domainID == 0:
+		return nil, nil
+	case domainID != nil && *domainID > 0:
+		domainIDs = []int64{*domainID}
+	default:
+		ids, err := pgdb.QueryAll(ctx, tx, scanInt64Column, peekBulkLinkDomainIDsSQL, tenantID, codes)
+		if err != nil {
+			return nil, fmt.Errorf("bulk link action: peek domains: %w", err)
+		}
+		domainIDs = ids
+	}
+	if len(domainIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, lockTenantDomainsForShareSQL, tenantID, domainIDs)
+	if err != nil {
+		return nil, fmt.Errorf("bulk link action: lock domains: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	locked := make(map[int64]lockedDomainState, len(domainIDs))
+	for rows.Next() {
+		var (
+			id      int64
+			host    string
+			status  string
+			deleted bool
+		)
+		if scanErr := rows.Scan(&id, &host, &status, &deleted); scanErr != nil {
+			return nil, fmt.Errorf("bulk link action: scan locked domain: %w", scanErr)
+		}
+		locked[id] = lockedDomainState{
+			found:   true,
+			deleted: deleted,
+			host:    host,
+			status:  link.DomainStatus(status),
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("bulk link action: iterate locked domains: %w", err)
+	}
+	return locked, nil
+}
+
+func buildLockLinksForBulkQuery(tenantID int64, codes []string, domainID *int64) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString(lockLinksByCodesForBulkBaseSQL)
 	args := []any{tenantID, codes}
-	if err := appendDomainIDFilter(&b, &args, domainID); err != nil {
-		return nil, nil, nil, fmt.Errorf("bulk link action: %w", err)
+	if err := appendDomainCodeScopeFilter(&b, &args, domainID); err != nil {
+		return "", nil, fmt.Errorf("bulk link action: %w", err)
 	}
 	b.WriteString("\nORDER BY l.id ASC\nFOR UPDATE OF l")
+	return b.String(), args, nil
+}
 
-	rows, err := tx.QueryContext(ctx, b.String(), args...)
+func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64) (map[string]link.Link, map[string]struct{}, []int64, error) {
+	query, args, err := buildLockLinksForBulkQuery(tenantID, codes, domainID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("bulk link action: lock links: %w", err)
 	}
@@ -280,7 +383,9 @@ func (s *Store) applyBulkItemTx(
 		}
 		if rowLink.DomainID != nil {
 			auditMeta["domain_id"] = *rowLink.DomainID
-			auditMeta["host"] = rowLink.DomainHost
+			if rowLink.DomainHost != "" {
+				auditMeta["host"] = rowLink.DomainHost
+			}
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
@@ -309,7 +414,9 @@ func (s *Store) applyBulkItemTx(
 		}
 		if cur.DomainID != nil {
 			auditMeta["domain_id"] = *cur.DomainID
-			auditMeta["host"] = cur.DomainHost
+			if cur.DomainHost != "" {
+				auditMeta["host"] = cur.DomainHost
+			}
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkDelete, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (delete %s): %w", cur.Code, err)
@@ -341,7 +448,9 @@ func (s *Store) applyBulkItemTx(
 		}
 		if rowLink.DomainID != nil {
 			auditMeta["domain_id"] = *rowLink.DomainID
-			auditMeta["host"] = rowLink.DomainHost
+			if rowLink.DomainHost != "" {
+				auditMeta["host"] = rowLink.DomainHost
+			}
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkRestore, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (restore %s): %w", cur.Code, err)
@@ -368,7 +477,9 @@ func (s *Store) applyBulkItemTx(
 		}
 		if cur.DomainID != nil {
 			auditMeta["domain_id"] = *cur.DomainID
-			auditMeta["host"] = cur.DomainHost
+			if cur.DomainHost != "" {
+				auditMeta["host"] = cur.DomainHost
+			}
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, cur.Code, auditMeta); err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (permanent_delete %s): %w", cur.Code, err)

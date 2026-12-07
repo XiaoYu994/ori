@@ -35,6 +35,14 @@ type DomainCacheInvalidator interface {
 	InvalidateDomain(ctx context.Context, host string, activeCodes []string)
 }
 
+type domainVerifyAffectedCodesStore interface {
+	UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error)
+}
+
+type domainVerifiedCacheSetter interface {
+	SetDomainVerified(ctx context.Context, host string, verified bool, activeCodes []string)
+}
+
 // Options 配置 domain.verify 后台任务处理器。
 type Options struct {
 	Store      DomainVerifyStore
@@ -98,7 +106,11 @@ func NewHandler(opts Options) job.Handler {
 				return updErr
 			}
 			if opts.Cache != nil {
-				opts.Cache.InvalidateDomain(ctx, updated.Host, nil)
+				if setter, ok := opts.Cache.(domainVerifiedCacheSetter); ok {
+					setter.SetDomainVerified(ctx, updated.Host, true, nil)
+				} else {
+					opts.Cache.InvalidateDomain(ctx, updated.Host, nil)
+				}
 			}
 			publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerified, "domain verified: "+updated.Host, map[string]any{
 				"host":   updated.Host,
@@ -118,7 +130,16 @@ func NewHandler(opts Options) job.Handler {
 			return errors.New(reason)
 		}
 
-		updated, updErr := opts.Store.UpdateDomainVerification(ctx, dom.ID, false, reason)
+		var (
+			updated     *link.Domain
+			activeCodes []string
+			updErr      error
+		)
+		if codeStore, ok := opts.Store.(domainVerifyAffectedCodesStore); ok {
+			updated, activeCodes, updErr = codeStore.UpdateDomainVerificationWithCodes(ctx, dom.ID, false, reason)
+		} else {
+			updated, updErr = opts.Store.UpdateDomainVerification(ctx, dom.ID, false, reason)
+		}
 		if updErr != nil {
 			if errors.Is(updErr, link.ErrDomainNotFound) {
 				return job.Skip("domain deleted during verify")
@@ -126,7 +147,7 @@ func NewHandler(opts Options) job.Handler {
 			return updErr
 		}
 		if opts.Cache != nil {
-			opts.Cache.InvalidateDomain(ctx, updated.Host, nil)
+			opts.Cache.InvalidateDomain(ctx, updated.Host, activeCodes)
 		}
 		publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerifyFailed, "domain verification failed: "+updated.Host, map[string]any{
 			"host":   updated.Host,
@@ -150,12 +171,33 @@ func containsExactToken(records []string, want string) bool {
 	return false
 }
 
+// formatVerifyFailureReason 生成写入 domains.last_error 与 SSE 的安全失败原因，
+// 对 *net.DNSError / *net.OpError 等网络底层错误脱敏，避免泄露内网 DNS 解析器 IP:port 或集群拓扑。
 func formatVerifyFailureReason(txtHost string, records []string, lookupErr error) string {
 	if lookupErr != nil {
-		if dnsErr, ok := errors.AsType[*net.DNSError](lookupErr); ok && dnsErr.IsNotFound {
-			return fmt.Sprintf("DNS TXT record not found for %s", txtHost)
+		if errors.Is(lookupErr, context.DeadlineExceeded) {
+			return fmt.Sprintf("DNS TXT lookup timed out for %s", txtHost)
 		}
-		return fmt.Sprintf("DNS TXT lookup failed for %s: %v", txtHost, lookupErr)
+		if dnsErr, ok := errors.AsType[*net.DNSError](lookupErr); ok {
+			switch {
+			case dnsErr.IsNotFound:
+				return fmt.Sprintf("DNS TXT record not found for %s", txtHost)
+			case dnsErr.IsTimeout || dnsErr.Timeout():
+				return fmt.Sprintf("DNS TXT lookup timed out for %s", txtHost)
+			default:
+				return fmt.Sprintf("DNS TXT lookup failed for %s", txtHost)
+			}
+		}
+		if opErr, ok := errors.AsType[*net.OpError](lookupErr); ok {
+			if opErr.Timeout() {
+				return fmt.Sprintf("DNS TXT lookup timed out for %s", txtHost)
+			}
+			return fmt.Sprintf("DNS TXT lookup failed for %s", txtHost)
+		}
+		if netErr, ok := errors.AsType[net.Error](lookupErr); ok && netErr.Timeout() {
+			return fmt.Sprintf("DNS TXT lookup timed out for %s", txtHost)
+		}
+		return fmt.Sprintf("DNS TXT lookup failed for %s", txtHost)
 	}
 	if len(records) == 0 {
 		return fmt.Sprintf("no DNS TXT record found on %s", txtHost)
@@ -167,14 +209,12 @@ func publishDomainEvent(ctx context.Context, logger *slog.Logger, pub events.Pub
 	if pub == nil || dom == nil {
 		return
 	}
-	if err := pub.Publish(ctx, events.Event{
+	events.PublishBestEffort(ctx, pub, logger, events.Event{
 		Type:         evType,
 		TenantID:     dom.TenantID,
 		ResourceType: events.ResourceDomain,
 		ResourceID:   strconv.FormatInt(dom.ID, 10),
 		Summary:      summary,
 		Data:         data,
-	}); err != nil && logger != nil {
-		logger.WarnContext(ctx, "publish domain sse event failed", "domain_id", dom.ID, "event_type", evType, "err", err)
-	}
+	})
 }

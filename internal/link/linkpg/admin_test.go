@@ -945,18 +945,20 @@ func TestAdminListExactCodeAndTrgmFuzzySearch(t *testing.T) {
 	store, tenantID := newTestStore(t)
 	ctx := testAuditCtx(context.Background())
 
-	// 1. 精确 8 位 Base62 短码命中唯一索引后不再额外扫描 URL/标题包含同串的其他短链。
+	// 1. 统一走 ori_search_link_ids GIN 检索：即使存在同名短码/自定义 slug，也不得静默遮蔽 URL/标题匹配的短链。
 	exact := &link.Link{URL: "https://exact.example.com/home", Title: "Exact target", TenantID: tenantID}
 	if err := store.Create(ctx, exact); err != nil {
 		t.Fatalf("create exact: %v", err)
 	}
+	docsSlug := &link.Link{Code: "docs", URL: "https://portal.example.com/home", Title: "Portal Home", TenantID: tenantID}
+	docsURL := &link.Link{URL: "https://guide.example.com/docs/getting-started", Title: "API Docs Guide", TenantID: tenantID}
 	urlShadow := &link.Link{URL: "https://shadow.example.com/" + exact.Code + "/campaign_50%", Title: "Campaign summer", TenantID: tenantID}
 	crossBoundary := &link.Link{URL: "https://boundary.example.com/path", Title: "Cross check", TenantID: tenantID}
 	chineseAndEsc := &link.Link{URL: "https://cn.example.com/promo_50%", Title: "春季新品发布会", TenantID: tenantID}
 	wildcardDistractor := &link.Link{URL: "https://cn.example.com/promoX509", Title: "Wildcard guard", TenantID: tenantID}
 	trashedExact := &link.Link{URL: "https://trash.example.com/archived", Title: "Archived item", TenantID: tenantID}
 
-	for _, l := range []*link.Link{urlShadow, crossBoundary, chineseAndEsc, wildcardDistractor, trashedExact} {
+	for _, l := range []*link.Link{docsSlug, docsURL, urlShadow, crossBoundary, chineseAndEsc, wildcardDistractor, trashedExact} {
 		if err := store.Create(ctx, l); err != nil {
 			t.Fatalf("create link: %v", err)
 		}
@@ -969,17 +971,26 @@ func TestAdminListExactCodeAndTrgmFuzzySearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List exact 8-char code: %v", err)
 	}
-	if len(gotExact) != 1 || gotExact[0].Code != exact.Code {
-		t.Fatalf("exact 8-char search = %+v, want only %s", gotExact, exact.Code)
+	if len(gotExact) != 2 {
+		t.Fatalf("8-char search = %+v, want 2 (exact + urlShadow)", gotExact)
 	}
 
-	// SortClicksToday 在首屏同样命中精确探针；未命中时回落模糊检索。
+	// 自定义 slug "docs" 存在时，检索 "docs" 必须同时返回 slug 链接与 URL/标题包含 docs 的链接。
+	gotDocs, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortID, Query: "docs"})
+	if err != nil {
+		t.Fatalf("List docs: %v", err)
+	}
+	if len(gotDocs) != 2 {
+		t.Fatalf("docs search = %+v, want 2 (docsSlug + docsURL)", gotDocs)
+	}
+
+	// SortClicksToday 在首屏同样统一检索，不遮蔽 URL 匹配。
 	gotExactToday, err := store.List(ctx, link.ListOptions{TenantID: tenantID, Limit: 10, Sort: link.SortClicksToday, Query: exact.Code})
 	if err != nil {
 		t.Fatalf("List clicks_today exact: %v", err)
 	}
-	if len(gotExactToday) != 1 || gotExactToday[0].Code != exact.Code {
-		t.Fatalf("clicks_today exact = %+v, want only %s", gotExactToday, exact.Code)
+	if len(gotExactToday) != 2 {
+		t.Fatalf("clicks_today search = %+v, want 2 (exact + urlShadow)", gotExactToday)
 	}
 
 	// 2. 回收站精确 8 位探针。

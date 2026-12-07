@@ -28,7 +28,7 @@ WHERE t.tenant_id = $1
 GROUP BY t.id
 ORDER BY lower(t.name) ASC, t.id ASC`
 
-	lockTenantForTagCreateSQL = `SELECT id FROM tenants WHERE id = $1 FOR UPDATE`
+	lockTenantForTagCreateSQL = `SELECT id FROM tenants WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 	countTagsByTenantSQL      = `SELECT count(*) FROM tags WHERE tenant_id = $1`
 
 	insertTagSQL = `INSERT INTO tags (tenant_id, name, color)

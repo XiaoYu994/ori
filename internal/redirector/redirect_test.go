@@ -867,9 +867,14 @@ func TestRedirectNonASCIIURLEscapesLocation(t *testing.T) {
 func TestMultiDomainRedirectRouting(t *testing.T) {
 	store := &stubStore{
 		hostLinks: map[string]*link.Link{
-			"\x00def12345":        {ID: 1, TenantID: 1, Code: "def12345", URL: "https://default.example/1"},
-			"go.acme.com\x00docs": {ID: 2, TenantID: 2, DomainHost: "go.acme.com", Code: "docs", URL: "https://acme.example/docs"},
-			"go.beta.com\x00docs": {ID: 3, TenantID: 3, DomainHost: "go.beta.com", Code: "docs", URL: "https://beta.example/docs"},
+			"\x00def12345":           {ID: 1, TenantID: 1, Code: "def12345", URL: "https://default.example/1"},
+			"go.acme.com\x00docs":    {ID: 2, TenantID: 2, DomainHost: "go.acme.com", Code: "docs", URL: "https://acme.example/docs"},
+			"go.beta.com\x00docs":    {ID: 3, TenantID: 3, DomainHost: "go.beta.com", Code: "docs", URL: "https://beta.example/docs"},
+			"stale.acme.com\x00docs": {ID: 4, TenantID: 4, DomainHost: "stale.acme.com", Code: "docs", URL: "https://stale.example/docs"},
+		},
+		verifiedDomains: map[string]bool{
+			"go.acme.com": true,
+			"go.beta.com": true,
 		},
 	}
 
@@ -889,11 +894,15 @@ func TestMultiDomainRedirectRouting(t *testing.T) {
 			t.Fatalf("root on default host = (%d, calls=%d), want (404, 0)", rec.Code, store.calls-before)
 		}
 
+		beforeVerify := store.verifyCalls
 		req2 := httptest.NewRequest(http.MethodGet, "https://S.ORI.TEST.:8443/r/def12345", nil)
 		rec2 := httptest.NewRecorder()
 		handler.ServeHTTP(rec2, req2)
 		if rec2.Code != http.StatusFound || rec2.Header().Get("Location") != "https://default.example/1" {
 			t.Fatalf("/r/ on default host = (%d, %q)", rec2.Code, rec2.Header().Get("Location"))
+		}
+		if store.verifyCalls != beforeVerify {
+			t.Fatalf("default host should not call IsVerifiedDomain, got +%d calls", store.verifyCalls-beforeVerify)
 		}
 	})
 
@@ -953,6 +962,45 @@ func TestMultiDomainRedirectRouting(t *testing.T) {
 		handler.ServeHTTP(prefRec, prefReq)
 		if prefRec.Code != http.StatusFound || prefRec.Header().Get("Location") != "https://default.example/1" {
 			t.Fatalf("127.0.0.1 /r/ = (%d, %q)", prefRec.Code, prefRec.Header().Get("Location"))
+		}
+	})
+
+	t.Run("unverified or deleted custom domain is blocked before GetByHostCode even with stale cached link", func(t *testing.T) {
+		beforeCalls := store.calls
+		beforeVerify := store.verifyCalls
+		for _, path := range []string{"/docs", "/r/docs"} {
+			req := httptest.NewRequest(http.MethodGet, "https://stale.acme.com"+path, nil)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("unverified custom domain %s status = %d, want 404", path, rec.Code)
+			}
+		}
+		if store.calls != beforeCalls {
+			t.Fatalf("GetByHostCode calls for unverified domain = %d, want 0", store.calls-beforeCalls)
+		}
+		if store.verifyCalls != beforeVerify+2 {
+			t.Fatalf("IsVerifiedDomain calls = %d, want +2", store.verifyCalls-beforeVerify)
+		}
+	})
+
+	t.Run("IsVerifiedDomain store overload returns 503 without calling GetByHostCode", func(t *testing.T) {
+		errStore := &stubStore{
+			hostLinks: map[string]*link.Link{
+				"go.acme.com\x00docs": {ID: 2, TenantID: 2, DomainHost: "go.acme.com", Code: "docs", URL: "https://acme.example/docs"},
+			},
+			verifyErr: overloadedError{},
+		}
+		errSrv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), errStore, 5*time.Second, newTestRegistry(), Options{
+			DefaultHosts: []string{"s.ori.test"},
+		})
+		rec := httptest.NewRecorder()
+		errSrv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://go.acme.com/docs", nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("overloaded IsVerifiedDomain status = %d, want 503", rec.Code)
+		}
+		if errStore.calls != 0 {
+			t.Fatalf("GetByHostCode calls when IsVerifiedDomain errored = %d, want 0", errStore.calls)
 		}
 	})
 

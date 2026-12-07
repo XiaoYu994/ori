@@ -10,6 +10,7 @@ import (
 
 	"ori/internal/audit"
 	"ori/internal/link"
+	"ori/internal/platform/pgdb"
 	"ori/internal/tenant"
 )
 
@@ -54,9 +55,11 @@ SET status = 'pending',
 WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL
 RETURNING ` + domainColumns
 
-	lockDomainByIDForWorkerSQL = `SELECT ` + domainColumns + `
+	getDomainByIDForWorkerSQL = `SELECT ` + domainColumns + `
 FROM domains d
-WHERE d.id = $1 AND d.deleted_at IS NULL
+WHERE d.id = $1 AND d.deleted_at IS NULL`
+
+	lockDomainByIDForWorkerSQL = getDomainByIDForWorkerSQL + `
 FOR UPDATE`
 
 	updateDomainVerificationSQL = `UPDATE domains d
@@ -68,18 +71,34 @@ SET status = $2,
 WHERE d.id = $1 AND d.deleted_at IS NULL
 RETURNING ` + domainColumns
 
+	listDomainActiveCodesSQL = `SELECT code
+FROM links
+WHERE tenant_id = $1
+  AND domain_id = $2
+  AND deleted_at IS NULL
+ORDER BY id DESC`
+
 	countDomainActiveLinksSQL = `SELECT COUNT(*)
 FROM links
 WHERE tenant_id = $1 AND domain_id = $2 AND deleted_at IS NULL`
 
-	softDeleteDomainLinksSQL = `UPDATE links
+	// 按 id ASC 先锁后改，与 RecordClicks / BulkAction / CleanupTrashedLinks 统一主键升序锁序，消除 AB-BA 死锁。
+	softDeleteDomainLinksSQL = `WITH locked AS (
+    SELECT id
+    FROM links
+    WHERE tenant_id = $1
+      AND domain_id = $2
+      AND deleted_at IS NULL
+      AND banned_at IS NULL
+    ORDER BY id ASC
+    FOR UPDATE
+)
+UPDATE links l
 SET deleted_at = now(),
     updated_at = now()
-WHERE tenant_id = $1
-  AND domain_id = $2
-  AND deleted_at IS NULL
-  AND banned_at IS NULL
-RETURNING code`
+FROM locked
+WHERE l.id = locked.id
+RETURNING l.code`
 
 	softDeleteDomainSQL = `UPDATE domains
 SET deleted_at = now(),
@@ -125,29 +144,37 @@ func scanDomain(scanner rowScanner, withActiveCount bool) (*link.Domain, error) 
 	return &got, nil
 }
 
+func scanDomainWithActiveCount(scanner rowScanner) (link.Domain, error) {
+	d, err := scanDomain(scanner, true)
+	if err != nil {
+		return link.Domain{}, err
+	}
+	return *d, nil
+}
+
+func scanTextColumn(scanner rowScanner) (string, error) {
+	var v string
+	if err := scanner.Scan(&v); err != nil {
+		return "", err
+	}
+	return v, nil
+}
+
 // ListDomains 返回租户下全部未删除的自定义品牌域名（按 ID 倒序），并统计各自名下活跃短链数。
 func (s *Store) ListDomains(ctx context.Context, tenantID int64) ([]link.Domain, error) {
 	if tenantID <= 0 {
 		return []link.Domain{}, nil
 	}
-	out := []link.Domain{}
+	var out []link.Domain
 	err := s.withTenantReadTx(ctx, tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, listDomainsSQL, tenantID)
-		if err != nil {
-			return fmt.Errorf("list domains: %w", err)
+		items, qErr := pgdb.QueryAll(ctx, tx, scanDomainWithActiveCount, listDomainsSQL, tenantID)
+		if qErr != nil {
+			return fmt.Errorf("list domains: %w", qErr)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			d, scanErr := scanDomain(rows, true)
-			if scanErr != nil {
-				return fmt.Errorf("list domains: %w", scanErr)
-			}
-			out = append(out, *d)
+		if items == nil {
+			items = []link.Domain{}
 		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("list domains: %w", err)
-		}
+		out = items
 		return nil
 	})
 	if err != nil {
@@ -186,7 +213,7 @@ func (s *Store) GetDomainForVerify(ctx context.Context, domainID int64) (*link.D
 	}
 	var got *link.Domain
 	err := s.withTx(ctx, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
-		d, scanErr := scanDomain(tx.QueryRowContext(ctx, lockDomainByIDForWorkerSQL[:len(lockDomainByIDForWorkerSQL)-len("\nFOR UPDATE")], domainID), false)
+		d, scanErr := scanDomain(tx.QueryRowContext(ctx, getDomainByIDForWorkerSQL, domainID), false)
 		if errors.Is(scanErr, sql.ErrNoRows) {
 			return link.ErrDomainNotFound
 		}
@@ -344,8 +371,18 @@ func (s *Store) RequestDomainVerify(ctx context.Context, tenantID, domainID int6
 
 // UpdateDomainVerification 由后台 DNS 校验 worker 写入域名验证结果与审计日志（非 RLS 事务按域名 ID 锁定）。
 func (s *Store) UpdateDomainVerification(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, error) {
+	dom, _, err := s.UpdateDomainVerificationWithCodes(ctx, domainID, verified, errMsg)
+	return dom, err
+}
+
+/*
+UpdateDomainVerificationWithCodes 在同一事务内写入域名验证结果与审计日志；
+若先前已验证的域名复检失败转为 failed，则在持有 domains FOR UPDATE 锁期间一并返回该域名下活跃短码列表，
+供 domain.verify worker 立即清理 L2/L1 短链正缓存，避免残留 5 分钟陈旧跳转窗口。
+*/
+func (s *Store) UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error) {
 	if domainID <= 0 {
-		return nil, link.ErrDomainNotFound
+		return nil, nil, link.ErrDomainNotFound
 	}
 	nextStatus := link.DomainStatusFailed
 	storedErr := truncateUTF8Bytes(errMsg, maxDomainLastErrorBytes)
@@ -355,9 +392,13 @@ func (s *Store) UpdateDomainVerification(ctx context.Context, domainID int64, ve
 	}
 	auditCtx := audit.EnsureMeta(ctx, audit.SystemMeta("domain_verify"))
 
-	var got *link.Domain
+	var (
+		got         *link.Domain
+		activeCodes []string
+	)
 	err := s.withTx(auditCtx, nil, func(tx *sql.Tx) error {
-		if _, err := scanDomain(tx.QueryRowContext(auditCtx, lockDomainByIDForWorkerSQL, domainID), false); err != nil {
+		prev, err := scanDomain(tx.QueryRowContext(auditCtx, lockDomainByIDForWorkerSQL, domainID), false)
+		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return link.ErrDomainNotFound
 			}
@@ -369,6 +410,13 @@ func (s *Store) UpdateDomainVerification(ctx context.Context, domainID int64, ve
 		}
 		if err != nil {
 			return fmt.Errorf("update domain verification: update: %w", err)
+		}
+		if !verified && (prev.Status == link.DomainStatusVerified || prev.VerifiedAt != nil) {
+			codes, qErr := pgdb.QueryAll(auditCtx, tx, scanTextColumn, listDomainActiveCodesSQL, updated.TenantID, updated.ID)
+			if qErr != nil {
+				return fmt.Errorf("update domain verification: list active codes: %w", qErr)
+			}
+			activeCodes = codes
 		}
 		meta := map[string]any{
 			"host":   updated.Host,
@@ -384,9 +432,9 @@ func (s *Store) UpdateDomainVerification(ctx context.Context, domainID int64, ve
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return got, nil
+	return got, activeCodes, nil
 }
 
 /*
@@ -454,25 +502,9 @@ func (s *Store) DeleteDomain(ctx context.Context, tenantID, domainID int64, forc
 }
 
 func softDeleteDomainLinksTx(ctx context.Context, tx *sql.Tx, tenantID, domainID int64) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, softDeleteDomainLinksSQL, tenantID, domainID)
+	codes, err := pgdb.QueryAll(ctx, tx, scanTextColumn, softDeleteDomainLinksSQL, tenantID, domainID)
 	if err != nil {
 		return nil, fmt.Errorf("delete domain: soft delete links: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var codes []string
-	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err != nil {
-			return nil, fmt.Errorf("delete domain: scan soft deleted code: %w", err)
-		}
-		codes = append(codes, code)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("delete domain: iterate soft deleted codes: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("delete domain: close soft deleted codes: %w", err)
 	}
 	return codes, nil
 }

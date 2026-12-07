@@ -269,12 +269,14 @@ func (l *localCache) invalidateKey(key, reason string) {
 	l.invalidations.WithLabelValues(reason).Inc()
 }
 
+// invalidateDomain 仅递增目标域名分片序号并驱逐 domainCache 中的该 host 条目；
+// 域名下短链已通过逐键失效与跳转入口的 IsVerifiedDomain 门禁兜底，不再清空全量 32k 跨租户 L1 短链缓存。
 func (l *localCache) invalidateDomain(host, reason string) {
-	l.bumpAllSeqs()
-	if host != "" {
-		l.domainCache.Invalidate(host)
+	if host == "" {
+		return
 	}
-	l.cache.InvalidateAll()
+	l.invSeq[invShard(host)].Add(1)
+	l.domainCache.Invalidate(host)
 	l.invalidations.WithLabelValues(reason).Inc()
 }
 

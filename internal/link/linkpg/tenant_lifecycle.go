@@ -11,43 +11,76 @@ import (
 )
 
 const (
-	softDeleteTenantDomainsSQL = `UPDATE domains
+	// 所有批量软删/物理清理语句统一按主键严格升序加 FOR UPDATE 行锁，消除与 BulkAction / RecordClicks / CleanupTrashedLinks / DeleteTag 的 AB-BA 死锁。
+	softDeleteTenantDomainsSQL = `WITH locked AS (
+    SELECT id
+    FROM domains
+    WHERE tenant_id = $1
+      AND deleted_at IS NULL
+    ORDER BY id ASC
+    FOR UPDATE
+)
+UPDATE domains AS d
 SET deleted_at = now(),
     updated_at = now()
-WHERE tenant_id = $1
-  AND deleted_at IS NULL
-RETURNING host`
+FROM locked
+WHERE d.id = locked.id
+RETURNING d.id, d.host`
 
-	softDeleteTenantLinksSQL = `UPDATE links AS l
+	softDeleteTenantLinksSQL = `WITH locked AS (
+    SELECT id
+    FROM links
+    WHERE tenant_id = $1
+      AND deleted_at IS NULL
+      AND banned_at IS NULL
+    ORDER BY id ASC
+    FOR UPDATE
+)
+UPDATE links AS l
 SET deleted_at = now(),
     version = l.version + 1,
     updated_at = now()
-FROM (
-    SELECT l2.id, COALESCE(d.host, '') AS domain_host
-    FROM links l2
-    LEFT JOIN domains d ON d.id = l2.domain_id AND d.tenant_id = l2.tenant_id
-    WHERE l2.tenant_id = $1
-      AND l2.deleted_at IS NULL
-      AND l2.banned_at IS NULL
-) AS target
-WHERE l.id = target.id
-RETURNING target.domain_host, l.code`
+FROM locked
+WHERE l.id = locked.id
+RETURNING l.domain_id, l.code`
 
-	purgeTenantLinkTagsBatchSQL = `DELETE FROM link_tags
-WHERE tenant_id = $1
-  AND (link_id, tag_id) IN (
-    SELECT link_id, tag_id FROM link_tags WHERE tenant_id = $1 LIMIT $2
-)`
+	purgeTenantLinkTagsBatchSQL = `WITH locked AS (
+    SELECT link_id, tag_id
+    FROM link_tags
+    WHERE tenant_id = $1
+    ORDER BY link_id ASC, tag_id ASC
+    LIMIT $2
+    FOR UPDATE
+)
+DELETE FROM link_tags lt
+USING locked
+WHERE lt.tenant_id = $1
+  AND lt.link_id = locked.link_id
+  AND lt.tag_id = locked.tag_id`
 
-	purgeTenantTagsBatchSQL = `DELETE FROM tags
-WHERE id IN (
-    SELECT id FROM tags WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
+	purgeTenantTagsBatchSQL = `WITH locked AS (
+    SELECT id
+    FROM tags
+    WHERE tenant_id = $1
+    ORDER BY id ASC
+    LIMIT $2
+    FOR UPDATE
+)
+DELETE FROM tags t
+USING locked
+WHERE t.id = locked.id`
 
-	purgeTenantDomainsBatchSQL = `DELETE FROM domains
-WHERE id IN (
-    SELECT id FROM domains WHERE tenant_id = $1 ORDER BY id ASC LIMIT $2
-)`
+	purgeTenantDomainsBatchSQL = `WITH locked AS (
+    SELECT id
+    FROM domains
+    WHERE tenant_id = $1
+    ORDER BY id ASC
+    LIMIT $2
+    FOR UPDATE
+)
+DELETE FROM domains d
+USING locked
+WHERE d.id = locked.id`
 )
 
 // LinkCacheInvalidator 定义组织解散提交后需要清理跳转负缓存与域名验证缓存的能力。
@@ -68,11 +101,11 @@ func TenantDeleteHook(cache LinkCacheInvalidator) pgtx.TxHook {
 		if !ok {
 			return nil
 		}
-		affectedDomains, err := softDeleteTenantDomainsTx(ctx, tx, e.TenantID)
+		affectedDomains, deletedDomainHostsByID, err := softDeleteTenantDomainsTx(ctx, tx, e.TenantID)
 		if err != nil {
 			return err
 		}
-		affectedTargets, err := softDeleteTenantLinksTx(ctx, tx, e.TenantID)
+		affectedTargets, err := softDeleteTenantLinksTx(ctx, tx, e.TenantID, deletedDomainHostsByID)
 		if err != nil {
 			return err
 		}
@@ -101,31 +134,41 @@ func (s *Store) PurgeTenantBatch(ctx context.Context, tenantID int64, limit int)
 	}, tenantID, limit)
 }
 
-func softDeleteTenantDomainsTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]string, error) {
+func softDeleteTenantDomainsTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]string, map[int64]string, error) {
 	rows, err := tx.QueryContext(ctx, softDeleteTenantDomainsSQL, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("soft delete domains: %w", err)
+		return nil, nil, fmt.Errorf("soft delete domains: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var hosts []string
+	var (
+		hosts []string
+		byID  map[int64]string
+	)
 	for rows.Next() {
-		var host string
-		if err := rows.Scan(&host); err != nil {
-			return nil, fmt.Errorf("soft delete domains: %w", err)
+		var (
+			id   int64
+			host string
+		)
+		if err := rows.Scan(&id, &host); err != nil {
+			return nil, nil, fmt.Errorf("soft delete domains: %w", err)
 		}
 		hosts = append(hosts, host)
+		if byID == nil {
+			byID = make(map[int64]string)
+		}
+		byID[id] = host
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("soft delete domains: %w", err)
+		return nil, nil, fmt.Errorf("soft delete domains: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("soft delete domains: %w", err)
+		return nil, nil, fmt.Errorf("soft delete domains: %w", err)
 	}
-	return hosts, nil
+	return hosts, byID, nil
 }
 
-func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([]link.CacheTarget, error) {
+func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64, activeDomainHosts map[int64]string) ([]link.CacheTarget, error) {
 	rows, err := tx.QueryContext(ctx, softDeleteTenantLinksSQL, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("soft delete links: %w", err)
@@ -134,11 +177,21 @@ func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64) ([
 
 	var targets []link.CacheTarget
 	for rows.Next() {
-		var item link.CacheTarget
-		if err := rows.Scan(&item.Host, &item.Code); err != nil {
+		var (
+			domainCol sql.NullInt64
+			code      string
+		)
+		if err := rows.Scan(&domainCol, &code); err != nil {
 			return nil, fmt.Errorf("soft delete links: %w", err)
 		}
-		targets = append(targets, item)
+		if !domainCol.Valid {
+			targets = append(targets, link.CacheTarget{Host: "", Code: code})
+			continue
+		}
+		// 仅对本事务刚刚软删的活跃域名写负缓存，历史已软删域名可能已被他租户重绑定，绝不污染全局缓存键。
+		if host, ok := activeDomainHosts[domainCol.Int64]; ok {
+			targets = append(targets, link.CacheTarget{Host: host, Code: code})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("soft delete links: %w", err)

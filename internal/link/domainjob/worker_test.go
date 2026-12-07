@@ -15,12 +15,14 @@ import (
 )
 
 type fakeDomainStore struct {
-	dom         *link.Domain
-	getErr      error
-	updateCalls int
-	lastID      int64
-	lastOK      bool
-	lastErrMsg  string
+	dom              *link.Domain
+	getErr           error
+	updateCalls      int
+	updateCodesCalls int
+	activeCodes      []string
+	lastID           int64
+	lastOK           bool
+	lastErrMsg       string
 }
 
 func (f *fakeDomainStore) GetDomainForVerify(context.Context, int64) (*link.Domain, error) {
@@ -53,6 +55,15 @@ func (f *fakeDomainStore) UpdateDomainVerification(_ context.Context, domainID i
 	return &cp, nil
 }
 
+func (f *fakeDomainStore) UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error) {
+	f.updateCodesCalls++
+	dom, err := f.UpdateDomainVerification(ctx, domainID, verified, errMsg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return dom, f.activeCodes, nil
+}
+
 type fakeTXTResolver struct {
 	calls   int
 	gotName string
@@ -69,20 +80,39 @@ func (r *fakeTXTResolver) LookupTXT(ctx context.Context, name string) ([]string,
 }
 
 type fakeDomainCache struct {
-	calls int
-	hosts []string
+	calls           int
+	setCalls        int
+	hosts           []string
+	lastVerified    bool
+	lastActiveCodes []string
 }
 
-func (c *fakeDomainCache) InvalidateDomain(_ context.Context, host string, _ []string) {
+func (c *fakeDomainCache) InvalidateDomain(_ context.Context, host string, activeCodes []string) {
 	c.calls++
 	c.hosts = append(c.hosts, host)
+	c.lastVerified = false
+	c.lastActiveCodes = append([]string(nil), activeCodes...)
+}
+
+func (c *fakeDomainCache) SetDomainVerified(_ context.Context, host string, verified bool, activeCodes []string) {
+	c.setCalls++
+	c.calls++
+	c.hosts = append(c.hosts, host)
+	c.lastVerified = verified
+	c.lastActiveCodes = append([]string(nil), activeCodes...)
 }
 
 type recordingPublisher struct {
-	events []events.Event
+	events       []events.Event
+	lastCtxErr   error
+	failOnCancel bool
 }
 
-func (p *recordingPublisher) Publish(_ context.Context, ev events.Event) error {
+func (p *recordingPublisher) Publish(ctx context.Context, ev events.Event) error {
+	p.lastCtxErr = ctx.Err()
+	if p.failOnCancel && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	p.events = append(p.events, ev)
 	return nil
 }
@@ -127,7 +157,7 @@ func TestDomainVerifyHandlerSuccess(t *testing.T) {
 	if store.updateCalls != 1 || !store.lastOK || store.lastErrMsg != "" {
 		t.Fatalf("store update = (calls=%d ok=%v err=%q)", store.updateCalls, store.lastOK, store.lastErrMsg)
 	}
-	if cache.calls != 1 || len(cache.hosts) != 1 || cache.hosts[0] != "go.acme.com" {
+	if cache.calls != 1 || cache.setCalls != 1 || !cache.lastVerified || len(cache.hosts) != 1 || cache.hosts[0] != "go.acme.com" {
 		t.Fatalf("cache = %+v", cache)
 	}
 	if len(pub.events) != 1 || pub.events[0].Type != events.EventDomainVerified || pub.events[0].ResourceType != events.ResourceDomain {
@@ -214,5 +244,82 @@ func TestDomainVerifyHandlerSkipsDeletedDomainAndRejectsBadPayload(t *testing.T)
 	}
 	if resolver.calls != 0 || store.updateCalls != 0 {
 		t.Fatalf("expected 0 resolver/update calls, got resolver=%d update=%d", resolver.calls, store.updateCalls)
+	}
+}
+
+func TestDomainVerifyFailureSanitizesDNSErrorAndClearsActiveCodes(t *testing.T) {
+	store := &fakeDomainStore{
+		dom: &link.Domain{
+			ID:                19,
+			TenantID:          4,
+			Host:              "go.acme.com",
+			Status:            link.DomainStatusVerified,
+			VerificationToken: "ori-verify=abc123",
+		},
+		activeCodes: []string{"promo", "docs"},
+	}
+	resolver := &fakeTXTResolver{fn: func(context.Context, string) ([]string, error) {
+		return nil, &net.DNSError{
+			Err:       "read udp 10.244.0.9:51234->10.96.0.10:53: i/o timeout",
+			Name:      "_ori-verify.go.acme.com",
+			Server:    "10.96.0.10:53",
+			IsTimeout: true,
+		}
+	}}
+	cache := &fakeDomainCache{}
+	pub := &recordingPublisher{}
+
+	h := NewHandler(Options{
+		Store:    store,
+		Resolver: resolver,
+		Cache:    cache,
+		Events:   pub,
+	})
+	if err := h(context.Background(), makeVerifyJob(19, 5, 5)); err != nil {
+		t.Fatalf("handler err = %v", err)
+	}
+	if store.updateCodesCalls != 1 {
+		t.Fatalf("updateCodesCalls = %d, want 1", store.updateCodesCalls)
+	}
+	if len(cache.lastActiveCodes) != 2 || cache.lastActiveCodes[0] != "promo" || cache.lastActiveCodes[1] != "docs" {
+		t.Fatalf("InvalidateDomain activeCodes = %v, want [promo docs]", cache.lastActiveCodes)
+	}
+	if cache.lastVerified {
+		t.Fatalf("expected cache verified=false on failure")
+	}
+	for _, secret := range []string{"10.96.0.10", "10.244.0.9", ":53", "udp"} {
+		if strings.Contains(store.lastErrMsg, secret) {
+			t.Fatalf("last_error leaked internal resolver info %q: %q", secret, store.lastErrMsg)
+		}
+		if sseErr, _ := pub.events[0].Data["error"].(string); strings.Contains(sseErr, secret) {
+			t.Fatalf("SSE error leaked internal resolver info %q: %q", secret, sseErr)
+		}
+	}
+	if !strings.Contains(store.lastErrMsg, "timed out") {
+		t.Fatalf("last_error = %q, want sanitized timeout message", store.lastErrMsg)
+	}
+
+	// 非超时的 *net.DNSError（如 server misbehaving）同样不得泄露解析器地址。
+	nonTimeoutReason := formatVerifyFailureReason("_ori-verify.go.acme.com", nil, &net.DNSError{
+		Err:    "server misbehaving",
+		Name:   "_ori-verify.go.acme.com",
+		Server: "127.0.0.53:53",
+	})
+	if strings.Contains(nonTimeoutReason, "127.0.0.53") || strings.Contains(nonTimeoutReason, ":53") {
+		t.Fatalf("non-timeout DNSError leaked resolver IP: %q", nonTimeoutReason)
+	}
+	if nonTimeoutReason != "DNS TXT lookup failed for _ori-verify.go.acme.com" {
+		t.Fatalf("nonTimeoutReason = %q", nonTimeoutReason)
+	}
+}
+
+func TestPublishDomainEventUsesBestEffortWhenParentCtxCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pub := &recordingPublisher{failOnCancel: true}
+
+	publishDomainEvent(ctx, nil, pub, &link.Domain{ID: 7, TenantID: 3, Host: "go.acme.com"}, events.EventDomainVerified, "verified", map[string]any{"host": "go.acme.com"})
+	if len(pub.events) != 1 || pub.lastCtxErr != nil {
+		t.Fatalf("PublishBestEffort should decouple canceled parent ctx: events=%d ctxErr=%v", len(pub.events), pub.lastCtxErr)
 	}
 }

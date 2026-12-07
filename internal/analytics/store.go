@@ -209,10 +209,10 @@ func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts Sta
 		case opts.DomainID == nil:
 			query += ` ORDER BY id ASC LIMIT 2`
 		case *opts.DomainID == 0:
-			query += ` AND domain_id IS NULL LIMIT 1`
+			query += ` AND COALESCE(domain_id, 0) = 0 LIMIT 1`
 		default:
 			args = append(args, *opts.DomainID)
-			query += ` AND domain_id = $3 LIMIT 1`
+			query += ` AND COALESCE(domain_id, 0) = $3 LIMIT 1`
 		}
 
 		rows, err := tx.QueryContext(ctx, query, args...)

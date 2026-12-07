@@ -69,6 +69,16 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request, rootPath
 	logx.SetResource(r.Context(), "link", code)
 	if lookupHost != "" {
 		logx.AddAttrs(r.Context(), slog.String("domain_host", lookupHost))
+		// 纵深防御：自定义域名先经 L1/L2 验证态门禁（热命中 0 RTT），防止已删/失效域名经残留缓存继续放行或被伪造 Host 探测污染短链缓存。
+		verified, err := s.store.IsVerifiedDomain(r.Context(), lookupHost)
+		if err != nil {
+			httpx.HandleStoreError(s.logger, w, r, "check verified domain", err, "code", code, "domain_host", lookupHost)
+			return
+		}
+		if !verified {
+			s.writeNotFound(r, w)
+			return
+		}
 	}
 
 	l, err := s.store.GetByHostCode(r.Context(), lookupHost, code)

@@ -233,3 +233,76 @@ func BenchmarkAggregateClicks(b *testing.B) {
 		aggregateClicks(clicks, time.Now().UTC())
 	}
 }
+
+func TestRedirectSQLIndexAndLockOrderInvariants(t *testing.T) {
+	if !strings.Contains(getDefaultLinkSQL, "COALESCE(l.domain_id, 0) = 0") || !strings.Contains(getDefaultLinkSQL, "l.code = $1") {
+		t.Fatalf("getDefaultLinkSQL must match uq_links_domain_code expression index:\n%s", getDefaultLinkSQL)
+	}
+	if !strings.Contains(getDomainLinkSQL, "COALESCE(l.domain_id, 0) = d.id") || !strings.Contains(getDomainLinkSQL, "l.code = $2") {
+		t.Fatalf("getDomainLinkSQL must match uq_links_domain_code expression index:\n%s", getDomainLinkSQL)
+	}
+	if !strings.Contains(recordTenantDimensionSQL, "ORDER BY 1 ASC, 2 ASC, 3 ASC, 4 ASC") {
+		t.Fatalf("recordTenantDimensionSQL missing collation-consistent SQL ORDER BY:\n%s", recordTenantDimensionSQL)
+	}
+}
+
+func TestRedirectQueriesHitDomainCodeIndex(t *testing.T) {
+	_, db, tenantID := openTestRedirectStore(t)
+	ctx := context.Background()
+
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO tenants (name)
+SELECT 'redir-tenant-' || g
+FROM generate_series(1, 50) AS g;
+
+INSERT INTO domains (tenant_id, host, status, verification_token, verified_at)
+SELECT ((g - 1) % 50) + $1, 'go-' || g || '.redir.example.com', 'verified', 'ori-verify=' || lpad(g::text, 32, '0'), now()
+FROM generate_series(1, 200) AS g;
+
+INSERT INTO links (domain_id, code, url, tenant_id)
+SELECT CASE WHEN g % 2 = 0 THEN ((g - 1) % 200) + 1 ELSE NULL END,
+       'rd' || lpad(g::text, 6, '0'),
+       'https://example.com/' || g,
+       ((g - 1) % 50) + $1
+FROM generate_series(1, 6000) AS g;
+
+ANALYZE domains;
+ANALYZE links;
+`, tenantID); err != nil {
+		t.Fatalf("seed redirect synthetic data: %v", err)
+	}
+
+	explain := func(query string, args ...any) string {
+		t.Helper()
+		rows, err := db.QueryContext(ctx, "EXPLAIN "+query, args...)
+		if err != nil {
+			t.Fatalf("EXPLAIN %s: %v", query, err)
+		}
+		defer func() { _ = rows.Close() }()
+		var lines []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatalf("scan explain: %v", err)
+			}
+			lines = append(lines, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("rows explain: %v", err)
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	defPlan := explain(getDefaultLinkSQL, "rd000001")
+	if !strings.Contains(defPlan, "uq_links_domain_code") || strings.Contains(defPlan, "Seq Scan on links") {
+		t.Errorf("getDefaultLinkSQL missed uq_links_domain_code:\n%s", defPlan)
+	}
+	domPlan := explain(getDomainLinkSQL, "go-2.redir.example.com", "rd000002")
+	if !strings.Contains(domPlan, "uq_links_domain_code") || strings.Contains(domPlan, "Seq Scan on links") || !strings.Contains(domPlan, "uq_domains_active_host") {
+		t.Errorf("getDomainLinkSQL missed uq_links_domain_code or uq_domains_active_host:\n%s", domPlan)
+	}
+	verPlan := explain(isVerifiedDomainSQL, "go-2.redir.example.com")
+	if !strings.Contains(verPlan, "uq_domains_active_host") || strings.Contains(verPlan, "Seq Scan on domains") {
+		t.Errorf("isVerifiedDomainSQL missed uq_domains_active_host:\n%s", verPlan)
+	}
+}

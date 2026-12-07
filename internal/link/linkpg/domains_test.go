@@ -254,3 +254,103 @@ func TestStoreMultiDomainSlugsIsolationAndAmbiguity(t *testing.T) {
 		t.Fatalf("default spring-sale affected by custom link ID ban: %v", err)
 	}
 }
+
+func TestStoreDomainCacheSecurityAndReverifyFailure(t *testing.T) {
+	store, tenantA := newTestStore(t)
+	tenantB := insertTenant(t, store, "domain-rebind-tenant-b")
+	ctx := testAuditCtx(context.Background())
+
+	domA, err := store.CreateDomain(ctx, tenantA, "brand.example.com", nil, 10)
+	if err != nil {
+		t.Fatalf("CreateDomain A: %v", err)
+	}
+	if _, err := store.UpdateDomainVerification(ctx, domA.ID, true, ""); err != nil {
+		t.Fatalf("verify domA: %v", err)
+	}
+
+	l1 := &link.Link{DomainID: &domA.ID, Code: "promo", URL: "https://a.example/promo", TenantID: tenantA}
+	l2 := &link.Link{DomainID: &domA.ID, Code: "sale", URL: "https://a.example/sale", TenantID: tenantA}
+	for _, l := range []*link.Link{l1, l2} {
+		if err := store.Create(ctx, l); err != nil {
+			t.Fatalf("Create %s: %v", l.Code, err)
+		}
+	}
+	if _, err := store.Ban(ctx, "brand.example.com", "sale", link.BanReasonSpam, link.BanSourceOperator); err != nil {
+		t.Fatalf("Ban sale: %v", err)
+	}
+
+	// 1. 已验证域名复检失败转为 failed：必须返回活跃短码列表并阻断 Update / BulkAction(enable) / Unban。
+	failedDom, activeCodes, err := store.UpdateDomainVerificationWithCodes(ctx, domA.ID, false, "DNS TXT record not found")
+	if err != nil || failedDom.Status != link.DomainStatusFailed {
+		t.Fatalf("UpdateDomainVerificationWithCodes(failed) = (%+v, %v, %v)", failedDom, activeCodes, err)
+	}
+	if len(activeCodes) != 2 || !slices.Contains(activeCodes, "promo") || !slices.Contains(activeCodes, "sale") {
+		t.Fatalf("activeCodes on verified->failed = %v, want [promo sale]", activeCodes)
+	}
+
+	newURL := "https://a.example/updated"
+	if _, err := store.Update(ctx, tenantA, "promo", &domA.ID, link.Update{URL: &newURL}); !errors.Is(err, link.ErrDomainNotVerified) {
+		t.Fatalf("Update on failed domain = %v, want ErrDomainNotVerified", err)
+	}
+	enableRes, err := store.BulkAction(ctx, tenantA, link.BulkActionRequest{
+		Action: link.BulkActionEnable, DomainID: &domA.ID, Codes: []string{"promo"},
+	})
+	if err != nil || len(enableRes.Succeeded) != 0 || len(enableRes.Failed) != 1 || !errors.Is(enableRes.Failed[0].Err, link.ErrDomainNotVerified) {
+		t.Fatalf("BulkAction(enable) on failed domain = (%+v, %v), want ErrDomainNotVerified", enableRes, err)
+	}
+	if _, err := store.Unban(ctx, "brand.example.com", "sale"); !errors.Is(err, link.ErrDomainNotVerified) {
+		t.Fatalf("Unban on failed domain = %v, want ErrDomainNotVerified", err)
+	}
+
+	// 2. Tenant A 强制删除域名（promo 入回收站），Tenant B 重新绑定并验证 brand.example.com。
+	if _, _, err := store.DeleteDomain(ctx, tenantA, domA.ID, true); err != nil {
+		t.Fatalf("DeleteDomain A force: %v", err)
+	}
+	domB, err := store.CreateDomain(ctx, tenantB, "brand.example.com", nil, 10)
+	if err != nil {
+		t.Fatalf("CreateDomain B: %v", err)
+	}
+	if _, err := store.UpdateDomainVerification(ctx, domB.ID, true, ""); err != nil {
+		t.Fatalf("verify domB: %v", err)
+	}
+	lB := &link.Link{DomainID: &domB.ID, Code: "promo", URL: "https://b.example/promo", TenantID: tenantB}
+	if err := store.Create(ctx, lB); err != nil {
+		t.Fatalf("Create B promo: %v", err)
+	}
+
+	// Tenant A 绝不能恢复已删域名下的短链。
+	if _, err := store.Restore(ctx, tenantA, "promo", nil); !errors.Is(err, link.ErrDomainNotFound) {
+		t.Fatalf("Restore on deleted domain = %v, want ErrDomainNotFound", err)
+	}
+	bulkRestore, err := store.BulkAction(ctx, tenantA, link.BulkActionRequest{
+		Action: link.BulkActionRestore, Codes: []string{"promo"},
+	})
+	if err != nil || len(bulkRestore.Succeeded) != 0 || len(bulkRestore.Failed) != 1 || !errors.Is(bulkRestore.Failed[0].Err, link.ErrDomainNotFound) {
+		t.Fatalf("BulkAction(restore) on deleted domain = (%+v, %v), want ErrDomainNotFound", bulkRestore, err)
+	}
+
+	// 异步风控 BanIfURL 命中 Tenant A 已删域名短链时，不得返回 brand.example.com 污染 Tenant B 缓存。
+	bannedA, err := store.BanIfURL(ctx, l1.ID, l1.URL, link.BanReasonPhishing, link.BanSourceRisk)
+	if err != nil {
+		t.Fatalf("BanIfURL on deleted domain link: %v", err)
+	}
+	if bannedA.DomainID == nil || *bannedA.DomainID != domA.ID || bannedA.DomainHost != "" {
+		t.Fatalf("BanIfURL on deleted domain returned DomainID=%v DomainHost=%q, want (%d, \"\")", bannedA.DomainID, bannedA.DomainHost, domA.ID)
+	}
+
+	// Tenant A 彻底删除已删域名下的回收站短链时，必须允许删库但返回 cacheable=false 且 host=""。
+	l3 := &link.Link{DomainID: &domB.ID, Code: "purge-me", URL: "https://b.example/purge", TenantID: tenantB}
+	if err := store.Create(ctx, l3); err != nil {
+		t.Fatalf("Create B purge-me: %v", err)
+	}
+	if _, _, err := store.DeleteDomain(ctx, tenantB, domB.ID, true); err != nil {
+		t.Fatalf("DeleteDomain B force: %v", err)
+	}
+	target, cacheable, err := store.PermanentDeleteWithCacheTarget(ctx, tenantB, "purge-me", nil)
+	if err != nil {
+		t.Fatalf("PermanentDeleteWithCacheTarget on deleted domain: %v", err)
+	}
+	if cacheable || target.Host != "" {
+		t.Fatalf("PermanentDeleteWithCacheTarget on deleted domain = (%+v, cacheable=%v), want (Host:\"\", false)", target, cacheable)
+	}
+}

@@ -172,13 +172,14 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 		createdBy = &uid
 	}
 
-	attempts := maxCodeAttempts
-	if customCode {
-		attempts = 1
-	}
-
-	var lastRetryErr error
-	for range attempts {
+	// 自定义短码遇唯一冲突在 insertLinkRowTx 返回 link.ErrCodeConflict 立即终止，不触发重试；
+	// 随机短码冲突与跨月配额竞态（ErrQuotaCheckRaced）统一最多重试 maxCodeAttempts 次。
+	var (
+		lastRetryErr error
+		tried        int
+	)
+	for range maxCodeAttempts {
+		tried++
 		code := slug
 		if !customCode {
 			var err error
@@ -292,7 +293,7 @@ func (s *Store) Create(ctx context.Context, l *link.Link) error {
 		}
 		return err
 	}
-	return fmt.Errorf("insert link: %w after %d attempts", lastRetryErr, maxCodeAttempts)
+	return fmt.Errorf("insert link: %w after %d attempts", lastRetryErr, tried)
 }
 
 func insertLinkRowTx(ctx context.Context, tx *sql.Tx, domainID *int64, code string, customCode bool, l *link.Link, createdBy *int64) (int64, int, time.Time, error) {

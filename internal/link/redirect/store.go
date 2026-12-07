@@ -25,7 +25,7 @@ const (
 	getDefaultLinkSQL = `SELECT l.id, l.code, l.domain_id, ''::text, l.url, l.expires_at, l.created_at, l.tenant_id
 FROM links l
 JOIN tenants t ON t.id = l.tenant_id
-WHERE l.domain_id IS NULL
+WHERE COALESCE(l.domain_id, 0) = 0
   AND l.code = $1
   AND (l.expires_at IS NULL OR l.expires_at > now())
   AND l.disabled_at IS NULL
@@ -35,7 +35,7 @@ WHERE l.domain_id IS NULL
 
 	getDomainLinkSQL = `SELECT l.id, l.code, l.domain_id, d.host, l.url, l.expires_at, l.created_at, l.tenant_id
 FROM domains d
-JOIN links l ON l.domain_id = d.id AND l.code = $2
+JOIN links l ON COALESCE(l.domain_id, 0) = d.id AND l.code = $2
 JOIN tenants t ON t.id = l.tenant_id
 WHERE d.host = $1
   AND d.status = 'verified'

@@ -373,3 +373,46 @@ func TestStoreMetricsTracingSpansAndErrors(t *testing.T) {
 		t.Errorf("timeout span = (%q, %v), want Error", spans[3].Name, spans[3].Status.Code)
 	}
 }
+
+type targetDeleterStub struct {
+	stubStore
+	delTarget  link.CacheTarget
+	delOK      bool
+	pDelTarget link.CacheTarget
+	pDelOK     bool
+}
+
+func (s targetDeleterStub) DeleteWithCacheTarget(context.Context, int64, string, *int64) (link.CacheTarget, bool, error) {
+	return s.delTarget, s.delOK, s.err
+}
+
+func (s targetDeleterStub) PermanentDeleteWithCacheTarget(context.Context, int64, string, *int64) (link.CacheTarget, bool, error) {
+	return s.pDelTarget, s.pDelOK, s.err
+}
+
+func TestStoreMetricsDeleteWithCacheTargetForwardsFlag(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	next := targetDeleterStub{
+		delTarget:  link.CacheTarget{Host: "", Code: "promo"},
+		delOK:      false,
+		pDelTarget: link.CacheTarget{Host: "go.acme.com", Code: "promo"},
+		pDelOK:     true,
+	}
+	s := New(next, reg)
+
+	target, cacheable, err := s.DeleteWithCacheTarget(context.Background(), 1, "promo", nil)
+	if err != nil || cacheable || target.Host != "" || target.Code != "promo" {
+		t.Fatalf("DeleteWithCacheTarget = (%+v, %v, %v), want ({Host:\"\" Code:promo}, false, nil)", target, cacheable, err)
+	}
+	if got := testutil.ToFloat64(s.operations.WithLabelValues(operationDelete, resultSuccess)); got != 1 {
+		t.Fatalf("delete success count = %v, want 1", got)
+	}
+
+	pTarget, pCacheable, err := s.PermanentDeleteWithCacheTarget(context.Background(), 1, "promo", nil)
+	if err != nil || !pCacheable || pTarget.Host != "go.acme.com" || pTarget.Code != "promo" {
+		t.Fatalf("PermanentDeleteWithCacheTarget = (%+v, %v, %v), want ({Host:go.acme.com Code:promo}, true, nil)", pTarget, pCacheable, err)
+	}
+	if got := testutil.ToFloat64(s.operations.WithLabelValues(operationPermanentDelete, resultSuccess)); got != 1 {
+		t.Fatalf("permanent_delete success count = %v, want 1", got)
+	}
+}

@@ -646,19 +646,48 @@ func TestIsVerifiedDomainCacheAndInvalidation(t *testing.T) {
 		t.Fatalf("domainCalls after false hit = %d, want 1", got)
 	}
 
-	// 2) 预热域名下短链并模拟域名验证通过后调用 InvalidateDomain。
+	// 2) 预热域名下短链与跨租户无关 L1 条目；验证通过调用 SetDomainVerified(true) 写权威 "1"，
+	// 删除或复检失败调用 InvalidateDomain 写权威 "0" + 覆写受影响短链负缓存，且不误刷无关租户 L1 短链缓存。
 	if _, err := s.GetByHostCode(ctx, "go.acme.com", "promo"); err != nil {
 		t.Fatalf("warmup custom link: %v", err)
 	}
-	domainState.Store(true)
-	s.InvalidateDomain(ctx, "go.acme.com", []string{"promo"})
+	otherL1Key := linkL1Key("", "other001")
+	s.l1.putIfCurrent(otherL1Key, &link.Link{ID: 88, Code: "other001", URL: "https://other.example.com", TenantID: 2}, s.l1.snapshotSeq(otherL1Key))
+	otherDomainHost := "go.beta.com"
+	s.l1.putDomainIfCurrent(otherDomainHost, true, s.l1.snapshotSeq(otherDomainHost))
 
+	domainState.Store(true)
+	s.SetDomainVerified(ctx, "go.acme.com", true, nil)
+
+	// L2 写入权威 "1"，无需回源即刻生效，且在途旧快照 SetNX("0") 无法回盖。
+	if setOK, err := rdb.SetNX(ctx, domainVerifiedRedisKey("go.acme.com"), "0", time.Minute).Result(); err != nil || setOK {
+		t.Fatalf("in-flight SetNX(\"0\") after SetDomainVerified(true) = (%v, %v), want (false, nil)", setOK, err)
+	}
 	ok, err = s.IsVerifiedDomain(ctx, "go.acme.com")
 	if err != nil || !ok {
-		t.Fatalf("after InvalidateDomain IsVerifiedDomain = (%v, %v), want (true, nil)", ok, err)
+		t.Fatalf("after SetDomainVerified(true) IsVerifiedDomain = (%v, %v), want (true, nil)", ok, err)
 	}
-	if got := domainCalls.Load(); got != 2 {
-		t.Fatalf("domainCalls after InvalidateDomain = %d, want 2", got)
+	if got := domainCalls.Load(); got != 1 {
+		t.Fatalf("domainCalls after SetDomainVerified(true) = %d, want 1 (served from authoritative L2 \"1\")", got)
+	}
+	// 窄化失效不得误清跨租户无关 L1 条目。
+	if _, stillWarm := s.l1.get(otherL1Key); !stillWarm {
+		t.Fatal("SetDomainVerified flushed unrelated L1 link entry")
+	}
+	if v, stillWarm := s.l1.getDomain(otherDomainHost); !stillWarm || !v {
+		t.Fatalf("SetDomainVerified flushed unrelated L1 domain entry: (%v, %v)", v, stillWarm)
+	}
+
+	// 3) 域名删除或复检失败调用 InvalidateDomain：写入权威 "0" 挡住在途 SetNX("1")，并清掉受影响短链，仍保留跨租户无关 L1。
+	domainState.Store(false)
+	s.InvalidateDomain(ctx, "go.acme.com", []string{"promo"})
+
+	if setOK, err := rdb.SetNX(ctx, domainVerifiedRedisKey("go.acme.com"), "1", time.Minute).Result(); err != nil || setOK {
+		t.Fatalf("in-flight SetNX(\"1\") after InvalidateDomain = (%v, %v), want (false, nil)", setOK, err)
+	}
+	ok, err = s.IsVerifiedDomain(ctx, "go.acme.com")
+	if err != nil || ok {
+		t.Fatalf("after InvalidateDomain IsVerifiedDomain = (%v, %v), want (false, nil)", ok, err)
 	}
 	raw, err := rdb.Get(ctx, linkRedisKey("go.acme.com", "promo")).Result()
 	if err != nil || raw != "null" {
@@ -666,5 +695,297 @@ func TestIsVerifiedDomainCacheAndInvalidation(t *testing.T) {
 	}
 	if _, err := s.GetByHostCode(ctx, "go.acme.com", "promo"); !errors.Is(err, link.ErrNotFound) {
 		t.Fatalf("custom link GetByHostCode after InvalidateDomain = %v, want ErrNotFound", err)
+	}
+	if _, stillWarm := s.l1.get(otherL1Key); !stillWarm {
+		t.Fatal("InvalidateDomain flushed unrelated cross-tenant L1 link entry")
+	}
+	if v, stillWarm := s.l1.getDomain(otherDomainHost); !stillWarm || !v {
+		t.Fatalf("InvalidateDomain flushed unrelated L1 domain entry: (%v, %v)", v, stillWarm)
+	}
+}
+
+/*
+TestSingleflightWaiterUsesLeaderOriginSeqFence 回归验证：
+领头请求进 singleflight 读库前采样 originSeq，读库期间发生并发失效（invSeq 递增），
+随后晚到的等待者在失效之后加入同一个 singleflight（其自身 l1Seq 等于新 invSeq）；
+结果返回后，领头和等待者都必须按领头的 originSeq 校验 putIfCurrent，绝不能把旧快照回填进 L1。
+*/
+func TestSingleflightWaiterUsesLeaderOriginSeqFence(t *testing.T) {
+	t.Run("GetByHostCode waiter cannot bypass L1 fence with late l1Seq", func(t *testing.T) {
+		ctx := context.Background()
+		hook := &memoryRedisHook{data: make(map[string]string)}
+		waiterReadL2 := make(chan struct{})
+		var getCount atomic.Int32
+		rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+		rdb.AddHook(&getNotifyHook{onGet: func() {
+			if getCount.Add(1) == 2 {
+				close(waiterReadL2)
+			}
+		}})
+		rdb.AddHook(hook)
+		t.Cleanup(func() { _ = rdb.Close() })
+
+		code := "SfFence1"
+		enteredOrigin := make(chan struct{})
+		releaseOrigin := make(chan struct{})
+		next := &fakeStore{
+			get: func(_ context.Context, host, c string) (*link.Link, error) {
+				close(enteredOrigin)
+				<-releaseOrigin
+				return &link.Link{ID: 7, Code: c, DomainHost: host, URL: "https://stale.example.com", TenantID: 1}, nil
+			},
+		}
+		r := NewReader(next, rdb, prometheus.NewRegistry(), Options{
+			FetchTimeout: 5 * time.Second,
+			LocalCache: LocalCacheOptions{
+				Enabled:     true,
+				MaxEntries:  256,
+				PositiveTTL: 30 * time.Second,
+				NegativeTTL: 10 * time.Second,
+			},
+		})
+		t.Cleanup(r.Close)
+		r.l1.active.Store(true)
+		r.l1.activeGauge.Set(1)
+
+		leaderDone := make(chan error, 1)
+		go func() {
+			_, err := r.GetByHostCode(ctx, "", code)
+			leaderDone <- err
+		}()
+		<-enteredOrigin
+
+		// 领头已在读旧快照，此时发生并发失效（L1 invSeq 递增），但 L2 仍未命中以便等待者进入同一个 singleflight。
+		r.l1.handleInvalidationPayload(linkL1Key("", code))
+
+		waiterDone := make(chan error, 1)
+		go func() {
+			_, err := r.GetByHostCode(ctx, "", code)
+			waiterDone <- err
+		}()
+		<-waiterReadL2
+		time.Sleep(10 * time.Millisecond)
+		close(releaseOrigin)
+
+		if err := <-leaderDone; err != nil {
+			t.Fatalf("leader GetByHostCode err = %v", err)
+		}
+		if err := <-waiterDone; err != nil {
+			t.Fatalf("waiter GetByHostCode err = %v", err)
+		}
+		if got := next.calls.Load(); got != 1 {
+			t.Fatalf("origin calls = %d, want 1 (waiter must have shared leader singleflight)", got)
+		}
+		if cached, ok := r.l1.get(linkL1Key("", code)); ok {
+			t.Fatalf("stale singleflight result poisoned L1 via waiter: %+v", cached)
+		}
+	})
+
+	t.Run("IsVerifiedDomain waiter cannot bypass L1 fence with late l1Seq", func(t *testing.T) {
+		ctx := context.Background()
+		hook := &memoryRedisHook{data: make(map[string]string)}
+		waiterReadL2 := make(chan struct{})
+		var getCount atomic.Int32
+		rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+		rdb.AddHook(&getNotifyHook{onGet: func() {
+			if getCount.Add(1) == 2 {
+				close(waiterReadL2)
+			}
+		}})
+		rdb.AddHook(hook)
+		t.Cleanup(func() { _ = rdb.Close() })
+
+		host := "fence.acme.com"
+		enteredOrigin := make(chan struct{})
+		releaseOrigin := make(chan struct{})
+		var originCalls atomic.Int32
+		next := &fakeStore{
+			isVerifiedDomain: func(context.Context, string) (bool, error) {
+				originCalls.Add(1)
+				close(enteredOrigin)
+				<-releaseOrigin
+				return true, nil
+			},
+		}
+		r := NewReader(next, rdb, prometheus.NewRegistry(), Options{
+			FetchTimeout: 5 * time.Second,
+			LocalCache: LocalCacheOptions{
+				Enabled:     true,
+				MaxEntries:  256,
+				PositiveTTL: 30 * time.Second,
+				NegativeTTL: 10 * time.Second,
+			},
+		})
+		t.Cleanup(r.Close)
+		r.l1.active.Store(true)
+		r.l1.activeGauge.Set(1)
+
+		leaderDone := make(chan error, 1)
+		go func() {
+			_, err := r.IsVerifiedDomain(ctx, host)
+			leaderDone <- err
+		}()
+		<-enteredOrigin
+
+		// 领头读库期间收到域名失效，递增 host 分片序号。
+		r.l1.handleInvalidationPayload(domainInvPrefix + host)
+
+		waiterDone := make(chan error, 1)
+		go func() {
+			_, err := r.IsVerifiedDomain(ctx, host)
+			waiterDone <- err
+		}()
+		<-waiterReadL2
+		time.Sleep(10 * time.Millisecond)
+		close(releaseOrigin)
+
+		if err := <-leaderDone; err != nil {
+			t.Fatalf("leader IsVerifiedDomain err = %v", err)
+		}
+		if err := <-waiterDone; err != nil {
+			t.Fatalf("waiter IsVerifiedDomain err = %v", err)
+		}
+		if got := originCalls.Load(); got != 1 {
+			t.Fatalf("origin domain calls = %d, want 1", got)
+		}
+		if v, ok := r.l1.getDomain(host); ok {
+			t.Fatalf("stale domain singleflight result poisoned L1 via waiter: verified=%v", v)
+		}
+	})
+}
+
+type getNotifyHook struct {
+	onGet func()
+}
+
+func (h *getNotifyHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h *getNotifyHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if cmd.Name() == "get" && h.onGet != nil {
+			h.onGet()
+		}
+		return err
+	}
+}
+func (h *getNotifyHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+type targetDeletingFakeStore struct {
+	*fakeStore
+	delTarget  link.CacheTarget
+	delCacheOK bool
+	pDelTarget link.CacheTarget
+	pDelOK     bool
+}
+
+func (f *targetDeletingFakeStore) DeleteWithCacheTarget(context.Context, int64, string, *int64) (link.CacheTarget, bool, error) {
+	f.deletes.Add(1)
+	return f.delTarget, f.delCacheOK, nil
+}
+
+func (f *targetDeletingFakeStore) PermanentDeleteWithCacheTarget(context.Context, int64, string, *int64) (link.CacheTarget, bool, error) {
+	f.permDeletes.Add(1)
+	return f.pDelTarget, f.pDelOK, nil
+}
+
+/*
+TestSoftDeletedCustomDomainNeverPoisonsCache 验证：
+当旧租户的短链归属已软删自定义域名（DomainID != nil 且 DomainHost == ""，或 DeleteWithCacheTarget 返回 cacheable=false）时，
+Delete / PermanentDelete / BulkAction / BanIfURL / Update / Restore / Unban 均不得覆写默认域 "_" 键或其他租户同名自定义域名键。
+*/
+func TestSoftDeletedCustomDomainNeverPoisonsCache(t *testing.T) {
+	ctx := context.Background()
+	deletedDomID := int64(10)
+	tenantCDefault := &link.Link{ID: 300, TenantID: 3, Code: "promo", URL: "https://tenant-c.example/promo"}
+	tenantBCustom := &link.Link{ID: 200, TenantID: 2, DomainHost: "go.acme.com", Code: "promo", URL: "https://tenant-b.example/promo"}
+	rawDefault, _ := json.Marshal(tenantCDefault)
+	rawCustom, _ := json.Marshal(tenantBCustom)
+
+	hook := &memoryRedisHook{
+		data: map[string]string{
+			linkRedisKey("", "promo"):            string(rawDefault),
+			linkRedisKey("go.acme.com", "promo"): string(rawCustom),
+		},
+	}
+	rdb := newMemoryRedisClient(hook)
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	staleLink := link.Link{ID: 100, TenantID: 1, DomainID: &deletedDomID, DomainHost: "", Code: "promo", URL: "https://evil-a.example/promo"}
+	base := &fakeStore{
+		update: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
+			return &link.AdminLink{Link: staleLink}, nil
+		},
+		restore: func(context.Context, int64, string, *int64) (*link.AdminLink, error) {
+			return &link.AdminLink{Link: staleLink}, nil
+		},
+		banIfURL: func(context.Context, int64, string, link.BanReason, link.BanSource) (*link.Link, error) {
+			cp := staleLink
+			return &cp, nil
+		},
+		unban: func(context.Context, string, string) (*link.Link, error) {
+			cp := staleLink
+			return &cp, nil
+		},
+		bulkFn: func(_ context.Context, _ int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
+			return &link.BulkActionResult{Action: req.Action, Succeeded: []link.Link{staleLink}}, nil
+		},
+	}
+	next := &targetDeletingFakeStore{
+		fakeStore:  base,
+		delTarget:  link.CacheTarget{Host: "", Code: "promo"},
+		delCacheOK: false,
+		pDelTarget: link.CacheTarget{Host: "", Code: "promo"},
+		pDelOK:     false,
+	}
+
+	s := New(next, rdb, prometheus.NewRegistry(), Options{
+		LocalCache: LocalCacheOptions{Enabled: true, MaxEntries: 256, PositiveTTL: 30 * time.Second, NegativeTTL: 10 * time.Second},
+	})
+	t.Cleanup(s.Close)
+	s.l1.active.Store(true)
+	s.l1.activeGauge.Set(1)
+	s.l1.putIfCurrent(linkL1Key("", "promo"), tenantCDefault, s.l1.snapshotSeq(linkL1Key("", "promo")))
+	s.l1.putIfCurrent(linkL1Key("go.acme.com", "promo"), tenantBCustom, s.l1.snapshotSeq(linkL1Key("go.acme.com", "promo")))
+
+	// 即使未传 domain_id（domainID == nil），Delete/PermanentDelete 也绝不能覆写默认域 "_" 或他租户自定义域名缓存。
+	if host, err := s.Delete(ctx, 1, "promo", nil); err != nil || host != "" {
+		t.Fatalf("Delete = (%q, %v), want (\"\", nil)", host, err)
+	}
+	if host, err := s.PermanentDelete(ctx, 1, "promo", nil); err != nil || host != "" {
+		t.Fatalf("PermanentDelete = (%q, %v), want (\"\", nil)", host, err)
+	}
+	if _, err := s.BanIfURL(ctx, 100, staleLink.URL, link.BanReasonPhishing, link.BanSourceRisk); err != nil {
+		t.Fatalf("BanIfURL: %v", err)
+	}
+	newURL := "https://evil-a.example/new"
+	if _, err := s.Update(ctx, 1, "promo", nil, link.Update{URL: &newURL}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if _, err := s.Restore(ctx, 1, "promo", nil); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if _, err := s.Unban(ctx, "go.acme.com", "promo"); err != nil {
+		t.Fatalf("Unban: %v", err)
+	}
+	for _, act := range []link.BulkAction{link.BulkActionDisable, link.BulkActionDelete, link.BulkActionPermanentDelete, link.BulkActionRestore, link.BulkActionEnable} {
+		if _, err := s.BulkAction(ctx, 1, link.BulkActionRequest{Action: act, Codes: []string{"promo"}}); err != nil {
+			t.Fatalf("BulkAction(%s): %v", act, err)
+		}
+	}
+
+	// 验证默认域 Tenant C 与自定义域 Tenant B 的 L2 与 L1 缓存都丝毫未受影响。
+	if got, err := rdb.Get(ctx, linkRedisKey("", "promo")).Result(); err != nil || got != string(rawDefault) {
+		t.Fatalf("default domain L2 cache tampered: (%q, %v)", got, err)
+	}
+	if got, err := rdb.Get(ctx, linkRedisKey("go.acme.com", "promo")).Result(); err != nil || got != string(rawCustom) {
+		t.Fatalf("custom domain L2 cache tampered: (%q, %v)", got, err)
+	}
+	if got, ok := s.l1.get(linkL1Key("", "promo")); !ok || got.URL != tenantCDefault.URL {
+		t.Fatalf("default domain L1 cache tampered: (%+v, %v)", got, ok)
+	}
+	if got, ok := s.l1.get(linkL1Key("go.acme.com", "promo")); !ok || got.URL != tenantBCustom.URL {
+		t.Fatalf("custom domain L1 cache tampered: (%+v, %v)", got, ok)
 	}
 }

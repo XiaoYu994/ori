@@ -301,6 +301,14 @@ func TestLinkTagsLifecycleAndFiltering(t *testing.T) {
 	if len(afterTagDel.Tags) != 1 || afterTagDel.Tags[0].ID != tSale.ID {
 		t.Fatalf("lBlogOnly tags after DeleteTag = %+v, want only tSale", afterTagDel.Tags)
 	}
+
+	// 9. 已软删租户不可再创建标签，必须返回 tenant.ErrNotFound。
+	if _, err := store.db.ExecContext(ctx, `UPDATE tenants SET deleted_at = now() WHERE id = $1`, tenantID); err != nil {
+		t.Fatalf("soft delete tenant: %v", err)
+	}
+	if _, err := store.CreateTag(ctx, tenantID, "after-soft-delete", link.TagColorMint); !errors.Is(err, tenant.ErrNotFound) {
+		t.Fatalf("CreateTag on soft-deleted tenant = %v, want tenant.ErrNotFound", err)
+	}
 }
 
 func TestDeleteTagAndBulkPermanentDeleteNoDeadlock(t *testing.T) {
