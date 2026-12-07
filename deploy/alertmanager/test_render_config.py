@@ -145,6 +145,69 @@ class RenderConfigTest(unittest.TestCase):
             crit = next(r for r in parsed_d["receivers"] if r["name"] == "critical-dual")
             self.assertEqual(len(crit["email_configs"]), 1)
             self.assertEqual(crit["email_configs"][0]["auth_password_file"], str(pass_file))
+            # Alertmanager v0.28.1 对 465 端口走隐式 TLS（tls.Dial），require_tls 必须置 false 以免再强求 STARTTLS 失败。
+            self.assertIs(crit["email_configs"][0]["require_tls"], False)
+
+    def test_render_smtp_require_tls_port_465_vs_587(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            yml_465 = tmp_dir / "am-465.yml"
+            yml_587_default = tmp_dir / "am-587-default.yml"
+            yml_587_false = tmp_dir / "am-587-false.yml"
+
+            base_env = {
+                "PATH": "/usr/local/bin:/usr/bin:/bin",
+                "ALERT_SMTP_FROM": "alert@example.com",
+                "ALERT_SMTP_TO": "ops@example.com",
+            }
+            res_465 = subprocess.run(
+                [str(_RENDER_SCRIPT), "--render-only", str(yml_465)],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={
+                    **base_env,
+                    "ALERT_SMTP_SMARTHOST": "smtp.qq.com:465",
+                    "ALERT_SMTP_REQUIRE_TLS": "true",
+                },
+            )
+            self.assertIn("require_tls=false", res_465.stderr)
+            self.assertIn("require_tls: false", yml_465.read_text(encoding="utf-8"))
+
+            subprocess.run(
+                [str(_RENDER_SCRIPT), "--render-only", str(yml_587_default)],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={
+                    **base_env,
+                    "ALERT_SMTP_SMARTHOST": "smtp.qq.com:587",
+                },
+            )
+            self.assertIn("require_tls: true", yml_587_default.read_text(encoding="utf-8"))
+
+            subprocess.run(
+                [str(_RENDER_SCRIPT), "--render-only", str(yml_587_false)],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={
+                    **base_env,
+                    "ALERT_SMTP_SMARTHOST": "smtp.qq.com:587",
+                    "ALERT_SMTP_REQUIRE_TLS": "false",
+                },
+            )
+            self.assertIn("require_tls: false", yml_587_false.read_text(encoding="utf-8"))
+
+            y = _require_yaml(self)
+            for path, want_tls in (
+                (yml_465, False),
+                (yml_587_default, True),
+                (yml_587_false, False),
+            ):
+                parsed = y.safe_load(path.read_text(encoding="utf-8"))
+                crit = next(r for r in parsed["receivers"] if r["name"] == "critical-dual")
+                self.assertIs(crit["email_configs"][0]["require_tls"], want_tls)
 
     def test_render_preserves_ampersand_and_pipe_in_feishu_url(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

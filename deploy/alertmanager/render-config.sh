@@ -152,12 +152,23 @@ if [ "$SMTP_ENABLED" -eq 1 ]; then
 	Q_TO=$(yaml_quote "$SMTP_TO")
 	Q_FROM=$(yaml_quote "$SMTP_FROM")
 	Q_SMARTHOST=$(yaml_quote "$SMTP_SMARTHOST")
+	# Alertmanager v0.28.1 dials implicit TLS (tls.Dial) whenever smarthost port is 465,
+	# then still demands STARTTLS if require_tls is true, causing SMTPS servers to reject it.
+	SMTP_EFFECTIVE_REQUIRE_TLS="$SMTP_REQUIRE_TLS"
+	case "$SMTP_SMARTHOST" in
+	*:465)
+		if [ "$SMTP_REQUIRE_TLS" = "true" ]; then
+			echo "render-config.sh: INFO port 465 uses implicit TLS in Alertmanager; setting require_tls=false to skip incompatible STARTTLS check" >&2
+		fi
+		SMTP_EFFECTIVE_REQUIRE_TLS="false"
+		;;
+	esac
 	{
 		printf '    email_configs:\n'
 		printf '      - to: %s\n' "$Q_TO"
 		printf '        from: %s\n' "$Q_FROM"
 		printf '        smarthost: %s\n' "$Q_SMARTHOST"
-		printf '        require_tls: %s\n' "$SMTP_REQUIRE_TLS"
+		printf '        require_tls: %s\n' "$SMTP_EFFECTIVE_REQUIRE_TLS"
 		printf '        send_resolved: true\n'
 		printf '        headers:\n'
 		printf "          Subject: '[Ori {{ .Status | toUpper }}] {{ .CommonLabels.severity | toUpper }} {{ .GroupLabels.alertname }}'\n"

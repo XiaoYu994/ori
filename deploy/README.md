@@ -119,7 +119,7 @@
 告警路由与凭据全部留在监控基础设施层（不污染业务进程与镜像）：
 
 1. **创建飞书群自定义机器人**：在飞书运维群添加「自定义机器人」，建议勾选「签名校验」，将 Webhook 地址与密钥分别填入 `deploy/prod/.env.prod` 的 `FEISHU_WEBHOOK_URL` 与 `FEISHU_WEBHOOK_SECRET`。
-2. **（可选）配置 `critical` 邮件双通道**：在 `.env.prod` 填写 `ALERT_SMTP_SMARTHOST`（如 `smtp.qq.com:465` 或 `smtp.feishu.cn:465`）、`ALERT_SMTP_FROM`、`ALERT_SMTP_TO`、`ALERT_SMTP_USERNAME`、`ALERT_SMTP_PASSWORD`（`465` 端口自动走隐式 TLS）。未填全 SMTP 时自动安全降级为仅飞书，不阻塞 Alertmanager 启动。
+2. **（可选）配置 `critical` 邮件双通道**：在 `.env.prod` 填写 `ALERT_SMTP_SMARTHOST`（如 `smtp.qq.com:587` 或 `smtp.qq.com:465`）、`ALERT_SMTP_FROM`、`ALERT_SMTP_TO`、`ALERT_SMTP_USERNAME`、`ALERT_SMTP_PASSWORD`（`465` 端口由 Alertmanager 走隐式 TLS 且渲染脚本自动置 `require_tls: false` 跳过不兼容的 STARTTLS 检查；`587` 端口默认强制 STARTTLS）。未填全 SMTP 时自动安全降级为仅飞书，不阻塞 Alertmanager 启动。
 3. **分级路由与抑制防风暴**：
    - `critical` → `critical-dual`（飞书红卡 + 邮件，`group_wait: 15s`，恢复时自动发绿卡与 `[RESOLVED]` 邮件）；
    - `warning` → `feishu-only`（飞书橙卡，`group_wait: 30s`，恢复自动发绿卡）；
