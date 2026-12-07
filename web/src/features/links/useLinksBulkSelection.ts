@@ -1,12 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { getErrorMessage } from '@/lib/api-client';
-import {
-  type AdminLink,
-  type BulkLinkAction,
-  type BulkLinkActionResponse,
-  useBulkLinkAction,
-} from './api';
+import { APIError, getErrorMessage } from '@/lib/api-client';
+import { type AdminLink, type BulkLinkAction, linkCompositeKey, useBulkLinkAction } from './api';
 
 export const MAX_BULK_SELECTED = 100;
 
@@ -27,6 +22,32 @@ export const BULK_ACTION_LABELS: Record<BulkLinkAction, string> = {
   remove_tags: '移除标签',
 };
 
+export interface SelectedLinkItem {
+  key: string;
+  code: string;
+  domainId: number;
+  domainHost?: string;
+}
+
+export interface BulkActionFailedItem {
+  key: string;
+  code: string;
+  domainId: number;
+  domainHost?: string;
+  error_code?: string;
+  status?: number;
+  message: string;
+}
+
+export interface BulkActionAggregatedResult {
+  action: BulkLinkAction;
+  requested: number;
+  succeeded_count: number;
+  failed_count: number;
+  succeeded_items: SelectedLinkItem[];
+  failed: BulkActionFailedItem[];
+}
+
 interface UseLinksBulkSelectionOptions {
   orgId: number;
   scopeKey: string;
@@ -45,22 +66,23 @@ export function useLinksBulkSelection({
   const bulkLinkAction = useBulkLinkAction(orgId);
 
   const [prevScopeKey, setPrevScopeKey] = useState(scopeKey);
-  const [selectedCodes, setSelectedCodes] = useState<string[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [selectionMode, setSelectionMode] = useState(false);
-  const [selectionAnchorCode, setSelectionAnchorCode] = useState<string | null>(null);
-  const [bulkResult, setBulkResult] = useState<BulkLinkActionResponse | null>(null);
+  const [selectionAnchorKey, setSelectionAnchorKey] = useState<string | null>(null);
+  const [bulkResult, setBulkResult] = useState<BulkActionAggregatedResult | null>(null);
   const [bulkPurging, setBulkPurging] = useState(false);
+  const [running, setRunning] = useState(false);
 
   if (scopeKey !== prevScopeKey) {
     setPrevScopeKey(scopeKey);
-    if (selectedCodes.length > 0) {
-      setSelectedCodes([]);
+    if (selectedKeys.length > 0) {
+      setSelectedKeys([]);
     }
     if (selectionMode) {
       setSelectionMode(false);
     }
-    if (selectionAnchorCode !== null) {
-      setSelectionAnchorCode(null);
+    if (selectionAnchorKey !== null) {
+      setSelectionAnchorKey(null);
     }
     if (bulkResult !== null) {
       setBulkResult(null);
@@ -70,131 +92,275 @@ export function useLinksBulkSelection({
     }
   }
 
-  const allLinksCodeSet = useMemo(() => new Set(allLinks.map((item) => item.code)), [allLinks]);
-  const effectiveSelectedCodes = useMemo(
-    () => selectedCodes.filter((code) => allLinksCodeSet.has(code)),
-    [allLinksCodeSet, selectedCodes],
-  );
-  const selectedCodeSet = useMemo(() => new Set(effectiveSelectedCodes), [effectiveSelectedCodes]);
+  const allLinksByKey = useMemo(() => {
+    const map = new Map<string, AdminLink>();
+    for (const item of allLinks) {
+      map.set(linkCompositeKey(item.code, item.domain_id), item);
+    }
+    return map;
+  }, [allLinks]);
+
+  const effectiveSelectedKeys = useMemo(() => {
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const key of selectedKeys) {
+      if (!allLinksByKey.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(key);
+    }
+    return deduped;
+  }, [allLinksByKey, selectedKeys]);
+
+  const effectiveSelectedItems = useMemo<SelectedLinkItem[]>(() => {
+    const items: SelectedLinkItem[] = [];
+    for (const key of effectiveSelectedKeys) {
+      const link = allLinksByKey.get(key);
+      if (!link) continue;
+      items.push({
+        key,
+        code: link.code,
+        domainId: link.domain_id ?? domainId ?? 0,
+        domainHost: link.domain_host,
+      });
+    }
+    return items;
+  }, [allLinksByKey, domainId, effectiveSelectedKeys]);
+
+  const selectedKeySet = useMemo(() => new Set(effectiveSelectedKeys), [effectiveSelectedKeys]);
   const inSelectionMode =
-    writable && allLinks.length > 0 && (selectionMode || effectiveSelectedCodes.length > 0);
+    writable && allLinks.length > 0 && (selectionMode || effectiveSelectedKeys.length > 0);
   const allSelectedLoaded =
     allLinks.length > 0 &&
-    allLinks.slice(0, MAX_BULK_SELECTED).every((link) => selectedCodeSet.has(link.code));
+    allLinks
+      .slice(0, MAX_BULK_SELECTED)
+      .every((link) => selectedKeySet.has(linkCompositeKey(link.code, link.domain_id)));
 
   const handleEnterSelectionMode = useCallback(() => {
     setSelectionMode(true);
   }, []);
 
   const handleExitSelectionMode = useCallback(() => {
-    setSelectedCodes([]);
+    setSelectedKeys([]);
     setSelectionMode(false);
-    setSelectionAnchorCode(null);
+    setSelectionAnchorKey(null);
   }, []);
 
-  const handleToggleSelectCode = useCallback(
-    (code: string, shiftKey = false) => {
-      if (shiftKey && selectionAnchorCode && selectionAnchorCode !== code) {
-        const anchorIdx = allLinks.findIndex((item) => item.code === selectionAnchorCode);
-        const targetIdx = allLinks.findIndex((item) => item.code === code);
+  const handleToggleSelectLink = useCallback(
+    (link: AdminLink, shiftKey = false) => {
+      const key = linkCompositeKey(link.code, link.domain_id);
+      if (shiftKey && selectionAnchorKey && selectionAnchorKey !== key) {
+        const anchorIdx = allLinks.findIndex(
+          (item) => linkCompositeKey(item.code, item.domain_id) === selectionAnchorKey,
+        );
+        const targetIdx = allLinks.findIndex(
+          (item) => linkCompositeKey(item.code, item.domain_id) === key,
+        );
         if (anchorIdx !== -1 && targetIdx !== -1) {
           const start = Math.min(anchorIdx, targetIdx);
           const end = Math.max(anchorIdx, targetIdx);
-          const nextSet = new Set(effectiveSelectedCodes);
+          const nextSet = new Set(effectiveSelectedKeys);
           let capped = false;
           for (let i = start; i <= end; i++) {
             const item = allLinks[i];
-            if (!item || nextSet.has(item.code)) continue;
+            if (!item) continue;
+            const itemKey = linkCompositeKey(item.code, item.domain_id);
+            if (nextSet.has(itemKey)) continue;
             if (nextSet.size >= MAX_BULK_SELECTED) {
               capped = true;
               break;
             }
-            nextSet.add(item.code);
+            nextSet.add(itemKey);
           }
           if (capped) {
             toast.info(`单次批量操作最多选择 ${MAX_BULK_SELECTED} 条短链`);
           }
-          setSelectedCodes([...nextSet]);
-          setSelectionAnchorCode(code);
+          setSelectedKeys([...nextSet]);
+          setSelectionAnchorKey(key);
           return;
         }
       }
 
-      if (effectiveSelectedCodes.includes(code)) {
-        setSelectedCodes(effectiveSelectedCodes.filter((item) => item !== code));
-        setSelectionAnchorCode(code);
+      if (selectedKeySet.has(key)) {
+        setSelectedKeys(effectiveSelectedKeys.filter((item) => item !== key));
+        setSelectionAnchorKey(key);
         return;
       }
-      if (effectiveSelectedCodes.length >= MAX_BULK_SELECTED) {
+      if (effectiveSelectedKeys.length >= MAX_BULK_SELECTED) {
         toast.error(`单次批量操作最多选择 ${MAX_BULK_SELECTED} 条短链`);
         return;
       }
-      setSelectedCodes([...effectiveSelectedCodes, code]);
-      setSelectionAnchorCode(code);
+      setSelectedKeys([...effectiveSelectedKeys, key]);
+      setSelectionAnchorKey(key);
     },
-    [allLinks, effectiveSelectedCodes, selectionAnchorCode],
+    [allLinks, effectiveSelectedKeys, selectedKeySet, selectionAnchorKey],
   );
 
   const handleToggleSelectAllLoaded = useCallback(() => {
     if (allSelectedLoaded) {
-      setSelectedCodes([]);
-      setSelectionAnchorCode(null);
+      setSelectedKeys([]);
+      setSelectionAnchorKey(null);
       return;
     }
-    const slice = allLinks.slice(0, MAX_BULK_SELECTED).map((item) => item.code);
+    const nextKeys: string[] = [];
+    const seen = new Set<string>();
+    for (const item of allLinks) {
+      const key = linkCompositeKey(item.code, item.domain_id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      nextKeys.push(key);
+      if (nextKeys.length >= MAX_BULK_SELECTED) break;
+    }
     if (allLinks.length > MAX_BULK_SELECTED) {
       toast.info(`已选中前 ${MAX_BULK_SELECTED} 条短链（单次批量上限 ${MAX_BULK_SELECTED} 条）`);
     }
-    setSelectedCodes(slice);
-    setSelectionAnchorCode(slice[slice.length - 1] ?? null);
+    setSelectedKeys(nextKeys);
+    setSelectionAnchorKey(nextKeys[nextKeys.length - 1] ?? null);
   }, [allLinks, allSelectedLoaded]);
 
   const executeBulkAction = useCallback(
-    async (action: BulkLinkAction, codes: string[], tagIds?: number[], isUndo = false) => {
-      if (codes.length === 0) return;
+    async (
+      action: BulkLinkAction,
+      items: SelectedLinkItem[],
+      tagIds?: number[],
+      isUndo = false,
+    ) => {
+      if (items.length === 0) return;
+
+      // 按域名分桶发送显式 domain_id（默认域名传 0），确保跨域名同短码不会触发 LINK_CODE_AMBIGUOUS。
+      const groups = new Map<number, SelectedLinkItem[]>();
+      for (const item of items) {
+        const list = groups.get(item.domainId);
+        if (list) {
+          if (!list.some((existing) => existing.code === item.code)) {
+            list.push(item);
+          }
+        } else {
+          groups.set(item.domainId, [item]);
+        }
+      }
+
+      setRunning(true);
       try {
-        const res = await bulkLinkAction.mutateAsync({
+        const succeededItems: SelectedLinkItem[] = [];
+        const failedItems: BulkActionFailedItem[] = [];
+        let succeededCount = 0;
+        let failedCount = 0;
+        let requested = 0;
+        let firstError: unknown = null;
+
+        for (const [groupDomainId, groupItems] of groups) {
+          const itemByCode = new Map(groupItems.map((item) => [item.code, item]));
+          requested += groupItems.length;
+          try {
+            const res = await bulkLinkAction.mutateAsync({
+              action,
+              codes: groupItems.map((item) => item.code),
+              domain_id: groupDomainId,
+              ...(tagIds && tagIds.length > 0 ? { tag_ids: tagIds } : {}),
+            });
+            succeededCount += res.succeeded_count;
+            failedCount += res.failed_count;
+            for (const code of res.succeeded_codes) {
+              const matched = itemByCode.get(code);
+              if (matched) {
+                succeededItems.push(matched);
+              }
+            }
+            for (const f of res.failed) {
+              const matched = itemByCode.get(f.code);
+              failedItems.push({
+                key: linkCompositeKey(f.code, groupDomainId),
+                code: f.code,
+                domainId: groupDomainId,
+                domainHost: matched?.domainHost,
+                error_code: f.error_code,
+                message: f.message,
+              });
+            }
+          } catch (err) {
+            if (firstError === null) firstError = err;
+            if (groups.size === 1) {
+              throw err;
+            }
+            failedCount += groupItems.length;
+            const errCode = err instanceof APIError ? err.code : undefined;
+            const errStatus = err instanceof APIError ? err.status : undefined;
+            const errRawMsg =
+              err instanceof APIError
+                ? err.rawMessage
+                : err instanceof Error
+                  ? err.message
+                  : getErrorMessage(err);
+            for (const item of groupItems) {
+              failedItems.push({
+                key: item.key,
+                code: item.code,
+                domainId: item.domainId,
+                domainHost: item.domainHost,
+                error_code: errCode,
+                status: errStatus,
+                message: errRawMsg,
+              });
+            }
+          }
+        }
+
+        if (firstError !== null && succeededCount === 0 && failedItems.length === requested) {
+          throw firstError;
+        }
+
+        const aggregated: BulkActionAggregatedResult = {
           action,
-          codes,
-          ...(domainId !== undefined ? { domain_id: domainId } : {}),
-          ...(tagIds && tagIds.length > 0 ? { tag_ids: tagIds } : {}),
-        });
-        if (res.failed_count > 0) {
-          setBulkResult(res);
-          setSelectedCodes(res.failed.map((item) => item.code));
-          setSelectionAnchorCode(res.failed[0]?.code ?? null);
+          requested,
+          succeeded_count: succeededCount,
+          failed_count: failedCount,
+          succeeded_items: succeededItems,
+          failed: failedItems,
+        };
+
+        if (aggregated.failed_count > 0) {
+          setBulkResult(aggregated);
+          setSelectedKeys(aggregated.failed.map((item) => item.key));
+          setSelectionAnchorKey(aggregated.failed[0]?.key ?? null);
         } else {
           setBulkResult(null);
           handleExitSelectionMode();
         }
 
         const actionLabel = BULK_ACTION_LABELS[action];
-        if (res.succeeded_count > 0) {
+        if (aggregated.succeeded_count > 0) {
           const summary = isUndo
-            ? `已撤销批量操作：已${actionLabel} ${res.succeeded_count} 条`
-            : res.failed_count > 0
-              ? `批量${actionLabel}完成：成功 ${res.succeeded_count} 条，失败 ${res.failed_count} 条`
-              : `已批量${actionLabel} ${res.succeeded_count} 条短链`;
+            ? `已撤销批量操作：已${actionLabel} ${aggregated.succeeded_count} 条`
+            : aggregated.failed_count > 0
+              ? `批量${actionLabel}完成：成功 ${aggregated.succeeded_count} 条，失败 ${aggregated.failed_count} 条`
+              : `已批量${actionLabel} ${aggregated.succeeded_count} 条短链`;
           const undoAction = !isUndo ? UNDO_ACTION_MAP[action] : undefined;
           toast.success(summary, {
-            ...(undoAction && res.succeeded_codes.length > 0
+            ...(undoAction && aggregated.succeeded_items.length > 0
               ? {
                   action: {
                     label: '撤销',
                     onClick: () =>
-                      void executeBulkAction(undoAction, res.succeeded_codes, undefined, true),
+                      void executeBulkAction(
+                        undoAction,
+                        aggregated.succeeded_items,
+                        undefined,
+                        true,
+                      ),
                   },
                 }
               : {}),
           });
-        } else if (res.failed_count > 0) {
-          toast.error(`批量${actionLabel}失败：${res.failed_count} 条短链未处理`);
+        } else if (aggregated.failed_count > 0) {
+          toast.error(`批量${actionLabel}失败：${aggregated.failed_count} 条短链未处理`);
         }
       } catch (err) {
         toast.error(`批量操作失败：${getErrorMessage(err)}`);
+      } finally {
+        setRunning(false);
       }
     },
-    [bulkLinkAction, domainId, handleExitSelectionMode],
+    [bulkLinkAction, handleExitSelectionMode],
   );
 
   const dismissBulkResult = useCallback(() => {
@@ -202,18 +368,18 @@ export function useLinksBulkSelection({
   }, []);
 
   return {
-    effectiveSelectedCodes,
-    selectedCodeSet,
+    effectiveSelectedItems,
+    selectedKeySet,
     inSelectionMode,
     allSelectedLoaded,
     bulkResult,
     bulkPurging,
-    isPending: bulkLinkAction.isPending,
+    isPending: running || bulkLinkAction.isPending,
     setBulkPurging,
     dismissBulkResult,
     handleEnterSelectionMode,
     handleExitSelectionMode,
-    handleToggleSelectCode,
+    handleToggleSelectLink,
     handleToggleSelectAllLoaded,
     executeBulkAction,
   };

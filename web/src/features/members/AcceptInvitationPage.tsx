@@ -60,7 +60,8 @@ export function AcceptInvitationPage() {
       void navigate(routes.orgLinks(res.organization_id), { replace: true });
     } catch (err) {
       if (err instanceof APIError && err.status === 401) {
-        void queryClient.invalidateQueries({ queryKey: authKeys.me });
+        // 清掉陈旧 /me 缓存，避免 TanStack Query v5 在 401 刷新失败后继续保留旧 data 导致页面卡在已登录态。
+        queryClient.removeQueries({ queryKey: authKeys.me });
       }
       setAcceptError(formErrorFrom(err));
     }
@@ -76,7 +77,7 @@ export function AcceptInvitationPage() {
   }
 
   const preview = previewQuery.data;
-  const user = meQuery.data?.user;
+  const user = isSessionUnauthenticated ? undefined : meQuery.data?.user;
   const accountDisplay = user ? user.name || user.email || `用户 #${user.id}` : '';
 
   return (
@@ -294,6 +295,9 @@ export function AcceptInvitationPage() {
                 />
               ) : !user ? (
                 <div className="space-y-3">
+                  {acceptError && (
+                    <ErrorAlert compact message={acceptError.message} error={acceptError.error} />
+                  )}
                   <p className="text-xs leading-relaxed text-ink-secondary">
                     {preview.requires_email
                       ? `请使用已验证的邮箱（${preview.masked_email}）通过单点登录、GitHub 或邮箱验证码登录后完成加入。`

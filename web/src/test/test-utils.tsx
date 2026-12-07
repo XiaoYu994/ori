@@ -38,15 +38,18 @@ export function renderWithOrg(ui: ReactElement, opts: RenderWithOrgOptions = {})
     ],
   };
 
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider delayDuration={0}>
-        <MemoryRouter initialEntries={[opts.route ?? routes.orgLinks(orgId)]}>
-          <OrgContext.Provider value={ctxValue}>{ui}</OrgContext.Provider>
-        </MemoryRouter>
-      </TooltipProvider>
-    </QueryClientProvider>,
-  );
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <MemoryRouter initialEntries={[opts.route ?? routes.orgLinks(orgId)]}>
+            <OrgContext.Provider value={ctxValue}>{ui}</OrgContext.Provider>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {

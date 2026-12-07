@@ -82,7 +82,7 @@ export function TopLinksCard({
           const barClass = RANK_BAR_CLASS[idx] ?? 'bg-ink/25';
 
           return (
-            <li key={item.code}>
+            <li key={`${item.rank}-${item.code}`}>
               <Link
                 to={routes.linkStats(orgId, item.code)}
                 state={fromState}

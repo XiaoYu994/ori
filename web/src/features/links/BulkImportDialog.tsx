@@ -22,7 +22,7 @@ import {
 import { createIdempotencyKey, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { translateAPIError } from '@/lib/error-messages';
-import { utf8ByteLength } from '@/lib/form-helpers';
+import { type FormError, formErrorFrom, utf8ByteLength } from '@/lib/form-helpers';
 import { formatRelativeTime } from '@/lib/format';
 import {
   downloadBulkImportErrorsCSV,
@@ -76,7 +76,7 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [preview, setPreview] = useState<ParsedCSVPreview | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<FormError | null>(null);
   const [dragging, setDragging] = useState(false);
   const [expandedErrorJobId, setExpandedErrorJobId] = useState<number | null>(null);
   const [downloadingJobId, setDownloadingJobId] = useState<number | null>(null);
@@ -135,7 +135,7 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
       setIdempotencyKey('');
       if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err) {
-      setSubmitError(getErrorMessage(err));
+      setSubmitError(formErrorFrom(err));
     }
   }
 
@@ -243,7 +243,7 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
             </div>
 
             {parseError && <ErrorAlert message={parseError} />}
-            {submitError && <ErrorAlert message={submitError} />}
+            {submitError && <ErrorAlert message={submitError.message} error={submitError.error} />}
           </div>
 
           {/* 预检预览表 */}

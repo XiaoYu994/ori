@@ -189,6 +189,8 @@ const METADATA_KEY_LABELS: Record<string, string> = {
   failed_rows: '失败行数',
   error_message: '失败原因',
   bulk: '批量操作',
+  domain_id: '域名编号',
+  host: '域名',
 };
 
 const CONSUMED_DIFF_KEYS = new Set([

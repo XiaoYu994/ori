@@ -170,6 +170,7 @@ describe('AuditLogsPage', () => {
     await user.click(actionSelect);
     await waitFor(() => {
       expect(screen.queryByText('Webhooks')).not.toBeInTheDocument();
+      expect(screen.queryByText('自定义域名')).not.toBeInTheDocument();
     });
     await user.keyboard('{Escape}');
 
@@ -456,5 +457,60 @@ describe('AuditLogsPage', () => {
     });
 
     vi.unstubAllGlobals();
+  });
+
+  it('gates custom-domain action group by features.domains, localizes domain_id/host metadata, and preserves domain_id on link audit targets', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (parsed.pathname === '/api/v1/audit-logs') {
+        return jsonResponse({
+          items: [
+            {
+              id: 51,
+              actor_kind: 'user',
+              actor_id: 7,
+              actor_name: 'Alice',
+              action: 'link.create',
+              target_type: 'link',
+              target_id: 'promo',
+              request_id: 'req-dom-51',
+              metadata: {
+                url: 'https://acme.example/promo',
+                domain_id: 5,
+                host: 'go.acme.com',
+              },
+              created_at: '2026-12-07T08:00:00Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(<AuditLogsPage />, { orgId: 5, role: 'owner' });
+
+    const promoLink = await screen.findByRole('link', { name: 'promo' });
+    expect(promoLink).toHaveAttribute('href', '/orgs/5/links/promo?domain_id=5');
+    expect(screen.getByText('域名编号:')).toBeInTheDocument();
+    expect(screen.getByText('域名:')).toBeInTheDocument();
+    expect(screen.getByText('go.acme.com')).toBeInTheDocument();
+    expect(screen.queryByText('domain_id:')).not.toBeInTheDocument();
+    expect(screen.queryByText('host:')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('combobox', { name: '按操作筛选' }));
+    expect(await screen.findByText('自定义域名')).toBeInTheDocument();
   });
 });

@@ -102,6 +102,8 @@ export function LinkStatsPage() {
   const capabilitiesQuery = useCapabilities();
   const publicBaseUrl = capabilitiesQuery.data?.public_base_url;
   const analyticsEnabled = capabilitiesQuery.isSuccess && capabilitiesQuery.data.features.analytics;
+  const domainsEnabled =
+    capabilitiesQuery.isSuccess && Boolean(capabilitiesQuery.data.features.domains);
   const analyticsDisabledByServer =
     capabilitiesQuery.isSuccess && !capabilitiesQuery.data.features.analytics;
   const writable = canWriteLinks(org.role);
@@ -160,7 +162,7 @@ export function LinkStatsPage() {
   const backTarget = readReturnFromState(location.state) ?? routes.orgLinks(org.id);
   const backLabel = backLabelFor(backTarget);
   const fullShortUrl = buildShortUrl(code, publicBaseUrl, link?.domain_host);
-  const effectiveDomainId = domainId ?? link?.domain_id;
+  const effectiveDomainId = domainId ?? link?.domain_id ?? (domainsEnabled ? 0 : undefined);
   const lastClickedAt = link?.last_clicked_at ?? statsQuery.data?.last_clicked_at;
   const host = link ? extractHost(link.url) : code;
   const isBanned = link?.status === 'banned';
@@ -573,6 +575,7 @@ export function LinkStatsPage() {
           open={editOpen}
           onOpenChange={setEditOpen}
           editingLink={link}
+          effectiveDomainId={effectiveDomainId}
         />
       )}
 

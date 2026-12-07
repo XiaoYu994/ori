@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-query';
 import { auditKeys } from '@/features/audit/api';
 import { authKeys } from '@/features/auth/api';
+import { domainKeys } from '@/features/domains/api';
 import { apiDownloadFile, apiRequest } from '@/lib/api-client';
 import { DEFAULT_LINKS_PAGE_SIZE, MAX_STATS_RANGE_DAYS } from '@/lib/constants';
 import { ENDPOINTS } from '@/lib/endpoints';
@@ -589,6 +590,44 @@ export function useLinkStats(
   });
 }
 
+function invalidateLinkRelatedCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  orgId: number,
+  includeMe = false,
+): void {
+  void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
+  void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
+  void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+  void queryClient.invalidateQueries({ queryKey: domainKeys.all(orgId) });
+  if (includeMe) {
+    // 同步刷新 /me 让侧边栏与配额检测实时更新。
+    void queryClient.invalidateQueries({ queryKey: authKeys.me });
+  }
+}
+
+// 按 QueryClient 与 orgId 追踪已见过的进行中导入任务，避免测试间串态，并覆盖提交后极速完成或弹窗重开场景。
+const trackedImportJobsByClient = new WeakMap<
+  ReturnType<typeof useQueryClient>,
+  Map<number, Set<number>>
+>();
+
+function getTrackedImportJobIds(
+  queryClient: ReturnType<typeof useQueryClient>,
+  orgId: number,
+): Set<number> {
+  let byOrg = trackedImportJobsByClient.get(queryClient);
+  if (!byOrg) {
+    byOrg = new Map<number, Set<number>>();
+    trackedImportJobsByClient.set(queryClient, byOrg);
+  }
+  let ids = byOrg.get(orgId);
+  if (!ids) {
+    ids = new Set<number>();
+    byOrg.set(orgId, ids);
+  }
+  return ids;
+}
+
 export function useCreateLink(orgId: number) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -600,11 +639,7 @@ export function useCreateLink(orgId: number) {
         idempotencyKey,
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
-      // 同步刷新 /me 让侧边栏与配额检测实时更新。
-      void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      invalidateLinkRelatedCaches(queryClient, orgId, true);
     },
   });
 }
@@ -726,9 +761,7 @@ export function useUpdateLink(orgId: number) {
       }
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+      invalidateLinkRelatedCaches(queryClient, orgId);
     },
   });
 }
@@ -743,24 +776,41 @@ export function useBulkLinkAction(orgId: number) {
         body: payload,
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      invalidateLinkRelatedCaches(queryClient, orgId, true);
     },
   });
 }
 
 export function useBulkImportHistory(orgId: number, enabled = true) {
+  const queryClient = useQueryClient();
   const sseStatus = useEventStreamStatus(orgId);
   return useQuery({
     queryKey: linkImportKeys.list(orgId),
     enabled,
-    queryFn: ({ signal }) =>
-      apiRequest<ListImportJobsResponse>(`${ENDPOINTS.linkImports.listCreate}?limit=20`, {
-        orgId,
-        signal,
-      }),
+    queryFn: async ({ signal }) => {
+      const res = await apiRequest<ListImportJobsResponse>(
+        `${ENDPOINTS.linkImports.listCreate}?limit=20`,
+        {
+          orgId,
+          signal,
+        },
+      );
+      const tracked = getTrackedImportJobIds(queryClient, orgId);
+      let transitioned = false;
+      for (const job of res.items) {
+        if (job.status === 'pending' || job.status === 'running') {
+          tracked.add(job.id);
+        } else if ((job.status === 'completed' || job.status === 'failed') && tracked.has(job.id)) {
+          tracked.delete(job.id);
+          transitioned = true;
+        }
+      }
+      // SSE 关闭或断线时由轮询感知导入终态，主动刷新短链/标签/域名/审计及 /me 配额缓存。
+      if (transitioned) {
+        invalidateLinkRelatedCaches(queryClient, orgId, true);
+      }
+      return res;
+    },
     refetchInterval: (query) => {
       const items = query.state.data?.items;
       if (!items?.some((j) => j.status === 'pending' || j.status === 'running')) {
@@ -795,7 +845,12 @@ export function useCreateBulkImport(orgId: number) {
         idempotencyKey,
       });
     },
-    onSuccess: () => {
+    onSuccess: (created) => {
+      if (created.status === 'pending' || created.status === 'running') {
+        getTrackedImportJobIds(queryClient, orgId).add(created.id);
+      } else {
+        invalidateLinkRelatedCaches(queryClient, orgId, true);
+      }
       void queryClient.invalidateQueries({ queryKey: linkImportKeys.all(orgId) });
       void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
     },
@@ -847,9 +902,7 @@ export function useDeleteLink(orgId: number) {
       rollbackLinkCaches(queryClient, snapshot);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+      invalidateLinkRelatedCaches(queryClient, orgId);
     },
   });
 }
@@ -873,9 +926,7 @@ export function useRestoreLink(orgId: number) {
       rollbackLinkCaches(queryClient, snapshot);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+      invalidateLinkRelatedCaches(queryClient, orgId);
     },
   });
 }
@@ -899,9 +950,7 @@ export function usePermanentDeleteLink(orgId: number) {
       rollbackLinkCaches(queryClient, snapshot);
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: linkKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: tagKeys.all(orgId) });
-      void queryClient.invalidateQueries({ queryKey: auditKeys.all(orgId) });
+      invalidateLinkRelatedCaches(queryClient, orgId);
     },
   });
 }

@@ -1,7 +1,11 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { auditKeys } from '@/features/audit/api';
+import { authKeys } from '@/features/auth/api';
+import { domainKeys } from '@/features/domains/api';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
+import { linkKeys, tagKeys } from './api';
 import { BulkImportDialog } from './BulkImportDialog';
 
 describe('BulkImportDialog', () => {
@@ -188,7 +192,7 @@ describe('BulkImportDialog', () => {
 
     const csvFile = new File(['url\nhttps://example.com/ok\n'], 'lock.csv', { type: 'text/csv' });
     await user.upload(screen.getByLabelText('选择 CSV 文件'), csvFile);
-    await user.click(screen.getByRole('button', { name: '确认开始导入' }));
+    await user.click(await screen.findByRole('button', { name: '确认开始导入' }));
 
     await waitFor(() => {
       expect(pending.resolve).not.toBeNull();
@@ -214,5 +218,144 @@ describe('BulkImportDialog', () => {
     });
     await user.click(screen.getByRole('button', { name: '关闭' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('invalidates links, tags, audit, domains, and /me caches when polling sees a running job complete or fail without SSE', async () => {
+    const user = userEvent.setup();
+    let job31Status: 'running' | 'completed' = 'running';
+    let job32Status: 'pending' | 'failed' = 'pending';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/link-imports') {
+        return jsonResponse({
+          items: [
+            {
+              id: 31,
+              filename: 'poll-job.csv',
+              status: job31Status,
+              total_rows: 10,
+              processed_rows: job31Status === 'running' ? 4 : 10,
+              succeeded_rows: job31Status === 'completed' ? 10 : 0,
+              failed_rows: 0,
+              last_processed_row: job31Status === 'running' ? 4 : 10,
+              actor_kind: 'user',
+              created_at: '2026-12-07T09:00:00Z',
+              updated_at: '2026-12-07T09:00:05Z',
+            },
+            {
+              id: 32,
+              filename: 'fail-job.csv',
+              status: job32Status,
+              total_rows: 5,
+              processed_rows: job32Status === 'pending' ? 0 : 2,
+              succeeded_rows: 0,
+              failed_rows: job32Status === 'failed' ? 2 : 0,
+              last_processed_row: job32Status === 'pending' ? 0 : 2,
+              error_message: job32Status === 'failed' ? 'worker aborted' : undefined,
+              actor_kind: 'user',
+              created_at: '2026-12-07T09:01:00Z',
+              updated_at: '2026-12-07T09:01:05Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    const { queryClient } = renderWithOrg(
+      <BulkImportDialog orgId={5} open onOpenChange={() => undefined} />,
+      { orgId: 5, role: 'member' },
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    expect(await screen.findByText('poll-job.csv')).toBeInTheDocument();
+    expect(screen.getByText('处理中')).toBeInTheDocument();
+    expect(screen.getByText('排队中')).toBeInTheDocument();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // 任务 31 从 running 转为 completed -> 必须失效 5 组关联缓存。
+    job31Status = 'completed';
+    await user.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('已完成')).toBeInTheDocument();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tagKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: domainKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: authKeys.me });
+
+    // 任务 32 从 pending 转为 failed -> 同样必须失效 5 组关联缓存。
+    invalidateSpy.mockClear();
+    job32Status = 'failed';
+    await user.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('失败')).toBeInTheDocument();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: linkKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tagKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: auditKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: domainKeys.all(5) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: authKeys.me });
+
+    // 所有任务均已终态后再次刷新不应重复失效关联缓存。
+    invalidateSpy.mockClear();
+    await user.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled();
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it('preserves APIError on upload failure so 5xx shows X-Request-ID and 429 shows countdown', async () => {
+    const user = userEvent.setup();
+    let failMode: '500' | '429' = '500';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/link-imports' && init?.method === 'POST') {
+        if (failMode === '500') {
+          return new Response(JSON.stringify({ code: 'INTERNAL_ERROR', message: 'boom' }), {
+            status: 500,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Request-ID': 'req-import-500',
+            },
+          });
+        }
+        return new Response(
+          JSON.stringify({ code: 'RATE_LIMIT_EXCEEDED', message: 'too many requests' }),
+          {
+            status: 429,
+            headers: {
+              'Content-Type': 'application/json',
+              'Retry-After': '25',
+            },
+          },
+        );
+      }
+      if (parsed.pathname === '/api/v1/link-imports') {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(<BulkImportDialog orgId={5} open onOpenChange={() => undefined} />, {
+      orgId: 5,
+      role: 'member',
+    });
+
+    const csvFile = new File(['url\nhttps://example.com/ok\n'], 'err.csv', { type: 'text/csv' });
+    await user.upload(screen.getByLabelText('选择 CSV 文件'), csvFile);
+    await user.click(await screen.findByRole('button', { name: '确认开始导入' }));
+
+    expect(await screen.findByText('请求编号：req-import-500')).toBeInTheDocument();
+
+    failMode = '429';
+    await user.click(screen.getByRole('button', { name: '确认开始导入' }));
+    expect(await screen.findByText(/请等待 \d+ 秒后再重试/)).toBeInTheDocument();
   });
 });

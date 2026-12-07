@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NavLink, Route, Routes, useLocation } from 'react-router';
 import { toast } from 'sonner';
@@ -562,7 +562,7 @@ describe('LinksPage', () => {
       if (url === '/api/v1/capabilities') {
         return jsonResponse(capabilitiesPayload());
       }
-      if (url === '/api/v1/links/Con12345' && init?.method === 'PATCH') {
+      if (url === '/api/v1/links/Con12345?domain_id=0' && init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body)) as {
           url?: string;
           title?: string;
@@ -591,7 +591,7 @@ describe('LinksPage', () => {
           clicks_today: 0,
         });
       }
-      if (url === '/api/v1/links/Con12345') {
+      if (url === '/api/v1/links/Con12345?domain_id=0') {
         return jsonResponse({
           code: 'Con12345',
           url: 'https://example.com/teammate',
@@ -644,7 +644,7 @@ describe('LinksPage', () => {
     await user.click(screen.getByRole('button', { name: '用我的修改覆盖' }));
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        '/api/v1/links/Con12345',
+        '/api/v1/links/Con12345?domain_id=0',
         expect.objectContaining({
           method: 'PATCH',
           body: JSON.stringify({
@@ -1454,6 +1454,7 @@ describe('LinksPage C3 features', () => {
       expect(JSON.parse(String(undoCall?.[1]?.body))).toEqual({
         action: 'enable',
         codes: ['Bulk1111'],
+        domain_id: 0,
       });
     });
 
@@ -1488,6 +1489,7 @@ describe('LinksPage C3 features', () => {
       expect(JSON.parse(String(purgeCall?.[1]?.body))).toEqual({
         action: 'permanent_delete',
         codes: ['TrshA111', 'TrshB222'],
+        domain_id: 0,
       });
     });
   });
@@ -1748,6 +1750,7 @@ describe('LinksPage C3 features', () => {
       expect(JSON.parse(String(addCall?.[1]?.body))).toEqual({
         action: 'add_tags',
         codes: ['Tag11111'],
+        domain_id: 0,
         tag_ids: [10],
       });
     });
@@ -1769,6 +1772,7 @@ describe('LinksPage C3 features', () => {
       expect(JSON.parse(String(removeCall?.[1]?.body))).toEqual({
         action: 'remove_tags',
         codes: ['Tag11111'],
+        domain_id: 0,
         tag_ids: [10],
       });
     });
@@ -1975,5 +1979,315 @@ describe('LinksPage C3 features', () => {
     expect(await screen.findByTestId('detail-route')).toHaveTextContent(
       '/orgs/1/links/promo?domain_id=0',
     );
+  });
+
+  it('sends domain_id=0 for non-duplicate default-domain links when domainsEnabled is true and invalidates domains cache after mutation', async () => {
+    const user = userEvent.setup();
+    let domainFetches = 0;
+    const mutationUrls: Array<{ method: string; url: string }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          ...capabilitiesPayload(),
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/domains') {
+        domainFetches += 1;
+        return jsonResponse({
+          items: [
+            {
+              id: 5,
+              host: 'go.acme.com',
+              status: 'verified',
+              txt_record_host: '_ori-verify.go.acme.com',
+              verification_token: 'tok-5',
+              active_link_count: 1,
+              created_at: '2026-12-03T08:00:00Z',
+              updated_at: '2026-12-03T08:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url === '/api/v1/links/promo?domain_id=0' && method === 'PATCH') {
+        mutationUrls.push({ method, url });
+        return jsonResponse({
+          code: 'promo',
+          url: 'https://acme.example/promo-default',
+          title: '已编辑标题',
+          version: 2,
+          status: 'active',
+          created_at: '2026-12-03T08:00:00Z',
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        // 模拟仅加载到默认域这一条（同名自定义域短链在下一页或被 domain_id=0 过滤掉）。
+        return jsonResponse({
+          items: [
+            {
+              code: 'promo',
+              short_path: '/r/promo',
+              url: 'https://acme.example/promo-default',
+              title: '原标题',
+              version: 1,
+              status: 'active',
+              created_at: '2026-12-03T08:00:00Z',
+              clicks: 3,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, {
+      orgId: 1,
+      role: 'owner',
+      route: '/orgs/1/links?domain_id=0',
+    });
+
+    const statsLink = await screen.findByRole('link', { name: /3.*次点击/ });
+    expect(statsLink).toHaveAttribute('href', '/orgs/1/links/promo?domain_id=0');
+
+    await waitFor(() => {
+      expect(domainFetches).toBeGreaterThanOrEqual(1);
+    });
+    const domainsBeforeEdit = domainFetches;
+
+    await user.click(screen.getByRole('button', { name: '操作 promo' }));
+    await user.click(await screen.findByRole('menuitem', { name: /编辑目标网址/ }));
+    const titleInput = await screen.findByLabelText('标题 / 备注（可选）');
+    await user.clear(titleInput);
+    await user.type(titleInput, '已编辑标题');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(mutationUrls).toEqual([{ method: 'PATCH', url: '/api/v1/links/promo?domain_id=0' }]);
+    });
+    await waitFor(() => {
+      expect(domainFetches).toBeGreaterThan(domainsBeforeEdit);
+    });
+  });
+
+  it('keys bulk selection by composite (domain_id, code), groups bulk requests by domain, and displays domain-qualified failures', async () => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const toastSpy = vi.spyOn(toast, 'success');
+    const bulkRequests: Array<{ action: string; codes: string[]; domain_id?: number }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          ...capabilitiesPayload(),
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/domains') {
+        return jsonResponse({
+          items: [
+            {
+              id: 5,
+              host: 'go.acme.com',
+              status: 'verified',
+              txt_record_host: '_ori-verify.go.acme.com',
+              verification_token: 'tok-5',
+              active_link_count: 1,
+              created_at: '2026-12-03T08:00:00Z',
+              updated_at: '2026-12-03T08:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url === '/api/v1/links/bulk' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          action: string;
+          codes: string[];
+          domain_id?: number;
+        };
+        bulkRequests.push(body);
+        if (body.action === 'disable' && body.domain_id === 5) {
+          return jsonResponse({
+            action: 'disable',
+            requested: 1,
+            succeeded_count: 0,
+            failed_count: 1,
+            succeeded_codes: [],
+            failed: [{ code: 'promo', error_code: 'LINK_BANNED', message: 'banned' }],
+          });
+        }
+        if (body.action === 'delete') {
+          return jsonResponse({
+            action: 'delete',
+            requested: 1,
+            succeeded_count: 0,
+            failed_count: 1,
+            succeeded_codes: [],
+            failed: [{ code: 'promo', error_code: 'LINK_BANNED', message: 'banned' }],
+          });
+        }
+        return jsonResponse({
+          action: body.action,
+          requested: body.codes.length,
+          succeeded_count: body.codes.length,
+          failed_count: 0,
+          succeeded_codes: body.codes,
+          failed: [],
+        });
+      }
+      if (url.includes('trashed=1')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'promo',
+              domain_id: 5,
+              domain_host: 'go.acme.com',
+              url: 'https://acme.example/custom-trash',
+              status: 'active',
+              deleted_at: '2026-12-03T10:00:00Z',
+              created_at: '2026-12-03T09:00:00Z',
+            },
+            {
+              code: 'promo',
+              url: 'https://acme.example/default-trash',
+              status: 'active',
+              deleted_at: '2026-12-03T10:00:00Z',
+              created_at: '2026-12-03T08:00:00Z',
+            },
+          ],
+        });
+      }
+      if (url.startsWith('/api/v1/links')) {
+        return jsonResponse({
+          items: [
+            {
+              code: 'promo',
+              domain_id: 5,
+              domain_host: 'go.acme.com',
+              short_path: '/promo',
+              url: 'https://acme.example/promo-custom',
+              status: 'banned',
+              ban_reason: 'phishing',
+              created_at: '2026-12-03T09:00:00Z',
+              clicks: 12,
+              clicks_today: 2,
+            },
+            {
+              code: 'promo',
+              short_path: '/r/promo',
+              url: 'https://acme.example/promo-default',
+              status: 'active',
+              created_at: '2026-12-03T08:00:00Z',
+              clicks: 3,
+              clicks_today: 0,
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<LinksPage />, { orgId: 1, role: 'owner' });
+
+    const customCheckbox = await screen.findByRole('checkbox', {
+      name: '选择短链 go.acme.com/promo',
+    });
+    const defaultCheckbox = screen.getByRole('checkbox', { name: '选择短链 promo' });
+
+    // 勾选自定义域名 promo 不得连带勾选平台默认域名的 promo。
+    await user.click(customCheckbox);
+    expect(customCheckbox).toHaveAttribute('aria-checked', 'true');
+    expect(defaultCheckbox).toHaveAttribute('aria-checked', 'false');
+    const bar = screen.getByRole('region', { name: '批量操作栏' });
+    expect(bar).toHaveTextContent('已选 1 条');
+
+    // 全选已加载后应精确选中 2 条（无重复），并按 domain_id 分桶发起两次请求。
+    await user.click(within(bar).getByRole('button', { name: '全选已加载' }));
+    expect(bar).toHaveTextContent('已选 2 条');
+    expect(defaultCheckbox).toHaveAttribute('aria-checked', 'true');
+
+    await user.click(within(bar).getByRole('button', { name: '停用' }));
+
+    const banner = await screen.findByRole('alert');
+    expect(banner).toHaveTextContent('批量停用部分完成：成功 1 条，失败 1 条');
+    expect(banner).toHaveTextContent('go.acme.com/promo');
+    expect(bulkRequests.slice(0, 2)).toEqual([
+      { action: 'disable', codes: ['promo'], domain_id: 5 },
+      { action: 'disable', codes: ['promo'], domain_id: 0 },
+    ]);
+
+    // 仅保留失败的自定义域名条目在选区中；撤销只撤销成功项（domain_id=0）。
+    expect(customCheckbox).toHaveAttribute('aria-checked', 'true');
+    expect(defaultCheckbox).toHaveAttribute('aria-checked', 'false');
+
+    const bulkToast = toastSpy.mock.calls.find(
+      ([msg]) => typeof msg === 'string' && msg.includes('批量停用完成'),
+    );
+    const toastOpts = bulkToast?.[1] as { action?: { label?: string; onClick?: () => void } };
+    act(() => {
+      toastOpts?.action?.onClick?.();
+    });
+
+    await waitFor(() => {
+      expect(bulkRequests).toHaveLength(3);
+      expect(screen.queryByRole('region', { name: '批量操作栏' })).not.toBeInTheDocument();
+    });
+    expect(bulkRequests[2]).toEqual({ action: 'enable', codes: ['promo'], domain_id: 0 });
+
+    // 同短码跨域名双双失败时，错误横幅以复合键渲染，无重复 key 警告且展示各自域名。
+    await user.click(customCheckbox);
+    await user.click(defaultCheckbox);
+    const deleteBar = screen.getByRole('region', { name: '批量操作栏' });
+    await user.click(within(deleteBar).getByRole('button', { name: '移入回收站' }));
+    const bothFailedBanner = await screen.findByRole('alert');
+    expect(bothFailedBanner).toHaveTextContent('批量移入回收站部分完成：成功 0 条，失败 2 条');
+    expect(bothFailedBanner).toHaveTextContent('go.acme.com/promo');
+    expect(bothFailedBanner).toHaveTextContent('/r/promo');
+    expect(
+      consoleErrorSpy.mock.calls.some((args) =>
+        args.some((arg) => typeof arg === 'string' && arg.includes('same key')),
+      ),
+    ).toBe(false);
+
+    // 回收站全选同名跨域名短链：确认弹窗计数精确为 2 条且分桶彻底删除。
+    await user.click(screen.getByRole('button', { name: '回收站' }));
+    expect(await screen.findByText('go.acme.com/promo')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '更多操作' }));
+    await user.click(await screen.findByRole('menuitem', { name: '批量选择' }));
+    const trashBar = await screen.findByRole('region', { name: '批量操作栏' });
+    await user.click(within(trashBar).getByRole('button', { name: '全选已加载' }));
+    await user.click(within(trashBar).getByRole('button', { name: '彻底删除' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(confirmDialog).toHaveTextContent('彻底删除选中的 2 条短链？');
+    await user.click(screen.getByRole('button', { name: '确认彻底删除' }));
+
+    await waitFor(() => {
+      expect(bulkRequests.slice(5)).toEqual([
+        { action: 'permanent_delete', codes: ['promo'], domain_id: 5 },
+        { action: 'permanent_delete', codes: ['promo'], domain_id: 0 },
+      ]);
+    });
   });
 });

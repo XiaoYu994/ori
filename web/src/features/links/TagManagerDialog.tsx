@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input, Label } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_TAG_NAME_BYTES, MAX_TAGS_PER_TENANT } from '@/lib/constants';
@@ -380,139 +381,149 @@ function TagManagerInner({
         />
       )}
 
-      <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-        {tags.length === 0 ? (
-          <p className="py-6 text-center text-xs text-muted-foreground">
-            当前组织还没有标签，在上方创建一个以便给短链分类。
-          </p>
-        ) : (
-          tags.map((tag) => {
-            const isEditing = editingTag?.id === tag.id;
-            return (
-              <div
-                key={tag.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2"
-              >
-                {isEditing ? (
-                  <form
-                    onSubmit={editForm.handleSubmit((vals) => onEditSubmit(tag, vals))}
-                    noValidate
-                    className="flex min-w-0 flex-1 flex-col gap-2"
-                  >
-                    <div className="flex items-center gap-2">
-                      <Input
-                        aria-label={`编辑标签 ${tag.name} 名称`}
-                        aria-invalid={Boolean(editForm.formState.errors.name)}
-                        className="h-7 flex-1 text-xs"
-                        {...editForm.register('name', {
-                          onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
-                            setFormError(null);
-                            onDirtyChange(
-                              createForm.formState.isDirty ||
-                                e.target.value !== tag.name ||
-                                editColor !== tag.color,
-                            );
-                          },
-                        })}
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        variant="highlight"
-                        disabled={busy || (editName.trim() === tag.name && editColor === tag.color)}
-                        className="h-7 px-2 text-xs"
-                      >
-                        <Check className="size-3" />
-                        保存
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={cancelEdit}
-                        className="h-7 px-2 text-xs"
-                      >
-                        <X className="size-3" />
-                        取消
-                      </Button>
-                    </div>
-                    {editForm.formState.errors.name?.message && (
-                      <p role="alert" className="text-xs font-medium text-stamp-red">
-                        {editForm.formState.errors.name.message}
-                      </p>
-                    )}
-                    <div className="flex items-center gap-1.5">
-                      {TAG_COLOR_OPTIONS.map((color: TagColor) => {
-                        const meta = TAG_COLOR_META[color];
-                        const selected = editColor === color;
-                        return (
-                          <button
-                            key={color}
-                            type="button"
-                            aria-label={`编辑颜色 ${meta.label}`}
-                            aria-pressed={selected}
-                            onClick={() => {
-                              editForm.setValue('color', color, { shouldDirty: true });
+      {tagsQuery.isPending ? (
+        <div className="space-y-2 py-1" aria-label="正在加载标签列表">
+          <Skeleton className="h-10 w-full rounded-xl" />
+          <Skeleton className="h-10 w-full rounded-xl" />
+          <Skeleton className="h-10 w-full rounded-xl" />
+        </div>
+      ) : tagsQuery.isError && !tagsQuery.data ? null : (
+        <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+          {tags.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              当前组织还没有标签，在上方创建一个以便给短链分类。
+            </p>
+          ) : (
+            tags.map((tag) => {
+              const isEditing = editingTag?.id === tag.id;
+              return (
+                <div
+                  key={tag.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-soft bg-card px-3 py-2"
+                >
+                  {isEditing ? (
+                    <form
+                      onSubmit={editForm.handleSubmit((vals) => onEditSubmit(tag, vals))}
+                      noValidate
+                      className="flex min-w-0 flex-1 flex-col gap-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Input
+                          aria-label={`编辑标签 ${tag.name} 名称`}
+                          aria-invalid={Boolean(editForm.formState.errors.name)}
+                          className="h-7 flex-1 text-xs"
+                          {...editForm.register('name', {
+                            onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+                              setFormError(null);
                               onDirtyChange(
                                 createForm.formState.isDirty ||
-                                  editName !== tag.name ||
-                                  color !== tag.color,
+                                  e.target.value !== tag.name ||
+                                  editColor !== tag.color,
                               );
-                            }}
-                            className={cn(
-                              'inline-flex size-5 items-center justify-center rounded-full border cursor-pointer',
-                              meta.swatchClass,
-                              selected ? 'border-ink ring-2 ring-ink' : 'border-ink/40',
-                            )}
-                          >
-                            {selected && <Check className="size-2.5 text-ink" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </form>
-                ) : (
-                  <>
-                    <div className="flex min-w-0 items-center gap-2">
-                      <TagBadge tag={tag} size="sm" />
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {tag.link_count} 条短链
-                      </span>
-                    </div>
-                    {writable && (
-                      <div className="flex items-center gap-1">
+                            },
+                          })}
+                        />
                         <Button
-                          type="button"
-                          variant="ghost"
+                          type="submit"
                           size="sm"
-                          aria-label={`编辑标签 ${tag.name}`}
-                          disabled={busy}
-                          onClick={() => startEdit(tag)}
+                          variant="highlight"
+                          disabled={
+                            busy || (editName.trim() === tag.name && editColor === tag.color)
+                          }
                           className="h-7 px-2 text-xs"
                         >
-                          <Pencil className="size-3" />
+                          <Check className="size-3" />
+                          保存
                         </Button>
                         <Button
                           type="button"
-                          variant="ghost"
                           size="sm"
-                          aria-label={`删除标签 ${tag.name}`}
+                          variant="ghost"
                           disabled={busy}
-                          onClick={() => setDeletingTag(tag)}
-                          className="h-7 px-2 text-xs text-stamp-red hover:bg-red-50 hover:text-stamp-red"
+                          onClick={cancelEdit}
+                          className="h-7 px-2 text-xs"
                         >
-                          <Trash2 className="size-3" />
+                          <X className="size-3" />
+                          取消
                         </Button>
                       </div>
-                    )}
-                  </>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
+                      {editForm.formState.errors.name?.message && (
+                        <p role="alert" className="text-xs font-medium text-stamp-red">
+                          {editForm.formState.errors.name.message}
+                        </p>
+                      )}
+                      <div className="flex items-center gap-1.5">
+                        {TAG_COLOR_OPTIONS.map((color: TagColor) => {
+                          const meta = TAG_COLOR_META[color];
+                          const selected = editColor === color;
+                          return (
+                            <button
+                              key={color}
+                              type="button"
+                              aria-label={`编辑颜色 ${meta.label}`}
+                              aria-pressed={selected}
+                              onClick={() => {
+                                editForm.setValue('color', color, { shouldDirty: true });
+                                onDirtyChange(
+                                  createForm.formState.isDirty ||
+                                    editName !== tag.name ||
+                                    color !== tag.color,
+                                );
+                              }}
+                              className={cn(
+                                'inline-flex size-5 items-center justify-center rounded-full border cursor-pointer',
+                                meta.swatchClass,
+                                selected ? 'border-ink ring-2 ring-ink' : 'border-ink/40',
+                              )}
+                            >
+                              {selected && <Check className="size-2.5 text-ink" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <TagBadge tag={tag} size="sm" />
+                        <span className="text-xs text-muted-foreground tabular-nums">
+                          {tag.link_count} 条短链
+                        </span>
+                      </div>
+                      {writable && (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`编辑标签 ${tag.name}`}
+                            disabled={busy}
+                            onClick={() => startEdit(tag)}
+                            className="h-7 px-2 text-xs"
+                          >
+                            <Pencil className="size-3" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`删除标签 ${tag.name}`}
+                            disabled={busy}
+                            onClick={() => setDeletingTag(tag)}
+                            className="h-7 px-2 text-xs text-stamp-red hover:bg-red-50 hover:text-stamp-red"
+                          >
+                            <Trash2 className="size-3" />
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
 
       <DialogFooter>
         <Button type="button" variant="outline" disabled={busy} onClick={onRequestClose}>

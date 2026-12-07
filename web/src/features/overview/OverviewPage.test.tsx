@@ -444,4 +444,66 @@ describe('OverviewPage', () => {
     await user.click(screen.getByRole('button', { name: /展开其余 1 项/ }));
     expect(screen.getByText('业务标签7')).toBeInTheDocument();
   });
+
+  it('renders cross-domain top links sharing the same code without duplicate React key warnings', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const base = makeSampleOverview(7);
+    const data: OrgOverview = {
+      ...base,
+      top_links: [
+        {
+          rank: 1,
+          code: 'promo',
+          url: 'https://acme.example/custom-promo',
+          title: '自定义域活动页',
+          status: 'active',
+          clicks: 80,
+          bot_clicks: 0,
+          previous_clicks: 40,
+          previous_bot_clicks: 0,
+          clicks_change_pct: 100,
+          total_clicks: 80,
+          tags: [],
+        },
+        {
+          rank: 2,
+          code: 'promo',
+          url: 'https://acme.example/default-promo',
+          title: '默认域活动页',
+          status: 'active',
+          clicks: 50,
+          bot_clicks: 0,
+          previous_clicks: 25,
+          previous_bot_clicks: 0,
+          clicks_change_pct: 100,
+          total_clicks: 50,
+          tags: [],
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (url.startsWith('/api/v1/analytics/overview')) {
+        return jsonResponse(data);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderOverviewPage(1);
+
+    expect(await screen.findByText(/自定义域活动页/)).toBeInTheDocument();
+    expect(screen.getByText(/默认域活动页/)).toBeInTheDocument();
+    expect(
+      consoleErrorSpy.mock.calls.some((args) =>
+        args.some((arg) => typeof arg === 'string' && arg.includes('same key')),
+      ),
+    ).toBe(false);
+  });
 });

@@ -32,6 +32,14 @@ function ActorIcon({ kind }: { kind: AuditActorKind }) {
   }
 }
 
+function readAuditDomainId(metadata: Record<string, unknown>): number | undefined {
+  const raw = metadata.domain_id;
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
+    return raw;
+  }
+  return undefined;
+}
+
 export interface AuditTimelineProps {
   orgId: number;
   events: AuditEvent[];
@@ -88,6 +96,7 @@ export function AuditTimeline({
                 ev.target_type === 'link' &&
                 ev.action !== 'link.delete' &&
                 ev.action !== 'link.purge';
+              const linkDomainId = linkTargetReachable ? readAuditDomainId(ev.metadata) : undefined;
 
               return (
                 <div
@@ -127,7 +136,9 @@ export function AuditTimeline({
                               <span className="text-muted-foreground">{targetLabel}</span>
                               {linkTargetReachable ? (
                                 <Link
-                                  to={routes.linkStats(orgId, ev.target_id)}
+                                  to={routes.linkStats(orgId, ev.target_id, {
+                                    domainId: linkDomainId,
+                                  })}
                                   state={fromState}
                                   className="font-mono font-bold text-ink underline decoration-hl-yellow decoration-2 underline-offset-2 hover:bg-hl-yellow/40"
                                 >

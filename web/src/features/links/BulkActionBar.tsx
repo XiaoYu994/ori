@@ -20,12 +20,17 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { translateAPIError } from '@/lib/error-messages';
-import type { BulkLinkAction, BulkLinkActionResponse, Tag } from './api';
+import { formatShortLabel } from '@/lib/short-url';
+import type { BulkLinkAction, Tag } from './api';
 import { TagBadge } from './TagBadge';
-import { BULK_ACTION_LABELS } from './useLinksBulkSelection';
+import {
+  BULK_ACTION_LABELS,
+  type BulkActionAggregatedResult,
+  type SelectedLinkItem,
+} from './useLinksBulkSelection';
 
 interface BulkPartialFailureBannerProps {
-  bulkResult: BulkLinkActionResponse | null;
+  bulkResult: BulkActionAggregatedResult | null;
   onDismiss: () => void;
 }
 
@@ -45,11 +50,11 @@ export function BulkPartialFailureBanner({ bulkResult, onDismiss }: BulkPartialF
           </p>
           <ul className="space-y-1 text-ink-secondary">
             {bulkResult.failed.map((item) => (
-              <li key={item.code} className="flex flex-wrap items-center gap-1.5">
+              <li key={item.key} className="flex flex-wrap items-center gap-1.5">
                 <code className="rounded bg-card px-1.5 py-0.5 font-mono font-semibold text-ink">
-                  /r/{item.code}
+                  {formatShortLabel(item.code, undefined, item.domainHost)}
                 </code>
-                <span>{translateAPIError(item.message, undefined, item.error_code)}</span>
+                <span>{translateAPIError(item.message, item.status, item.error_code)}</span>
               </li>
             ))}
           </ul>
@@ -72,7 +77,7 @@ export function BulkPartialFailureBanner({ bulkResult, onDismiss }: BulkPartialF
 interface BulkActionBarProps {
   trashed: boolean;
   orgTags: Tag[];
-  selectedCodes: string[];
+  selectedItems: SelectedLinkItem[];
   allSelectedLoaded: boolean;
   isPending: boolean;
   bulkPurging: boolean;
@@ -80,7 +85,7 @@ interface BulkActionBarProps {
   onToggleSelectAll: () => void;
   onExecuteBulkAction: (
     action: BulkLinkAction,
-    codes: string[],
+    items: SelectedLinkItem[],
     tagIds?: number[],
   ) => Promise<void>;
   onExitSelectionMode: () => void;
@@ -89,7 +94,7 @@ interface BulkActionBarProps {
 export function BulkActionBar({
   trashed,
   orgTags,
-  selectedCodes,
+  selectedItems,
   allSelectedLoaded,
   isPending,
   bulkPurging,
@@ -107,7 +112,7 @@ export function BulkActionBar({
       >
         <div className="flex items-center gap-2 text-xs font-medium text-ink">
           <span className="rounded-full border border-ink/80 bg-hl-yellow px-2.5 py-0.5 text-xs font-bold tabular-nums text-ink">
-            已选 {selectedCodes.length} 条
+            已选 {selectedItems.length} 条
           </span>
           <Button
             type="button"
@@ -121,7 +126,7 @@ export function BulkActionBar({
           </Button>
         </div>
 
-        {selectedCodes.length === 0 ? (
+        {selectedItems.length === 0 ? (
           <span className="text-xs text-ink-secondary">点击卡片或邮票选择，按住 Shift 可连选</span>
         ) : (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -133,7 +138,7 @@ export function BulkActionBar({
                   size="sm"
                   className="h-8 text-xs"
                   disabled={isPending}
-                  onClick={() => void onExecuteBulkAction('enable', selectedCodes)}
+                  onClick={() => void onExecuteBulkAction('enable', selectedItems)}
                 >
                   <CheckCircle2 className="size-3.5" />
                   启用
@@ -144,7 +149,7 @@ export function BulkActionBar({
                   size="sm"
                   className="h-8 text-xs"
                   disabled={isPending}
-                  onClick={() => void onExecuteBulkAction('disable', selectedCodes)}
+                  onClick={() => void onExecuteBulkAction('disable', selectedItems)}
                 >
                   <Ban className="size-3.5" />
                   停用
@@ -175,7 +180,7 @@ export function BulkActionBar({
                           key={`add-${tag.id}`}
                           aria-label={`添加标签 ${tag.name}`}
                           onSelect={() =>
-                            void onExecuteBulkAction('add_tags', selectedCodes, [tag.id])
+                            void onExecuteBulkAction('add_tags', selectedItems, [tag.id])
                           }
                         >
                           <Plus className="size-3.5 text-ink-secondary" />
@@ -189,7 +194,7 @@ export function BulkActionBar({
                           key={`remove-${tag.id}`}
                           aria-label={`移除标签 ${tag.name}`}
                           onSelect={() =>
-                            void onExecuteBulkAction('remove_tags', selectedCodes, [tag.id])
+                            void onExecuteBulkAction('remove_tags', selectedItems, [tag.id])
                           }
                         >
                           <X className="size-3.5 text-ink-secondary" />
@@ -205,7 +210,7 @@ export function BulkActionBar({
                   size="sm"
                   className="h-8 text-xs"
                   disabled={isPending}
-                  onClick={() => void onExecuteBulkAction('delete', selectedCodes)}
+                  onClick={() => void onExecuteBulkAction('delete', selectedItems)}
                 >
                   <Trash2 className="size-3.5" />
                   移入回收站
@@ -219,7 +224,7 @@ export function BulkActionBar({
                   size="sm"
                   className="h-8 border-ink/80 bg-hl-mint/35 text-xs hover:border-ink hover:bg-hl-mint"
                   disabled={isPending}
-                  onClick={() => void onExecuteBulkAction('restore', selectedCodes)}
+                  onClick={() => void onExecuteBulkAction('restore', selectedItems)}
                 >
                   <RotateCcw className="size-3.5" />
                   恢复
@@ -265,12 +270,12 @@ export function BulkActionBar({
         onOpenChange={(open) => {
           if (!open) onBulkPurgingChange(false);
         }}
-        title={`彻底删除选中的 ${selectedCodes.length} 条短链？`}
+        title={`彻底删除选中的 ${selectedItems.length} 条短链？`}
         description="彻底删除后将永久销毁主记录并异步清除历史统计数据，无法恢复。"
         confirmLabel="确认彻底删除"
         pending={isPending}
         onConfirm={async () => {
-          await onExecuteBulkAction('permanent_delete', selectedCodes);
+          await onExecuteBulkAction('permanent_delete', selectedItems);
           onBulkPurgingChange(false);
         }}
       />

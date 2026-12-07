@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { useWebhooksEnabled } from '@/features/auth/api';
+import { useDomainsEnabled, useWebhooksEnabled } from '@/features/auth/api';
 import { canReadAuditLogs, ROLE_LABELS } from '@/features/auth/permissions';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
@@ -133,9 +133,15 @@ export function AuditLogsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const allowed = canReadAuditLogs(org.role);
   const webhooksEnabled = useWebhooksEnabled(allowed);
+  const domainsEnabled = useDomainsEnabled(allowed);
   const visibleActionGroups = useMemo(
-    () => (webhooksEnabled ? ACTION_GROUPS : ACTION_GROUPS.filter((g) => g.label !== 'Webhooks')),
-    [webhooksEnabled],
+    () =>
+      ACTION_GROUPS.filter(
+        (g) =>
+          (webhooksEnabled || g.label !== 'Webhooks') &&
+          (domainsEnabled || g.label !== '自定义域名'),
+      ),
+    [webhooksEnabled, domainsEnabled],
   );
 
   useDocumentTitle(`审计日志 · ${org.name}`);

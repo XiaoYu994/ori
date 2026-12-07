@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authKeys } from '@/features/auth/api';
 import { ENDPOINTS } from '@/lib/endpoints';
 import { jsonResponse } from '@/test/test-utils';
 import { AcceptInvitationPage } from './AcceptInvitationPage';
@@ -25,18 +26,21 @@ function renderAcceptPage(initialEntry: string) {
       mutations: { retry: false },
     },
   });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialEntry]}>
-        <Routes>
-          <Route path="/invitations/accept" element={<AcceptInvitationPage />} />
-          <Route path="/login" element={<LocationEcho prefix="login" />} />
-          <Route path="/orgs/:orgId/links" element={<LocationEcho prefix="links" />} />
-          <Route path="/" element={<div>root</div>} />
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <Routes>
+            <Route path="/invitations/accept" element={<AcceptInvitationPage />} />
+            <Route path="/login" element={<LocationEcho prefix="login" />} />
+            <Route path="/orgs/:orgId/links" element={<LocationEcho prefix="links" />} />
+            <Route path="/" element={<div>root</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 describe('AcceptInvitationPage', () => {
@@ -268,5 +272,60 @@ describe('AcceptInvitationPage', () => {
     expect(screen.getByText('OIDC Org')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /进入工作台/ }));
     expect(await screen.findByText('links:/orgs/88/links')).toBeInTheDocument();
+  });
+
+  it('clears stale /me state and switches to login prompt when accept returns 401 or background /me refetch returns 401', async () => {
+    const user = userEvent.setup();
+    let sessionAlive = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.invitations.preview) {
+        return jsonResponse({
+          organization_name: 'Acme',
+          role: 'member',
+          requires_email: false,
+          expired: false,
+        });
+      }
+      if (url === ENDPOINTS.auth.me) {
+        if (sessionAlive) {
+          return jsonResponse({
+            user: { id: 9, email: 'alice@example.com', name: 'Alice' },
+            expires_at: '2026-12-01T00:00:00Z',
+            organizations: [],
+          });
+        }
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      if (url === ENDPOINTS.invitations.accept && init?.method === 'POST') {
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const first = renderAcceptPage(`/invitations/accept?token=${TEST_TOKEN}`);
+    expect(await screen.findByRole('button', { name: /确认加入组织/ })).toBeInTheDocument();
+
+    // 会话已失效后点击确认加入 -> 401 必须移除旧 /me 缓存并切到未登录态。
+    sessionAlive = false;
+    await user.click(screen.getByRole('button', { name: /确认加入组织/ }));
+
+    expect(await screen.findByRole('button', { name: /前往登录并接受邀请/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /确认加入组织/ })).not.toBeInTheDocument();
+    first.unmount();
+
+    // 背景刷新 /me 返回 401（TanStack Query v5 仍保留旧 data）也必须立即视为未登录态。
+    sessionAlive = true;
+    const second = renderAcceptPage(`/invitations/accept?token=${TEST_TOKEN}`);
+    expect(await screen.findByRole('button', { name: /确认加入组织/ })).toBeInTheDocument();
+
+    sessionAlive = false;
+    await act(async () => {
+      await second.queryClient.invalidateQueries({ queryKey: authKeys.me });
+    });
+
+    expect(await screen.findByRole('button', { name: /前往登录并接受邀请/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /确认加入组织/ })).not.toBeInTheDocument();
   });
 });

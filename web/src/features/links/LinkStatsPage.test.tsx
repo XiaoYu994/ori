@@ -713,4 +713,62 @@ describe('LinkStatsPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('起始日期不能晚于结束日期');
     expect(fetchSpy.mock.calls.some(([input]) => String(input).includes('/stats'))).toBe(false);
   });
+
+  it('passes effectiveDomainId=0 into LinkFormDialog when editing a default-domain link with ?domain_id=0', async () => {
+    const user = userEvent.setup();
+    const patchUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: false,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (url === '/api/v1/tags') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/links/promo?domain_id=0' && init?.method === 'PATCH') {
+        patchUrls.push(url);
+        return jsonResponse({
+          code: 'promo',
+          url: 'https://example.com/promo-v2',
+          title: '新标题',
+          version: 2,
+          status: 'active',
+          created_at: '2026-12-03T08:00:00Z',
+        });
+      }
+      if (url === '/api/v1/links/promo?domain_id=0') {
+        return jsonResponse({
+          code: 'promo',
+          url: 'https://example.com/promo',
+          title: '原标题',
+          version: 1,
+          status: 'active',
+          created_at: '2026-12-03T08:00:00Z',
+        });
+      }
+      throw new Error(`unexpected fetch: ${init?.method ?? 'GET'} ${url}`);
+    });
+
+    renderStatsPage(1, 'promo', 'owner', '?domain_id=0');
+
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
+    const titleInput = await screen.findByLabelText('标题 / 备注（可选）');
+    await user.clear(titleInput);
+    await user.type(titleInput, '新标题');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(patchUrls).toEqual(['/api/v1/links/promo?domain_id=0']);
+    });
+  });
 });

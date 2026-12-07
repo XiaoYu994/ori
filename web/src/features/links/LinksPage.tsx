@@ -143,9 +143,11 @@ export function LinksPage() {
     return dups;
   }, [allLinks]);
 
+  // 启用自定义域名或显式筛选默认域时，为平台默认域短链统一传 domain_id=0，避免未加载页同名冲突触发 409。
   function effectiveDomainIdFor(item: AdminLink): number | undefined {
     if (item.domain_id !== undefined) return item.domain_id;
-    return duplicateCodeSet.has(item.code) ? 0 : undefined;
+    if (domainsEnabled || query.domainId === 0 || duplicateCodeSet.has(item.code)) return 0;
+    return undefined;
   }
 
   const selectionScopeKey = `${org.id}|${query.trashed ? '1' : '0'}|${query.statusFilter}|${query.urlQuery}|${query.selectedTagIdsParam}|${query.tagMode}|${query.domainId ?? 'all'}`;
@@ -608,7 +610,7 @@ export function LinksPage() {
               if (!link) return null;
               const compositeKey = linkCompositeKey(link.code, link.domain_id);
               const effDomainId = effectiveDomainIdFor(link);
-              const isSelected = bulk.selectedCodeSet.has(link.code);
+              const isSelected = bulk.selectedKeySet.has(compositeKey);
               return (
                 <div
                   key={`${query.trashed ? 't' : 'a'}:${query.view}:${compositeKey}`}
@@ -637,9 +639,9 @@ export function LinksPage() {
                     selectionMode={bulk.inSelectionMode}
                     selected={isSelected}
                     selectionDisabled={
-                      !isSelected && bulk.effectiveSelectedCodes.length >= MAX_BULK_SELECTED
+                      !isSelected && bulk.effectiveSelectedItems.length >= MAX_BULK_SELECTED
                     }
-                    onToggleSelect={bulk.handleToggleSelectCode}
+                    onToggleSelect={bulk.handleToggleSelectLink}
                     mutating={mutatingKey === compositeKey}
                     selectedTagIds={query.selectedTagIds}
                     onTagClick={query.handleToggleTagFilter}
@@ -664,7 +666,7 @@ export function LinksPage() {
             <BulkActionBar
               trashed={query.trashed}
               orgTags={orgTags}
-              selectedCodes={bulk.effectiveSelectedCodes}
+              selectedItems={bulk.effectiveSelectedItems}
               allSelectedLoaded={bulk.allSelectedLoaded}
               isPending={bulk.isPending}
               bulkPurging={bulk.bulkPurging}
@@ -698,6 +700,7 @@ export function LinksPage() {
           if (!nextOpen) setQuickDialogUrl('');
         }}
         editingLink={editingLink}
+        effectiveDomainId={editingLink ? effectiveDomainIdFor(editingLink) : undefined}
         initialUrl={editingLink ? undefined : quickDialogUrl || undefined}
       />
 

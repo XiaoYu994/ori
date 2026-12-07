@@ -5,8 +5,8 @@ import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Button } from '@/components/ui/button';
-import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
+import { type FormError, formErrorFrom } from '@/lib/form-helpers';
 import { copyToClipboard } from '@/lib/format';
 import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
@@ -42,8 +42,9 @@ export function QuickShortenBar({
   const inputRef = useRef<HTMLInputElement>(null);
   const [quickUrl, setQuickUrl] = useState('');
   const [quickPreset, setQuickPreset] = useState<QuickPreset>('never');
-  const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickError, setQuickError] = useState<FormError | null>(null);
   const [quickCreated, setQuickCreated] = useState<AdminLink | null>(null);
+  const cachedExpiryRef = useRef<{ draftFingerprint: string; expiresAt: string } | null>(null);
 
   const createLink = useCreateLink(orgId);
   const quickIdem = useDraftIdempotencyKey();
@@ -54,33 +55,53 @@ export function QuickShortenBar({
       fillUrl(nextUrl: string) {
         setQuickUrl(nextUrl);
         setQuickError(null);
+        cachedExpiryRef.current = null;
         inputRef.current?.focus();
       },
     }),
     [],
   );
 
+  // 同一草稿与快捷有效期重试时复用相同的 expires_at，避免重算毫秒时间戳与原 Idempotency-Key 冲突触发 422。
+  function resolveQuickExpiresAt(raw: string, preset: QuickPreset): string | undefined {
+    if (preset === 'never') {
+      cachedExpiryRef.current = null;
+      return undefined;
+    }
+    const draftFingerprint = `${raw}|${preset}`;
+    const cached = cachedExpiryRef.current;
+    if (cached && cached.draftFingerprint === draftFingerprint) {
+      const cachedMs = Date.parse(cached.expiresAt);
+      if (!Number.isNaN(cachedMs) && cachedMs > Date.now()) {
+        return cached.expiresAt;
+      }
+    }
+    const offsetMs = preset === '24h' ? 24 * 3600_000 : 7 * 24 * 3600_000;
+    const nextIso = new Date(Date.now() + offsetMs).toISOString();
+    cachedExpiryRef.current = { draftFingerprint, expiresAt: nextIso };
+    return nextIso;
+  }
+
   async function handleQuickShorten(e: FormEvent) {
     e.preventDefault();
     const raw = quickUrl.trim();
     if (!raw) {
-      setQuickError('请输入需要缩短的 http 或 https 网址');
+      setQuickError({ message: '请输入需要缩短的 http 或 https 网址' });
       return;
     }
     setQuickError(null);
-    const expiresAt =
-      quickPreset === '24h'
-        ? new Date(Date.now() + 24 * 3600_000).toISOString()
-        : quickPreset === '7d'
-          ? new Date(Date.now() + 7 * 24 * 3600_000).toISOString()
-          : undefined;
+    const expiresAt = resolveQuickExpiresAt(raw, quickPreset);
+    const reqBody = {
+      url: raw,
+      ...(expiresAt ? { expires_at: expiresAt } : {}),
+    };
     try {
       const created = await createLink.mutateAsync({
-        url: raw,
-        ...(expiresAt ? { expires_at: expiresAt } : {}),
-        idempotencyKey: quickIdem.getKey(`${raw}|${quickPreset}`),
+        ...reqBody,
+        idempotencyKey: quickIdem.getKey(JSON.stringify(reqBody)),
       });
       quickIdem.reset();
+      cachedExpiryRef.current = null;
       setQuickUrl('');
       setQuickCreated(created);
       const shortUrl = buildShortUrl(created.code, publicBaseUrl, created.domain_host);
@@ -93,7 +114,7 @@ export function QuickShortenBar({
         },
       });
     } catch (err) {
-      setQuickError(getErrorMessage(err));
+      setQuickError(formErrorFrom(err));
     }
   }
 
@@ -132,6 +153,7 @@ export function QuickShortenBar({
             value={quickUrl}
             onChange={(e) => {
               setQuickUrl(e.target.value);
+              cachedExpiryRef.current = null;
               if (quickError) setQuickError(null);
             }}
             className="h-9 min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed"
@@ -149,7 +171,12 @@ export function QuickShortenBar({
                 key={preset.id}
                 type="button"
                 aria-pressed={quickPreset === preset.id}
-                onClick={() => setQuickPreset(preset.id)}
+                onClick={() => {
+                  if (preset.id !== quickPreset) {
+                    setQuickPreset(preset.id);
+                    cachedExpiryRef.current = null;
+                  }
+                }}
                 className={cn(
                   'cursor-pointer rounded-md px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
                   quickPreset === preset.id
@@ -179,7 +206,10 @@ export function QuickShortenBar({
           <span>网址似乎缺少协议头，是否补全为 https:// ？</span>
           <button
             type="button"
-            onClick={() => setQuickUrl(`https://${quickUrl.trim()}`)}
+            onClick={() => {
+              setQuickUrl(`https://${quickUrl.trim()}`);
+              cachedExpiryRef.current = null;
+            }}
             className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-ink bg-card px-2 py-0.5 font-medium hover:bg-hl-yellow"
           >
             <Sparkles className="size-3" />
@@ -188,7 +218,7 @@ export function QuickShortenBar({
         </div>
       )}
 
-      {quickError && <ErrorAlert compact message={quickError} />}
+      {quickError && <ErrorAlert compact message={quickError.message} error={quickError.error} />}
 
       {quickCreated && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-[1.25px] border-ink bg-hl-mint/45 px-3.5 py-2 text-xs">

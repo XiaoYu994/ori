@@ -144,7 +144,7 @@ describe('LinkFormDialog (Zod + RHF + server field + dirty confirm + Idempotency
       if (url === ENDPOINTS.tags.listCreate) {
         return jsonResponse({ items: [] });
       }
-      if (url === ENDPOINTS.links.detail('EdIt1234') && init?.method === 'PATCH') {
+      if (url === ENDPOINTS.links.detail('EdIt1234', 0) && init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body ?? '{}')) as unknown;
         patchBodies.push(body);
         return jsonResponse({
@@ -364,6 +364,107 @@ describe('LinkFormDialog (Zod + RHF + server field + dirty confirm + Idempotency
         code: 'launch',
         domain_id: 8,
       },
+    ]);
+  });
+
+  it('sends ?domain_id=0 on submit, pull-latest, and overwrite-with-mine for default-domain links', async () => {
+    const user = userEvent.setup();
+    const requestedUrls: Array<{ method: string; url: string }> = [];
+    let attempt = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: false,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (url === ENDPOINTS.tags.listCreate) {
+        return jsonResponse({ items: [] });
+      }
+      if (url.startsWith('/api/v1/links/promo')) {
+        requestedUrls.push({ method, url });
+        if (url === ENDPOINTS.links.detail('promo')) {
+          return jsonResponse(
+            { code: 'LINK_CODE_AMBIGUOUS', message: 'ambiguous code across domains' },
+            409,
+          );
+        }
+        if (url === ENDPOINTS.links.detail('promo', 0) && method === 'PATCH') {
+          attempt += 1;
+          if (attempt === 1) {
+            return jsonResponse(
+              { code: 'LINK_VERSION_CONFLICT', message: 'link version conflict' },
+              409,
+            );
+          }
+          return jsonResponse({
+            code: 'promo',
+            url: 'https://example.com/mine',
+            title: '我的标题',
+            version: 3,
+            status: 'active',
+            created_at: '2026-12-03T10:00:00Z',
+          });
+        }
+        if (url === ENDPOINTS.links.detail('promo', 0) && method === 'GET') {
+          return jsonResponse({
+            code: 'promo',
+            url: 'https://example.com/latest',
+            title: '队友更新',
+            version: 2,
+            status: 'active',
+            created_at: '2026-12-03T10:00:00Z',
+          });
+        }
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    });
+
+    const editingLink = {
+      code: 'promo',
+      url: 'https://example.com/original',
+      title: '原标题',
+      version: 1,
+      status: 'active' as const,
+      created_at: '2026-12-03T09:00:00Z',
+    };
+
+    const onOpenChange = vi.fn();
+    renderWithOrg(
+      <LinkFormDialog orgId={1} open onOpenChange={onOpenChange} editingLink={editingLink} />,
+      { orgId: 1, role: 'owner' },
+    );
+
+    const titleInput = await screen.findByLabelText('标题 / 备注（可选）');
+    await user.clear(titleInput);
+    await user.type(titleInput, '我的标题');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    expect(await screen.findByText('检测到并发修改冲突（版本已过期）')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '拉取最新内容' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('目标网址')).toHaveValue('https://example.com/latest');
+    });
+
+    await user.click(screen.getByRole('button', { name: '用我的修改覆盖' }));
+    await waitFor(() => {
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    expect(requestedUrls).toEqual([
+      { method: 'PATCH', url: '/api/v1/links/promo?domain_id=0' },
+      { method: 'GET', url: '/api/v1/links/promo?domain_id=0' },
+      { method: 'PATCH', url: '/api/v1/links/promo?domain_id=0' },
     ]);
   });
 });

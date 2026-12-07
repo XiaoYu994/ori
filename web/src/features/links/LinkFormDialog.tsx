@@ -121,6 +121,7 @@ interface LinkFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editingLink?: AdminLink | null;
+  effectiveDomainId?: number;
   initialUrl?: string;
 }
 
@@ -140,6 +141,7 @@ export function LinkFormDialog({
   open,
   onOpenChange,
   editingLink,
+  effectiveDomainId,
   initialUrl,
 }: LinkFormDialogProps) {
   const createLink = useCreateLink(orgId);
@@ -173,6 +175,7 @@ export function LinkFormDialog({
               }
               orgId={orgId}
               editingLink={editingLink ?? null}
+              effectiveDomainId={effectiveDomainId}
               initialUrl={initialUrl}
               createLink={createLink}
               updateLink={updateLink}
@@ -209,6 +212,7 @@ export function LinkFormDialog({
 interface LinkFormInnerProps {
   orgId: number;
   editingLink: AdminLink | null;
+  effectiveDomainId?: number;
   initialUrl?: string;
   createLink: ReturnType<typeof useCreateLink>;
   updateLink: ReturnType<typeof useUpdateLink>;
@@ -290,6 +294,7 @@ function buildValidatedEditPayload(
 function LinkFormInner({
   orgId,
   editingLink,
+  effectiveDomainId,
   initialUrl,
   createLink,
   updateLink,
@@ -451,9 +456,14 @@ function LinkFormInner({
     }
   }
 
+  // 编辑、拉取最新与覆盖提交始终传显式 domain_id（默认域名传 0），防止跨域名同短码触发 409 歧义错误。
+  function resolveEditDomainId(target: AdminLink): number {
+    return target.domain_id ?? effectiveDomainId ?? 0;
+  }
+
   async function submitUpdate(
     code: string,
-    domainId: number | undefined,
+    domainId: number,
     payload: UpdateLinkInput,
     draft: ConflictDraft,
   ) {
@@ -500,7 +510,7 @@ function LinkFormInner({
         }
         return;
       }
-      await submitUpdate(baseLink.code, baseLink.domain_id, built.payload, draft);
+      await submitUpdate(baseLink.code, resolveEditDomainId(baseLink), built.payload, draft);
       return;
     }
 
@@ -545,8 +555,9 @@ function LinkFormInner({
     setFormError(null);
     setExpiresAtError(null);
     try {
-      const latest = await fetchLinkDetail(orgId, baseLink.code, undefined, baseLink.domain_id);
-      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code, baseLink.domain_id), latest);
+      const targetDomainId = resolveEditDomainId(baseLink);
+      const latest = await fetchLinkDetail(orgId, baseLink.code, undefined, targetDomainId);
+      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code, targetDomainId), latest);
       setBaseLink(latest);
       reset({
         url: latest.url,
@@ -570,10 +581,12 @@ function LinkFormInner({
     if (!baseLink || !conflictDraft) return;
     setPullingLatest(true);
     try {
+      const targetDomainId = resolveEditDomainId(baseLink);
       const latest = conflictRefreshed
         ? baseLink
-        : await fetchLinkDetail(orgId, baseLink.code, undefined, baseLink.domain_id);
-      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code, baseLink.domain_id), latest);
+        : await fetchLinkDetail(orgId, baseLink.code, undefined, targetDomainId);
+      const latestDomainId = resolveEditDomainId(latest);
+      queryClient.setQueryData(linkKeys.detail(orgId, latest.code, latestDomainId), latest);
       setBaseLink(latest);
       const built = buildValidatedEditPayload(conflictDraft, latest, setError, setExpiresAtError);
       if (!built.ok) {
@@ -583,7 +596,7 @@ function LinkFormInner({
         }
         return;
       }
-      await submitUpdate(latest.code, latest.domain_id, built.payload, conflictDraft);
+      await submitUpdate(latest.code, latestDomainId, built.payload, conflictDraft);
     } catch (err) {
       setFormError(formErrorFrom(err));
     } finally {

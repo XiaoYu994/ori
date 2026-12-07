@@ -64,7 +64,7 @@ interface LinkCardProps {
   selected?: boolean;
   selectionDisabled?: boolean;
   selectedTagIds?: number[];
-  onToggleSelect?: (code: string, shiftKey?: boolean) => void;
+  onToggleSelect?: (link: AdminLink, shiftKey?: boolean) => void;
   onTagClick?: (tagId: number) => void;
   onEdit: (link: AdminLink) => void;
   onShowQRCode: (link: AdminLink) => void;
@@ -137,7 +137,7 @@ export function LinkCard({
     }
     if (selectable && selectionMode) {
       if (!selectionDisabled || selected) {
-        onToggleSelect?.(link.code, e.shiftKey);
+        onToggleSelect?.(link, e.shiftKey);
       }
       return;
     }
@@ -171,13 +171,15 @@ export function LinkCard({
       type="button"
       role="checkbox"
       aria-checked={selected}
-      aria-label={`选择短链 ${link.code}`}
+      aria-label={
+        link.domain_host ? `选择短链 ${link.domain_host}/${link.code}` : `选择短链 ${link.code}`
+      }
       data-no-card-nav
       disabled={selectionDisabled && !selected}
       title={selected ? '取消选择' : '点击多选（按住 Shift 可区间连选）'}
       onClick={(e) => {
         e.stopPropagation();
-        onToggleSelect?.(link.code, e.shiftKey);
+        onToggleSelect?.(link, e.shiftKey);
       }}
       className="group/stamp relative inline-flex shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
     >
