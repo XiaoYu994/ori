@@ -46,6 +46,8 @@ data:
     redirector:
       addr: ":8080"
       ops_addr: ":9090"
+      # 声明平台默认短链域名（与下方 console.public_base_url 保持同步）：默认域仅走 /r/{code}，并允许已验证租户自定义域名走根路径 /{code}。
+      public_hosts: ["s.example.com"]
       # 保持为 max_open_conns 的 80%，预留 2 个连接给异步点击写入与探活。
       cache_miss_concurrency: 8
       access_log_sample_rate: 0.01

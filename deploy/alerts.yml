@@ -39,13 +39,13 @@ groups:
 
       - alert: OriRedirectHighLatency
         expr: |
-          histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job="redirector",route="GET /r/{code}"}[5m]))) > 0.2
+          histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job="redirector",route=~"GET (/r)?/\\{code\\}"}[5m]))) > 0.2
         for: 2m
         labels:
           severity: warning
         annotations:
           summary: 跳转接口 P99 延迟高于 200ms
-          description: redirector GET /r/{code} 5 分钟内 P99 超过 200ms，排查缓存命中率或 PostgreSQL 延迟。
+          description: redirector 跳转路由（GET /r/{code} 与自定义域 GET /{code}）5 分钟内 P99 超过 200ms，排查缓存命中率或 PostgreSQL 延迟。
 
       - alert: OriOverviewHighLatency
         expr: |
@@ -180,13 +180,22 @@ groups:
           description: 周期任务 {{ $labels.task }} 最近 15 分钟出现 {{ $labels.result }}，请排查 worker 日志与数据库状态。
 
       - alert: OriPeriodicTaskStale
-        expr: ori_periodic_task_last_success_timestamp_seconds > 0 and (time() - ori_periodic_task_last_success_timestamp_seconds) > 7200
+        # 阈值取 max(2 × 任务调度周期, 2h)，适配 DEMO_RESET_INTERVAL=6h 与自定义 cleanup_interval > 2h；
+        # 滚动升级遇到尚未暴露 ori_periodic_task_interval_seconds 的旧 worker 时自动回退 7200s，避免告警静默。
+        expr: |
+          (time() - (ori_periodic_task_last_success_timestamp_seconds > 0))
+          >
+          (
+            clamp_min(2 * ori_periodic_task_interval_seconds, 7200)
+            or
+            (ori_periodic_task_last_success_timestamp_seconds * 0 + 7200)
+          )
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: 周期维护任务长时间未成功
-          description: 周期任务 {{ $labels.task }} 已超过 2 小时无成功完成记录。
+          description: 周期任务 {{ $labels.task }} 已超过 max(2 × 调度周期, 2 小时) 无成功完成记录。
 
       - alert: OriJobReapedSpike
         expr: sum by (kind) (increase(ori_jobs_reaped_total[15m])) > 5

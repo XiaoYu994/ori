@@ -264,6 +264,9 @@ services:
     profiles: ["local-db"]
     image: redis:7-alpine
     restart: unless-stopped
+    # 通过容器环境变量注入 REDISCLI_AUTH，避免在 CMD-SHELL 中拼接宿主机 REDIS_PASSWORD 触发引号/美元符/反引号/反斜杠转义问题。
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required for local-db}
     command:
       - redis-server
       - --appendonly
@@ -275,7 +278,8 @@ services:
       - --requirepass
       - ${REDIS_PASSWORD:?REDIS_PASSWORD is required for local-db}
     healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      # exec 形式跳过 shell 展开；-e 保证 redis:7-alpine 在 NOAUTH/WRONGPASS 等命令错误时返回非零退出码而非误报健康。
+      test: ["CMD", "redis-cli", "-e", "ping"]
       interval: 5s
       timeout: 3s
       retries: 12

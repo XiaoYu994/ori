@@ -89,13 +89,13 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(rate(ori_http_requests_total{job=\"redirector\",route=\"GET /r/{code}\",instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "跳转 QPS (GET /r/{code})",
+          "expr": "sum(rate(ori_http_requests_total{job=\"redirector\",route=~\"GET (/r)?/\\\\{code\\\\}\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "跳转 QPS (GET /r/{code} | /{code})",
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "跳转 QPS (GET /r/{code})",
+      "title": "跳转 QPS (GET /r/{code} | /{code})",
       "type": "stat"
     },
     {
@@ -160,7 +160,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=\"GET /r/{code}\",instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=~\"GET (/r)?/\\\\{code\\\\}\",instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "跳转 P99 延迟",
           "range": true,
           "refId": "A"
@@ -866,7 +866,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=\"GET /r/{code}\",instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=~\"GET (/r)?/\\\\{code\\\\}\",instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "P50",
           "range": true,
           "refId": "A"
@@ -877,7 +877,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=\"GET /r/{code}\",instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=~\"GET (/r)?/\\\\{code\\\\}\",instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "P95",
           "range": true,
           "refId": "B"
@@ -888,13 +888,13 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=\"GET /r/{code}\",instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(ori_http_request_duration_seconds_bucket{job=\"redirector\",route=~\"GET (/r)?/\\\\{code\\\\}\",instance=~\"$instance\"}[$__rate_interval])))",
           "legendFormat": "P99",
           "range": true,
           "refId": "C"
         }
       ],
-      "title": "Redirector GET /r/{code} 延迟分位",
+      "title": "Redirector 跳转路由延迟分位 (GET /r/{code} | /{code})",
       "type": "timeseries"
     },
     {
@@ -1765,7 +1765,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "优化后实测基线约 5.4 KB/req（含 net/http + go-redis）；仅在 GET /r/{code} 超过 10 req/s 时绘制，过滤空载 /metrics 抓取分配噪声",
+      "description": "优化后实测基线约 5.4 KB/req（含 net/http + go-redis）；仅在跳转路由（GET /r/{code} | /{code}）超过 10 req/s 时绘制，过滤空载 /metrics 抓取分配噪声",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1822,7 +1822,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(rate(go_memstats_alloc_bytes_total{job=\"redirector\",instance=~\"$instance\"}[$__rate_interval])) / (sum(rate(ori_http_requests_total{job=\"redirector\",route=\"GET /r/{code}\",instance=~\"$instance\"}[$__rate_interval])) > 10)",
+          "expr": "sum(rate(go_memstats_alloc_bytes_total{job=\"redirector\",instance=~\"$instance\"}[$__rate_interval])) / (sum(rate(ori_http_requests_total{job=\"redirector\",route=~\"GET (/r)?/\\\\{code\\\\}\",instance=~\"$instance\"}[$__rate_interval])) > 10)",
           "legendFormat": "redirector B/req",
           "range": true,
           "refId": "A"

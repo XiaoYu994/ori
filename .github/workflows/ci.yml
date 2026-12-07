@@ -32,7 +32,15 @@ jobs:
           install-only: true
       - run: make verify
       - run: make shellcheck
-      - run: python3 -m unittest discover -s deploy/alertmanager -p 'test_*.py' && python3 -m unittest discover -s scripts -p 'test_*.py'
+      # deploy-check 依赖 PyYAML（供 Alertmanager / alerts.yml 校验，CI 环境下缺包会直接失败）与 kubectl（Kustomize 渲染）。
+      - name: Ensure deploy-check prerequisites
+        run: |
+          if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+          python3 -c 'import yaml'
+          command -v kubectl >/dev/null 2>&1
+      - run: make deploy-check
 
   integration:
     name: integration
