@@ -41,7 +41,7 @@ install-lint: ## 安装与 CI 一致的 golangci-lint 到 GOPATH/bin
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 install-hooks: ## 安装本地 Git Hooks 工具 lefthook 并注册钩子
-	go install github.com/evilmartians/lefthook@$(LEFTHOOK_VERSION)
+	go install github.com/evilmartians/lefthook/v2@$(LEFTHOOK_VERSION)
 	lefthook install
 
 check-air:
