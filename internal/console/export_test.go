@@ -39,8 +39,8 @@ func NewFakeIdempotencyStoreForTest() IdempotencyStore {
 }
 
 // ComputeIdempotencyRequestHashForTest 供 console_test 跨包契约测试构造并发 in-progress 幂等记录。
-func ComputeIdempotencyRequestHashForTest(method, routePattern string, body []byte) []byte {
-	return computeIdempotencyRequestHash(method, routePattern, body)
+func ComputeIdempotencyRequestHashForTest(method, routePattern, rawQuery string, body []byte) []byte {
+	return computeIdempotencyRequestHash(method, routePattern, rawQuery, body)
 }
 
 // NewFullContractMuxForTest 构造挂载全部核心路由、额外登录方式与业务模块的测试路由表，供跨包契约测试校验。

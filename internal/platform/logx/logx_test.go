@@ -369,6 +369,65 @@ func TestRedactTextInTintModePreservesErrorFormatting(t *testing.T) {
 	}
 }
 
+func TestReplaceAttrScrubsArbitraryErrorAndStringSecretsWithZeroAllocHotpath(t *testing.T) {
+	var buf bytes.Buffer
+	logger, _ := New(&buf, Options{Format: FormatJSON, Level: slog.LevelInfo})
+
+	logger.Warn("audit",
+		"cause", errors.New("dial redis://:causepass@redis:6379/0 failed with oris_cause123"),
+		"rollback_err", errors.New("upstream rejected Bearer cause-bearer-tok"),
+		"raw_api_msg", "rejected orik_plain123 and oris_plain456 and orii_plain789 and whsec_plain012",
+		"raw_auth_msg", "header was bEaReR mixed-case-jwt",
+		"cache", "l1_hit",
+		"err_code", "LINK_NOT_FOUND",
+		"route", "GET /r/{code}",
+	)
+
+	raw := buf.String()
+	for _, secret := range []string{
+		"causepass", "oris_cause123", "cause-bearer-tok",
+		"orik_plain123", "oris_plain456", "orii_plain789", "whsec_plain012", "mixed-case-jwt",
+	} {
+		if strings.Contains(raw, secret) {
+			t.Errorf("log leaked secret %q: %s", secret, raw)
+		}
+	}
+
+	entry := decodeSingleJSON(t, buf.Bytes())
+	if cause, _ := entry["cause"].(string); !strings.Contains(cause, "redis://:xxxxx@redis:6379/0") || !strings.Contains(cause, Redacted) {
+		t.Errorf("cause = %q, want redacted url and token", cause)
+	}
+	if rb, _ := entry["rollback_err"].(string); !strings.Contains(rb, "Bearer "+Redacted) {
+		t.Errorf("rollback_err = %q, want redacted Bearer", rb)
+	}
+	if rawAuth, _ := entry["raw_auth_msg"].(string); rawAuth != "header was Bearer "+Redacted {
+		t.Errorf("raw_auth_msg = %q, want redacted Bearer", rawAuth)
+	}
+	if entry["cache"] != "l1_hit" || entry["err_code"] != "LINK_NOT_FOUND" || entry["route"] != "GET /r/{code}" {
+		t.Errorf("hotpath normal strings altered: %+v", entry)
+	}
+
+	// 热路径常见字符串属性必须零堆分配，不触发 strings.ToLower 或正则替换。
+	hotAttrs := []slog.Attr{
+		slog.String("cache", "l1_hit"),
+		slog.String("err_code", "LINK_NOT_FOUND"),
+		slog.String("route", "GET /r/{code}"),
+		slog.String("action", "link.redirect"),
+		slog.String("detail", "bearer_without_space"),
+	}
+	for _, attr := range hotAttrs {
+		allocs := testing.AllocsPerRun(100, func() {
+			got := replaceAttr(nil, attr)
+			if got.Value.String() != attr.Value.String() {
+				t.Fatalf("replaceAttr mutated hotpath attr %v -> %v", attr, got)
+			}
+		})
+		if allocs != 0 {
+			t.Errorf("replaceAttr(%s=%q) allocs = %v, want 0", attr.Key, attr.Value.String(), allocs)
+		}
+	}
+}
+
 func TestRedactURLAndURLHost(t *testing.T) {
 	if got := RedactSecret(""); got != "" {
 		t.Errorf("RedactSecret empty = %q, want empty", got)

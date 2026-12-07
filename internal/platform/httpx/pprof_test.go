@@ -18,7 +18,8 @@ import (
 )
 
 func TestPprofHandler(t *testing.T) {
-	h := PprofHandler()
+	h, stop := NewDebugHandler(DebugOptions{})
+	defer stop()
 	tests := []struct {
 		name string
 		path string
@@ -54,9 +55,11 @@ func TestOperationalHandlerDoesNotServePprof(t *testing.T) {
 }
 
 func TestDebugHandlerLogLevelAndAudit(t *testing.T) {
-	t.Run("PprofHandler without levelVar returns 404 on log level endpoint", func(t *testing.T) {
+	t.Run("NewDebugHandler without levelVar returns 404 on log level endpoint", func(t *testing.T) {
+		h, stop := NewDebugHandler(DebugOptions{})
+		defer stop()
 		rec := httptest.NewRecorder()
-		PprofHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/log/level", nil))
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/log/level", nil))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("GET /debug/log/level = %d, want 404", rec.Code)
 		}

@@ -72,7 +72,7 @@ const (
 	idempotencyPersistTimeout = 5 * time.Second
 )
 
-var idempotencyReplayHeaderWhitelist = []string{"Content-Type", "Location", "ETag"}
+var idempotencyReplayHeaderWhitelist = []string{"Content-Type", "Location", "ETag", "X-Content-Type-Options"}
 
 // IdempotencyStore 定义管理进程写接口幂等性所需的持久化能力。
 type IdempotencyStore interface {
@@ -93,11 +93,13 @@ func validIdempotencyKey(key string) bool {
 	return true
 }
 
-func computeIdempotencyRequestHash(method, routePattern string, body []byte) []byte {
+func computeIdempotencyRequestHash(method, routePattern, rawQuery string, body []byte) []byte {
 	h := sha256.New()
 	_, _ = h.Write([]byte(method))
 	_, _ = h.Write([]byte{'\n'})
 	_, _ = h.Write([]byte(routePattern))
+	_, _ = h.Write([]byte{'\n'})
+	_, _ = h.Write([]byte(rawQuery))
 	_, _ = h.Write([]byte{'\n'})
 	_, _ = h.Write(body)
 	return h.Sum(nil)
@@ -185,7 +187,7 @@ func requireIdempotencyWithLimit(
 		}
 
 		keySum := sha256.Sum256([]byte(rawKey))
-		reqHash := computeIdempotencyRequestHash(r.Method, routePattern, body)
+		reqHash := computeIdempotencyRequestHash(r.Method, routePattern, r.URL.RawQuery, body)
 
 		beginRes, err := store.BeginIdempotency(r.Context(), IdempotencyBeginParams{
 			ScopeKind:   scope,
@@ -220,6 +222,9 @@ func requireIdempotencyWithLimit(
 				if val := beginRes.Response.Headers[name]; val != "" {
 					w.Header().Set(name, val)
 				}
+			}
+			if w.Header().Get("X-Content-Type-Options") == "" {
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 			}
 			w.Header().Set(IdempotencyReplayedHeader, "true")
 			w.WriteHeader(beginRes.Response.StatusCode)

@@ -527,12 +527,12 @@ func newOIDCSeamHandler(t *testing.T, ctx context.Context, store *Store) (*fakeo
 
 func loginViaFakeOIDC(t *testing.T, handler http.Handler) (*http.Cookie, int64, string) {
 	t.Helper()
-	return loginViaProvider(t, handler, "/api/v1/auth/oidc/login", identityapi.OIDCFlowCookieName)
+	return loginViaProvider(t, handler, "/api/v1/auth/oidc/login", "ori_oidc_flow")
 }
 
 func loginViaFakeGitHub(t *testing.T, handler http.Handler) (*http.Cookie, int64, string) {
 	t.Helper()
-	return loginViaProvider(t, handler, "/api/v1/auth/github/login", identityapi.GitHubFlowCookieName)
+	return loginViaProvider(t, handler, "/api/v1/auth/github/login", "ori_github_flow")
 }
 
 func loginViaProvider(t *testing.T, handler http.Handler, loginPath, flowCookieName string) (*http.Cookie, int64, string) {
@@ -925,7 +925,7 @@ func TestHTTPDirectInvitationPhoneOTPAndOIDCReturnTo(t *testing.T) {
 	}
 	var flowCookie *http.Cookie
 	for _, c := range loginRec.Result().Cookies() {
-		if c.Name == identityapi.OIDCFlowCookieName {
+		if c.Name == "ori_oidc_flow" {
 			flowCookie = c
 		}
 	}
@@ -1244,7 +1244,7 @@ func TestHTTPAccountSettingsMultiIdentityAndSessions(t *testing.T) {
 
 	var ghFlowCookie *http.Cookie
 	for _, c := range linkRec.Result().Cookies() {
-		if c.Name == identityapi.GitHubFlowCookieName {
+		if c.Name == "ori_github_flow" {
 			ghFlowCookie = c
 		}
 	}
@@ -1289,7 +1289,7 @@ func TestHTTPAccountSettingsMultiIdentityAndSessions(t *testing.T) {
 	_ = json.Unmarshal(bobLinkRec.Body.Bytes(), &bobLinkResp)
 	var bobFlowCookie *http.Cookie
 	for _, c := range bobLinkRec.Result().Cookies() {
-		if c.Name == identityapi.GitHubFlowCookieName {
+		if c.Name == "ori_github_flow" {
 			bobFlowCookie = c
 		}
 	}

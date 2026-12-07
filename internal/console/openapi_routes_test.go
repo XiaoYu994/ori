@@ -1017,7 +1017,7 @@ func TestOpenAPILiveHTTPResponsesConformToSchemas(t *testing.T) {
 		ScopeID:     1,
 		MethodRoute: "POST /api/v1/links",
 		KeyHash:     inProgHash[:],
-		RequestHash: console.ComputeIdempotencyRequestHashForTest(http.MethodPost, "POST /api/v1/links", []byte(linkPayload)),
+		RequestHash: console.ComputeIdempotencyRequestHashForTest(http.MethodPost, "POST /api/v1/links", "", []byte(linkPayload)),
 		LeaseTTL:    30 * time.Second,
 	})
 	recInProg, bodyInProg := doJSON(http.MethodPost, "/api/v1/links", linkPayload, [2]string{console.IdempotencyHeader, inProgKey})

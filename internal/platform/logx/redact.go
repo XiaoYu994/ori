@@ -167,10 +167,10 @@ func RedactText(s string) string {
 		return ""
 	}
 	hasScheme := strings.Contains(s, "://")
-	hasUnderscore := strings.IndexByte(s, '_') >= 0
+	hasOriToken := containsOriTokenPrefix(s)
 	hasQuery := strings.ContainsAny(s, "?&") && strings.IndexByte(s, '=') >= 0
 	hasBearer := containsBearerFold(s)
-	if !hasScheme && !hasUnderscore && !hasQuery && !hasBearer {
+	if !hasScheme && !hasOriToken && !hasQuery && !hasBearer {
 		return s
 	}
 
@@ -184,17 +184,49 @@ func RedactText(s string) string {
 	if hasBearer {
 		out = bearerTokenPattern.ReplaceAllString(out, "Bearer "+Redacted)
 	}
-	if hasUnderscore {
+	if hasOriToken {
 		out = oriTokenPattern.ReplaceAllString(out, Redacted)
 	}
 	return out
 }
 
-func containsBearerFold(s string) bool {
-	if len(s) < len("bearer ") {
+func containsOriTokenPrefix(s string) bool {
+	if strings.IndexByte(s, '_') < 0 {
 		return false
 	}
-	return strings.Contains(strings.ToLower(s), "bearer")
+	return strings.Contains(s, "orik_") ||
+		strings.Contains(s, "oris_") ||
+		strings.Contains(s, "orii_") ||
+		strings.Contains(s, "whsec_")
+}
+
+// containsBearerFold 零分配 ASCII 大小写无关检测 s 是否包含 "bearer" 后跟空白字符，
+// 避免 strings.ToLower 对含大写字母的热路径字符串（如 LINK_NOT_FOUND）产生堆分配。
+func containsBearerFold(s string) bool {
+	const needle = "bearer"
+	if len(s) < len(needle)+1 {
+		return false
+	}
+	limit := len(s) - len(needle) - 1
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != 'b' && c != 'B' {
+			continue
+		}
+		if (s[i+1]|0x20) == 'e' &&
+			(s[i+2]|0x20) == 'a' &&
+			(s[i+3]|0x20) == 'r' &&
+			(s[i+4]|0x20) == 'e' &&
+			(s[i+5]|0x20) == 'r' &&
+			isASCIIWhitespace(s[i+6]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
 }
 
 func isSensitiveQueryParam(k string) bool {
@@ -274,9 +306,10 @@ func isScalarMetadataKind(k slog.Kind) bool {
 
 /*
 replaceAttr 作为 slog.HandlerOptions.ReplaceAttr 的全局脱敏防线：
-1. 键名级：按归一化关键字拦截密码/密钥/令牌/会话/CSRF 等字段，放行缓存键 "key" 与数值/布尔元数据字段；
-2. URL 类键名：走 RedactURL 保留安全参数并隐藏 userinfo 密码与敏感 query；
-3. 值级纵深：对 "err"/"error" 与含 URL 模式的字符串清除意外泄漏的内置令牌、Bearer 与连接串凭据。
+ 1. 键名级：按归一化关键字拦截密码/密钥/令牌/会话/CSRF 等字段，放行缓存键 "key" 与数值/布尔元数据字段；
+ 2. URL 类键名：走 RedactURL 保留安全参数并隐藏 userinfo 密码与敏感 query；
+ 3. 值级纵深：对任意键名的 error 值以及含 URL 模式、内置令牌前缀（orik_/oris_/orii_/whsec_）或 Bearer 凭据的字符串做脱敏，
+    热路径普通字符串走零分配快速判断直接放行。
 */
 func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 	if a.Value.Kind() == slog.KindGroup {
@@ -310,19 +343,11 @@ func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 		return a
 	}
 
-	if kn == "err" || kn == "error" {
-		switch a.Value.Kind() {
-		case slog.KindString:
-			orig := a.Value.String()
+	if a.Value.Kind() == slog.KindAny {
+		if err, ok := a.Value.Any().(error); ok && err != nil {
+			orig := err.Error()
 			if scrubbed := RedactText(orig); scrubbed != orig {
-				return slog.String(a.Key, scrubbed)
-			}
-		case slog.KindAny:
-			if err, ok := a.Value.Any().(error); ok && err != nil {
-				orig := err.Error()
-				if scrubbed := RedactText(orig); scrubbed != orig {
-					return slog.Any(a.Key, redactedError(scrubbed))
-				}
+				return slog.Any(a.Key, redactedError(scrubbed))
 			}
 		}
 		return a
@@ -330,7 +355,10 @@ func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 
 	if a.Value.Kind() == slog.KindString {
 		orig := a.Value.String()
-		if strings.Contains(orig, "://") {
+		if kn == "err" || kn == "error" ||
+			strings.Contains(orig, "://") ||
+			containsOriTokenPrefix(orig) ||
+			containsBearerFold(orig) {
 			if scrubbed := RedactText(orig); scrubbed != orig {
 				return slog.String(a.Key, scrubbed)
 			}

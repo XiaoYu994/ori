@@ -20,7 +20,7 @@ func FuzzRightmostForwardedIP(f *testing.F) {
 	f.Add("::1")
 	f.Add("::ffff:192.0.2.1")
 	f.Fuzz(func(t *testing.T, header string) {
-		got, ok := rightmostForwardedIP(header)
+		got, ok, _ := scanRightmostForwardedIP(header)
 		field, has := rightmostNonEmpty(header)
 		if !has {
 			if ok || got != "" {
@@ -45,7 +45,7 @@ func FuzzRightmostForwardedIP(f *testing.F) {
 func BenchmarkRightmostForwardedIP(b *testing.B) {
 	const header = "203.0.113.9, 10.0.0.1"
 	for range b.N {
-		if _, ok := rightmostForwardedIP(header); !ok {
+		if _, ok, _ := scanRightmostForwardedIP(header); !ok {
 			b.Fatal("want ok")
 		}
 	}

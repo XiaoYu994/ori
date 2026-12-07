@@ -110,8 +110,8 @@ func ValidAuthMethodID(id string) bool {
 
 /*
 ValidateReturnTo 只允许空串或站内前端相对路径，防止开放重定向攻击。
-拒绝协议相对路径（//evil.com）、反斜杠、控制字符、百分号编码绕过（如 /%72/、/%2e%2e/、/%2f），
-以及指向 /api/ 或 /r/ 的路径。
+拒绝协议相对路径（//evil.com）、反斜杠、控制字符、fragment（#，避免 net/http.Redirect 仅按 ? 切分导致 path.Clean 穿越）、
+百分号编码绕过（如 /%72/、/%2e%2e/、/%2f、/%23），以及清洗后指向 /api/ 或 /r/ 的路径。
 */
 func ValidateReturnTo(raw string) (string, bool) {
 	if raw == "" {
@@ -122,7 +122,7 @@ func ValidateReturnTo(raw string) (string, bool) {
 	}
 	for i := range len(raw) {
 		c := raw[i]
-		if c < 0x20 || c == 0x7f || c == '\\' {
+		if c < 0x20 || c == 0x7f || c == '\\' || c == '#' {
 			return "", false
 		}
 	}
@@ -131,8 +131,9 @@ func ValidateReturnTo(raw string) (string, bool) {
 		return "", false
 	}
 
+	// 与 net/http.Redirect 一致仅按 '?' 拆分路径，避免 fragment 与 '..' 组合在 path.Clean 时绕过前缀黑名单。
 	pathOnly := raw
-	if idx := strings.IndexAny(pathOnly, "?#"); idx >= 0 {
+	if idx := strings.IndexByte(pathOnly, '?'); idx >= 0 {
 		pathOnly = pathOnly[:idx]
 	}
 	if !hasSafePercentEscapes(pathOnly) {
@@ -144,7 +145,7 @@ func ValidateReturnTo(raw string) (string, bool) {
 	}
 	for i := range len(unescaped) {
 		c := unescaped[i]
-		if c < 0x20 || c == 0x7f || c == '\\' {
+		if c < 0x20 || c == 0x7f || c == '\\' || c == '#' {
 			return "", false
 		}
 	}
@@ -168,7 +169,7 @@ func hasSafePercentEscapes(p string) bool {
 			return false
 		}
 		b := byte(v)
-		if b < 0x20 || b == 0x7f || b == '/' || b == '\\' || b == '.' || b == '%' {
+		if b < 0x20 || b == 0x7f || b == '/' || b == '\\' || b == '.' || b == '%' || b == '#' {
 			return false
 		}
 		i += 2

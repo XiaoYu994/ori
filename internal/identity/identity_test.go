@@ -213,6 +213,9 @@ func TestNormalizeEmail(t *testing.T) {
 		{name: "angle brackets rejected", in: "<alice@example.com>", wantErr: true},
 		{name: "internal space rejected", in: "alice smith@example.com", wantErr: true},
 		{name: "control char rejected", in: "alice\n@example.com", wantErr: true},
+		{name: "rfc5321 max 254 bytes accepted", in: strings.Repeat("a", 242) + "@example.com", want: strings.Repeat("a", 242) + "@example.com"},
+		{name: "255 bytes rejected", in: strings.Repeat("a", 243) + "@example.com", wantErr: true},
+		{name: "260 bytes rejected", in: strings.Repeat("a", 248) + "@example.com", wantErr: true},
 		{name: "too long", in: strings.Repeat("a", 310) + "@example.com", wantErr: true},
 	}
 	for _, tt := range tests {

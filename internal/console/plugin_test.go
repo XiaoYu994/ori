@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -265,6 +266,59 @@ func (m *stubReturnToAuthMethod) RegisterRoutes(tk AuthToolkit) {
 	}))
 }
 
+func TestValidateReturnTo(t *testing.T) {
+	validCases := []string{
+		"",
+		"/",
+		"/links",
+		"/orgs/1/links?page=2&q=hello",
+		"/invitations/accept?token=orii_abc",
+		"/search/%E4%B8%AD%E6%96%87",
+	}
+	for _, raw := range validCases {
+		got, ok := ValidateReturnTo(raw)
+		if !ok || got != raw {
+			t.Errorf("ValidateReturnTo(%q) = (%q, %v), want (%q, true)", raw, got, ok, raw)
+		}
+	}
+
+	invalidCases := []string{
+		"//evil.com",
+		"https://evil.com",
+		"javascript:alert(1)",
+		`/\evil.com`,
+		"/links#section",
+		"/links?page=1#top",
+		"/x#a/../r/evil",
+		"/x#a/../api/v1/me",
+		"/x%23a/../r/evil",
+		"/x/../r/evil",
+		"/x/../api/v1/me",
+		"/r",
+		"/r/AbC123xy",
+		"/R/AbC123xy",
+		"/r?x=1",
+		"/api",
+		"/api/v1/me",
+		"/API/v1/me",
+		"/%72/AbC123xy",
+		"/%52/AbC123xy",
+		"/%61pi/v1/me",
+		"/a/%2e%2e/r/AbC123xy",
+		"/%2f/evil.com",
+		"/%5cevil.com",
+		"/%23top",
+		"/%ZZ",
+		"/links\nSet-Cookie: a=1",
+		"/" + strings.Repeat("a", maxReturnToBytes),
+	}
+	for _, raw := range invalidCases {
+		if got, ok := ValidateReturnTo(raw); ok || got != "" {
+			t.Errorf("ValidateReturnTo(%q) = (%q, %v), want (\"\", false)", raw, got, ok)
+		}
+	}
+}
+
 func TestIssueSessionRejectsInvalidReturnTo(t *testing.T) {
 	sessions := &stubSessionStore{}
 	srv := New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), Options{
@@ -279,6 +333,11 @@ func TestIssueSessionRejectsInvalidReturnTo(t *testing.T) {
 		"https://evil.com",
 		"/api/v1/me",
 		"/r/AbC123xy",
+		"/x#a/../r/evil",
+		"/x#a/../api/v1/me",
+		"/links#section",
+		"/links?q=1#a/../r/evil",
+		"/x%23a/../r/evil",
 		"/%72/AbC123xy",
 		"/%52/AbC123xy",
 		"/%61pi/v1/me",
@@ -293,11 +352,96 @@ func TestIssueSessionRejectsInvalidReturnTo(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("return_to=%q status = %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
 		}
+		if loc := rec.Header().Get("Location"); loc != "" {
+			t.Errorf("return_to=%q set Location=%q on 400", bad, loc)
+		}
 		if findCookie(rec.Result().Cookies(), SessionCookieName) != nil {
 			t.Errorf("return_to=%q issued ori_session cookie on 400", bad)
 		}
 	}
 	if sessions.calls != 0 {
 		t.Fatalf("sessions.calls = %d, want 0 when return_to is invalid", sessions.calls)
+	}
+
+	// 合法站内路径应正常经 http.Redirect 302 跳转并签发会话 Cookie。
+	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/return-to-probe/verify?return_to="+url.QueryEscape("/orgs/1/links?page=2"), nil)
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusFound || okRec.Header().Get("Location") != "/orgs/1/links?page=2" {
+		t.Fatalf("valid return_to = %d Location=%q, want 302 /orgs/1/links?page=2", okRec.Code, okRec.Header().Get("Location"))
+	}
+	if findCookie(okRec.Result().Cookies(), SessionCookieName) == nil || sessions.calls != 1 {
+		t.Fatalf("valid return_to did not issue session: calls=%d", sessions.calls)
+	}
+}
+
+type stubMappedAuthMethod struct {
+	mapper *ErrorMapper
+}
+
+func (m *stubMappedAuthMethod) Descriptor() AuthMethodDescriptor {
+	return AuthMethodDescriptor{ID: "mapped-probe", Kind: AuthFlowEmailOTP}
+}
+
+func (m *stubMappedAuthMethod) SecureCookies() bool       { return false }
+func (m *stubMappedAuthMethod) ErrorMapper() *ErrorMapper { return m.mapper }
+
+func (m *stubMappedAuthMethod) RegisterRoutes(tk AuthToolkit) {
+	tk.Mux.Handle("POST /api/v1/auth/mapped-probe/verify", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tk.Issuer.IssueSession(w, r, identity.ExternalIdentity{
+			Issuer:  identity.EmailIssuer,
+			Subject: "alice@example.com",
+		}, IssueSessionOptions{})
+	}))
+}
+
+func TestIssueSessionMapsDomainErrorsViaWriteMappedError(t *testing.T) {
+	mapper := NewErrorMapper(func(err error) (*httpx.APIError, bool) {
+		if errors.Is(err, identity.ErrInvalidExternalIdentity) {
+			return httpx.NewAPIError(http.StatusBadRequest, "INVALID_EXTERNAL_IDENTITY", identity.ErrInvalidExternalIdentity.Error()), true
+		}
+		return nil, false
+	})
+
+	tests := []struct {
+		name       string
+		storeErr   error
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "module mapped ErrInvalidExternalIdentity returns 400",
+			storeErr:   identity.ErrInvalidExternalIdentity,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_EXTERNAL_IDENTITY",
+		},
+		{
+			name:       "core mapped ErrInvalidSessionTTL returns 400",
+			storeErr:   identity.ErrInvalidSessionTTL,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   CodeInvalidRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sessions := &stubSessionStore{err: tt.storeErr}
+			srv := New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), Options{
+				Authorizer:  identity.NewMapAuthorizer(),
+				Sessions:    sessions,
+				AuthMethods: []AuthMethod{&stubMappedAuthMethod{mapper: mapper}},
+			})
+			rec := httptest.NewRecorder()
+			srv.Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/mapped-probe/verify", nil))
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), `"code":"`+tt.wantCode+`"`) {
+				t.Errorf("body = %s, want code %s", rec.Body.String(), tt.wantCode)
+			}
+			if findCookie(rec.Result().Cookies(), SessionCookieName) != nil {
+				t.Errorf("unexpected ori_session cookie on %d", tt.wantStatus)
+			}
+		})
 	}
 }

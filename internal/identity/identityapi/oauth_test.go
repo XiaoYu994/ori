@@ -86,7 +86,7 @@ func TestOIDCLoginRedirectAndFlowCookie(t *testing.T) {
 				t.Fatalf("authorize query = %v, missing required OIDC/PKCE params", q1)
 			}
 
-			flowCookie := findCookie(rec1.Result().Cookies(), OIDCFlowCookieName)
+			flowCookie := findCookie(rec1.Result().Cookies(), oidcFlowCookieName)
 			if flowCookie == nil {
 				t.Fatal("missing flow cookie")
 			}
@@ -122,7 +122,7 @@ func TestOIDCCallbackSuccessCreatesSessionAndClearsFlowCookie(t *testing.T) {
 	if loginRec.Code != http.StatusFound {
 		t.Fatalf("login status = %d, want 302", loginRec.Code)
 	}
-	flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+	flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 	if flowCookie == nil {
 		t.Fatal("missing flow cookie")
 	}
@@ -169,7 +169,7 @@ func TestOIDCCallbackSuccessCreatesSessionAndClearsFlowCookie(t *testing.T) {
 		t.Errorf("session cookie = %+v, want HttpOnly/Secure/Lax/Path=/api//MaxAge=%d", sessCookie, wantMaxAge)
 	}
 
-	clearedFlow := findCookie(cookies, OIDCFlowCookieName)
+	clearedFlow := findCookie(cookies, oidcFlowCookieName)
 	if clearedFlow == nil || clearedFlow.MaxAge >= 0 || clearedFlow.Value != "" || clearedFlow.Path != oidcCallbackPath {
 		t.Errorf("flow cookie after callback = %+v, want deleted cookie", clearedFlow)
 	}
@@ -220,7 +220,7 @@ func TestOIDCCallbackRejectsTamperedAndInvalidFlows(t *testing.T) {
 
 			loginRec := httptest.NewRecorder()
 			handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-			flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+			flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 			if flowCookie == nil {
 				t.Fatal("missing flow cookie")
 			}
@@ -240,7 +240,7 @@ func TestOIDCCallbackRejectsTamperedAndInvalidFlows(t *testing.T) {
 			if sessCookie := findCookie(cbRec.Result().Cookies(), console.SessionCookieName); sessCookie != nil {
 				t.Errorf("unexpected session cookie set on failure: %+v", sessCookie)
 			}
-			cleared := findCookie(cbRec.Result().Cookies(), OIDCFlowCookieName)
+			cleared := findCookie(cbRec.Result().Cookies(), oidcFlowCookieName)
 			if tt.wantClear {
 				if cleared == nil || cleared.MaxAge >= 0 {
 					t.Errorf("flow cookie = %+v, want cleared", cleared)
@@ -264,7 +264,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 		if sessions.calls != 0 {
 			t.Errorf("sessions.calls = %d, want 0", sessions.calls)
 		}
-		if cleared := findCookie(rec.Result().Cookies(), OIDCFlowCookieName); cleared != nil {
+		if cleared := findCookie(rec.Result().Cookies(), oidcFlowCookieName); cleared != nil {
 			t.Errorf("missing cookie still wrote Set-Cookie: %+v", cleared)
 		}
 	})
@@ -273,7 +273,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 		sessions := &stubSessionStore{}
 		srv, _ := newOIDCTestServer(t, "http://127.0.0.1:8081/api/v1/auth/oidc/callback", sessions)
 		req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state=xyz", nil)
-		req.AddCookie(&http.Cookie{Name: OIDCFlowCookieName, Value: "not-valid-base64!!!"})
+		req.AddCookie(&http.Cookie{Name: oidcFlowCookieName, Value: "not-valid-base64!!!"})
 		rec := httptest.NewRecorder()
 		srv.Routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
@@ -293,7 +293,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		// 刚好到 10 分钟过期界限。
@@ -317,7 +317,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		loc, _ := url.Parse(loginRec.Header().Get("Location"))
 		state := loc.Query().Get("state")
 
@@ -340,7 +340,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		loc, _ := url.Parse(loginRec.Header().Get("Location"))
 		state := loc.Query().Get("state")
 
@@ -363,7 +363,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		headReq := httptest.NewRequest(http.MethodHead, callbackURL.RequestURI(), nil)
@@ -394,7 +394,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		cb1 := httptest.NewRequest(http.MethodGet, callbackURL.RequestURI(), nil)
@@ -434,7 +434,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		cbReq := httptest.NewRequest(http.MethodGet, callbackURL.RequestURI(), nil)
@@ -456,7 +456,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		bad := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state=not-this-login", nil)
@@ -466,7 +466,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 		if badRec.Code != http.StatusBadRequest {
 			t.Fatalf("mismatch status = %d, want 400", badRec.Code)
 		}
-		if cleared := findCookie(badRec.Result().Cookies(), OIDCFlowCookieName); cleared != nil {
+		if cleared := findCookie(badRec.Result().Cookies(), oidcFlowCookieName); cleared != nil {
 			t.Fatalf("mismatch cleared flow cookie: %+v", cleared)
 		}
 
@@ -486,7 +486,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		forged := *flowCookie
@@ -498,7 +498,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 		if badRec.Code != http.StatusBadRequest {
 			t.Fatalf("forged status = %d, want 400, body = %s", badRec.Code, badRec.Body.String())
 		}
-		if cleared := findCookie(badRec.Result().Cookies(), OIDCFlowCookieName); cleared != nil {
+		if cleared := findCookie(badRec.Result().Cookies(), oidcFlowCookieName); cleared != nil {
 			t.Fatalf("forged cookie cleared flow cookie: %+v", cleared)
 		}
 
@@ -518,7 +518,7 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 		fake.SetTamper(fakeoidc.Tamper{JWKSFailure: true})
 
@@ -529,8 +529,122 @@ func TestOIDCCallbackEdgeCases(t *testing.T) {
 		if cbRec.Code != http.StatusBadGateway {
 			t.Fatalf("status = %d, want 502, body = %s", cbRec.Code, cbRec.Body.String())
 		}
+		if !strings.Contains(cbRec.Body.String(), `"message":"identity provider unavailable"`) {
+			t.Errorf("502 body = %s, want sanitized message without upstream details", cbRec.Body.String())
+		}
 		if sessions.calls != 0 {
 			t.Errorf("sessions.calls = %d, want 0", sessions.calls)
+		}
+	})
+
+	t.Run("duplicate flow cookies rejected with 400 without clearing cookie or calling exchange", func(t *testing.T) {
+		client := &spyOAuthClient{
+			authURL: "https://idp.example/auth",
+			exchangeID: identity.ExternalIdentity{
+				Issuer:        "https://idp.example",
+				Subject:       "sub-1",
+				Email:         "alice@example.com",
+				EmailVerified: true,
+			},
+		}
+		sessions := &stubSessionStore{}
+		srv := console.New(selfServiceLogger(), 2*time.Second, newTestRegistry(), console.Options{
+			Authorizer:  identity.NewMapAuthorizer(),
+			Sessions:    sessions,
+			AuthMethods: []console.AuthMethod{mustOAuthMethod(t, "oidc", client)},
+		})
+		h := srv.Routes()
+
+		loginRec := httptest.NewRecorder()
+		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
+		if flowCookie == nil {
+			t.Fatal("missing flow cookie")
+		}
+		loc, _ := url.Parse(loginRec.Header().Get("Location"))
+		state := loc.Query().Get("state")
+
+		cbReq := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=ok&state="+url.QueryEscape(state), nil)
+		cbReq.AddCookie(flowCookie)
+		cbReq.AddCookie(&http.Cookie{Name: oidcFlowCookieName, Value: "second-cookie-value"})
+		cbRec := httptest.NewRecorder()
+		h.ServeHTTP(cbRec, cbReq)
+		if cbRec.Code != http.StatusBadRequest {
+			t.Fatalf("duplicate flow cookie status = %d %s, want 400", cbRec.Code, cbRec.Body.String())
+		}
+		if cleared := findCookie(cbRec.Result().Cookies(), oidcFlowCookieName); cleared != nil {
+			t.Fatalf("duplicate flow cookie unexpectedly cleared cookie: %+v", cleared)
+		}
+		if client.exchangeCalls != 0 || sessions.calls != 0 {
+			t.Fatalf("duplicate flow cookie side effects: exchange=%d sessions=%d, want 0/0", client.exchangeCalls, sessions.calls)
+		}
+	})
+
+	t.Run("exchange errors route through WriteMappedError without leaking upstream details", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			exchangeErr error
+			wantStatus  int
+			wantCode    string
+			forbidText  string
+		}{
+			{
+				name:        "wrapped provider unavailable hides internal host",
+				exchangeErr: fmt.Errorf("%w: dial tcp 10.2.3.4:443: secret-internal-host refused", identity.ErrProviderUnavailable),
+				wantStatus:  http.StatusBadGateway,
+				wantCode:    CodeProviderUnavailable,
+				forbidText:  "secret-internal-host",
+			},
+			{
+				name:        "context deadline exceeded returns 504",
+				exchangeErr: fmt.Errorf("%w: %w", identity.ErrProviderUnavailable, context.DeadlineExceeded),
+				wantStatus:  http.StatusGatewayTimeout,
+				wantCode:    console.CodeRequestTimeout,
+			},
+			{
+				name:        "nonce mismatch returns 401",
+				exchangeErr: fmt.Errorf("verify: %w", identity.ErrNonceMismatch),
+				wantStatus:  http.StatusUnauthorized,
+				wantCode:    CodeAuthenticationFailed,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				client := &spyOAuthClient{
+					authURL:     "https://idp.example/auth",
+					exchangeErr: tc.exchangeErr,
+				}
+				sessions := &stubSessionStore{}
+				srv := console.New(selfServiceLogger(), 2*time.Second, newTestRegistry(), console.Options{
+					Authorizer:  identity.NewMapAuthorizer(),
+					Sessions:    sessions,
+					AuthMethods: []console.AuthMethod{mustOAuthMethod(t, "oidc", client)},
+				})
+				h := srv.Routes()
+
+				loginRec := httptest.NewRecorder()
+				h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
+				flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
+				loc, _ := url.Parse(loginRec.Header().Get("Location"))
+				state := loc.Query().Get("state")
+
+				cbReq := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=ok&state="+url.QueryEscape(state), nil)
+				cbReq.AddCookie(flowCookie)
+				cbRec := httptest.NewRecorder()
+				h.ServeHTTP(cbRec, cbReq)
+				if cbRec.Code != tc.wantStatus {
+					t.Fatalf("status = %d %s, want %d", cbRec.Code, cbRec.Body.String(), tc.wantStatus)
+				}
+				if !strings.Contains(cbRec.Body.String(), `"code":"`+tc.wantCode+`"`) {
+					t.Errorf("body = %s, want code %s", cbRec.Body.String(), tc.wantCode)
+				}
+				if tc.forbidText != "" && strings.Contains(cbRec.Body.String(), tc.forbidText) {
+					t.Errorf("body leaked internal details %q: %s", tc.forbidText, cbRec.Body.String())
+				}
+				if sessions.calls != 0 {
+					t.Errorf("sessions.calls = %d, want 0", sessions.calls)
+				}
+			})
 		}
 	})
 }
@@ -618,7 +732,7 @@ func TestOIDCCallbackBrowserRedirectsErrorsToLogin(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 
 		req := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state=wrong-state", nil)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml")
@@ -633,7 +747,7 @@ func TestOIDCCallbackBrowserRedirectsErrorsToLogin(t *testing.T) {
 		if loc.Path != "/login" || loc.Query().Get("auth_error") != "invalid_state" || loc.Query().Get("provider") != "oidc" {
 			t.Fatalf("Location = %q, want invalid_state redirect", rec.Header().Get("Location"))
 		}
-		if cleared := findCookie(rec.Result().Cookies(), OIDCFlowCookieName); cleared != nil {
+		if cleared := findCookie(rec.Result().Cookies(), oidcFlowCookieName); cleared != nil {
 			t.Fatalf("state mismatch unexpectedly cleared flow cookie: %+v", cleared)
 		}
 		if sessions.calls != 0 {
@@ -649,7 +763,7 @@ func TestOIDCCallbackBrowserRedirectsErrorsToLogin(t *testing.T) {
 		const returnTo = "/invitations/accept?token=orii_x"
 		loginRec := httptest.NewRecorder()
 		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath+"?return_to="+url.QueryEscape(returnTo), nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		locAuth, _ := url.Parse(loginRec.Header().Get("Location"))
 		state := locAuth.Query().Get("state")
 
@@ -678,7 +792,7 @@ func TestOIDCCallbackBrowserRedirectsErrorsToLogin(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), OIDCFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
 		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 		fake.SetTamper(fakeoidc.Tamper{JWKSFailure: true})
 

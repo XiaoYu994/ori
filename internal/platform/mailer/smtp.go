@@ -207,7 +207,7 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 	client, err := smtp.NewClient(conn, s.cfg.Host)
 	if err != nil {
 		_ = conn.Close()
-		return classifySMTPError("smtp greeting", err)
+		return classifySMTPError(ctx, "smtp greeting", err)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -216,35 +216,35 @@ func (s *SMTPSender) Send(ctx context.Context, msg Message) error {
 			return fmt.Errorf("smtp starttls: server does not advertise STARTTLS")
 		}
 		if err := client.StartTLS(s.tlsConfig.Clone()); err != nil {
-			return classifySMTPError("smtp starttls", err)
+			return classifySMTPError(ctx, "smtp starttls", err)
 		}
 	}
 
 	if s.cfg.Username != "" {
 		auth := smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, s.cfg.Host)
 		if err := client.Auth(auth); err != nil {
-			return classifySMTPError("smtp auth", err)
+			return classifySMTPError(ctx, "smtp auth", err)
 		}
 	}
 
 	if err := client.Mail(s.fromAddr); err != nil {
-		return classifySMTPError("smtp MAIL FROM", err)
+		return classifySMTPError(ctx, "smtp MAIL FROM", err)
 	}
 	if err := client.Rcpt(toAddr); err != nil {
-		return classifySMTPError("smtp RCPT TO", err)
+		return classifySMTPError(ctx, "smtp RCPT TO", err)
 	}
 	w, err := client.Data()
 	if err != nil {
-		return classifySMTPError("smtp DATA", err)
+		return classifySMTPError(ctx, "smtp DATA", err)
 	}
 
 	payload := buildRFC5322PlainText(s.fromHeader, toHeader, subject, msg.Body, time.Now().UTC())
 	if _, err := w.Write(payload); err != nil {
 		_ = w.Close()
-		return classifySMTPError("smtp write body", err)
+		return classifySMTPError(ctx, "smtp write body", err)
 	}
 	if err := w.Close(); err != nil {
-		return classifySMTPError("smtp commit body", err)
+		return classifySMTPError(ctx, "smtp commit body", err)
 	}
 	// DATA 已经拿到 250 确认，邮件已入对端投递队列；QUIT 只是收尾礼貌挥手，
 	// 对端先断开或 deadline 刚好到点不应报错导致任务重试重复发信。
@@ -266,7 +266,10 @@ func (s *SMTPSender) dial(ctx context.Context, addr string) (net.Conn, error) {
 
 func buildRFC5322PlainText(fromHeader, toHeader, subject, body string, now time.Time) []byte {
 	encodedSubject := mime.QEncoding.Encode("utf-8", subject)
-	normalizedBody := strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
+	// 先折叠 CRLF，再将孤立 CR 归一为 LF，最后统一输出 CRLF，杜绝 RFC 5322 禁止的裸 CR 残留。
+	normalizedBody := strings.ReplaceAll(body, "\r\n", "\n")
+	normalizedBody = strings.ReplaceAll(normalizedBody, "\r", "\n")
+	normalizedBody = strings.ReplaceAll(normalizedBody, "\n", "\r\n")
 	if !strings.HasSuffix(normalizedBody, "\r\n") {
 		normalizedBody += "\r\n"
 	}
@@ -292,12 +295,16 @@ func buildRFC5322PlainText(fromHeader, toHeader, subject, body string, now time.
 	return []byte(b.String())
 }
 
-func classifySMTPError(op string, err error) error {
-	wrapped := fmt.Errorf("%s: %w", op, err)
+func classifySMTPError(ctx context.Context, op string, err error) error {
 	if tpErr, ok := errors.AsType[*textproto.Error](err); ok {
+		wrapped := fmt.Errorf("%s: %w", op, err)
 		if tpErr.Code >= 500 && tpErr.Code < 600 {
 			return MarkPermanent(wrapped)
 		}
+		return wrapped
 	}
-	return wrapped
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%s: %w (%w)", op, ctxErr, err)
+	}
+	return fmt.Errorf("%s: %w", op, err)
 }

@@ -23,11 +23,6 @@ import (
 )
 
 const (
-	// OIDCFlowCookieName 是 id="oidc" 时的短期流程 Cookie 名，只发往 OIDC 回调路径。
-	OIDCFlowCookieName = "ori_oidc_flow"
-	// GitHubFlowCookieName 是 id="github" 时的短期流程 Cookie 名，只发往 GitHub 回调路径。
-	GitHubFlowCookieName = "ori_github_flow"
-
 	flowCookieTTL      = 10 * time.Minute
 	maxFlowCookieBytes = 1536
 )
@@ -316,7 +311,7 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 			http.Redirect(w, r, loginErrorRedirectURL(m.id, oauthErrorCodeFromExchange(logger, r, err), flow.ReturnTo), http.StatusFound)
 			return
 		}
-		handleProviderError(logger, w, r, err)
+		console.WriteMappedError(logger, w, r, "auth callback", err)
 		return
 	}
 
@@ -419,7 +414,7 @@ func oauthErrorCodeFromExchange(logger *slog.Logger, r *http.Request, err error)
 	case errors.Is(err, identity.ErrProviderUnavailable):
 		logger.ErrorContext(r.Context(), "identity provider unavailable during auth callback", "err", err)
 		return "provider_unavailable"
-	case errors.Is(err, identity.ErrAuthFailed):
+	case errors.Is(err, identity.ErrAuthFailed), errors.Is(err, identity.ErrNonceMismatch):
 		logger.WarnContext(r.Context(), "external authentication failed during auth callback", "err", err)
 		return "auth_failed"
 	default:
@@ -490,11 +485,12 @@ func accountBindRedirectURL(providerID, status, errCode string, alreadyBound boo
 }
 
 func (m *OAuthAuthMethod) readFlowCookie(r *http.Request, spec flowCookieSpec) (authFlowCookie, bool) {
-	cookie, err := r.Cookie(spec.name)
-	if err != nil {
+	// 与 console.SessionCookies 一致：同名流程 Cookie 必须唯一，防止父域/多路径注入同名 Cookie 歧义。
+	cookies := r.CookiesNamed(spec.name)
+	if len(cookies) != 1 {
 		return authFlowCookie{}, false
 	}
-	flow, ok := decodeFlowCookie(cookie.Value, spec)
+	flow, ok := decodeFlowCookie(cookies[0].Value, spec)
 	if !ok {
 		return authFlowCookie{}, false
 	}
@@ -515,44 +511,6 @@ func clearFlowCookie(w http.ResponseWriter, spec flowCookieSpec) {
 		Secure:   spec.secure,
 		SameSite: http.SameSiteLaxMode,
 	})
-}
-
-func handleProviderError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, err error) {
-	if httpx.IsClientGone(logger, r) {
-		return
-	}
-	ctx := r.Context()
-	hasEvent := logx.RequestEventFrom(ctx) != nil
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		if hasEvent {
-			logx.SetOp(ctx, "auth callback timed out")
-		} else {
-			logger.WarnContext(ctx, "auth callback timed out", "err", err)
-		}
-		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusGatewayTimeout, console.CodeRequestTimeout, "request timed out").WithCause(err))
-	case errors.Is(err, identity.ErrAuthFailed):
-		if hasEvent {
-			logx.SetOp(ctx, "external authentication failed")
-		} else {
-			logger.WarnContext(ctx, "external authentication failed", "err", err)
-		}
-		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusUnauthorized, CodeAuthenticationFailed, "authentication failed").WithCause(err))
-	case errors.Is(err, identity.ErrProviderUnavailable):
-		if hasEvent {
-			logx.SetOp(ctx, "identity provider unavailable")
-		} else {
-			logger.ErrorContext(ctx, "identity provider unavailable", "err", err)
-		}
-		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusBadGateway, CodeProviderUnavailable, "identity provider unavailable").WithCause(err))
-	default:
-		if hasEvent {
-			logx.SetOp(ctx, "auth callback error")
-		} else {
-			logger.ErrorContext(ctx, "auth callback error", "err", err)
-		}
-		httpx.WriteAPIError(logger, ctx, w, httpx.NewAPIError(http.StatusInternalServerError, console.CodeInternalError, "internal error").WithCause(err))
-	}
 }
 
 /*

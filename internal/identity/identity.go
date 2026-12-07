@@ -67,6 +67,10 @@ const (
 
 	// DemoIssuer 是演示模式一键登录写入 user_identities.issuer 的固定标识。
 	DemoIssuer = "urn:ori:demo"
+
+	// maxNormalizedEmailBytes 按 RFC 5321 限制裸 addr-spec 长度不超过 254 字节，
+	// 同时保证邮箱 OTP 以规范化邮箱作为 user_identities.subject 时始终满足 <= maxSubjectBytes（255）。
+	maxNormalizedEmailBytes = 254
 )
 
 // Role 表示用户在组织内的固定角色。
@@ -90,12 +94,12 @@ func (r Role) Valid() bool {
 }
 
 /*
-NormalizeEmail 规范化并校验邮箱地址：去首尾空白、转小写、限制长度在 3..320 字节，
+NormalizeEmail 规范化并校验邮箱地址：去首尾空白、转小写、按 RFC 5321 限制长度在 3..254 字节，
 只接受裸 addr-spec（拒绝显示名和尖括号），且域名必须包含非首尾的点号。
 */
 func NormalizeEmail(raw string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(raw))
-	if len(email) < 3 || len(email) > maxEmailBytes {
+	if len(email) < 3 || len(email) > maxNormalizedEmailBytes {
 		return "", fmt.Errorf("%w: invalid length", ErrInvalidEmail)
 	}
 	if strings.ContainsFunc(email, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {

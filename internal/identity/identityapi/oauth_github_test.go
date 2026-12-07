@@ -86,7 +86,7 @@ func TestGitHubAuthFlows(t *testing.T) {
 					q.Get("state") == "" || q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256" || q.Has("nonce") {
 					t.Fatalf("github authorize query = %v", q)
 				}
-				flowCookie := findCookie(rec.Result().Cookies(), GitHubFlowCookieName)
+				flowCookie := findCookie(rec.Result().Cookies(), githubFlowCookieName)
 				if flowCookie == nil || !flowCookie.HttpOnly || flowCookie.SameSite != http.SameSiteLaxMode ||
 					flowCookie.Path != githubCallbackPath || flowCookie.MaxAge != int(flowCookieTTL/time.Second) || flowCookie.Secure != tc.wantSecure {
 					t.Fatalf("flowCookie = %+v, want HttpOnly/Lax/Path=%s/MaxAge=600/Secure=%v", flowCookie, githubCallbackPath, tc.wantSecure)
@@ -109,7 +109,7 @@ func TestGitHubAuthFlows(t *testing.T) {
 
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), GitHubFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), githubFlowCookieName)
 		cbURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		// 验证 HEAD 回调返回 405 且不消费一次性流程。
@@ -142,7 +142,7 @@ func TestGitHubAuthFlows(t *testing.T) {
 		if sessCookie == nil || !identity.SessionToken.Valid(sessCookie.Value) || !sessCookie.Secure {
 			t.Fatalf("sessCookie = %+v, want valid Secure session cookie", sessCookie)
 		}
-		clearedFlow := findCookie(cbRec.Result().Cookies(), GitHubFlowCookieName)
+		clearedFlow := findCookie(cbRec.Result().Cookies(), githubFlowCookieName)
 		if clearedFlow == nil || clearedFlow.MaxAge >= 0 || clearedFlow.Path != githubCallbackPath {
 			t.Fatalf("clearedFlow = %+v, want deleted cookie", clearedFlow)
 		}
@@ -161,35 +161,35 @@ func TestGitHubAuthFlows(t *testing.T) {
 
 		oidcLoginRec := httptest.NewRecorder()
 		handler.ServeHTTP(oidcLoginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
-		oidcCookie := findCookie(oidcLoginRec.Result().Cookies(), OIDCFlowCookieName)
+		oidcCookie := findCookie(oidcLoginRec.Result().Cookies(), oidcFlowCookieName)
 		oidcLoc, _ := url.Parse(oidcLoginRec.Header().Get("Location"))
 
 		ghLoginRec := httptest.NewRecorder()
 		handler.ServeHTTP(ghLoginRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-		ghCookie := findCookie(ghLoginRec.Result().Cookies(), GitHubFlowCookieName)
+		ghCookie := findCookie(ghLoginRec.Result().Cookies(), githubFlowCookieName)
 		ghLoc, _ := url.Parse(ghLoginRec.Header().Get("Location"))
 
 		// OIDC Cookie 重放进 GitHub 回调：即使两者 secret 相同，purpose 前缀不同也会拒绝。
 		reqToGH := httptest.NewRequest(http.MethodGet, githubCallbackPath+"?code=abc&state="+url.QueryEscape(oidcLoc.Query().Get("state")), nil)
-		reqToGH.AddCookie(&http.Cookie{Name: GitHubFlowCookieName, Value: oidcCookie.Value})
+		reqToGH.AddCookie(&http.Cookie{Name: githubFlowCookieName, Value: oidcCookie.Value})
 		recToGH := httptest.NewRecorder()
 		handler.ServeHTTP(recToGH, reqToGH)
 		if recToGH.Code != http.StatusBadRequest {
 			t.Fatalf("OIDC cookie on GitHub callback = %d, want 400", recToGH.Code)
 		}
-		if cleared := findCookie(recToGH.Result().Cookies(), GitHubFlowCookieName); cleared != nil {
+		if cleared := findCookie(recToGH.Result().Cookies(), githubFlowCookieName); cleared != nil {
 			t.Fatalf("OIDC cookie replay unexpectedly cleared GitHub flow cookie: %+v", cleared)
 		}
 
 		// GitHub Cookie 重放进 OIDC 回调：既过不了 HMAC 校验，也缺 nonce。
 		reqToOIDC := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state="+url.QueryEscape(ghLoc.Query().Get("state")), nil)
-		reqToOIDC.AddCookie(&http.Cookie{Name: OIDCFlowCookieName, Value: ghCookie.Value})
+		reqToOIDC.AddCookie(&http.Cookie{Name: oidcFlowCookieName, Value: ghCookie.Value})
 		recToOIDC := httptest.NewRecorder()
 		handler.ServeHTTP(recToOIDC, reqToOIDC)
 		if recToOIDC.Code != http.StatusBadRequest {
 			t.Fatalf("GitHub cookie on OIDC callback = %d, want 400", recToOIDC.Code)
 		}
-		if cleared := findCookie(recToOIDC.Result().Cookies(), OIDCFlowCookieName); cleared != nil {
+		if cleared := findCookie(recToOIDC.Result().Cookies(), oidcFlowCookieName); cleared != nil {
 			t.Fatalf("GitHub cookie replay unexpectedly cleared OIDC flow cookie: %+v", cleared)
 		}
 		if sessions.calls != 0 {
@@ -205,14 +205,14 @@ func TestGitHubAuthFlows(t *testing.T) {
 		// state 不符返回 400 且不删除正在进行的流程 Cookie。
 		loginRec := httptest.NewRecorder()
 		handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-		flowCookie := findCookie(loginRec.Result().Cookies(), GitHubFlowCookieName)
+		flowCookie := findCookie(loginRec.Result().Cookies(), githubFlowCookieName)
 		cbURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
 
 		badStateReq := httptest.NewRequest(http.MethodGet, githubCallbackPath+"?code=abc&state=wrong", nil)
 		badStateReq.AddCookie(flowCookie)
 		badStateRec := httptest.NewRecorder()
 		handler.ServeHTTP(badStateRec, badStateReq)
-		if badStateRec.Code != http.StatusBadRequest || findCookie(badStateRec.Result().Cookies(), GitHubFlowCookieName) != nil {
+		if badStateRec.Code != http.StatusBadRequest || findCookie(badStateRec.Result().Cookies(), githubFlowCookieName) != nil {
 			t.Fatalf("state mismatch = %d, cookies = %+v", badStateRec.Code, badStateRec.Result().Cookies())
 		}
 
@@ -266,7 +266,7 @@ func TestGitHubAuthFlows(t *testing.T) {
 
 				lRec := httptest.NewRecorder()
 				handler.ServeHTTP(lRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
-				fCookie := findCookie(lRec.Result().Cookies(), GitHubFlowCookieName)
+				fCookie := findCookie(lRec.Result().Cookies(), githubFlowCookieName)
 				loc, _ := url.Parse(lRec.Header().Get("Location"))
 
 				var reqURI string

@@ -194,26 +194,18 @@ func applyLevelTransition(logger *slog.Logger, levelVar *slog.LevelVar, from, to
 }
 
 /*
-PprofHandler 返回只有剖析端点的 handler，给 main 挂到单独的回环监听上。
+NewDebugHandler 在回环管理端口暴露 pprof 端点；当 opts.Level 非 nil 时，
+同时暴露 GET/PUT /debug/log/level，支持可选 ttl 自动回滚，并返回用于关停时取消未到期定时器的 stop 函数。
 
 不放进业务路由，有两个原因：
 剖析数据里有堆内容和启动参数，不能跟着业务端口暴露出去；
 timeout 中间件会取消请求的 context，/debug/pprof/profile?seconds=30
-这样的采样会在 REQUEST_TIMEOUT 处被悄悄截断。所以这里不套任何中间件。
+这样的采样会在 REQUEST_TIMEOUT 处被悄悄截断，因此不套任何请求超时中间件。
 
 显式注册而不是 import _ "net/http/pprof"：那种写法靠 init 往
 http.DefaultServeMux 上注册，本项目的路由都是自己建的 mux，不会生效。
 Index 按路径最后一段分发 heap、goroutine、block、mutex 等具名 profile；
 另外四个不是具名 profile，要单独注册。
-*/
-func PprofHandler() http.Handler {
-	h, _ := NewDebugHandler(DebugOptions{})
-	return h
-}
-
-/*
-NewDebugHandler 在回环管理端口暴露 pprof 端点；当 opts.Level 非 nil 时，
-同时暴露 GET/PUT /debug/log/level，支持可选 ttl 自动回滚，并返回用于关停时取消未到期定时器的 stop 函数。
 */
 func NewDebugHandler(opts DebugOptions) (http.Handler, func()) {
 	mux := http.NewServeMux()

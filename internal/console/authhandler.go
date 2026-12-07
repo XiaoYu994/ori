@@ -210,7 +210,7 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 	auditCtx := audit.WithMeta(WithRequestSessionMeta(r), audit.SystemMeta(httpx.RequestIDFrom(r.Context())))
 	issued, err := h.sessions.CreateSessionForIdentity(auditCtx, id, h.sessionTTL)
 	if err != nil {
-		httpx.HandleStoreError(h.logger, w, r, "create session", err)
+		WriteMappedError(h.logger, w, r, "create session", err)
 		return
 	}
 	logx.SetActor(r.Context(), 0, string(identity.ActorUser), issued.User.ID)

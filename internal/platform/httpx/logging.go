@@ -59,13 +59,12 @@ func newAccessLogger(logger *slog.Logger, opts AccessLogOptions) accessLogger {
 // 让高吞吐采样丢弃路径零成本跳过 ev.Snapshot() 的切片拷贝与字符串拼接。
 func (a accessLogger) prepare(
 	ctx context.Context,
-	r *http.Request,
 	status int,
 	dur time.Duration,
+	probe bool,
 	stream bool,
 	ev *logx.RequestEvent,
 ) (level slog.Level, slow bool, emittedSampleRate float64, ok bool) {
-	probe := isProbeRequest(r)
 	slow = !probe && !stream && dur >= a.opts.SlowThreshold
 	panicLogged := status >= http.StatusInternalServerError && ev.PanicLogged()
 	level = a.classifyLevel(probe, status, slow, panicLogged)

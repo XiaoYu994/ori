@@ -40,8 +40,8 @@ func TestClientIP(t *testing.T) {
 			for _, line := range tt.xff {
 				r.Header.Add("X-Forwarded-For", line)
 			}
-			if got := ClientIP(r, tt.trustProxy); got != tt.want {
-				t.Errorf("ClientIP = %q, want %q", got, tt.want)
+			if got, _ := resolveClientIP(r, tt.trustProxy, nil); got != tt.want {
+				t.Errorf("resolveClientIP = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -125,8 +125,8 @@ func TestClientIPWithTrustedProxies(t *testing.T) {
 			for _, line := range tt.xff {
 				r.Header.Add("X-Forwarded-For", line)
 			}
-			if got := ClientIPWithTrustedProxies(r, tt.trustProxy, tt.cidrs); got != tt.want {
-				t.Errorf("ClientIPWithTrustedProxies = %q, want %q", got, tt.want)
+			if got, _ := resolveClientIP(r, tt.trustProxy, tt.cidrs); got != tt.want {
+				t.Errorf("resolveClientIP = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -226,8 +226,8 @@ func TestFromTrustedProxy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/", nil)
 			r.RemoteAddr = tt.remoteAddr
-			if got := FromTrustedProxy(r, tt.trustProxy, tt.cidrs); got != tt.want {
-				t.Errorf("FromTrustedProxy = %v, want %v", got, tt.want)
+			if _, got := resolveClientIP(r, tt.trustProxy, tt.cidrs); got != tt.want {
+				t.Errorf("resolveClientIP trusted = %v, want %v", got, tt.want)
 			}
 		})
 	}

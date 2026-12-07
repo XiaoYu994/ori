@@ -145,7 +145,7 @@ func MapError(err error) (*httpx.APIError, bool) {
 	case errors.Is(err, identity.ErrAuthFailed), errors.Is(err, identity.ErrNonceMismatch):
 		return httpx.NewAPIError(http.StatusUnauthorized, CodeAuthenticationFailed, identity.ErrAuthFailed.Error()), true
 	case errors.Is(err, identity.ErrProviderUnavailable):
-		return httpx.NewAPIError(http.StatusBadGateway, CodeProviderUnavailable, err.Error()), true
+		return httpx.NewAPIError(http.StatusBadGateway, CodeProviderUnavailable, identity.ErrProviderUnavailable.Error()), true
 	case errors.Is(err, identity.ErrInvalidEmail):
 		return console.InvalidFieldError(CodeInvalidEmail, identity.ErrInvalidEmail.Error(), "email"), true
 	case errors.Is(err, identity.ErrInvalidPhone):

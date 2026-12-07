@@ -21,15 +21,17 @@ import (
 )
 
 const (
-	oidcLoginPath      = "/api/v1/auth/oidc/login"
-	oidcCallbackPath   = "/api/v1/auth/oidc/callback"
-	githubLoginPath    = "/api/v1/auth/github/login"
-	githubCallbackPath = "/api/v1/auth/github/callback"
-	authLogoutPath     = "/api/v1/auth/logout"
-	mePath             = "/api/v1/me"
-	orgIDHeader        = "X-Org-ID"
-	testAPIKey         = "orik_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	maxBodyBytes       = 1 << 20
+	oidcLoginPath        = "/api/v1/auth/oidc/login"
+	oidcCallbackPath     = "/api/v1/auth/oidc/callback"
+	oidcFlowCookieName   = "ori_oidc_flow"
+	githubLoginPath      = "/api/v1/auth/github/login"
+	githubCallbackPath   = "/api/v1/auth/github/callback"
+	githubFlowCookieName = "ori_github_flow"
+	authLogoutPath       = "/api/v1/auth/logout"
+	mePath               = "/api/v1/me"
+	orgIDHeader          = "X-Org-ID"
+	testAPIKey           = "orik_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	maxBodyBytes         = 1 << 20
 )
 
 type loginResponse struct {

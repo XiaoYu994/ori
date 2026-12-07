@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -98,8 +100,9 @@ func dispatchOTPChallenge(
 
 	if err := sendFn(r.Context(), code); err != nil {
 		// 仅明确由上游渠道失败返错且连接未断开时物理删除释放额度；
-		// 客户端主动断连或请求超时期间无法确定短信/邮件是否已发出，保留记录作废验证码以防刷。
-		preserveQuota := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || r.Context().Err() != nil
+		// 客户端主动断连或请求/发信超时期间无法确定短信/邮件是否已发出，保留记录作废验证码以防刷。
+		timedOut := isOTPSendTimeout(r.Context(), err)
+		preserveQuota := errors.Is(err, context.Canceled) || r.Context().Err() != nil || timedOut
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), otpRollbackTimeout)
 		if delErr := store.RollbackUnsentOTPChallenge(rollbackCtx, challengeID, preserveQuota); delErr != nil {
 			logger.ErrorContext(r.Context(), "rollback unsent "+string(channel)+" otp challenge", targetLogKey, maskedTarget, "err", delErr)
@@ -111,7 +114,7 @@ func dispatchOTPChallenge(
 		}
 		ctx := r.Context()
 		hasEvent := logx.RequestEventFrom(ctx) != nil
-		if errors.Is(err, context.DeadlineExceeded) {
+		if timedOut {
 			if hasEvent {
 				logx.SetOp(ctx, "send "+string(channel)+" otp timed out")
 			} else {
@@ -223,4 +226,16 @@ func otpDecodeError(err error, targetField, targetCode, invalidTargetMsg string)
 	default:
 		return console.InvalidRequestError(console.DecodeErrorMessage(err))
 	}
+}
+
+// isOTPSendTimeout 识别建连后底层 net.Conn deadline（*net.OpError / os.ErrDeadlineExceeded）与 context 超时，
+// 防止 SMTP/SMS 发信超时被误判为 502 并物理删除 OTP 行绕过防刷额度。
+func isOTPSendTimeout(ctx context.Context, err error) bool {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return true
+	}
+	return false
 }

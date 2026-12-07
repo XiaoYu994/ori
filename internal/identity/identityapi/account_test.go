@@ -429,7 +429,7 @@ func TestOAuthLinkAndOTPBindMethods(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse authorize_url: %v", err)
 		}
-		flowCookie := findCookie(rec.Result().Cookies(), GitHubFlowCookieName)
+		flowCookie := findCookie(rec.Result().Cookies(), githubFlowCookieName)
 		if flowCookie == nil {
 			t.Fatal("missing github flow cookie")
 		}

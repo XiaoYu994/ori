@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -294,6 +295,46 @@ func TestSMTPSenderSendModesAndErrors(t *testing.T) {
 		err := s.Send(ctx, Message{To: "b@example.com", Subject: "Wait", Body: "Body"})
 		if err == nil {
 			t.Fatal("expected deadline error on stalled SMTP server")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("stalled ctx timeout err = %v, want context.DeadlineExceeded + os.ErrDeadlineExceeded", err)
+		}
+	})
+
+	t.Run("post-dial smtp timeout exposes os.ErrDeadlineExceeded and net.Error Timeout", func(t *testing.T) {
+		stall := make(chan struct{})
+		defer close(stall)
+		_, host, port := startFakeSMTPServer(t, "250", false, stall)
+		s, _ := NewSMTPSender(SMTPConfig{Host: host, Port: port, From: "a@example.com", TLSMode: TLSModeNone, Timeout: 60 * time.Millisecond})
+		err := s.Send(context.Background(), Message{To: "b@example.com", Subject: "Wait", Body: "Body"})
+		if err == nil {
+			t.Fatal("expected smtp timeout error")
+		}
+		ne, ok := errors.AsType[net.Error](err)
+		if !errors.Is(err, os.ErrDeadlineExceeded) || !ok || !ne.Timeout() {
+			t.Fatalf("smtp timeout err = %v, want os.ErrDeadlineExceeded + net.Error.Timeout()", err)
+		}
+	})
+
+	t.Run("buildRFC5322PlainText normalizes bare CR to CRLF", func(t *testing.T) {
+		raw := string(buildRFC5322PlainText(
+			"noreply@example.com",
+			"alice@example.com",
+			"Test",
+			"line1\rline2\r\nline3\n.\rline4",
+			time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC),
+		))
+		_, body, ok := strings.Cut(raw, "\r\n\r\n")
+		if !ok {
+			t.Fatalf("missing header/body separator in %q", raw)
+		}
+		wantBody := "line1\r\nline2\r\nline3\r\n.\r\nline4\r\n"
+		if body != wantBody {
+			t.Fatalf("body = %q, want %q", body, wantBody)
+		}
+		stripped := strings.ReplaceAll(raw, "\r\n", "")
+		if strings.ContainsAny(stripped, "\r\n") {
+			t.Fatalf("output still contains bare CR or LF: %q", raw)
 		}
 	})
 

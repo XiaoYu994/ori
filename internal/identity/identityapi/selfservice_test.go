@@ -256,7 +256,7 @@ func TestCapabilitiesAndReturnTo(t *testing.T) {
 	_, state, _ := strings.Cut(loc, "state=")
 	var flowCookie *http.Cookie
 	for _, c := range loginRec.Result().Cookies() {
-		if c.Name == OIDCFlowCookieName {
+		if c.Name == oidcFlowCookieName {
 			flowCookie = c
 		}
 	}

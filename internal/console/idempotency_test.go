@@ -181,6 +181,7 @@ func TestRequireIdempotencyReplayInProgressHashMismatchAndWhitelistedHeaders(t *
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Location", "/r/AbCd1234")
 		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Internal-Transient", "should-not-replay")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"code":"AbCd1234"}`))
@@ -212,6 +213,9 @@ func TestRequireIdempotencyReplayInProgressHashMismatchAndWhitelistedHeaders(t *
 	if rec2.Header().Get("Location") != "/r/AbCd1234" || rec2.Header().Get("ETag") != `"v1"` {
 		t.Errorf("replayed whitelist headers = Location:%q ETag:%q", rec2.Header().Get("Location"), rec2.Header().Get("ETag"))
 	}
+	if rec2.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("replayed X-Content-Type-Options = %q, want nosniff", rec2.Header().Get("X-Content-Type-Options"))
+	}
 	if rec2.Header().Get("X-Internal-Transient") != "" {
 		t.Errorf("non-whitelisted header leaked into replay: %q", rec2.Header().Get("X-Internal-Transient"))
 	}
@@ -231,12 +235,55 @@ func TestRequireIdempotencyReplayInProgressHashMismatchAndWhitelistedHeaders(t *
 		t.Errorf("mismatch body = %s", recMismatch.Body.String())
 	}
 
+	// 同键同载荷但查询串不同也必须返回 422 IDEMPOTENCY_KEY_REUSED，下游零调用。
+	reqQueryMismatch := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/links?dry_run=1", strings.NewReader(payload)), 1)
+	reqQueryMismatch.Header.Set(IdempotencyHeader, "idem-key-1")
+	recQueryMismatch := httptest.NewRecorder()
+	h(recQueryMismatch, reqQueryMismatch)
+	if recQueryMismatch.Code != http.StatusUnprocessableEntity || calls != 1 {
+		t.Fatalf("query mismatch = (code=%d calls=%d), want (422, 1)", recQueryMismatch.Code, calls)
+	}
+	if !strings.Contains(recQueryMismatch.Body.String(), `"code":"IDEMPOTENCY_KEY_REUSED"`) {
+		t.Errorf("query mismatch body = %s", recQueryMismatch.Body.String())
+	}
+
+	// 同键同查询串应命中重放，不同查询串返回 422；即使存量快照未记录 X-Content-Type-Options 也补齐 nosniff。
+	reqQueryFirst := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/links?mode=a", strings.NewReader(payload)), 1)
+	reqQueryFirst.Header.Set(IdempotencyHeader, "idem-query-key")
+	recQueryFirst := httptest.NewRecorder()
+	h(recQueryFirst, reqQueryFirst)
+	if recQueryFirst.Code != http.StatusCreated || calls != 2 {
+		t.Fatalf("query first = (code=%d calls=%d), want (201, 2)", recQueryFirst.Code, calls)
+	}
+	for _, entry := range store.entries {
+		if entry.resp != nil {
+			delete(entry.resp.Headers, "X-Content-Type-Options")
+		}
+	}
+	reqQueryReplay := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/links?mode=a", strings.NewReader(payload)), 1)
+	reqQueryReplay.Header.Set(IdempotencyHeader, "idem-query-key")
+	recQueryReplay := httptest.NewRecorder()
+	h(recQueryReplay, reqQueryReplay)
+	if recQueryReplay.Code != http.StatusCreated || calls != 2 || recQueryReplay.Header().Get(IdempotencyReplayedHeader) != "true" {
+		t.Fatalf("query replay = (code=%d calls=%d replayed=%q)", recQueryReplay.Code, calls, recQueryReplay.Header().Get(IdempotencyReplayedHeader))
+	}
+	if recQueryReplay.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("legacy snapshot replay X-Content-Type-Options = %q, want nosniff", recQueryReplay.Header().Get("X-Content-Type-Options"))
+	}
+	reqQueryDiff := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/links?mode=b", strings.NewReader(payload)), 1)
+	reqQueryDiff.Header.Set(IdempotencyHeader, "idem-query-key")
+	recQueryDiff := httptest.NewRecorder()
+	h(recQueryDiff, reqQueryDiff)
+	if recQueryDiff.Code != http.StatusUnprocessableEntity || calls != 2 {
+		t.Fatalf("different query = (code=%d calls=%d), want (422, 2)", recQueryDiff.Code, calls)
+	}
+
 	// 不同租户复用同一幂等键互不冲突。
 	reqTenant2 := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(payload)), 2)
 	reqTenant2.Header.Set(IdempotencyHeader, "idem-key-1")
 	recTenant2 := httptest.NewRecorder()
 	h(recTenant2, reqTenant2)
-	if recTenant2.Code != http.StatusCreated || calls != 2 || recTenant2.Header().Get(IdempotencyReplayedHeader) != "" {
+	if recTenant2.Code != http.StatusCreated || calls != 3 || recTenant2.Header().Get(IdempotencyReplayedHeader) != "" {
 		t.Fatalf("tenant2 = (code=%d calls=%d replayed=%q), want fresh 201", recTenant2.Code, calls, recTenant2.Header().Get(IdempotencyReplayedHeader))
 	}
 }

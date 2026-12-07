@@ -138,19 +138,19 @@ func BenchmarkClientIP(b *testing.B) {
 	b.Run("Direct", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			_ = ClientIPWithTrustedProxies(reqDirect, false, nil)
+			_, _ = resolveClientIP(reqDirect, false, nil)
 		}
 	})
 	b.Run("SingleProxy", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			_ = ClientIPWithTrustedProxies(reqSingleProxy, true, nil)
+			_, _ = resolveClientIP(reqSingleProxy, true, nil)
 		}
 	})
 	b.Run("MultiProxyCIDR", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			_ = ClientIPWithTrustedProxies(reqMultiProxy, true, cidrs)
+			_, _ = resolveClientIP(reqMultiProxy, true, cidrs)
 		}
 	})
 }

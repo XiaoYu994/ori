@@ -144,7 +144,7 @@ func (s *Server) Handler(register func(mux *http.ServeMux)) http.Handler {
 	if register != nil {
 		register(mux)
 	}
-	return s.withMiddleware(mux)
+	return s.withMiddleware(mux, true)
 }
 
 /*
@@ -156,7 +156,7 @@ func (s *Server) BusinessHandler(register func(mux *http.ServeMux)) http.Handler
 	if register != nil {
 		register(mux)
 	}
-	return s.withMiddleware(mux)
+	return s.withMiddleware(mux, false)
 }
 
 /*
@@ -176,7 +176,7 @@ func (s *Server) OpsHandlerWith(register func(mux *http.ServeMux)) http.Handler 
 	if register != nil {
 		register(mux)
 	}
-	return s.withMiddleware(mux)
+	return s.withMiddleware(mux, true)
 }
 
 // registerOperational 注册两个进程都有的运维端点。
@@ -195,19 +195,19 @@ panic 被写成 500 之后，访问日志、指标和 Span 状态码也都是 50
 timeout 在最里层：它只约束 handler，日志和 panic 兜底要完整执行，不能被时限打断。
 mux 必须是这组路由自己的，observe 靠它查路由模式。
 */
-func (s *Server) withMiddleware(mux *http.ServeMux) http.Handler {
+func (s *Server) withMiddleware(mux *http.ServeMux, opsMounted bool) http.Handler {
 	return chain(mux,
-		s.observe(mux),
+		s.observe(mux, opsMounted),
 		recoverer(s.logger),
 		timeoutExceptStream(s.requestTimeout),
 	)
 }
 
-func (s *Server) observe(mux *http.ServeMux) middleware {
+func (s *Server) observe(mux *http.ServeMux, opsMounted bool) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := attachRequestID(w, r)
-			if isMetricsRequest(r) {
+			if opsMounted && isMetricsRequest(r) {
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
@@ -216,6 +216,7 @@ func (s *Server) observe(mux *http.ServeMux) middleware {
 			ctx, ev := logx.WithRequestEvent(ctx)
 			route := routePattern(mux, r)
 			stream := s.isStreamRoute(route)
+			probe := opsMounted && isProbeRequest(r)
 			if ip != "" || fromTrusted || stream {
 				ctx = withRequestMeta(ctx, requestMeta{
 					clientIP:     ip,
@@ -225,7 +226,7 @@ func (s *Server) observe(mux *http.ServeMux) middleware {
 			}
 
 			var span trace.Span
-			if !isProbeRequest(r) {
+			if !probe {
 				ctx, span = startRequestSpan(ctx, r, route)
 			}
 			r = r.WithContext(ctx)
@@ -239,7 +240,7 @@ func (s *Server) observe(mux *http.ServeMux) middleware {
 				releaseStatusWriter(sw)
 
 				s.metrics.observe(route, r.Method, status, dur, stream)
-				level, slow, sampleRate, needLog := s.accessLog.prepare(ctx, r, status, dur, stream, ev)
+				level, slow, sampleRate, needLog := s.accessLog.prepare(ctx, status, dur, probe, stream, ev)
 				needSpan := span != nil && span.IsRecording()
 				if needLog || needSpan {
 					snap := ev.Snapshot()

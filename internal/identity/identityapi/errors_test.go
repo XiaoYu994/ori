@@ -54,6 +54,12 @@ func TestMapErrorAndFieldDetails(t *testing.T) {
 			wantCode:   CodeInvitationPending,
 			wantField:  "email",
 		},
+		{
+			name:       "wrapped provider unavailable hides internal upstream error details",
+			err:        fmt.Errorf("%w: dial tcp 10.0.0.9:443: upstream secret-endpoint refused", identity.ErrProviderUnavailable),
+			wantStatus: http.StatusBadGateway,
+			wantCode:   CodeProviderUnavailable,
+		},
 	}
 
 	for _, tt := range tests {
@@ -67,6 +73,9 @@ func TestMapErrorAndFieldDetails(t *testing.T) {
 			}
 			if mapped.Code != tt.wantCode {
 				t.Errorf("code = %q, want %q", mapped.Code, tt.wantCode)
+			}
+			if tt.wantCode == CodeProviderUnavailable && mapped.Message != identity.ErrProviderUnavailable.Error() {
+				t.Errorf("message = %q, want %q without upstream details", mapped.Message, identity.ErrProviderUnavailable.Error())
 			}
 			gotField, _ := mapped.Details["field"].(string)
 			if gotField != tt.wantField {
