@@ -671,6 +671,12 @@ func TestRunnerStaleLeaseLostDoesNotOverwriteSameWorkerReclaim(t *testing.T) {
 		if got := testutil.ToFloat64(runner.processed.WithLabelValues("aba", resultDone)); got != 0 {
 			t.Fatalf("processed{done} after stale completion = %v, want 0", got)
 		}
+		if got := testutil.ToFloat64(runner.processed.WithLabelValues("aba", resultLeaseLost)); got != 1 {
+			t.Fatalf("processed{lease_lost} after stale completion = %v, want 1", got)
+		}
+		if got := testutil.ToFloat64(runner.processed.WithLabelValues("aba", resultCommitError)); got != 0 {
+			t.Fatalf("processed{commit_error} after stale completion = %v, want 0 (must not fire critical commit error alert on lease loss)", got)
+		}
 
 		close(releaseSecond)
 		synctest.Wait()
@@ -1626,6 +1632,11 @@ func TestRunnerPeriodicTaskMetrics(t *testing.T) {
 		Interval: time.Minute,
 		Run:      func(context.Context) (int64, error) { return 3, nil },
 	}
+	slowTask := PeriodicTask{
+		Name:     "demo-reset",
+		Interval: 6 * time.Hour,
+		Run:      func(context.Context) (int64, error) { return 0, nil },
+	}
 	errTask := PeriodicTask{
 		Name:     "err-task",
 		Interval: time.Minute,
@@ -1636,15 +1647,52 @@ func TestRunnerPeriodicTaskMetrics(t *testing.T) {
 		Interval: time.Minute,
 		Run:      func(context.Context) (int64, error) { panic("unexpected panic") },
 	}
+	invalidTasks := []PeriodicTask{
+		{Name: "", Interval: time.Minute, Run: func(context.Context) (int64, error) { return 0, nil }},
+		{Name: "zero-interval", Interval: 0, Run: func(context.Context) (int64, error) { return 0, nil }},
+		{Name: "nil-run", Interval: time.Minute, Run: nil},
+	}
 
 	reg := prometheus.NewRegistry()
 	runner := New(newFakeQueue(), nil, nil, reg, Options{
-		PeriodicTasks: []PeriodicTask{okTask, errTask, panicTask},
+		PeriodicTasks: append([]PeriodicTask{okTask, slowTask, errTask, panicTask}, invalidTasks...),
 	})
 
-	// Pre-warmed zero last-success series exists before any run.
+	// Pre-warmed zero last-success and configured interval series exist on /metrics before any run.
 	if got := testutil.ToFloat64(runner.periodicLastSuccess.WithLabelValues("ok-task")); got != 0 {
 		t.Fatalf("pre-warmed last_success = %v, want 0", got)
+	}
+
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("reg.Gather: %v", err)
+	}
+	intervals := make(map[string]float64)
+	for _, mf := range families {
+		if mf.GetName() != periodicIntervalMetricName {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, lp := range m.GetLabel() {
+				if lp.GetName() == "task" {
+					intervals[lp.GetValue()] = m.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	wantIntervals := map[string]float64{
+		"ok-task":    60,
+		"demo-reset": (6 * time.Hour).Seconds(),
+		"err-task":   60,
+		"panic-task": 60,
+	}
+	if len(intervals) != len(wantIntervals) {
+		t.Fatalf("%s series = %v, want %v (invalid tasks must not be exposed)", periodicIntervalMetricName, intervals, wantIntervals)
+	}
+	for taskName, wantSec := range wantIntervals {
+		if got, ok := intervals[taskName]; !ok || got != wantSec {
+			t.Errorf("%s{task=%q} = %v (present=%v), want %v", periodicIntervalMetricName, taskName, got, ok, wantSec)
+		}
 	}
 
 	runner.runPeriodicTask(context.Background(), okTask)
@@ -1671,4 +1719,131 @@ func TestRunnerPeriodicTaskMetrics(t *testing.T) {
 	if got := testutil.ToFloat64(runner.periodicRuns.WithLabelValues("panic-task", "panic")); got != 1 {
 		t.Fatalf("panic count = %v, want 1", got)
 	}
+}
+
+type commitFailingQueue struct {
+	*fakeQueue
+	completeErr error
+	retryErr    error
+	deadErr     error
+}
+
+func (q *commitFailingQueue) Complete(ctx context.Context, id int64, lockedBy string, lockVersion int64) error {
+	if q.completeErr != nil {
+		return q.completeErr
+	}
+	return q.fakeQueue.Complete(ctx, id, lockedBy, lockVersion)
+}
+
+func (q *commitFailingQueue) Retry(ctx context.Context, p RetryParams) error {
+	if q.retryErr != nil {
+		return q.retryErr
+	}
+	return q.fakeQueue.Retry(ctx, p)
+}
+
+func (q *commitFailingQueue) Dead(ctx context.Context, id int64, lockedBy string, lockVersion int64, lastError string) error {
+	if q.deadErr != nil {
+		return q.deadErr
+	}
+	return q.fakeQueue.Dead(ctx, id, lockedBy, lockVersion, lastError)
+}
+
+func TestRunnerCommitErrorIncrementsMetricAndLogsError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf lockedBuffer
+		logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+		base := newFakeQueue()
+		base.add(Job{Kind: "complete.fail", MaxAttempts: 2})
+		base.add(Job{Kind: "retry.fail", MaxAttempts: 3})
+		base.add(Job{Kind: "dead.fail", MaxAttempts: 1})
+
+		q := &commitFailingQueue{
+			fakeQueue:   base,
+			completeErr: errors.New("pg connection reset"),
+			retryErr:    errors.New("pg pool timeout"),
+			deadErr:     errors.New("pg read-only"),
+		}
+
+		reg := prometheus.NewRegistry()
+		runner := New(q, map[string]Handler{
+			"complete.fail": func(context.Context, Job) error { return nil },
+			"retry.fail":    func(context.Context, Job) error { return errors.New("upstream 500") },
+			"dead.fail":     func(context.Context, Job) error { return Permanent(errors.New("bad payload")) },
+		}, logger, reg, Options{
+			Concurrency:     3,
+			PollInterval:    20 * time.Millisecond,
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+		})
+
+		// 验证预热的 commit_error 零值序列已注册到 Registry（启动即可被 Prometheus 采集到 0 基线）。
+		if got := testutil.ToFloat64(runner.processed.WithLabelValues("complete.fail", resultCommitError)); got != 0 {
+			t.Fatalf("pre-warmed commit_error = %v, want 0", got)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- runner.Run(ctx) }()
+
+		synctest.Wait()
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+
+		for _, kind := range []string{"complete.fail", "retry.fail", "dead.fail"} {
+			if got := testutil.ToFloat64(runner.processed.WithLabelValues(kind, resultCommitError)); got != 1 {
+				t.Errorf("processed{%s,commit_error} = %v, want 1", kind, got)
+			}
+			if got := testutil.ToFloat64(runner.processed.WithLabelValues(kind, resultLeaseLost)); got != 0 {
+				t.Errorf("processed{%s,lease_lost} = %v, want 0", kind, got)
+			}
+			if got := testutil.ToFloat64(runner.processed.WithLabelValues(kind, resultDone)); got != 0 {
+				t.Errorf("processed{%s,done} = %v, want 0", kind, got)
+			}
+		}
+
+		// 确认从 Registry 实际 Gather 出的指标名与标签完全对齐 deploy/alerts.yml 的 OriJobCommitErrors。
+		families, err := reg.Gather()
+		if err != nil {
+			t.Fatalf("reg.Gather: %v", err)
+		}
+		commitErrTotal := 0.0
+		for _, mf := range families {
+			if mf.GetName() != processedMetricName {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == "result" && lp.GetValue() == resultCommitError {
+						commitErrTotal += m.GetCounter().GetValue()
+					}
+				}
+			}
+		}
+		if commitErrTotal != 3 {
+			t.Errorf("gathered %s{result=%q} sum = %v, want 3", processedMetricName, resultCommitError, commitErrTotal)
+		}
+
+		var errorLogs int
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal(line, &entry); err != nil {
+				t.Fatalf("decode log: %v\n%s", err, line)
+			}
+			if entry["msg"] == "job" && entry["result"] == resultCommitError && entry["level"] == "ERROR" {
+				errorLogs++
+			}
+		}
+		if errorLogs != 3 {
+			t.Errorf("ERROR commit_error logs = %d, want 3\n%s", errorLogs, string(buf.Bytes()))
+		}
+	})
 }

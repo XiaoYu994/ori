@@ -224,21 +224,23 @@ PurgeLink 异步清理已被彻底物理删除短链的 ClickHouse 明细与小�
 为什么只清 ori_clicks（轻量删除）与 ori_link_hourly_agg，不改写租户级物化视图（ori_tenant_daily_agg /
 ori_tenant_dim_daily_agg）：
  1. 租户级 Summary / Daily / Dimensions 反映保留期内的历史真实流量，删链后不回溯改写全租户历史总计；
- 2. 单链详情、TopLinks 与 Tags 均先经 PostgreSQL RLS 过滤 deleted_at IS NULL 的活跃短链，
-    删链后立刻不可见，ClickHouse 侧采用 mutations_sync = 0 异步轻量删除避免阻塞 worker 任务超时。
+ 2. 单链详情、TopLinks 与 Tags 均先经 PostgreSQL RLS 过滤 deleted_at IS NULL 的活跃短链，删链后立刻不可见；
+ 3. 两表排序键均以 tenant_id 为首列，WHERE 条件携带 tenant_id 可命中主键颗粒裁剪；
+    ori_clicks 的轻量删除使用 lightweight_deletes_sync = 0，ori_link_hourly_agg 的 mutation 使用 mutations_sync = 0，
+    避免阻塞 worker 任务超时。
 */
-func PurgeLink(ctx context.Context, conn driver.Conn, linkID int64) error {
-	if conn == nil || linkID <= 0 {
+func PurgeLink(ctx context.Context, conn driver.Conn, tenantID, linkID int64) error {
+	if conn == nil || tenantID <= 0 || linkID <= 0 {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := conn.Exec(ctx, `DELETE FROM ori_clicks WHERE link_id = ? SETTINGS mutations_sync = 0`, linkID); err != nil {
-		return fmt.Errorf("olap: purge ori_clicks link %d: %w", linkID, err)
+	if err := conn.Exec(ctx, `DELETE FROM ori_clicks WHERE tenant_id = ? AND link_id = ? SETTINGS lightweight_deletes_sync = 0`, tenantID, linkID); err != nil {
+		return fmt.Errorf("olap: purge ori_clicks tenant %d link %d: %w", tenantID, linkID, err)
 	}
-	if err := conn.Exec(ctx, `ALTER TABLE ori_link_hourly_agg DELETE WHERE link_id = ? SETTINGS mutations_sync = 0`, linkID); err != nil {
-		return fmt.Errorf("olap: purge ori_link_hourly_agg link %d: %w", linkID, err)
+	if err := conn.Exec(ctx, `ALTER TABLE ori_link_hourly_agg DELETE WHERE tenant_id = ? AND link_id = ? SETTINGS mutations_sync = 0`, tenantID, linkID); err != nil {
+		return fmt.Errorf("olap: purge ori_link_hourly_agg tenant %d link %d: %w", tenantID, linkID, err)
 	}
 	return nil
 }

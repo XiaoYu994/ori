@@ -121,7 +121,7 @@ func NewServer(client *Client, opts ServerOptions) (*mcp.Server, error) {
 		if updated == nil {
 			return jsonToolResult(map[string]any{
 				"updated": true,
-				"code":    in.Code,
+				"code":    strings.TrimSpace(in.Code),
 				"note":    "link updated (204 No Content; API key lacks links:read scope to return link details)",
 			})
 		}

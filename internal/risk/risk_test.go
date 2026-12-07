@@ -755,3 +755,83 @@ func TestRiskHandlerPublishesEventsAndSkipsOnFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestNormalizeURLHandlesIPv6AndMatchesResolveHTTPTarget(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "ipv6_default_https_port",
+			raw:  "HTTPS://[2001:DB8::1]:443/path?a=1#frag",
+			want: "https://[2001:db8::1]/path?a=1",
+		},
+		{
+			name: "ipv6_custom_port",
+			raw:  "https://[2001:DB8::1]:8443/login#top",
+			want: "https://[2001:db8::1]:8443/login",
+		},
+		{
+			name: "ipv6_without_port",
+			raw:  "http://[2001:DB8::2]/index",
+			want: "http://[2001:db8::2]/index",
+		},
+		{
+			name: "ipv6_default_http_port",
+			raw:  "http://[::1]:80/test",
+			want: "http://[::1]/test",
+		},
+		{
+			name: "hostname_trailing_dot_and_default_port",
+			raw:  "HTTPS://Example.COM.:443/a#b",
+			want: "https://example.com/a",
+		},
+		{
+			name: "hostname_custom_port",
+			raw:  "http://Example.COM:8080/a",
+			want: "http://example.com:8080/a",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NormalizeURL(tc.raw)
+			if err != nil {
+				t.Fatalf("NormalizeURL(%q) err = %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Errorf("NormalizeURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			// 归一化产物本身必须能再次无损解析且保持幂等。
+			again, err := NormalizeURL(got)
+			if err != nil || again != tc.want {
+				t.Errorf("NormalizeURL(NormalizeURL(%q)) = (%q, %v), want (%q, nil)", tc.raw, again, err, tc.want)
+			}
+			// 与 html.go 中的 resolveHTTPTarget 保持同一套 host:port 归一化口径。
+			resolved, _, ok := resolveHTTPTarget(nil, tc.raw)
+			if !ok || resolved != tc.want {
+				t.Errorf("resolveHTTPTarget(%q) = (%q, %v), want (%q, true)", tc.raw, resolved, ok, tc.want)
+			}
+		})
+	}
+
+	// 同一个 IPv6 目标带默认端口与不带端口必须命中同一 cacheKey。
+	vc := NewVerdictCache(nil, nil, VerdictCacheOptions{RuleVersion: "v1"})
+	normA, err := NormalizeURL("https://[2001:DB8::1]:443/page#sec")
+	if err != nil {
+		t.Fatalf("NormalizeURL A: %v", err)
+	}
+	normB, err := NormalizeURL("https://[2001:db8::1]/page")
+	if err != nil {
+		t.Fatalf("NormalizeURL B: %v", err)
+	}
+	if vc.cacheKey(normA) != vc.cacheKey(normB) {
+		t.Errorf("cache keys differ for equivalent IPv6 URLs: %q vs %q", normA, normB)
+	}
+
+	// 纯点号主机在去除尾点后为空，应视为非法 URL。
+	if got, err := NormalizeURL("https://.../a"); err == nil {
+		t.Errorf("NormalizeURL(https://.../a) = %q, want error", got)
+	}
+}

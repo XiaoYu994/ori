@@ -140,15 +140,27 @@ func TestBuildOverviewTagsAndUntagged(t *testing.T) {
 }
 
 type fakeConsumerKafka struct {
-	mu          sync.Mutex
-	batches     []kgo.Fetches
-	pollIdx     int
-	commitCalls int
-	closeCalls  int
-	onExhausted func()
+	mu              sync.Mutex
+	batches         []kgo.Fetches
+	batchCh         chan kgo.Fetches
+	pollIdx         int
+	commitCalls     int
+	commitSuccesses int
+	commitFailCount int
+	commitFailErr   error
+	closeCalls      int
+	onExhausted     func()
 }
 
 func (f *fakeConsumerKafka) PollRecords(ctx context.Context, _ int) kgo.Fetches {
+	if f.batchCh != nil {
+		select {
+		case out := <-f.batchCh:
+			return out
+		case <-ctx.Done():
+			return kgo.NewErrFetch(ctx.Err())
+		}
+	}
 	f.mu.Lock()
 	if f.pollIdx < len(f.batches) {
 		out := f.batches[f.pollIdx]
@@ -170,8 +182,16 @@ func (f *fakeConsumerKafka) CommitUncommittedOffsets(ctx context.Context) error 
 		return err
 	}
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.commitCalls++
-	f.mu.Unlock()
+	if f.commitFailCount > 0 {
+		f.commitFailCount--
+		if f.commitFailErr != nil {
+			return f.commitFailErr
+		}
+		return errors.New("mock commit error")
+	}
+	f.commitSuccesses++
 	return nil
 }
 
@@ -187,6 +207,12 @@ func (f *fakeConsumerKafka) commits() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.commitCalls
+}
+
+func (f *fakeConsumerKafka) successfulCommits() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.commitSuccesses
 }
 
 func makeFetch(records ...*kgo.Record) kgo.Fetches {
@@ -478,6 +504,170 @@ func TestConsumerBatchingPoisonPillAndRetrySemantics(t *testing.T) {
 			t.Errorf("ingested{success} = %v, want 2", got)
 		}
 	})
+
+	t.Run("transient commit failure retries on next flush tick without duplicate ClickHouse write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			r1 := mustEncodeRecord(t, 1, click.Click{TenantID: 1, LinkID: 10, At: at})
+			r2 := mustEncodeRecord(t, 2, click.Click{TenantID: 1, LinkID: 11, At: at})
+			kf := &fakeConsumerKafka{
+				batches:         []kgo.Fetches{makeFetch(r1, r2)},
+				commitFailCount: 1,
+				commitFailErr:   errors.New("coordinator not available"),
+			}
+			wr := &fakeClickWriter{}
+			c := newConsumerWithDeps(kf, wr, ConsumerOptions{
+				BatchSize:       2,
+				FlushInterval:   2 * time.Second,
+				RetryBaseDelay:  100 * time.Millisecond,
+				ShutdownTimeout: 5 * time.Second,
+				Logger:          discardLogger,
+			})
+
+			done := make(chan error, 1)
+			go func() {
+				done <- c.Run(ctx)
+			}()
+
+			// 首轮写盘成功但提交位点失败：不应空转立即重刷，也不应清空 uncommitted。
+			time.Sleep(500 * time.Millisecond)
+			synctest.Wait()
+			wr.mu.Lock()
+			firstWrites := wr.writeCalls
+			wr.mu.Unlock()
+			if firstWrites != 1 || kf.commits() != 1 || kf.successfulCommits() != 0 {
+				t.Fatalf("after failed commit: writes=%d commits=%d ok=%d, want 1/1/0",
+					firstWrites, kf.commits(), kf.successfulCommits())
+			}
+
+			// 到达下一 FlushInterval 窗口：仅补提交偏移量，绝不重复写入 ClickHouse。
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			wr.mu.Lock()
+			afterRetryWrites := wr.writeCalls
+			wr.mu.Unlock()
+			if afterRetryWrites != 1 || kf.commits() != 2 || kf.successfulCommits() != 1 {
+				t.Fatalf("after retry tick: writes=%d commits=%d ok=%d, want 1/2/1",
+					afterRetryWrites, kf.commits(), kf.successfulCommits())
+			}
+
+			// 补提交成功后 uncommitted 清零，后续空闲窗口不再多余提交。
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+			if kf.commits() != 2 {
+				t.Fatalf("unexpected extra commits while idle: got %d, want 2", kf.commits())
+			}
+
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Consumer.Run: %v", err)
+			}
+			if got := testutil.ToFloat64(c.ingested.WithLabelValues(ingestResultSuccess)); got != 2 {
+				t.Errorf("ingested{success} = %v, want 2", got)
+			}
+		})
+	})
+
+	t.Run("transient commit failure retries commit in drainAndFlush on shutdown without duplicate write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			r1 := mustEncodeRecord(t, 1, click.Click{TenantID: 1, LinkID: 10, At: at})
+			r2 := mustEncodeRecord(t, 2, click.Click{TenantID: 1, LinkID: 11, At: at})
+			kf := &fakeConsumerKafka{
+				batches:         []kgo.Fetches{makeFetch(r1, r2)},
+				commitFailCount: 1,
+				commitFailErr:   errors.New("transient broker rebalance"),
+			}
+			wr := &fakeClickWriter{}
+			c := newConsumerWithDeps(kf, wr, ConsumerOptions{
+				BatchSize:       2,
+				FlushInterval:   time.Minute,
+				RetryBaseDelay:  100 * time.Millisecond,
+				ShutdownTimeout: 5 * time.Second,
+				Logger:          discardLogger,
+			})
+
+			done := make(chan error, 1)
+			go func() {
+				done <- c.Run(ctx)
+			}()
+
+			synctest.Wait()
+			if kf.commits() != 1 || kf.successfulCommits() != 0 {
+				t.Fatalf("before shutdown: commits=%d ok=%d, want 1/0", kf.commits(), kf.successfulCommits())
+			}
+
+			// 在远早于 FlushInterval 时停机：drainAndFlush 必须识别 uncommitted > 0 补提交且不重写 ClickHouse。
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Consumer.Run: %v", err)
+			}
+			if wr.writeCalls != 1 {
+				t.Fatalf("writeCalls = %d, want 1 (drain must not rewrite already-flushed clicks)", wr.writeCalls)
+			}
+			if kf.commits() != 2 || kf.successfulCommits() != 1 {
+				t.Fatalf("after shutdown drain: commits=%d ok=%d, want 2/1", kf.commits(), kf.successfulCommits())
+			}
+		})
+	})
+
+	t.Run("malformed click warnings are throttled and report suppressed count", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			batchCh := make(chan kgo.Fetches, 2)
+			kf := &fakeConsumerKafka{batchCh: batchCh}
+			wr := &fakeClickWriter{}
+			var logBuf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logBuf, nil))
+			c := newConsumerWithDeps(kf, wr, ConsumerOptions{
+				BatchSize:       10,
+				FlushInterval:   time.Minute,
+				RetryBaseDelay:  100 * time.Millisecond,
+				ShutdownTimeout: 5 * time.Second,
+				Logger:          log,
+			})
+
+			done := make(chan error, 1)
+			go func() {
+				done <- c.Run(ctx)
+			}()
+
+			batchCh <- makeFetch(
+				&kgo.Record{Topic: "ori.clicks.v1", Partition: 0, Offset: 1, Value: []byte("{bad1")},
+				&kgo.Record{Topic: "ori.clicks.v1", Partition: 0, Offset: 2, Value: []byte("{bad2")},
+				&kgo.Record{Topic: "ori.clicks.v1", Partition: 0, Offset: 3, Value: []byte("{bad3")},
+				&kgo.Record{Topic: "ori.clicks.v1", Partition: 0, Offset: 4, Value: []byte("{bad4")},
+				&kgo.Record{Topic: "ori.clicks.v1", Partition: 0, Offset: 5, Value: []byte("{bad5")},
+			)
+			synctest.Wait()
+
+			// 跨过 10s 节流窗口后再推送 2 条畸形消息：第 6 条应放行并附带 suppressed=4，第 7 条被抑制。
+			time.Sleep(defaultConsumerErrorLogInterval + time.Second)
+			batchCh <- makeFetch(
+				&kgo.Record{Topic: "ori.clicks.v1", Partition: 0, Offset: 6, Value: []byte("{bad6")},
+				&kgo.Record{Topic: "ori.clicks.v1", Partition: 0, Offset: 7, Value: []byte("{bad7")},
+			)
+			synctest.Wait()
+
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Consumer.Run: %v", err)
+			}
+			if wr.writeCalls != 0 {
+				t.Fatalf("writeCalls = %d, want 0 for malformed-only records", wr.writeCalls)
+			}
+			if got := testutil.ToFloat64(c.ingested.WithLabelValues(ingestResultMalformed)); got != 7 {
+				t.Errorf("ingested{malformed} = %v, want 7", got)
+			}
+			logs := logBuf.String()
+			if got := strings.Count(logs, "skip malformed click event"); got != 2 {
+				t.Fatalf("malformed warning count = %d, want 2 (10s throttle):\n%s", got, logs)
+			}
+			if !strings.Contains(logs, "suppressed=4") {
+				t.Fatalf("expected suppressed=4 in throttled malformed logs, got:\n%s", logs)
+			}
+		})
+	})
 }
 
 func TestReaderValidationAndDisabledState(t *testing.T) {
@@ -571,15 +761,18 @@ func TestEnsureSchemaAndPurgeLink(t *testing.T) {
 
 	t.Run("PurgeLink skips invalid inputs and canceled context without side effects", func(t *testing.T) {
 		conn := &fakeExecConn{}
-		if err := PurgeLink(ctx, nil, 10); err != nil {
+		if err := PurgeLink(ctx, nil, 7, 10); err != nil {
 			t.Fatalf("PurgeLink(nil): %v", err)
 		}
-		if err := PurgeLink(ctx, conn, 0); err != nil {
-			t.Fatalf("PurgeLink(0): %v", err)
+		if err := PurgeLink(ctx, conn, 0, 10); err != nil {
+			t.Fatalf("PurgeLink(tenantID=0): %v", err)
+		}
+		if err := PurgeLink(ctx, conn, 7, 0); err != nil {
+			t.Fatalf("PurgeLink(linkID=0): %v", err)
 		}
 		canceledCtx, cancel := context.WithCancel(ctx)
 		cancel()
-		if err := PurgeLink(canceledCtx, conn, 10); !errors.Is(err, context.Canceled) {
+		if err := PurgeLink(canceledCtx, conn, 7, 10); !errors.Is(err, context.Canceled) {
 			t.Fatalf("PurgeLink(canceled) = %v, want context.Canceled", err)
 		}
 		if len(conn.queries) != 0 {
@@ -587,19 +780,30 @@ func TestEnsureSchemaAndPurgeLink(t *testing.T) {
 		}
 	})
 
-	t.Run("PurgeLink executes async delete on raw and hourly tables", func(t *testing.T) {
+	t.Run("PurgeLink filters by tenant_id prefix and uses matching async delete settings", func(t *testing.T) {
 		conn := &fakeExecConn{}
-		if err := PurgeLink(ctx, conn, 42); err != nil {
-			t.Fatalf("PurgeLink(42): %v", err)
+		if err := PurgeLink(ctx, conn, 7, 42); err != nil {
+			t.Fatalf("PurgeLink(7, 42): %v", err)
 		}
 		if len(conn.queries) != 2 {
 			t.Fatalf("exec queries = %d, want 2", len(conn.queries))
 		}
-		if !strings.Contains(conn.queries[0], "DELETE FROM ori_clicks") || !strings.Contains(conn.queries[0], "mutations_sync = 0") {
+		if !strings.Contains(conn.queries[0], "DELETE FROM ori_clicks") ||
+			!strings.Contains(conn.queries[0], "WHERE tenant_id = ? AND link_id = ?") ||
+			!strings.Contains(conn.queries[0], "lightweight_deletes_sync = 0") ||
+			strings.Contains(conn.queries[0], "mutations_sync") {
 			t.Errorf("query[0] = %q", conn.queries[0])
 		}
-		if !strings.Contains(conn.queries[1], "ALTER TABLE ori_link_hourly_agg DELETE") || !strings.Contains(conn.queries[1], "mutations_sync = 0") {
+		if len(conn.args[0]) != 2 || conn.args[0][0] != int64(7) || conn.args[0][1] != int64(42) {
+			t.Errorf("args[0] = %v, want [7 42]", conn.args[0])
+		}
+		if !strings.Contains(conn.queries[1], "ALTER TABLE ori_link_hourly_agg DELETE") ||
+			!strings.Contains(conn.queries[1], "WHERE tenant_id = ? AND link_id = ?") ||
+			!strings.Contains(conn.queries[1], "mutations_sync = 0") {
 			t.Errorf("query[1] = %q", conn.queries[1])
+		}
+		if len(conn.args[1]) != 2 || conn.args[1][0] != int64(7) || conn.args[1][1] != int64(42) {
+			t.Errorf("args[1] = %v, want [7 42]", conn.args[1])
 		}
 	})
 }

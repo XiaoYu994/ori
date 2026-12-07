@@ -46,6 +46,7 @@ const (
 	oldestPendingAgeName          = "ori_jobs_oldest_pending_age_seconds"
 	periodicRunsMetricName        = "ori_periodic_task_runs_total"
 	periodicLastSuccessMetricName = "ori_periodic_task_last_success_timestamp_seconds"
+	periodicIntervalMetricName    = "ori_periodic_task_interval_seconds"
 
 	resultDone        = "done"
 	resultSkipped     = "skipped"
@@ -53,6 +54,7 @@ const (
 	resultRetry       = "retry"
 	resultDead        = "dead"
 	resultRequeued    = "requeued"
+	resultLeaseLost   = "lease_lost"
 	resultCommitError = "commit_error"
 
 	// CommitTimeout 是任务执行结束后写回队列状态的数据库超时上限；配置校验需保证其与 JobTimeout 之和不超过 LeaseDuration。
@@ -162,6 +164,7 @@ type Runner struct {
 	oldestPending       *prometheus.GaugeVec
 	periodicRuns        *prometheus.CounterVec
 	periodicLastSuccess *prometheus.GaugeVec
+	periodicInterval    *prometheus.GaugeVec
 
 	mu        sync.Mutex
 	seenKinds map[string]struct{}
@@ -224,10 +227,17 @@ func New(queue Queue, handlers map[string]Handler, logger *slog.Logger, registry
 			Name: periodicLastSuccessMetricName,
 			Help: "Unix timestamp in seconds of the last successful run of each periodic maintenance task.",
 		}, []string{"task"}),
+		periodicInterval: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: periodicIntervalMetricName,
+			Help: "Configured execution interval in seconds of each periodic maintenance task.",
+		}, []string{"task"}),
 	}
 
-	// 预热已知 kind 与周期任务的零值序列，启动后 /metrics 就能直接看到。
+	// 预热已知 kind 与周期任务的零值序列，启动后 /metrics 就能直接看到，保证 Prometheus increase() 首次故障即可触发告警。
 	for kind := range copiedHandlers {
+		for _, res := range []string{resultDone, resultSkipped, resultRetry, resultDead, resultLeaseLost, resultCommitError} {
+			r.processed.WithLabelValues(kind, res)
+		}
 		r.inFlight.WithLabelValues(kind).Set(0)
 		r.oldestPending.WithLabelValues(kind).Set(0)
 		r.reaped.WithLabelValues(kind)
@@ -240,9 +250,19 @@ func New(queue Queue, handlers map[string]Handler, logger *slog.Logger, registry
 			r.periodicRuns.WithLabelValues(task.Name, res)
 		}
 		r.periodicLastSuccess.WithLabelValues(task.Name).Set(0)
+		r.periodicInterval.WithLabelValues(task.Name).Set(task.Interval.Seconds())
 	}
 	if registry != nil {
-		registry.MustRegister(r.processed, r.duration, r.inFlight, r.reaped, r.oldestPending, r.periodicRuns, r.periodicLastSuccess)
+		registry.MustRegister(
+			r.processed,
+			r.duration,
+			r.inFlight,
+			r.reaped,
+			r.oldestPending,
+			r.periodicRuns,
+			r.periodicLastSuccess,
+			r.periodicInterval,
+		)
 	}
 	return r
 }
@@ -628,17 +648,32 @@ func failureLogLevel(panicked bool) slog.Level {
 	return slog.LevelWarn
 }
 
+/*
+handleCommitError 统一记录任务终态回写失败的指标、Span 与日志。
+
+为什么将 ErrLeaseLost 记为 lease_lost 而非 commit_error：
+  - ErrLeaseLost 表示租约已过期并被 Reaper 回收，陈旧回写被 Fencing Token 正常拦截，数据库本身未故障；
+    若将其混入 result="commit_error"，单次慢任务失守就会立刻误报 Critical 级 OriJobCommitErrors 告警
+    （租约频繁超时已有 OriJobReapedSpike 告警覆盖）。
+  - 其他回写失败属于真实数据库或连接池异常，递增 result="commit_error" 触发 OriJobCommitErrors。
+*/
 func (r *Runner) handleCommitError(ctx context.Context, span trace.Span, op string, j Job, dur time.Duration, jobEv *logx.JobEvent, panicked bool, panicStack string, err error) {
 	span.RecordError(err)
 	span.SetStatus(codes.Error, err.Error())
 	leaseLost := errors.Is(err, ErrLeaseLost)
+	metricResult := resultCommitError
 	level := slog.LevelError
-	if leaseLost && !panicked {
-		level = slog.LevelWarn
+	if leaseLost {
+		metricResult = resultLeaseLost
+		if !panicked {
+			level = slog.LevelWarn
+		}
 	}
+	span.SetAttributes(attribute.String("ori.job.result", metricResult))
+	r.processed.WithLabelValues(j.Kind, metricResult).Inc()
 	r.emitJobLog(ctx, j, jobEv, jobLogSummary{
 		level:     level,
-		result:    resultCommitError,
+		result:    metricResult,
 		dur:       dur,
 		op:        op,
 		leaseLost: leaseLost,

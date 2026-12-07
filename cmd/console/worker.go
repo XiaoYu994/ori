@@ -174,7 +174,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 
 	var (
 		olapConsumer *olap.Consumer
-		olapPurge    func(ctx context.Context, linkID int64) error
+		olapPurge    func(ctx context.Context, tenantID, linkID int64) error
 	)
 	if cfg.Features.Analytics && cfg.OLAP.KafkaEnabled() && cfg.OLAP.ClickHouseEnabled() {
 		chCtx, chCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -212,8 +212,8 @@ func runWorker(cliOpts workerCLIOptions) error {
 			正常路径下 olapConsumer.Run 内部已幂等 Close。
 		*/
 		defer olapConsumer.Close()
-		olapPurge = func(ctx context.Context, linkID int64) error {
-			return olap.PurgeLink(ctx, chConn, linkID)
+		olapPurge = func(ctx context.Context, tenantID, linkID int64) error {
+			return olap.PurgeLink(ctx, chConn, tenantID, linkID)
 		}
 		logger.Info("analytics_olap_worker enabled",
 			"brokers", cfg.OLAP.KafkaBrokers,

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -152,7 +153,8 @@ func NewVerdictCache(rdb *redis.Client, registry *prometheus.Registry, opts Verd
 }
 
 /*
-NormalizeURL 归一化目标 URL 以便去重：协议与主机名转小写、去掉默认端口和仅客户端使用的 fragment。
+NormalizeURL 归一化目标 URL 以便去重：协议与主机名转小写、去掉默认端口和仅客户端使用的 fragment，
+并为 IPv6 字面量主机补齐方括号确保输出仍是合法 URL。
 路径和查询参数保留原样，避免把同一域名下的不同页面误合为一个结论。
 */
 func NormalizeURL(raw string) (string, error) {
@@ -162,17 +164,28 @@ func NormalizeURL(raw string) (string, error) {
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	host := normalizeHost(u.Hostname())
+	if host == "" {
+		return "", errors.New("invalid url")
+	}
 	port := u.Port()
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		port = ""
 	}
-	if port != "" {
-		u.Host = host + ":" + port
-	} else {
-		u.Host = host
-	}
+	u.Host = formatNormalizedHostPort(host, port)
 	u.Fragment = ""
 	return u.String(), nil
+}
+
+// formatNormalizedHostPort 统一格式化规范化后的主机与端口，确保 IPv6 字面量无论是否带端口都保留方括号。
+func formatNormalizedHostPort(host, port string) string {
+	switch {
+	case port != "":
+		return net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		return "[" + host + "]"
+	default:
+		return host
+	}
 }
 
 func (c *VerdictCache) cacheKey(normalizedURL string) string {

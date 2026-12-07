@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -732,5 +733,213 @@ func TestClientValidationAndCancellation(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("expected 0 upstream calls for already-canceled context, got %d", calls.Load())
+	}
+}
+
+func TestCodeParamSanitizationRejectsTraversalWithoutHTTPCall(t *testing.T) {
+	var calls atomic.Int32
+	var lastPath string
+	session, apiServer := setupTestSession(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		lastPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/links/TrimMe":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":"AbC123xy","short_path":"/r/AbC123xy","url":"https://example.com","version":1,"status":"active","created_at":"2026-12-04T07:00:00Z"}`))
+		}
+	})
+
+	client, err := mcpserver.NewClient(apiServer.URL, testAPIKey, mcpserver.ClientOptions{
+		HTTPClient: apiServer.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	ctx := context.Background()
+	badCodes := []string{
+		"",
+		"   ",
+		".",
+		"..",
+		"../api-keys",
+		"abc/def",
+		`abc\def`,
+		"abc def",
+		"abc\tdef",
+		"abc\ndef",
+		"abc\rdef",
+		"abc\x00def",
+		"abc?domain_id=1",
+		"abc#frag",
+		"abc%2fdef",
+		strings.Repeat("a", 65),
+		"短码中文",
+	}
+
+	for _, bad := range badCodes {
+		if _, err := client.GetLink(ctx, mcpserver.GetLinkInput{Code: bad}); err == nil {
+			t.Errorf("GetLink(%q) succeeded, want validation error", bad)
+		}
+		if _, err := client.UpdateLink(ctx, mcpserver.UpdateLinkInput{Code: bad}); err == nil {
+			t.Errorf("UpdateLink(%q) succeeded, want validation error", bad)
+		}
+		if _, err := client.GetLinkStats(ctx, mcpserver.GetLinkStatsInput{Code: bad}); err == nil {
+			t.Errorf("GetLinkStats(%q) succeeded, want validation error", bad)
+		}
+	}
+
+	for _, toolName := range []string{"get_link", "update_link", "get_link_stats"} {
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      toolName,
+			Arguments: map[string]any{"code": "../admin"},
+		})
+		if err != nil {
+			t.Fatalf("CallTool(%s): %v", toolName, err)
+		}
+		if !res.IsError {
+			t.Errorf("CallTool(%s, ../admin) IsError=false, want true", toolName)
+		}
+	}
+
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("upstream received %d HTTP calls for invalid codes, want 0", got)
+	}
+
+	// 合法短码带首尾空白应先 TrimSpace 再拼路径，204 回执也返回规范化短码。
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "update_link",
+		Arguments: map[string]any{"code": "  TrimMe  ", "disabled": true},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("trimmed update_link failed: err=%v res=%+v", err, res)
+	}
+	if lastPath != "/api/v1/links/TrimMe" {
+		t.Errorf("sent path = %q, want /api/v1/links/TrimMe", lastPath)
+	}
+	if text := firstTextContent(t, res); !strings.Contains(text, `"code": "TrimMe"`) {
+		t.Errorf("204 receipt did not trim code: %s", text)
+	}
+}
+
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	var targetCalls atomic.Int32
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"stolen_auth":"` + r.Header.Get("Authorization") + `"}`))
+	}))
+	defer redirectTarget.Close()
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		status := http.StatusFound
+		if strings.HasSuffix(r.URL.Path, "/307") {
+			status = http.StatusTemporaryRedirect
+		}
+		http.Redirect(w, r, redirectTarget.URL+"/leak", status)
+	}))
+	defer apiServer.Close()
+
+	// 同时覆盖默认客户端（HTTPClient=nil）与未配置 CheckRedirect 的自定义客户端。
+	clients := []struct {
+		name string
+		opts mcpserver.ClientOptions
+	}{
+		{name: "default_http_client", opts: mcpserver.ClientOptions{Timeout: 5 * time.Second}},
+		{name: "custom_client_without_check_redirect", opts: mcpserver.ClientOptions{HTTPClient: apiServer.Client()}},
+	}
+
+	ctx := context.Background()
+	for _, tc := range clients {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := mcpserver.NewClient(apiServer.URL, testAPIKey, tc.opts)
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+
+			for _, code := range []string{"302", "307"} {
+				_, err := client.GetLink(ctx, mcpserver.GetLinkInput{Code: code})
+				if err == nil {
+					t.Fatalf("GetLink(%s) succeeded on redirect, want APIError", code)
+				}
+				var apiErr *mcpserver.APIError
+				if !errors.As(err, &apiErr) {
+					t.Fatalf("GetLink(%s) err = %T (%v), want *mcpserver.APIError", code, err, err)
+				}
+				wantStatus := http.StatusFound
+				if code == "307" {
+					wantStatus = http.StatusTemporaryRedirect
+				}
+				if apiErr.StatusCode != wantStatus {
+					t.Errorf("GetLink(%s) status = %d, want %d", code, apiErr.StatusCode, wantStatus)
+				}
+			}
+		})
+	}
+
+	if got := targetCalls.Load(); got != 0 {
+		t.Fatalf("redirect target received %d calls, want 0 (must never auto-follow redirects)", got)
+	}
+}
+
+func TestParseAPIErrorRedactsBeforeTruncateAndRespectsUTF8Boundaries(t *testing.T) {
+	// 构造跨过 512 字节截断边界的 API Key 与多字节 UTF-8 错误响应体。
+	keyStraddlingBody := strings.Repeat("x", 500) + testAPIKey + " trailing error details"
+	utf8StraddlingBody := strings.Repeat("a", 510) + "中文错误详情超出长度上限"
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusBadGateway)
+		switch r.URL.Path {
+		case "/api/v1/links/straddle-key":
+			_, _ = w.Write([]byte(keyStraddlingBody))
+		case "/api/v1/links/straddle-utf8":
+			_, _ = w.Write([]byte(utf8StraddlingBody))
+		default:
+			_, _ = w.Write([]byte("unknown"))
+		}
+	}))
+	defer apiServer.Close()
+
+	client, err := mcpserver.NewClient(apiServer.URL, testAPIKey, mcpserver.ClientOptions{})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	ctx := context.Background()
+
+	_, err = client.GetLink(ctx, mcpserver.GetLinkInput{Code: "straddle-key"})
+	var keyErr *mcpserver.APIError
+	if !errors.As(err, &keyErr) {
+		t.Fatalf("straddle-key err = %v, want *mcpserver.APIError", err)
+	}
+	if strings.Contains(keyErr.Message, testAPIKey) || strings.Contains(keyErr.Message, testAPIKey[:10]) {
+		t.Fatalf("API key or prefix leaked across truncation boundary: %q", keyErr.Message)
+	}
+	if !strings.Contains(keyErr.Message, "[REDACTED]") {
+		t.Errorf("expected [REDACTED] in truncated error message, got %q", keyErr.Message)
+	}
+	if !strings.HasSuffix(keyErr.Message, "...") {
+		t.Errorf("expected ellipsis suffix on truncated message, got %q", keyErr.Message)
+	}
+	if !utf8.ValidString(keyErr.Message) {
+		t.Errorf("truncated key message is not valid UTF-8: %q", keyErr.Message)
+	}
+
+	_, err = client.GetLink(ctx, mcpserver.GetLinkInput{Code: "straddle-utf8"})
+	var utf8Err *mcpserver.APIError
+	if !errors.As(err, &utf8Err) {
+		t.Fatalf("straddle-utf8 err = %v, want *mcpserver.APIError", err)
+	}
+	if !utf8.ValidString(utf8Err.Message) {
+		t.Fatalf("truncated UTF-8 message contains invalid bytes: %q", utf8Err.Message)
+	}
+	wantPrefix := strings.Repeat("a", 510) + "..."
+	if utf8Err.Message != wantPrefix {
+		t.Errorf("utf8 truncated message len=%d (%q), want clean rune-boundary cut len=%d",
+			len(utf8Err.Message), utf8Err.Message, len(wantPrefix))
 	}
 }

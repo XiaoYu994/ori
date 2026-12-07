@@ -168,19 +168,20 @@ Consumer 以消费组模式订阅 Kafka 点击主题，按 BatchSize 或 FlushIn
 ClickHouse 写入失败时按指数退避重试且绝不提交位点，停机时先排空已拉取缓冲再关闭 Kafka 客户端。
 */
 type Consumer struct {
-	client           consumerKafkaClient
-	writer           clickBatchWriter
-	batchSize        int
-	flushInterval    time.Duration
-	retryBaseDelay   time.Duration
-	retryMaxDelay    time.Duration
-	shutdownTimeout  time.Duration
-	logger           *slog.Logger
-	fetchErrThrottle *logx.Throttler
-	writeErrThrottle *logx.Throttler
-	ingested         *prometheus.CounterVec
-	flushDuration    prometheus.Histogram
-	closeOnce        sync.Once
+	client               consumerKafkaClient
+	writer               clickBatchWriter
+	batchSize            int
+	flushInterval        time.Duration
+	retryBaseDelay       time.Duration
+	retryMaxDelay        time.Duration
+	shutdownTimeout      time.Duration
+	logger               *slog.Logger
+	fetchErrThrottle     *logx.Throttler
+	writeErrThrottle     *logx.Throttler
+	malformedErrThrottle *logx.Throttler
+	ingested             *prometheus.CounterVec
+	flushDuration        prometheus.Histogram
+	closeOnce            sync.Once
 }
 
 // NewConsumer 构造 Kafka -> ClickHouse 消费者并在启动期 Ping Kafka Broker（fail-fast）。
@@ -251,18 +252,19 @@ func newConsumerWithDeps(client consumerKafkaClient, writer clickBatchWriter, op
 	}
 
 	return &Consumer{
-		client:           client,
-		writer:           writer,
-		batchSize:        opts.BatchSize,
-		flushInterval:    opts.FlushInterval,
-		retryBaseDelay:   opts.RetryBaseDelay,
-		retryMaxDelay:    opts.RetryMaxDelay,
-		shutdownTimeout:  opts.ShutdownTimeout,
-		logger:           opts.Logger,
-		fetchErrThrottle: logx.NewThrottler(defaultConsumerErrorLogInterval),
-		writeErrThrottle: logx.NewThrottler(defaultConsumerErrorLogInterval),
-		ingested:         ingested,
-		flushDuration:    flushDuration,
+		client:               client,
+		writer:               writer,
+		batchSize:            opts.BatchSize,
+		flushInterval:        opts.FlushInterval,
+		retryBaseDelay:       opts.RetryBaseDelay,
+		retryMaxDelay:        opts.RetryMaxDelay,
+		shutdownTimeout:      opts.ShutdownTimeout,
+		logger:               opts.Logger,
+		fetchErrThrottle:     logx.NewThrottler(defaultConsumerErrorLogInterval),
+		writeErrThrottle:     logx.NewThrottler(defaultConsumerErrorLogInterval),
+		malformedErrThrottle: logx.NewThrottler(defaultConsumerErrorLogInterval),
+		ingested:             ingested,
+		flushDuration:        flushDuration,
 	}
 }
 
@@ -280,6 +282,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 	buf := make([]click.Click, 0, c.batchSize)
 	var (
 		uncommitted   int
+		polledInBatch int
 		flushDeadline time.Time
 	)
 
@@ -289,25 +292,31 @@ func (c *Consumer) Run(ctx context.Context) error {
 		}
 		drainCtx, cancel := context.WithTimeout(context.Background(), c.shutdownTimeout)
 		defer cancel()
-		written, err := c.flushAndCommit(drainCtx, buf)
+		written, committed, err := c.flushAndCommit(drainCtx, buf)
 		if written {
 			clear(buf)
 			buf = buf[:0]
+			polledInBatch = 0
 		}
-		if err == nil {
+		if committed {
 			clear(buf)
 			buf = buf[:0]
+			polledInBatch = 0
 			uncommitted = 0
+			flushDeadline = time.Time{}
 		}
 		return err
 	}
 
 	/*
-		flushCurrent 提交当前批次；若 ClickHouse 已写盘成功但随后因 ctx 取消导致位点提交中断，
-		立刻清空 buf，确保 drainAndFlush 只补提交偏移量而绝不重复写入 ClickHouse。
+		flushCurrent 提交当前批次：
+		1. 若 ClickHouse 已写盘成功但随后因 ctx 取消导致位点提交中断，立刻清空 buf，
+		   确保 drainAndFlush 只补提交偏移量而绝不重复写入 ClickHouse；
+		2. 若仅位点提交瞬时失败（committed=false），清空已落盘的 buf 避免重复写，
+		   同时保留 uncommitted > 0 并将 flushDeadline 推后一个刷盘窗口，由下一窗口或停机排空补提交位点且不空转。
 	*/
 	flushCurrent := func() (stopped bool, err error) {
-		written, flushErr := c.flushAndCommit(ctx, buf)
+		written, committed, flushErr := c.flushAndCommit(ctx, buf)
 		if written {
 			clear(buf)
 			buf = buf[:0]
@@ -321,10 +330,15 @@ func (c *Consumer) Run(ctx context.Context) error {
 			}
 			return false, flushErr
 		}
-		clear(buf)
-		buf = buf[:0]
-		uncommitted = 0
-		flushDeadline = time.Time{}
+		polledInBatch = 0
+		if committed {
+			clear(buf)
+			buf = buf[:0]
+			uncommitted = 0
+			flushDeadline = time.Time{}
+		} else {
+			flushDeadline = time.Now().Add(c.flushInterval)
+		}
 		return false, nil
 	}
 
@@ -389,27 +403,34 @@ func (c *Consumer) Run(ctx context.Context) error {
 		})
 
 		fetches.EachRecord(func(rec *kgo.Record) {
-			if uncommitted == 0 && len(buf) == 0 {
+			if flushDeadline.IsZero() {
 				flushDeadline = time.Now().Add(c.flushInterval)
 			}
 			uncommitted++
+			polledInBatch++
 			ev, err := clickkafka.DecodeClick(rec.Value)
 			if err != nil {
 				c.ingested.WithLabelValues(ingestResultMalformed).Inc()
 				if c.logger != nil {
-					c.logger.WarnContext(ctx, "skip malformed click event",
-						"topic", rec.Topic,
-						"partition", rec.Partition,
-						"offset", rec.Offset,
-						"err", err,
-					)
+					if allowed, suppressed := c.malformedErrThrottle.Allow(); allowed {
+						attrs := []any{
+							"topic", rec.Topic,
+							"partition", rec.Partition,
+							"offset", rec.Offset,
+							"err", err,
+						}
+						if suppressed > 0 {
+							attrs = append(attrs, "suppressed", suppressed)
+						}
+						c.logger.WarnContext(ctx, "skip malformed click event", attrs...)
+					}
 				}
 				return
 			}
 			buf = append(buf, ev)
 		})
 
-		if len(buf) >= c.batchSize || uncommitted >= c.batchSize || ((len(buf) > 0 || uncommitted > 0) && !flushDeadline.IsZero() && !time.Now().Before(flushDeadline)) {
+		if len(buf) >= c.batchSize || polledInBatch >= c.batchSize || ((len(buf) > 0 || uncommitted > 0) && !flushDeadline.IsZero() && !time.Now().Before(flushDeadline)) {
 			stopped, err := flushCurrent()
 			if err != nil {
 				return err
@@ -433,18 +454,19 @@ func (c *Consumer) Run(ctx context.Context) error {
 
 /*
 flushAndCommit 先将合法点击批量写入 ClickHouse（失败指数退避重试，绝不提前提交位点），
-写入成功后才提交当前未提交偏移量；返回的 written 指示本次 clicks 是否已落盘，供停机排空去重。
+写入成功后才提交当前未提交偏移量；返回的 written 指示本次 clicks 是否已落盘，committed 指示
+偏移量提交是否成功，供调用方在瞬时提交失败或停机排空时只补提交位点而不重复写盘。
 
 单次已发出的 WriteClicks 与 CommitUncommittedOffsets 使用 context.WithoutCancel 搭配 shutdownTimeout 上限，
 防止优雅停机信号恰好打在 ClickHouse batch.Send() 已发出数据、尚未收到 EndOfStream ACK 的窗口内，
 导致客户端提前断开误判失败并在排空阶段通过新连接重复写入同一批次。
 */
-func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) (written bool, err error) {
+func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) (written, committed bool, err error) {
 	if len(clicks) > 0 {
 		delay := c.retryBaseDelay
 		for attempt := 1; ; attempt++ {
 			if err := ctx.Err(); err != nil {
-				return false, err
+				return false, false, err
 			}
 			start := time.Now()
 			writeCtx, cancelWrite := attemptContext(ctx, c.shutdownTimeout)
@@ -472,7 +494,7 @@ func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) (wr
 				}
 			}
 			if !sleepWithContext(ctx, delay) {
-				return false, ctx.Err()
+				return false, false, ctx.Err()
 			}
 			delay = min(delay*2, c.retryMaxDelay)
 		}
@@ -483,14 +505,15 @@ func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) (wr
 	cancelCommit()
 	if err != nil {
 		if ctx.Err() != nil {
-			return written, ctx.Err()
+			return written, false, ctx.Err()
 		}
-		// 写入 ClickHouse 已成功，仅提交位点失败：打日志并允许后续重放（At-Least-Once），不阻塞主循环。
+		// 写入 ClickHouse 已成功，仅提交位点失败：保留 uncommitted 交由下一窗口或停机排空重试提交，不阻塞主循环。
 		if c.logger != nil {
 			c.logger.WarnContext(ctx, "olap commit kafka offsets failed after clickhouse write", "err", err)
 		}
+		return written, false, nil
 	}
-	return written, nil
+	return written, true, nil
 }
 
 /*

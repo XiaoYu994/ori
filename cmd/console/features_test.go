@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"ori/internal/platform/config"
+	"ori/internal/platform/safehttp"
 )
 
 func TestLoadAdminCLIStoreFeatures(t *testing.T) {
@@ -76,5 +79,17 @@ func TestLoadLinkCLIStoreFeatures(t *testing.T) {
 	t.Setenv("WEBHOOK_SECRET_KEY", "bad-hex")
 	if _, err := loadLinkCLIStoreFeatures(); err == nil {
 		t.Fatal("expected error for invalid WEBHOOK_SECRET_KEY")
+	}
+}
+
+func TestNewTitleFetcherRespectsOutboundAllowedPorts(t *testing.T) {
+	// 默认 webmeta 允许 80/443；收紧 OutboundAllowedPorts 仅放行 443 后，80 端口必须在发包前被 ErrBlockedPort 拦截。
+	fetcher := newTitleFetcher(ConsoleConfig{
+		OutboundAllowedPorts: []int{443},
+	}, nil)
+
+	_, err := fetcher.FetchTitle(context.Background(), "http://example.com/")
+	if !errors.Is(err, safehttp.ErrBlockedPort) {
+		t.Fatalf("FetchTitle(http://example.com/) with AllowedPorts=[443] err = %v, want safehttp.ErrBlockedPort", err)
 	}
 }

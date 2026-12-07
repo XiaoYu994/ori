@@ -260,11 +260,11 @@ WHERE id = $1`, tid); err != nil {
 	}
 
 	// 5. PurgeLink 校验
-	if err := PurgeLink(ctx, chConn, l1ID); err != nil {
+	if err := PurgeLink(ctx, chConn, tenantA, l1ID); err != nil {
 		t.Fatalf("PurgeLink: %v", err)
 	}
 	var afterCount uint64
-	if err := chConn.QueryRow(ctx, `SELECT count() FROM ori_clicks WHERE link_id = ?`, l1ID).Scan(&afterCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := chConn.QueryRow(ctx, `SELECT count() FROM ori_clicks WHERE tenant_id = ? AND link_id = ?`, tenantA, l1ID).Scan(&afterCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("count after purge: %v", err)
 	}
 	if afterCount != 0 {

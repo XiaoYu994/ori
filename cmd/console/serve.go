@@ -180,10 +180,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		identityBinder console.IdentityBinder
 		modules        []console.Module
 	)
-	titleFetcher := webmeta.NewFetcher(webmeta.Options{
-		AllowedHostPorts: cliOpts.allowTestHosts,
-		MaxTitleBytes:    link.MaxTitleBytes,
-	})
+	titleFetcher := newTitleFetcher(cfg, cliOpts.allowTestHosts)
 	if m := linkapi.NewLinksModule(store, linkapi.WithTitleFetcher(titleFetcher)); m != nil {
 		modules = append(modules, m)
 	}
@@ -229,13 +226,10 @@ func runServe(cliOpts serveCLIOptions) error {
 		}
 		defer func() { _ = chConn.Close() }()
 
-		schemaCtx, schemaCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err = olap.EnsureSchema(schemaCtx, chConn, 0, 0)
-		schemaCancel()
-		if err != nil {
-			return fmt.Errorf("ensure clickhouse schema: %w", err)
-		}
-
+		/*
+			ClickHouse 建表与自定义留存 TTL（StatsRetentionDays / HourlyStatsRetentionDays）由 console worker 独占维护；
+			console serve 保持只读查询，避免先于 worker 启动时用默认 90d/30d TTL 竞态建表覆盖自定义配置。
+		*/
 		olapReader := olap.NewReader(db, chConn, olap.WithEnabled(cfg.Features.Analytics))
 		statsReader = olapReader
 		overviewBackend = olapReader
@@ -371,6 +365,14 @@ func runServe(cliOpts serveCLIOptions) error {
 		DrainDelay:      cfg.DrainDelay,
 		ShutdownTimeout: cfg.ShutdownTimeout,
 		OnShutdown:      srv.SetDraining,
+	})
+}
+
+func newTitleFetcher(cfg ConsoleConfig, allowTestHosts []string) *webmeta.Fetcher {
+	return webmeta.NewFetcher(webmeta.Options{
+		AllowedPorts:     cfg.OutboundAllowedPorts,
+		AllowedHostPorts: allowTestHosts,
+		MaxTitleBytes:    link.MaxTitleBytes,
 	})
 }
 

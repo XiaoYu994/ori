@@ -41,7 +41,7 @@ analyticsWorkerModule 收口点击统计特性的后台生命周期：
 type analyticsWorkerModule struct {
 	enabled             bool
 	store               statsMaintenanceStore
-	olapPurge           func(ctx context.Context, linkID int64) error
+	olapPurge           func(ctx context.Context, tenantID, linkID int64) error
 	cleanupInterval     time.Duration
 	retentionDays       int
 	hourlyRetentionDays int
@@ -61,9 +61,12 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 		_, err := m.store.EnsureStatsPartitions(ctx, time.Now().UTC(), partitionMonthsAhead)
 		return err
 	})
-	r.Handle(job.KindLinkPurgeStats, job.JSONHandler(func(ctx context.Context, _ job.Job, p analytics.PurgeStatsPayload) error {
+	r.Handle(job.KindLinkPurgeStats, job.JSONHandler(func(ctx context.Context, j job.Job, p analytics.PurgeStatsPayload) error {
 		if p.LinkID <= 0 {
 			return job.Permanent(errors.New("link.purge_stats payload missing link_id"))
+		}
+		if m.olapPurge != nil && (j.TenantID == nil || *j.TenantID <= 0) {
+			return job.Permanent(errors.New("link.purge_stats job missing tenant_id for olap purge"))
 		}
 		for range maxPurgeStatsBatchesPerRun {
 			n, err := m.store.PurgeLinkStatsBatch(ctx, p.LinkID, purgeStatsBatchLimit)
@@ -72,7 +75,7 @@ func (m analyticsWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 			}
 			if n < purgeStatsBatchLimit {
 				if m.olapPurge != nil {
-					return m.olapPurge(ctx, p.LinkID)
+					return m.olapPurge(ctx, *j.TenantID, p.LinkID)
 				}
 				return nil
 			}

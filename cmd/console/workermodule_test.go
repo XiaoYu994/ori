@@ -167,7 +167,7 @@ func (stubOTPConsoleStore) VerifyOTPChallenge(context.Context, identity.OTPChann
 func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	store := &stubWorkerStore{}
 	reg := prometheus.NewRegistry()
-	var olapPurgedID int64
+	var olapPurgedTenantID, olapPurgedID int64
 
 	assembled, err := assembleWorkerModules(
 		nil,
@@ -216,9 +216,13 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 			store: store,
 		},
 		analyticsWorkerModule{
-			enabled:             true,
-			store:               store,
-			olapPurge:           func(_ context.Context, linkID int64) error { olapPurgedID = linkID; return nil },
+			enabled: true,
+			store:   store,
+			olapPurge: func(_ context.Context, tenantID, linkID int64) error {
+				olapPurgedTenantID = tenantID
+				olapPurgedID = linkID
+				return nil
+			},
 			cleanupInterval:     time.Hour,
 			retentionDays:       90,
 			hourlyRetentionDays: 30,
@@ -255,11 +259,19 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	if err := handlers[job.KindInvitationEmail](context.Background(), job.Job{Payload: []byte(`{"invitation_id":1}`)}); !job.IsSkipped(err) {
 		t.Fatalf("email handler on missing invitation = %v, want job.Skip", err)
 	}
-	if err := handlers[job.KindLinkPurgeStats](context.Background(), job.Job{Payload: []byte(`{"link_id":7}`)}); err != nil {
+	purgeTenantID := int64(42)
+	if err := handlers[job.KindLinkPurgeStats](context.Background(), job.Job{TenantID: &purgeTenantID, Payload: []byte(`{"link_id":7}`)}); err != nil {
 		t.Fatalf("purge stats handler: %v", err)
 	}
-	if olapPurgedID != 7 {
-		t.Fatalf("olapPurgedID = %d, want 7", olapPurgedID)
+	if olapPurgedTenantID != 42 || olapPurgedID != 7 {
+		t.Fatalf("olapPurge = (tenant=%d, link=%d), want (42, 7)", olapPurgedTenantID, olapPurgedID)
+	}
+	olapPurgedTenantID, olapPurgedID = 0, 0
+	if err := handlers[job.KindLinkPurgeStats](context.Background(), job.Job{Payload: []byte(`{"link_id":8}`)}); !job.IsPermanent(err) {
+		t.Fatalf("purge stats missing tenant_id with olapPurge = %v, want job.Permanent", err)
+	}
+	if olapPurgedTenantID != 0 || olapPurgedID != 0 {
+		t.Fatalf("olapPurge unexpectedly invoked without tenant_id: (%d, %d)", olapPurgedTenantID, olapPurgedID)
 	}
 	if err := handlers[job.KindLinkBulkImport](context.Background(), job.Job{Payload: []byte(`{"import_job_id":9,"tenant_id":1}`)}); !job.IsSkipped(err) {
 		t.Fatalf("bulk import handler on missing job = %v, want job.Skip", err)

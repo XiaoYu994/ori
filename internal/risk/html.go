@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"mime"
-	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -439,14 +438,7 @@ func resolveHTTPTarget(base *url.URL, raw string) (string, *url.URL, bool) {
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		port = ""
 	}
-	switch {
-	case port != "":
-		u.Host = net.JoinHostPort(host, port)
-	case strings.Contains(host, ":"):
-		u.Host = "[" + host + "]"
-	default:
-		u.Host = host
-	}
+	u.Host = formatNormalizedHostPort(host, port)
 	u.Fragment = ""
 	return truncateUTF8(u.String(), maxExtractedURLBytes), u, true
 }

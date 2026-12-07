@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ori/internal/platform/buildinfo"
 )
@@ -33,6 +34,8 @@ const (
 	maxResponseBodyBytes = 4 << 20
 	// maxErrorSnippetBytes 限制非 JSON 错误响应体摘录长度，避免向 LLM 暴露大段 HTML。
 	maxErrorSnippetBytes = 512
+	// maxCodeParamBytes 与短链 slug 长度上限对齐，防止超长路径段拼入控制面 URL。
+	maxCodeParamBytes = 64
 
 	redactedSecret = "[REDACTED]"
 )
@@ -84,8 +87,14 @@ func NewClient(baseURL, apiKey string, opts ClientOptions) (*Client, error) {
 		return nil, errors.New("ORI_API_KEY must not contain newline characters")
 	}
 
-	httpClient := opts.HTTPClient
-	if httpClient == nil {
+	var httpClient *http.Client
+	if opts.HTTPClient != nil {
+		cp := *opts.HTTPClient
+		if cp.CheckRedirect == nil {
+			cp.CheckRedirect = noFollowRedirects
+		}
+		httpClient = &cp
+	} else {
 		if opts.Timeout < 0 {
 			return nil, errors.New("timeout must be positive")
 		}
@@ -93,7 +102,10 @@ func NewClient(baseURL, apiKey string, opts ClientOptions) (*Client, error) {
 		if timeout == 0 {
 			timeout = DefaultTimeout
 		}
-		httpClient = &http.Client{Timeout: timeout}
+		httpClient = &http.Client{
+			Timeout:       timeout,
+			CheckRedirect: noFollowRedirects,
+		}
 	}
 
 	version := strings.TrimSpace(opts.Version)
@@ -520,8 +532,9 @@ func (c *Client) ListLinks(ctx context.Context, in ListLinksInput) (*ListLinksRe
 
 // GetLink 调用 GET /api/v1/links/{code} 获取单条短链详情。
 func (c *Client) GetLink(ctx context.Context, in GetLinkInput) (*Link, error) {
-	if strings.TrimSpace(in.Code) == "" {
-		return nil, errors.New("code is required")
+	code, err := sanitizeCodeParam(in.Code)
+	if err != nil {
+		return nil, err
 	}
 	q := url.Values{}
 	if in.DomainID != nil {
@@ -529,7 +542,7 @@ func (c *Client) GetLink(ctx context.Context, in GetLinkInput) (*Link, error) {
 	}
 
 	var out Link
-	path := "/api/v1/links/" + url.PathEscape(in.Code)
+	path := "/api/v1/links/" + url.PathEscape(code)
 	if _, err := c.doJSON(ctx, http.MethodGet, path, q, nil, nil, &out); err != nil {
 		return nil, err
 	}
@@ -542,8 +555,9 @@ UpdateLink 调用 PATCH /api/v1/links/{code} 局部更新短链。
 当 API Key 仅具备 links:write 而无 links:read 时，服务端返回 204 No Content，本方法返回 (nil, nil)。
 */
 func (c *Client) UpdateLink(ctx context.Context, in UpdateLinkInput) (*Link, error) {
-	if strings.TrimSpace(in.Code) == "" {
-		return nil, errors.New("code is required")
+	code, err := sanitizeCodeParam(in.Code)
+	if err != nil {
+		return nil, err
 	}
 	if in.ClearExpiresAt && in.ExpiresAt != nil {
 		return nil, errors.New("expires_at and clear_expires_at cannot both be set")
@@ -582,7 +596,7 @@ func (c *Client) UpdateLink(ctx context.Context, in UpdateLinkInput) (*Link, err
 	}
 
 	var out Link
-	path := "/api/v1/links/" + url.PathEscape(in.Code)
+	path := "/api/v1/links/" + url.PathEscape(code)
 	status, err := c.doJSON(ctx, http.MethodPatch, path, q, nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -595,8 +609,9 @@ func (c *Client) UpdateLink(ctx context.Context, in UpdateLinkInput) (*Link, err
 
 // GetLinkStats 调用 GET /api/v1/links/{code}/stats 查询单条短链点击统计与维度分布。
 func (c *Client) GetLinkStats(ctx context.Context, in GetLinkStatsInput) (*LinkStatsResponse, error) {
-	if strings.TrimSpace(in.Code) == "" {
-		return nil, errors.New("code is required")
+	code, err := sanitizeCodeParam(in.Code)
+	if err != nil {
+		return nil, err
 	}
 	q := url.Values{}
 	if in.DomainID != nil {
@@ -613,7 +628,7 @@ func (c *Client) GetLinkStats(ctx context.Context, in GetLinkStatsInput) (*LinkS
 	}
 
 	var out LinkStatsResponse
-	path := "/api/v1/links/" + url.PathEscape(in.Code) + "/stats"
+	path := "/api/v1/links/" + url.PathEscape(code) + "/stats"
 	if _, err := c.doJSON(ctx, http.MethodGet, path, q, nil, nil, &out); err != nil {
 		return nil, err
 	}
@@ -720,11 +735,11 @@ func (c *Client) parseAPIError(statusCode int, raw []byte) *APIError {
 		}
 	}
 
-	snippet := strings.TrimSpace(string(raw))
+	// 先全量脱敏再按 UTF-8 字符边界截断，避免 API Key 跨过 maxErrorSnippetBytes 边界时前缀漏脱敏或截断半个字符。
+	snippet := c.redact(strings.TrimSpace(string(raw)))
 	if len(snippet) > maxErrorSnippetBytes {
-		snippet = snippet[:maxErrorSnippetBytes] + "..."
+		snippet = truncateUTF8(snippet, maxErrorSnippetBytes) + "..."
 	}
-	snippet = c.redact(snippet)
 	if snippet == "" {
 		snippet = http.StatusText(statusCode)
 	}
@@ -733,6 +748,53 @@ func (c *Client) parseAPIError(statusCode int, raw []byte) *APIError {
 		Code:       fmt.Sprintf("HTTP_%d", statusCode),
 		Message:    snippet,
 	}
+}
+
+// noFollowRedirects 禁用 HTTP 自动跟随 3xx 重定向，防止 Authorization: Bearer <ORI_API_KEY> 被重放到非预期目标。
+func noFollowRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+/*
+sanitizeCodeParam 规范化并校验作为 URL 路径段的短码参数，在 url.PathEscape 之前拦截空值、
+路径穿越（. / .. / / / \）、空白、控制字符及非短码字符，防止拼出越界控制面路径。
+*/
+func sanitizeCodeParam(raw string) (string, error) {
+	code := strings.TrimSpace(raw)
+	if code == "" {
+		return "", errors.New("code is required")
+	}
+	if len(code) > maxCodeParamBytes {
+		return "", fmt.Errorf("code must not exceed %d characters", maxCodeParamBytes)
+	}
+	for i := range len(code) {
+		if !isCodeParamByte(code[i]) {
+			return "", errors.New("code contains invalid characters; only ASCII letters, digits, '-' and '_' are allowed")
+		}
+	}
+	return code, nil
+}
+
+func isCodeParamByte(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '_'
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for cut < len(s) {
+		_, size := utf8.DecodeRuneInString(s[cut:])
+		if cut+size > maxBytes {
+			break
+		}
+		cut += size
+	}
+	return s[:cut]
 }
 
 func (c *Client) sanitizeErr(err error) error {

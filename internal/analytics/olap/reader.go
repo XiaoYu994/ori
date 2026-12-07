@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	topLinksCandidateChunk = 50
-	statsReferrerLimit     = 10
-	statsCountryLimit      = 10
-	statsBrowserLimit      = 12
+	topLinksCandidateChunk    = 50
+	statsReferrerCountryLimit = 10
+	statsBrowserLimit         = 12
 
 	pgOverviewSummaryAndQuotaSQL = `WITH target_tenant AS (
     SELECT id, (` + pgtx.EffectiveLinkUsageSQL + `) AS link_usage, link_quota
@@ -553,7 +552,7 @@ func (r *Reader) readLinkDailyVisitorsCH(ctx context.Context, tenantID, linkID i
 }
 
 func (r *Reader) readLinkDimensionsCH(ctx context.Context, tenantID, linkID int64, fromDay, toDay string, stats *analytics.Stats) error {
-	rows, err := r.ch.Query(ctx, chLinkDimensionsSQL, tenantID, linkID, fromDay, toDay, statsReferrerLimit, statsBrowserLimit)
+	rows, err := r.ch.Query(ctx, chLinkDimensionsSQL, tenantID, linkID, fromDay, toDay, statsReferrerCountryLimit, statsBrowserLimit)
 	if err != nil {
 		return fmt.Errorf("olap link stats dimensions: %w", err)
 	}
