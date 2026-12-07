@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-04 -->
+<!-- last-reviewed: 2026-12-07 -->
 
 # 生产部署与云原生运维指南
 
@@ -9,7 +9,7 @@
 | 路径 | 用途 |
 | --- | --- |
 | [deploy/prod/docker-compose.prod.yml](prod/docker-compose.prod.yml) | 单机/小集群生产 Compose（Caddy 2 自动 TLS、2 副本 `redirector`、非 root 只读容器、优雅摘流、可选 `local-db`［内置 PG 已配 `shm_size: 512m`］/ `observability` Profile） |
-| [deploy/prod/Caddyfile](prod/Caddyfile) | 自动 HTTPS + HTTP/3 边缘网关（分离公开短链域名与控制台域名，使用 `dynamic a` 动态发现多副本 `redirector`，关闭 SSE/CSV 代理缓冲，剥离入站追踪头，屏蔽运维端点） |
+| [deploy/prod/Caddyfile](prod/Caddyfile) | 自动 HTTPS + HTTP/3 边缘网关（分离公开短链域名与控制台域名，内置 `on_demand_tls` 经 `/internal/tls-ask` 为已验证自定义品牌域名按需签发证书，使用 `dynamic a` 动态发现多副本 `redirector`，关闭 SSE/CSV 代理缓冲，剥离入站追踪头，屏蔽运维端点） |
 | [deploy/prod/config.prod.yaml](prod/config.prod.yaml) | 生产共享 YAML 配置模板（小连接池 `10/10`、`cache_miss_concurrency: 8`、`local_cache: 32768/30s/10s`、`clicks: 16384/1000/4分片/异步提交`、JSON 日志、1% 跳转访问日志采样、CIDR 可信代理、5s 摘流窗口） |
 | [deploy/prod/.env.prod.example](prod/.env.prod.example) | 生产密钥与连接串环境变量模板（切勿提交填写真实密钥的 `.env.prod`） |
 | [deploy/prod/prometheus.prod.yml](prod/prometheus.prod.yml) | 生产内网 Prometheus 配置（`dns_sd_configs` 自动发现水平扩容的全部副本，复用 `deploy/alerts.yml`，已默认对接 `alertmanager:9093`） |
@@ -50,6 +50,7 @@
 3. **域名、认证方式与 GeoIP**：替换 `deploy/prod/config.prod.yaml` / `deploy/k8s/configmap.yaml` / `deploy/k8s/ingress.yaml` 中的 `example.com` 域名，至少配置一种 `console.auth` 登录方式（OIDC / GitHub / Email OTP / Phone OTP），并按需挂载 MaxMind MMDB 或可信代理国家头。
 4. **最小权限账号与 TLS 匹配**：托管库按 `docs/runbook.md` 创建非属主且带 `BYPASSRLS` + `GRANT ori_tenant` 的 `ori_app` 账号与 `ori_migrate` 账号，保证 `sslmode=require`；若测试 `--profile local-db` 内置 PG（默认无 TLS），注意连接串对应调整。
 5. **前置 CDN/SLB 与 Compose 摘流边界**：若 `Caddy` 前方还套有 Cloudflare / 云 SLB，勿直接覆盖 `X-Forwarded-For {remote_host}`（会丢失真实客户端 IP），应改写 `Caddyfile` 透传可信代理头并在 `trusted_proxies` 填入 CDN/SLB 网段；另注意 Compose 模式下 `caddy` 仅接入 `edge` 网络、无法主动探测 `:9090/readyz`，Compose 滚动升级存在短暂摘流窗口（K8s 走 Pod Terminating + EndpointSlice 零丢包）。
+6. **Caddy 直管 80/443 与自定义域名按需 TLS**：[deploy/prod/Caddyfile](prod/Caddyfile) 本身即为生产边缘反代网关，单机仅部署 Ori 时应由 Caddy 直接监听公网 `80/tcp`、`443/tcp`（及 `443/udp` HTTP/3），**切勿在 Caddy 前再套一层写死 `server_name` + Certbot 的宿主机 Nginx**——否则租户自助绑定的自定义品牌域名会在 Nginx 侧被拦截，无法触发 `on_demand_tls`（调用内网 `http://redirector:9090/internal/tls-ask` 核验后自动签发 ACME 证书）。若宿主机必须与非 Ori 站点共享 443，需通过 Nginx `stream` + `ssl_preread` 按 SNI 做 4 层透传给 Caddy。
 
 ---
 
@@ -62,7 +63,7 @@
    # 编辑 deploy/prod/.env.prod（填入域名、ACME 邮箱、DATABASE_URL / MIGRATE_DATABASE_URL、REDIS_URL、VISITOR_SALT 等）
    # 编辑 deploy/prod/config.prod.yaml（更新 console.public_url 与 console.public_base_url 为你的 HTTPS 域名）
    ```
-   > 若希望单域名同时承载短链与控制台，可将 `deploy/prod/Caddyfile` 的两个站点块合并到同一域名下（保持 `/r/*` 转 `redirector:8080`、`/api/*` 与 `/` 转 `console:8081`、`/metrics|/healthz|/readyz` 返回 `404`）。若宿主机 `80`/`443`/`9090`/`3000` 已被占用，可在 `.env.prod` 中覆盖 `CADDY_HTTP_PORT`、`CADDY_HTTPS_PORT`、`PROMETHEUS_PORT`、`GRAFANA_PORT`。
+   > 若希望单域名同时承载短链与控制台，可将 `deploy/prod/Caddyfile` 的两个站点块合并到同一域名下（保持 `/r/*` 转 `redirector:8080`、`/api/*` 与 `/` 转 `console:8081`、`/metrics|/healthz|/readyz` 返回 `404`）。生产环境推荐由 Caddy 直接监听宿主机 `80`/`443`（防火墙放通 `80/tcp`、`443/tcp`、`443/udp`）以支持自动 HTTPS 与自定义域名按需签发；仅在宿主机端口确被占用且改由外部网关终止 TLS 时，再在 `.env.prod` 中覆盖 `CADDY_HTTP_PORT`、`CADDY_HTTPS_PORT`（`PROMETHEUS_PORT`、`GRAFANA_PORT` 可按需覆盖）。
 
 2. **启动服务**：
    ```bash
