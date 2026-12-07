@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/smtp"
 	"net/textproto"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -305,6 +306,15 @@ func classifySMTPError(ctx context.Context, op string, err error) error {
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("%s: %w (%w)", op, ctxErr, err)
+	}
+	/*
+		conn.SetDeadline 与 context.WithDeadline 共享同一截止时间时，netpoller 定时器会直接唤醒读协程，
+		而 context 的 AfterFunc 需调度协程置位 ctx.Err()，可能晚数微秒；截止时间已到且返回 i/o timeout 时直接归类为 context.DeadlineExceeded。
+	*/
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return fmt.Errorf("%s: %w (%w)", op, context.DeadlineExceeded, err)
+		}
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }
