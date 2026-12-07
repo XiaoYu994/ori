@@ -61,5 +61,7 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
     css: false,
+    // 40+ jsdom 文件并行跑含多步 Radix Select 与 userEvent.type 的页面测试时偶发超过默认 5s。
+    testTimeout: 15000,
   },
 });
