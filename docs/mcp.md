@@ -7,7 +7,7 @@
 - **纯薄 HTTP 客户端**：`cmd/ori-mcp` 与 `internal/mcpserver` 仅依赖 Go 标准库、`ori/internal/platform/buildinfo` 与官方 Go MCP SDK，**零数据库、零 Redis、零业务内部包依赖**，全部调用经由控制面公开的 REST API（`/api/v1/*`，契约以 [api/openapi.yaml](../api/openapi.yaml) 为准）。
 - **复用既有 API Key 权限白名单，零越权风险**：鉴权完全沿用 `Authorization: Bearer orik_...`，受控于密钥签发时授予的最小权限集合（`links:read`、`links:write`、`stats:read`）。Ori 服务端天然禁止 API Key 访问组织管理、成员、密钥签发、审计日志与 Webhook 配置等高危接口（详见 [api.md](api.md)）。
 - **凭据与协议保护**：
-  - 仅通过环境变量 `ORI_API_KEY` 传入凭据，**不提供 `--api-key` 命令行参数**，避免凭据暴露在进程命令行（`ps`）中；所有错误信息对密钥做脱敏处理。
+  - 仅通过环境变量 `ORI_API_KEY` 传入凭据，**不提供 `--api-key` 命令行参数**，避免凭据暴露在进程命令行（`ps`）中；所有错误信息先执行密钥脱敏再按 UTF-8 rune 边界截断；HTTP 客户端显式禁用 3xx 自动重定向（`http.ErrUseLastResponse`），防止 `Authorization: Bearer` 凭据跨站泄漏；所有短码入参在路径编码前严格校验 ASCII `[0-9A-Za-z_-]{1,64}` 杜绝路径穿越。
   - stdio 模式下严格保证 `stdout` 仅输出 MCP JSON-RPC 帧，所有错误与诊断提示一律输出到 `stderr`。
 
 ## 2. 签发最小权限 API Key

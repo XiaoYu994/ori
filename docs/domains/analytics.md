@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-04 -->
+<!-- last-reviewed: 2026-12-07 -->
 
 # 点击采集、多维分析与分区治理域
 
@@ -16,7 +16,7 @@
   4. `link_dimension_daily`（`referrer`/`country`/`os`/`browser`/`device`/`trigger`）；
   5. `link_visitors_daily`（仅人类流量写 16 字节 `visitor_hash`；通过 `ON CONFLICT DO NOTHING RETURNING link_id, day` 统计本次真正新增的非爬虫访客日记录，并在同一语句原子累加 `link_clicks_daily.unique_visitors`）；
   6. `links.clicks` 累加、`links.unique_visitors` 原子累加（由迁移 [030_link_unique_visitors.up.sql](../../migrations/030_link_unique_visitors.up.sql) 初始化回填并建立 `idx_links_tenant_uv_id`）与 `links.last_clicked_at = GREATEST(...)`（严禁对 `last_clicked_at` 建索引）；
-  7. `tenant_dimension_daily`（按 `(tenant_id, day, dimension, value)` 升序排在事务最末尾写入，紧邻 `COMMIT` 持锁 `< 0.5ms`，实测吞吐优于 16 路条带化表 `16%` 且跨分片零死锁）。
+  7. `tenant_dimension_daily`（SQL 内经 `SELECT ... FROM unnest(...) ORDER BY 1 ASC, 2 ASC, 3 ASC, 4 ASC` 与 PG 排序规则对齐后再写入，排在事务最末尾紧邻 `COMMIT` 持锁 `< 0.5ms`，与 `analytics.lockTenantDimensionBatchSQL` 锁序严格一致，实测吞吐优于 16 路条带化表 `16%` 且跨分片/清理零死锁）。
   - **实测边界与演进路线**：升级至 4 分片 + 事务级异步提交后，真实 PG 17（含 30% 新增独立访客）实测吞吐达 50 热链 **`86,836 clicks/s`**（较单协程提速 **`3.71x`**，8 分片达 `113,160`）、80/20 混流 **`40,414 clicks/s`**（**`4.06x`**）、500 条均匀长尾 **`45,898 clicks/s`**（**`8.29x`**）；仓库内置 `BenchmarkRecordClicksShardsAndAsyncCommit` 实测 `15,601 -> 59,744 clicks/s`（**`3.83x`**，单批堆分配字节降 **`-32.5%`**），详见 [分片并行与预聚合调优复盘](../postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)。刻意不引入共用 Redis 消息队列（瓶颈在 PG 落库而非上游入队，积压会挤占 `/r/{code}` 读缓存且 PEL 崩溃重放会导致非幂等累加翻倍），也不做常驻 `2–5s` 时间窗双缓冲；后续若触及商业计费或数十万级稳态写拐点，按 [ADR 0009](../adr/0009-click-recording-and-analytics-storage.md) 直接演进至 OLTP/OLAP 彻底分离（Kafka + 流式聚合 + ClickHouse/Doris）。
 - **可裁剪边界**：配置 `FEATURE_ANALYTICS=false` 时，`redirector` 不要求 `VISITOR_SALT` 且传 `nil` `ClickRecorder`，`console` 不挂载单链统计与组织概览路由、列表忽略点击统计表、`sort=clicks*` 返回 `400 ANALYTICS_DISABLED`。
 
@@ -50,8 +50,8 @@
   - **租户维度预聚合 + 覆盖索引实时汇总**：回源时在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、命中 `INCLUDE (bot_clicks, unique_visitors)` 覆盖索引的 `generate_series` 日历补零 + `LAG` 环比 + `MA7` 7 日移动平均、直查 `tenant_dimension_daily` 的 `GROUPING SETS + FILTER` 零 Join 单遍维度汇总［36 万维度行下从 `199.61ms` 降至 `1.11ms`，提速 **`180.5x`**］、Top 10 热门短链 + 批量回填标签、多对多标签聚合与 `untagged` 汇总）；口径上 `Summary`/`Daily`/`Dimensions` 反映保留期内租户真实历史流量（含已进回收站的短链），`TopLinks`/`Tags` 聚焦当前未软删短链；
   - **已知升级门槛与可选 OLAP 扩展线（[ADR 0012](../adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）**：10 万链 / 184 万点击实测加短 TTL 缓存后 `c=16` 稳态达 `2,142 QPS`（P50 `5.8ms` / 零 `504`）；单租户 90 天实证达 `115 万` `link_clicks_daily` 行 + `515 万` `link_visitors_daily` 行时 `OV_2` 触发 `156 MB` 外排耗时 `6.2s~6.4s` 击穿 `5s` 超时，而同规格 ClickHouse 1 亿原始行裸扫 `uniqCombined` 仅 `550ms`、物化视图 `36ms`（详见 [1 亿行 ClickHouse vs PG 17 容量拐点实测](../postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md)）。现已提供纯可选扩展管线（默认零外部依赖，未配 `KAFKA_BROKERS`/`CLICKHOUSE_URL` 时 100% 沿用单 PG；本地可用 `docker compose --profile olap up -d` 启动官方 Apache Kafka KRaft 与 ClickHouse 24.8）：
     - **写链路**：`redirector` 检测到 `KAFKA_BROKERS` 时切换 `click.Store` 为 `internal/analytics/clickkafka`（`franz-go` 按 `link_id` 分区发送标准 Kafka 协议消息，不再回写 PG `links.clicks` 消除 `0%` HOT 写放大）；
-    - **消费与物化视图**：`console worker` 检测到 `KAFKA_BROKERS` 与 `CLICKHOUSE_URL`（仅配其一启动期 fail-fast 报错）时启动 `internal/analytics/olap` `Consumer`（禁用自动提交、按 `OLAP_BATCH_SIZE`/`OLAP_FLUSH_INTERVAL` 攒批 `PrepareBatch` 写 `ori_clicks` 并触发 `ori_tenant_daily_agg`/`ori_tenant_dim_daily_agg`/`ori_link_hourly_agg` 物化视图，落盘成功后再提交位点；`link.purge_stats` 同步异步清理 ClickHouse 对应行）；
-    - **混合事实源读链路**：`console serve` 检测到 `CLICKHOUSE_URL` 时用 `olap.Reader` 替代 `analytics.Store`（外层仍保留 `NewCachedOverviewReader`），租户 RLS 校验/配额/短链与标签元数据走 PG 只读事务，重型趋势/`uniqCombined` UV/6 维/TopLinks 聚合查 ClickHouse（绝不跨 ClickHouse RPC 持 PG 事务）。
+    - **消费、Schema 归属与异步清理**：`console worker` 检测到 `KAFKA_BROKERS` 与 `CLICKHOUSE_URL`（仅配其一启动期 fail-fast 报错）时独占执行 `olap.EnsureSchema`（应用自定义 `StatsRetentionDays`/`HourlyStatsRetentionDays` TTL）并启动 `internal/analytics/olap` `Consumer`（禁用自动提交、按 `OLAP_BATCH_SIZE`/`OLAP_FLUSH_INTERVAL` 攒批 `PrepareBatch` 写 `ori_clicks` 并触发 `ori_tenant_daily_agg`/`ori_tenant_dim_daily_agg`/`ori_link_hourly_agg` 物化视图，写盘成功后清空缓冲防重放、提交位点瞬态失败时仅重试提交位点不重复写库，畸形 JSON 告警经 `logx.Throttler` 节流；`link.purge_stats` 调用 `olap.PurgeLink(ctx, conn, tenantID, linkID)` 按 `(tenant_id, link_id)` 前缀命中排序键，其中 `ori_clicks` 轻量删除使用 `SETTINGS lightweight_deletes_sync = 0`，`ori_link_hourly_agg` 使用 `SETTINGS mutations_sync = 0`）；
+    - **只读混合事实源读链路**：`console serve` 检测到 `CLICKHOUSE_URL` 时仅以只读方式接入 ClickHouse（**绝不执行 `olap.EnsureSchema` DDL**，避免用默认 TTL 覆盖 `worker` 自定义保留期）并用 `olap.Reader` 替代 `analytics.Store`（外层仍保留 `NewCachedOverviewReader`），租户 RLS 校验/配额/短链与标签元数据走 PG 只读事务，重型趋势/`uniqCombined` UV/6 维/TopLinks 聚合查 ClickHouse（绝不跨 ClickHouse RPC 持 PG 事务）。
 
 ## 5. 关键源码
 

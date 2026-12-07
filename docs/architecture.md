@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-04 -->
+<!-- last-reviewed: 2026-12-07 -->
 
 # 架构
 
@@ -15,7 +15,7 @@
 | 进程 | 路由 / 入口 | 依赖与隔离边界 |
 | --- | --- | --- |
 | `redirector` | `GET /r/{code}`（平台默认域）与 `GET /{slug}`（已验证自定义品牌域名，均同配 `HEAD`）；`OPS_ADDR` 隔离 `/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` | PostgreSQL（只读 `link/redirect`）、可选 Redis（只读 `linkcache.Reader`，`REDIS_URL` 为空时直连 PG）、可选 `ClickRecorder`（`FEATURE_ANALYTICS=false` 不启动；配置 `KAFKA_BROKERS` 时切至 `clickkafka.Producer`，否则直写 PG）；严格零 `console`/`identity`/`risk`/`audit`/`pgtx`/`webhook`/`sse`/`bulkimport`/`mcpserver`/`analytics`（`analytics/click` 与 `analytics/clickkafka` 除外）、`analytics/olap`、`link/(linkpg|linkapi|linkmem|domainjob)`、`clickhouse-go` 与 `platform/(job|safehttp|mailer|sms|events|chaos)` 依赖 |
-| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 ClickHouse（`CLICKHOUSE_URL` 非空时 `olap.Reader` 接管统计与看板重型查询，[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)） |
+| `console serve` | 挂载 `/api/v1/*`（核心短链 CRUD、`/capabilities`、`AuthMethod` 插件、会话、`GET /api/v1/events` SSE 与 `console.Module` 业务模块）及可选 `console.web_dist_dir` 前端静态页面；`CONSOLE_OPS_ADDR` 隔离运维端点 | PostgreSQL、可选 Redis（同步覆盖写缓存 + 分布式 `redisrl` 限流 + 单连接复用 Pub/Sub 订阅 `tenant:<id>:events`）、可选 ClickHouse（`CLICKHOUSE_URL` 非空时只读接入 `olap.Reader` 接管统计与看板重型查询，DDL 独占归属 `worker`，[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）、可选 OIDC / GitHub / Phone OTP / Email OTP、`WEBHOOK_SECRET_KEY`、`smtp.*`（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)） |
 | `console worker` | 无公开业务路由；`WORKER_ADDR` 可选暴露 `/healthz`、`/readyz`、`/metrics` | PostgreSQL（核心清理与分区维护）、按 `feature_*.go` 垂直装配 `WorkerModule`，抢占按已注册 `kind` 白名单过滤（[ADR 0010](adr/0010-postgres-outbox-jobs-and-worker-isolation.md)）；可选 Redis（风控缓存与 `events.RedisPublisher` 事件发布）、可选 Kafka + ClickHouse（`olap.Consumer` 攒批落 ClickHouse 与删链清理，[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）与 SMTP |
 | `ori-mcp` | 标准输入输出 stdio JSON-RPC（面向 Claude Desktop / Cursor / Antigravity 等 MCP 宿主，见 [mcp.md](mcp.md)） | 纯薄 REST 客户端（仅依赖标准库、`platform/buildinfo` 与官方 Go MCP SDK），经 `ORI_API_URL` + `ORI_API_KEY`（复用既有 `links:read`/`links:write`/`stats:read` 权限）访问 `console`，严格零数据库与业务存储依赖 |
 
@@ -25,7 +25,7 @@
 
 | 业务域 | 覆盖能力与不变量 | 权威文档 |
 | --- | --- | --- |
-| 短链、标签与缓存 | 随机短码与自定义短码、自定义品牌域名与 DNS TXT 验证、CRUD/批量操作/排序、月创建配额、4 态优先级、乐观锁、30 天回收站、多对多标签（`FOR SHARE`）、`pg_trgm` 双路搜索、CSV 流式导出/异步导入、多域名 L1+L2 读缓存 | [domains/links.md](domains/links.md) |
+| 短链、标签与缓存 | 随机短码与自定义短码、自定义品牌域名与 DNS TXT 验证、CRUD/批量操作/排序、月创建配额、4 态优先级、乐观锁、30 天回收站、多对多标签（`FOR SHARE`）、`pg_trgm` 三列检索、CSV 流式导出/异步导入、多域名 L1+L2 读缓存 | [domains/links.md](domains/links.md) |
 | 认证、多身份与多租户 | 双轨鉴权（API Key vs 会话+CSRF）、RBAC、OIDC/GitHub/Phone&Email OTP、多身份防锁死、多设备会话、直兑邀请、17 表 RLS 隔离 | [domains/auth-tenancy.md](domains/auth-tenancy.md) |
 | 点击分析与分区治理 | 按链分片异步并行写入、Bot 去噪、6 维体系、零 I/O GeoIP、按天盐 UV、`tenant_dimension_daily` 租户维度预聚合、日/小时表月分区淘汰、单链统计与组织宏观看板 | [domains/analytics.md](domains/analytics.md) |
 | 后台任务与集成 | `jobs` Outbox（`SKIP LOCKED`/`kind` 白名单/Fencing Token）、`link.bulk_import`（`unnest` 分块）、4 层 URL 风控漏斗（`safehttp`+GSB+LLM）、Webhook 签名熔断、邀请邮件、审计分区检索/导出 | [domains/jobs-integrations.md](domains/jobs-integrations.md) |

@@ -416,6 +416,7 @@ components:
       properties:
         email:
           type: string
+          maxLength: 254
     VerifyEmailOTPRequest:
       type: object
       required: [email, code]
@@ -423,6 +424,7 @@ components:
       properties:
         email:
           type: string
+          maxLength: 254
         code:
           type: string
     SendPhoneOTPRequest:
@@ -1480,6 +1482,7 @@ components:
       properties:
         email:
           type: string
+          maxLength: 254
         role:
           $ref: "#/components/schemas/OrgRole"
         expires_at:

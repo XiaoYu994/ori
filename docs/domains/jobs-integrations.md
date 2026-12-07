@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-03 -->
+<!-- last-reviewed: 2026-12-07 -->
 
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
@@ -14,13 +14,13 @@
   - `webhook.deliver`：短链 6 类状态跃迁（`created`/`updated`/`deleted`/`restored`/`banned`/`unbanned`；其中 `link.restored` 由迁移 `032` 放行，`link.created`/`link.updated`/`link.restored` 载荷包含 `tag_ids`）或测试 `webhook.ping` 时入队（受 `WEBHOOK_SECRET_KEY` 控制）；
   - `invitation.email`：指定邮箱邀请创建时入队（按 `invitation:<id>` 去重，受 `smtp.host` 控制）；
   - `link.purge_stats`：彻底删除或回收站过期清理（`CleanupTrashedLinks` 同事务写入 `link.purge` 系统审计，`trigger: "retention"`）时入队（受 `FEATURE_ANALYTICS` 控制）；
-  - `domain.verify`：创建自定义域名或手动发起验证时通过 [internal/link/domainjob/](../../internal/link/domainjob) `VerifyHook()` 同事务入队，由 `worker` 带独立 `5s` 超时查询 `_ori-verify.<host>` TXT 记录核验所有权、失效域缓存并写 `domain.verify` 审计；
+  - `domain.verify`：创建自定义域名或手动发起验证时通过 [internal/link/domainjob/](../../internal/link/domainjob) `VerifyHook()` 同事务入队，由 `worker` 带独立 `5s` 超时查询 `_ori-verify.<host>` TXT 记录核验所有权、脱敏 DNS/超时错误原因后落库、调用 `SetDomainVerified`/`InvalidateDomain` 更新域缓存并在 `verified -> failed` 时同步失效关联活跃短码、写 `domain.verify` 审计并经 `events.PublishBestEffort` 发布 SSE；
   - `tenant.purge`：组织解散软删（`DELETE /api/v1/org`）时入队，由 `coreWorkerModule` 驱动 `cmd/console/worker.go` 按子表到父表顺序装配的 `TenantPurgeStep` 注册表（`identity` → `webhooks` → `bulk_import` → `links` → `idempotency`）分批物理回收已软删租户的外围控制面记录。
 - **并发抢占、隔离与 Fencing Token**：
   - **两段式短事务**：`FOR UPDATE SKIP LOCKED` 抢占后立即提交释放 DB 连接，外部 I/O 绝不持连接池锁。
   - **按已注册 `kind` 白名单抢占**：`Store.Claim` 沿 3 个 `kind` 前导部分索引只抢占当前 `Runner` 声明的 `Kinds`，彻底防止滚动发布期间旧 `worker` 把新任务误判为未知类型打入 `dead`；已关闭内置特性的存量任务由 `disabledSkipHandler` 注册 `job.Skip` 消化。
   - **单租户公平软上限与槽位释放即时唤醒**（`worker.max_per_tenant` 默认 `4`）：SQL 层基于递归松散索引扫描 + `LATERAL`（`ordered_candidates AS MATERIALIZED`）防单租户大批量积压饿死他人；调度循环 `Runner.pollLoop` 在任意在途任务提交终态并释放槽位时通过非阻塞 `slotFreed` 信号即时复探（数据库抢占错误退避期间不监听），避免 `MaxPerTenant < Concurrency` 截断导致每批强睡 `PollInterval` 锁死单租户消费速率。
-  - **Fencing Token（`jobs.lock_version`）**：所有 `Complete` / `Retry` / `Dead` / `Defer` 校验 `lock_version`，防止超租约恢复后同进程旧协程的 ABA 覆盖；`Lease Reaper` 带 `LIMIT` 分批回收超时租约；`done`（默认 `7d`）与 `dead`（默认 `30d`）任务周期分批清理。
+  - **Fencing Token（`jobs.lock_version`）与写回观测**：所有 `Complete` / `Retry` / `Dead` / `Defer` 校验 `lock_version`，防止超租约恢复后同进程旧协程的 ABA 覆盖；状态写回遇 `ErrLeaseLost` 记 `ori_jobs_processed_total{kind, result="lease_lost"}`（`WARN`，避免触发严重告警误报），真实 DB/连接池写回错误记 `result="commit_error"`（`ERROR`，驱动 `OriJobCommitErrors`）；所有有效周期任务同步注册 `ori_periodic_task_interval_seconds{task}` 与 `ori_periodic_task_last_success_timestamp_seconds{task}` 对齐，供 `OriPeriodicTaskStale` 按 `max(2×interval, 7200s)` 动态判定；`Lease Reaper` 带 `LIMIT` 分批回收超时租约；`done`（默认 `7d`）与 `dead`（默认 `30d`）任务周期分批清理。
 
 ## 2. 分层 URL 风控漏斗（`risk` + `safehttp`）
 
@@ -42,7 +42,7 @@
   - `jobs.payload` 不冗余目标 URL 与密文；worker 二次查库生效最新配置并按 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包；**强制 `DisableRedirects: true` 禁跟 3xx**；密钥解密失败（`ErrDecryptSecret`）同样调用 `RecordWebhookDelivery` 记一条终态 `failed` 投递明细并推进连续失败计数；
   - `2xx` 清零 `consecutive_failures`；`408`/`429`/`5xx`/网络超时按订阅独立退避（默认最多 `6` 次；遇 `429` 时解析 `Retry-After` 秒数或 HTTP-date 并钳位至 `[retry_base_delay, retry_max_delay]` 覆盖默认退避）；`3xx`/其余 `4xx`/SSRF 拦截立即终态失败；连续终态失败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 系统审计；
   - `webhook.ping` 仅异步触发 `max_attempts = 1` 测试，不影响失败计数与熔断；`webhook_deliveries` 明细默认保留 `7d`（`webhooks.cleanup_deliveries`）。
-- **异步邀请邮件（`internal/identity/invitejob` + `internal/platform/mailer`）**：`internal/platform/mailer` 保持纯净零第三方/零业务依赖 SMTP 出站端口（支持 `starttls`/`smtps`/`none` 与 `\r\n` 注入防护，驱动 `ctx` 超时）；邀请领域模型（`InvitationEmailTarget`）与邮件模板渲染分别收口于 `internal/identity/invitation.go` 与 `internal/identity/invitejob/message.go`。5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
+- **异步邀请邮件（`internal/identity/invitejob` + `internal/platform/mailer`）**：`internal/platform/mailer` 保持纯净零第三方/零业务依赖 SMTP 出站端口（支持 `starttls`/`smtps`/`none`、`\r\n` 注入防护与孤立 `\r` 归一，驱动 `ctx` 超时并消除 `conn.SetDeadline` 与 `ctx.Err()` 竞态）；邀请领域模型（`InvitationEmailTarget`）与邮件模板渲染分别收口于 `internal/identity/invitation.go` 与 `internal/identity/invitejob/message.go`。5xx 永久失败转 `dead`，4xx/网络超时退避重投；任务终态原子剥离 `jobs.payload` 中的 `'token'`。
 
 ## 4. 不可变组织审计日志（`audit`）
 
