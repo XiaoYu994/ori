@@ -124,6 +124,39 @@ func NewClient(baseURL, apiKey string, opts ClientOptions) (*Client, error) {
 	}, nil
 }
 
+/*
+NewTransportClient 构造复用自定义 http.RoundTripper 的进程内 Ori REST 客户端（不携带静态 API Key）。
+适用于 console 进程内挂载远程 MCP 端点，由外层中间件统一完成 API Key 鉴权并通过进程内 RoundTripper 转发至内部路由。
+*/
+func NewTransportClient(transport http.RoundTripper, opts ClientOptions) (*Client, error) {
+	if transport == nil {
+		return nil, errors.New("http transport is required")
+	}
+	if opts.Timeout < 0 {
+		return nil, errors.New("timeout must be positive")
+	}
+	timeout := opts.Timeout
+	if timeout == 0 {
+		timeout = DefaultTimeout
+	}
+	version := strings.TrimSpace(opts.Version)
+	if version == "" {
+		version = buildinfo.Current().Version
+	}
+	if version == "" {
+		version = "dev"
+	}
+	return &Client{
+		baseURL:   "http://ori.internal",
+		userAgent: "ori-mcp/" + version,
+		httpClient: &http.Client{
+			Transport:     transport,
+			Timeout:       timeout,
+			CheckRedirect: noFollowRedirects,
+		},
+	}, nil
+}
+
 // APIError 表示 Ori REST API 返回的非 2xx 结构化业务错误（对齐 api/openapi.yaml 的 ErrorResponse）。
 type APIError struct {
 	StatusCode int            `json:"status_code"`
@@ -675,7 +708,9 @@ func (c *Client) doJSON(
 	if err != nil {
 		return 0, fmt.Errorf("build request %s %s: %w", method, path, c.sanitizeErr(err))
 	}
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
 	if reqBody != nil {

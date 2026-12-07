@@ -38,6 +38,8 @@ const (
 	ModuleEvents = "events"
 	// ModuleDomains 是自定义品牌域名绑定与 DNS 验证模块名。
 	ModuleDomains = "domains"
+	// ModuleMCP 是远程 Streamable HTTP MCP 服务模块名。
+	ModuleMCP = "mcp"
 )
 
 /*
@@ -52,6 +54,8 @@ type RouteRegistrar struct {
 	StreamUserConsole    func(perm identity.Perm, h http.HandlerFunc) http.Handler
 	UserConsole          func(perm identity.Perm, h http.HandlerFunc) http.Handler
 	NoStoreCSRF          func(h http.HandlerFunc) http.Handler
+	APIKeyOnly           func(h http.HandlerFunc) http.Handler
+	InternalAPITransport http.RoundTripper
 	Idempotency          func(scope IdempotencyScope, routePattern string, h http.HandlerFunc) http.HandlerFunc
 	IdempotencyWithLimit func(scope IdempotencyScope, routePattern string, maxBodyBytes int64, h http.HandlerFunc) http.HandlerFunc
 	HasModule            func(name string) bool

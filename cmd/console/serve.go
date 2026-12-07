@@ -33,6 +33,7 @@ import (
 	"ori/internal/link/linkapi"
 	"ori/internal/link/linkmetrics"
 	"ori/internal/link/linkpg"
+	"ori/internal/mcpserver/mcpapi"
 	"ori/internal/platform/buildinfo"
 	"ori/internal/platform/events"
 	"ori/internal/platform/httpx"
@@ -284,6 +285,9 @@ func runServe(cliOpts serveCLIOptions) error {
 		modules = append(modules, whModule)
 	}
 	if m := sse.NewConsoleModule(eventSub, sse.Options{Registry: registry}); m != nil {
+		modules = append(modules, m)
+	}
+	if m := mcpapi.NewConsoleModule(mcpapi.Options{Version: info.Version}); m != nil {
 		modules = append(modules, m)
 	}
 	if cfg.WebDistDir != "" {

@@ -276,7 +276,7 @@ components:
           type: string
     FeatureCapabilities:
       type: object
-      required: [analytics, webhooks, risk_scan, email, events, domains]
+      required: [analytics, webhooks, risk_scan, email, events, domains, mcp]
       additionalProperties: false
       properties:
         analytics:
@@ -290,6 +290,8 @@ components:
         events:
           type: boolean
         domains:
+          type: boolean
+        mcp:
           type: boolean
     DemoPersonaDescriptor:
       type: object
@@ -4116,3 +4118,49 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/mcp:
+    post:
+      operationId: invokeMCP
+      summary: Remote stateless MCP (Model Context Protocol) Streamable HTTP JSON-RPC endpoint
+      description: >
+        Stateless Streamable HTTP MCP endpoint supporting protocol versions 2026-07-28 and
+        2025-11-25/06-18/03-26. Strictly authenticates via organization API key Bearer token
+        (browser session cookies are rejected) and enforces existing API key scopes
+        (`links:read`, `links:write`, `stats:read`). Clients must send
+        `Accept: application/json, text/event-stream` and `Content-Type: application/json`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: MCP-Protocol-Version
+          in: header
+          required: false
+          description: Optional negotiated MCP protocol version header (e.g. `2026-07-28` or `2025-11-25`).
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        "200":
+          description: JSON-RPC 2.0 response payload
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "202":
+          description: JSON-RPC notification accepted with empty body
+        "400":
+          description: Malformed JSON-RPC request, missing Accept header, or unsupported protocol version
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Request body exceeds 1 MiB limit
+        "415":
+          description: Unsupported media type (requires `application/json`)
+        "429":
+          $ref: "#/components/responses/TooManyRequests"

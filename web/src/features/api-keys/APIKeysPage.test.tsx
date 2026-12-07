@@ -2,8 +2,24 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ENDPOINTS } from '@/lib/endpoints';
 import { jsonResponse, renderWithOrg } from '@/test/test-utils';
 import { APIKeysPage } from './APIKeysPage';
+
+function capabilitiesPayload(mcpEnabled = true) {
+  return {
+    auth_methods: [],
+    features: {
+      analytics: true,
+      webhooks: true,
+      risk_scan: true,
+      email: false,
+      events: true,
+      domains: true,
+      mcp: mcpEnabled,
+    },
+  };
+}
 
 describe('APIKeysPage', () => {
   afterEach(() => {
@@ -26,6 +42,9 @@ describe('APIKeysPage', () => {
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(true));
+      }
       if (url === '/api/v1/members') {
         return jsonResponse({
           items: [
@@ -126,6 +145,9 @@ describe('APIKeysPage', () => {
   it('shows unused state when last_used_at is absent', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(true));
+      }
       if (url === '/api/v1/members') {
         return jsonResponse({ items: [] });
       }
@@ -158,6 +180,9 @@ describe('APIKeysPage', () => {
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(true));
+      }
       if (url === '/api/v1/members') {
         return jsonResponse({ items: [] });
       }
@@ -222,6 +247,9 @@ describe('APIKeysPage', () => {
   it('does not render empty state simultaneously when initial load fails', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(true));
+      }
       if (url === '/api/v1/members') {
         return jsonResponse({ items: [] });
       }
@@ -236,5 +264,80 @@ describe('APIKeysPage', () => {
     expect(await screen.findByText(/加载 API Key 失败/)).toBeInTheDocument();
     expect(screen.queryByText('当前状态筛选下没有密钥')).not.toBeInTheDocument();
     expect(screen.queryByText('还没有组织 API Key')).not.toBeInTheDocument();
+  });
+
+  it('renders remote MCP setup guide with HTTP/stdio tabs and issued-key MCP snippet when enabled', async () => {
+    const user = userEvent.setup();
+    const plaintext = 'orik_' + 'c'.repeat(64);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(true));
+      }
+      if (url === '/api/v1/members') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/api-keys' && init?.method === 'POST') {
+        return jsonResponse(
+          {
+            id: 55,
+            name: 'remote-mcp',
+            scopes: ['links:read', 'links:write', 'stats:read'],
+            status: 'active',
+            created_at: '2026-12-07T08:00:00Z',
+            api_key: plaintext,
+          },
+          201,
+        );
+      }
+      if (url === '/api/v1/api-keys') {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { unmount } = renderWithOrg(<APIKeysPage />, { orgId: 5, role: 'owner' });
+
+    expect(await screen.findByText('AI Agent / MCP 接入')).toBeInTheDocument();
+    expect(screen.getByTestId('remote-mcp-endpoint')).toHaveTextContent('/api/v1/mcp');
+    expect(screen.getByTestId('mcp-setup-snippet')).toHaveTextContent('"type": "http"');
+    expect(screen.getByTestId('mcp-setup-snippet')).toHaveTextContent(
+      '"Authorization": "Bearer $ORI_API_KEY"',
+    );
+
+    await user.click(screen.getByRole('tab', { name: '本地 stdio' }));
+    expect(screen.getByTestId('mcp-setup-snippet')).toHaveTextContent('/usr/local/bin/ori-mcp');
+
+    // 签发新密钥后切换到「远程 MCP」Tab，默认占位符，勾选后才填入明文。
+    await user.click(screen.getByRole('button', { name: /创建第一把 API Key/ }));
+    await user.click(await screen.findByRole('button', { name: '确认创建' }));
+    await screen.findByTestId('issued-api-key-curl');
+
+    await user.click(screen.getByRole('tab', { name: '远程 MCP' }));
+    const mcpNode = screen.getByTestId('issued-api-key-mcp');
+    expect(mcpNode).toHaveTextContent('/api/v1/mcp');
+    expect(mcpNode).toHaveTextContent('Bearer $ORI_API_KEY');
+    expect(mcpNode).not.toHaveTextContent(plaintext);
+
+    await user.click(screen.getByLabelText('在示例命令中填入本次明文'));
+    expect(mcpNode).toHaveTextContent(`Bearer ${plaintext}`);
+    unmount();
+
+    // 当服务端未开启 features.mcp 时隐藏 MCP 接入引导。
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(false));
+      }
+      if (url === '/api/v1/members' || url === '/api/v1/api-keys') {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<APIKeysPage />, { orgId: 5, role: 'owner' });
+    await screen.findByText('还没有组织 API Key');
+    expect(screen.queryByText('AI Agent / MCP 接入')).not.toBeInTheDocument();
   });
 });

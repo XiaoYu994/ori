@@ -49,6 +49,7 @@ export interface FeatureCapabilities {
   email: boolean;
   events: boolean;
   domains?: boolean;
+  mcp?: boolean;
 }
 
 export interface Capabilities {
@@ -147,6 +148,12 @@ export function useEventsEnabled(enabled = true): boolean {
 export function useDomainsEnabled(enabled = true): boolean {
   const { data } = useCapabilities(enabled);
   return Boolean(data?.features.domains);
+}
+
+// 报告后端是否启用了远程 Streamable HTTP MCP 接入点。
+export function useMCPEnabled(enabled = true): boolean {
+  const { data } = useCapabilities(enabled);
+  return Boolean(data?.features.mcp);
 }
 
 // 报告后端是否开启了公开演示模式（DEMO_MODE=true）。

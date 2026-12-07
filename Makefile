@@ -293,6 +293,19 @@ arch-check: ## 校验公开面与底座包的静态依赖边界
 		'^go\.opentelemetry\.io/'; \
 	check_direct_absent ./internal/mcpserver \
 		'^golang\.org/x/oauth2'; \
+	check_absent ./internal/mcpserver/mcpapi \
+		'^github\.com/jackc/pgx' \
+		'^github\.com/ClickHouse/clickhouse-go' \
+		'^github\.com/twmb/franz-go' \
+		'^github\.com/coreos/go-oidc' \
+		'^ori/internal/(pgtx|webhook|risk|sse|bulkimport|analytics)(/|$$)' \
+		'^ori/internal/console/consolepg(/|$$)' \
+		'^ori/internal/audit/(auditpg|auditapi)(/|$$)' \
+		'^ori/internal/identity/(identitypg|identityapi|invitejob)(/|$$)' \
+		'^ori/internal/link(/|$$)'; \
+	check_direct_absent ./internal/mcpserver/mcpapi \
+		'^github\.com/redis/go-redis' \
+		'^golang\.org/x/oauth2'; \
 	check_internal_allow ./cmd/ori-mcp \
 		ori/internal/mcpserver \
 		ori/internal/platform/buildinfo; \

@@ -1056,6 +1056,7 @@ grep -Fq '"risk_scan":true' "$TMP/body" || fail "capabilities 缺少 risk_scan=t
 grep -Fq '"email":true' "$TMP/body" || fail "capabilities 缺少 email=true: $(cat "$TMP/body")"
 grep -Fq '"events":true' "$TMP/body" || fail "capabilities 缺少 events=true: $(cat "$TMP/body")"
 grep -Fq '"domains":true' "$TMP/body" || fail "capabilities 缺少 domains=true: $(cat "$TMP/body")"
+grep -Fq '"mcp":true' "$TMP/body" || fail "capabilities 缺少 mcp=true: $(cat "$TMP/body")"
 
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-X POST -H 'Content-Type: application/json' \
@@ -2347,6 +2348,34 @@ status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code
 	-b "$return_cookies" \
 	"$CONSOLE_BASE/api/v1/domains/$smoke_domain_id")
 assert_eq "$status" 204 '删除自定义域名状态码'
+
+echo 'smoke: remote mcp (streamable http)'
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H 'Content-Type: application/json' \
+	-H 'Accept: application/json, text/event-stream' \
+	-d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
+	"$CONSOLE_BASE/api/v1/mcp")
+assert_eq "$status" 401 '未认证访问远程 MCP 应返回 401'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H "Authorization: Bearer $SMOKE_API_KEY" \
+	-H 'Content-Type: application/json' \
+	-H 'Accept: application/json, text/event-stream' \
+	-d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
+	"$CONSOLE_BASE/api/v1/mcp")
+assert_eq "$status" 200 'API Key 访问远程 MCP tools/list 状态码'
+grep -Fq '"create_link"' "$TMP/body" || fail "远程 MCP tools/list 缺少 create_link: $(cat "$TMP/body")"
+grep -Fq '"get_org_overview"' "$TMP/body" || fail "远程 MCP tools/list 缺少 get_org_overview: $(cat "$TMP/body")"
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X POST -H "Authorization: Bearer $SMOKE_API_KEY" \
+	-H 'Content-Type: application/json' \
+	-H 'Accept: application/json, text/event-stream' \
+	-d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_links","arguments":{"limit":5}}}' \
+	"$CONSOLE_BASE/api/v1/mcp")
+assert_eq "$status" 200 'API Key 调用远程 MCP list_links 状态码'
+grep -Fq '\"items\"' "$TMP/body" || fail "远程 MCP list_links 响应缺少 items: $(cat "$TMP/body")"
+grep -Fq 'smoke-slug-1' "$TMP/body" || fail "远程 MCP list_links 未返回刚创建的短链: $(cat "$TMP/body")"
 
 echo 'smoke: metrics'
 status=$(request "$REDIRECTOR_OPS_BASE" GET /metrics)

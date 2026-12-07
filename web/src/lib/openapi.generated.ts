@@ -3314,6 +3314,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/v1/mcp': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Remote stateless MCP (Model Context Protocol) Streamable HTTP JSON-RPC endpoint
+     * @description Stateless Streamable HTTP MCP endpoint supporting protocol versions 2026-07-28 and 2025-11-25/06-18/03-26. Strictly authenticates via organization API key Bearer token (browser session cookies are rejected) and enforces existing API key scopes (`links:read`, `links:write`, `stats:read`). Clients must send `Accept: application/json, text/event-stream` and `Content-Type: application/json`.
+     */
+    post: operations['invokeMCP'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3511,6 +3531,7 @@ export interface components {
       email: boolean;
       events: boolean;
       domains: boolean;
+      mcp: boolean;
     };
     DemoPersonaDescriptor: {
       /** @enum {string} */
@@ -4475,6 +4496,67 @@ export interface operations {
       403: components['responses']['Forbidden'];
       429: components['responses']['TooManyRequests'];
       503: components['responses']['ServiceUnavailable'];
+    };
+  };
+  invokeMCP: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description Optional negotiated MCP protocol version header (e.g. `2026-07-28` or `2025-11-25`). */
+        'MCP-Protocol-Version'?: string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': {
+          [key: string]: unknown;
+        };
+      };
+    };
+    responses: {
+      /** @description JSON-RPC 2.0 response payload */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': {
+            [key: string]: unknown;
+          };
+        };
+      };
+      /** @description JSON-RPC notification accepted with empty body */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Malformed JSON-RPC request, missing Accept header, or unsupported protocol version */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      401: components['responses']['Unauthorized'];
+      /** @description Request body exceeds 1 MiB limit */
+      413: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Unsupported media type (requires `application/json`) */
+      415: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      429: components['responses']['TooManyRequests'];
     };
   };
 }

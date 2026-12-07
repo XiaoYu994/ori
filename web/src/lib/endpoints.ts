@@ -90,4 +90,5 @@ export const ENDPOINTS = {
     export: v1('/audit-logs/export'),
   },
   events: v1('/events'),
+  mcp: v1('/mcp'),
 } as const;

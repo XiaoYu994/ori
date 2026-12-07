@@ -30,6 +30,7 @@ import (
 	"ori/internal/link"
 	"ori/internal/link/linkapi"
 	"ori/internal/link/linkmem"
+	"ori/internal/mcpserver/mcpapi"
 	"ori/internal/platform/events"
 	"ori/internal/platform/mailer"
 	"ori/internal/platform/safehttp"
@@ -607,6 +608,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 		analytics.NewOverviewModule(anStore),
 		auditapi.NewModule(contractAuditStore{}),
 		bulkimport.NewConsoleModule(contractBulkImportStore{}),
+		mcpapi.NewConsoleModule(mcpapi.Options{}),
 	)
 
 	// 1. 正向校验：api/openapi.yaml 中每个 /api/v1/* 操作都能在完全装配的 console mux 匹配到精确路由模式。
@@ -638,7 +640,7 @@ func TestOpenAPIRoutesCoverAllRegisteredConsoleRoutes(t *testing.T) {
 	}
 
 	// 2. 反向守门：扫描 internal/console 与已垂直拆出的模块源码中的 Handle("METHOD ...") 声明，防止新增路由漏写 api/openapi.yaml。
-	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi", "../identity/identityapi", "../link/linkapi", "../bulkimport")
+	staticRoutes := collectStaticConsoleRoutes(t, ".", "../webhook", "../sse", "../analytics", "../audit/auditapi", "../identity/identityapi", "../link/linkapi", "../bulkimport", "../mcpserver/mcpapi")
 	for _, pat := range staticRoutes {
 		if _, ok := oaRoutes[pat]; !ok {
 			t.Errorf("registered console route %q is missing from api/openapi.yaml", pat)

@@ -92,6 +92,23 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 	})
 }
 
+/*
+authenticateAPIKeyOnly 仅允许 Authorization: Bearer orik_... API Key 鉴权，绝不接受浏览器会话 Cookie。
+适用于远程 MCP 等面向机器/AI Agent 的端点，从入口彻底隔离浏览器 CSRF 与 DNS 重绑定攻击面。
+*/
+func (s *Server) authenticateAPIKeyOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if httpx.IsClientGone(s.logger, r) {
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
+			s.writeUnauthorized(r, w)
+			return
+		}
+		s.authenticateAPIKey(w, r, next)
+	})
+}
+
 func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	if s.keys == nil {
 		s.logger.ErrorContext(r.Context(), "authenticate api key", "err", errors.New("api key authenticator is nil"))

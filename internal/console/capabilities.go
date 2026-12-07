@@ -15,6 +15,7 @@ type featureCapabilities struct {
 	Email     bool `json:"email"`
 	Events    bool `json:"events"`
 	Domains   bool `json:"domains"`
+	MCP       bool `json:"mcp"`
 }
 
 type authCapabilities struct {
@@ -52,6 +53,7 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			Email:     s.emailEnabled,
 			Events:    s.hasModule(ModuleEvents),
 			Domains:   s.hasModule(ModuleDomains),
+			MCP:       s.hasModule(ModuleMCP),
 		},
 		Auth:          authCaps,
 		PublicBaseURL: s.publicBaseURL,

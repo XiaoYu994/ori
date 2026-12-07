@@ -6,7 +6,7 @@
 
 - `redirector` 默认监听 `:8080`（默认域名 `GET /r/{code}` 与已验证自定义品牌域名 `GET /{slug}`/`/r/{slug}`）；`console` 默认监听 `:8081`（`/api/v1/*` 及可选 `console.web_dist_dir` 前端静态页面）。
 - 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 时，`/healthz`、`/readyz`、`/metrics` 及内部按需 TLS 校验端点 `/internal/tls-ask` 物理隔离到独立运维端口；未设时业务口仅按默认设置隔离（`deploy/nginx.conf` / `deploy/nginx.stack.conf` 与 `deploy/prod/Caddyfile` 屏蔽公网运维路径）。
-- 能力发现端点 `GET /api/v1/capabilities`（免鉴权）按服务端实际注册插件与开关自动返回 `auth_methods`、`features`（`analytics`/`webhooks`/`risk_scan`/`email`/`events`/`domains`）及 `public_base_url`。
+- 能力发现端点 `GET /api/v1/capabilities`（免鉴权）按服务端实际注册插件与开关自动返回 `auth_methods`、`features`（`analytics`/`webhooks`/`risk_scan`/`email`/`events`/`domains`/`mcp`）及 `public_base_url`。
 
 ## 2. 双轨鉴权、安全头与租户隔离
 
@@ -56,6 +56,11 @@
 - **启用条件**：仅当 `REDIS_URL` 非空时挂载（`/api/v1/capabilities.features.events=true`）；极简无 Redis 模式返回 `404`。
 - **鉴权与按事件隔离**：支持 API Key（至少含 `links:read`）与 `ori_session` Cookie + `X-Org-ID`；`webhook.*` 事件额外限制仅向具备 `webhooks:read` 权限的会话用户（`owner`/`admin`）推送，API Key 与普通成员收不到 Webhook 事件。
 - **流控制与重连**：握手期受 `http.request_timeout` 约束，建立 `text/event-stream` 后豁免短请求超时；响应带 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache, no-store`，默认 `25s` 心跳（`: ping`）、`15m` 最大连接寿命、单用户/单 Key 上限 `5` 条并发流（超限 `429 RATE_LIMIT_EXCEEDED` + `Retry-After`）、慢写入（`5s`）或满缓冲（`32`）自动断连。若请求携带 `Last-Event-ID`，服务端首帧后立即下发 `event: resync` 提示客户端基于 DB 重查同步。
+
+### 远程 MCP Streamable HTTP（`POST /api/v1/mcp`）
+
+- **协议与无状态边界**：支持最新无状态 Streamable HTTP（`2026-07-28` 及 `2025-11-25/06-18/03-26`），客户端需携带 `Content-Type: application/json` 与 `Accept: application/json, text/event-stream`，单请求体上限 `1 MiB`，非 `POST` 返回 `405` + `Allow: POST`（详见 [mcp.md](mcp.md)）。
+- **鉴权隔离**：仅接受 `Authorization: Bearer orik_...` API Key（绝不回退 `ori_session` Cookie），响应固定 `Cache-Control: no-store`，各工具与资源严格沿用既有 `links:read`/`links:write`/`stats:read` 权限白名单与租户隔离。
 
 ## 5. 公开跳转语义（`GET /r/{code}`）
 

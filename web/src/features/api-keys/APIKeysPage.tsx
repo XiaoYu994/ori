@@ -13,6 +13,7 @@ import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useMCPEnabled } from '@/features/auth/api';
 import { canManageAPIKeys, ROLE_LABELS } from '@/features/auth/permissions';
 import { useMembers } from '@/features/members/api';
 import { getErrorMessage } from '@/lib/api-client';
@@ -29,6 +30,7 @@ import {
   useRevokeAPIKey,
 } from './api';
 import { IssueAPIKeyDialog } from './IssueAPIKeyDialog';
+import { buildRemoteMCPConfig, MCPSetupCard } from './MCPSetupCard';
 
 const KEY_STATUS_META: Record<
   APIKeyStatus,
@@ -64,8 +66,10 @@ export function APIKeysPage() {
     null,
   );
   const [embedPlaintextInCurl, setEmbedPlaintextInCurl] = useState(false);
+  const [issuedSnippetTab, setIssuedSnippetTab] = useState<'curl' | 'mcp'>('curl');
   const [revokingKey, setRevokingKey] = useState<APIKeyInfo | null>(null);
   const visibleSecret = issuedSecret && issuedSecret.orgId === org.id ? issuedSecret.key : null;
+  const mcpEnabled = useMCPEnabled(allowed);
 
   const keysQuery = useAPIKeys(org.id, allowed);
   // 复用成员列表，把 created_by（数字 ID）翻译为真实成员姓名或邮箱；未命中时安全回退为 user #id。
@@ -112,11 +116,13 @@ export function APIKeysPage() {
     );
   }
 
-  const curlSnippet = visibleSecret
-    ? buildCurlExample(
-        visibleSecret.scopes,
-        embedPlaintextInCurl ? visibleSecret.api_key : '$ORI_API_KEY',
-      )
+  const activeSnippetTab = mcpEnabled ? issuedSnippetTab : 'curl';
+  const snippetTokenExpr =
+    visibleSecret && embedPlaintextInCurl ? visibleSecret.api_key : '$ORI_API_KEY';
+  const issuedSnippet = visibleSecret
+    ? activeSnippetTab === 'mcp'
+      ? buildRemoteMCPConfig(window.location.origin, snippetTokenExpr)
+      : buildCurlExample(visibleSecret.scopes, snippetTokenExpr)
     : '';
 
   return (
@@ -147,14 +153,55 @@ export function APIKeysPage() {
           onDismiss={() => {
             setIssuedSecret(null);
             setEmbedPlaintextInCurl(false);
+            setIssuedSnippetTab('curl');
           }}
         >
           <div className="overflow-hidden rounded-xl border-[1.25px] border-ink bg-ink text-primary-foreground">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 px-3 py-2 text-xs text-white/80">
-              <span className="inline-flex items-center gap-1.5 font-mono">
-                <Terminal className="size-3.5" />
-                按所选权限生成的快速验证命令
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono">
+                  <Terminal className="size-3.5" />
+                  {activeSnippetTab === 'mcp'
+                    ? '远程 MCP 客户端配置'
+                    : '按所选权限生成的快速验证命令'}
+                </span>
+                {mcpEnabled && (
+                  <div
+                    role="tablist"
+                    aria-label="示例片段类型"
+                    className="inline-flex items-center gap-1 rounded-md bg-white/10 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeSnippetTab === 'curl'}
+                      onClick={() => setIssuedSnippetTab('curl')}
+                      className={cn(
+                        'rounded px-2 py-0.5 text-xs transition-colors cursor-pointer',
+                        activeSnippetTab === 'curl'
+                          ? 'bg-hl-yellow font-bold text-ink'
+                          : 'text-white/80 hover:text-white',
+                      )}
+                    >
+                      cURL
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeSnippetTab === 'mcp'}
+                      onClick={() => setIssuedSnippetTab('mcp')}
+                      className={cn(
+                        'rounded px-2 py-0.5 text-xs transition-colors cursor-pointer',
+                        activeSnippetTab === 'mcp'
+                          ? 'bg-hl-yellow font-bold text-ink'
+                          : 'text-white/80 hover:text-white',
+                      )}
+                    >
+                      远程 MCP
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-3">
                 <label className="inline-flex items-center gap-1.5 text-xs text-white/85 cursor-pointer select-none">
                   <input
@@ -166,20 +213,24 @@ export function APIKeysPage() {
                   在示例命令中填入本次明文
                 </label>
                 <CopyButton
-                  value={curlSnippet}
+                  value={issuedSnippet}
                   variant="pill"
-                  label="复制命令"
-                  toastMessage="已复制示例命令"
+                  label={activeSnippetTab === 'mcp' ? '复制配置' : '复制命令'}
+                  toastMessage={
+                    activeSnippetTab === 'mcp' ? '已复制远程 MCP 配置' : '已复制示例命令'
+                  }
                   fallbackMessage="剪贴板不可用，请从下方命令框手动复制"
                   className="h-6 border-white/30 bg-white/10 text-white hover:bg-white/20 hover:text-white"
                 />
               </div>
             </div>
             <pre
-              data-testid="issued-api-key-curl"
+              data-testid={
+                activeSnippetTab === 'mcp' ? 'issued-api-key-mcp' : 'issued-api-key-curl'
+              }
               className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-amber-100"
             >
-              {curlSnippet}
+              {issuedSnippet}
             </pre>
           </div>
         </OneTimeSecretBanner>
@@ -353,12 +404,15 @@ export function APIKeysPage() {
         </div>
       )}
 
+      {mcpEnabled && <MCPSetupCard />}
+
       <IssueAPIKeyDialog
         orgId={org.id}
         open={issueOpen}
         onOpenChange={setIssueOpen}
         onIssued={(issued) => {
           setEmbedPlaintextInCurl(false);
+          setIssuedSnippetTab('curl');
           setIssuedSecret({ orgId: org.id, key: issued });
         }}
       />

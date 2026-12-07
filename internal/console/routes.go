@@ -32,6 +32,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		StreamUserConsole:    s.streamUserConsoleRoute,
 		UserConsole:          s.userConsoleRoute,
 		NoStoreCSRF:          s.noStoreCSRFRoute,
+		APIKeyOnly:           s.apiKeyOnlyRoute,
+		InternalAPITransport: s.newInternalAPITransport(mux),
 		Idempotency:          s.idempotencyRoute,
 		IdempotencyWithLimit: s.idempotencyRouteWithLimit,
 		HasModule:            s.hasModule,
@@ -81,7 +83,25 @@ consoleRoute 给管理 handler 套上鉴权前按 IP 限流、鉴权、按租户
 超限或无权限的请求都不会进入 handler，也不会查库或更新缓存。
 */
 func (s *Server) consoleRoute(perm identity.Perm, h http.HandlerFunc) http.Handler {
-	return s.ipRateLimit(s.authenticate(s.rateLimit(s.requirePerm(perm, h))))
+	protected := s.requirePerm(perm, h)
+	outer := s.ipRateLimit(s.authenticate(s.rateLimit(protected)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isInternalAPIKeyDispatch(r.Context()) {
+			p, ok := principalFrom(r.Context())
+			if !ok || !identity.ValidAPIKeyPrincipal(p) {
+				s.logger.ErrorContext(r.Context(), "invalid principal in internal api dispatch")
+				httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+				return
+			}
+			protected.ServeHTTP(w, r)
+			return
+		}
+		outer.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) apiKeyOnlyRoute(h http.HandlerFunc) http.Handler {
+	return NoStore(s.ipRateLimit(s.authenticateAPIKeyOnly(s.rateLimit(h))))
 }
 
 /*
