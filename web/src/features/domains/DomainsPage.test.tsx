@@ -76,8 +76,11 @@ describe('DomainsPage', () => {
 
     expect(await screen.findByText('go.acme.com')).toBeInTheDocument();
     expect(screen.getByText('brand.acme.com')).toBeInTheDocument();
+    expect(screen.getByText('记录类型：TXT')).toBeInTheDocument();
+    expect(screen.getByText('_ori-verify.go')).toBeInTheDocument();
     expect(screen.getByText('_ori-verify.go.acme.com')).toBeInTheDocument();
     expect(screen.getByText('ori-verify-tok-11')).toBeInTheDocument();
+    expect(screen.getByText('记录类型：CNAME')).toBeInTheDocument();
     expect(screen.getByText('已验证')).toBeInTheDocument();
     expect(screen.getByText('4 条活跃短链')).toBeInTheDocument();
 
@@ -195,5 +198,41 @@ describe('DomainsPage', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse(capabilitiesPayload(false)));
     renderWithOrg(<DomainsPage />, { orgId: 7, role: 'owner' });
     expect(await screen.findByText('自定义域名功能暂未开启')).toBeInTheDocument();
+  });
+
+  it('shows relative _ori-verify host and apex A-record guidance for root domains', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(true));
+      }
+      if (url === ENDPOINTS.domains.listCreate) {
+        return jsonResponse({
+          items: [
+            {
+              id: 41,
+              host: 'oril.ink',
+              status: 'pending',
+              txt_record_host: '_ori-verify.oril.ink',
+              verification_token: 'ori-verify=deadbeef1234',
+              cname_target: 's.example.com',
+              active_link_count: 0,
+              created_at: '2026-12-07T08:00:00Z',
+              updated_at: '2026-12-07T08:00:00Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<DomainsPage />, { orgId: 9, role: 'owner' });
+
+    expect(await screen.findByText('oril.ink')).toBeInTheDocument();
+    expect(screen.getByText('_ori-verify')).toBeInTheDocument();
+    expect(screen.getByText('_ori-verify.oril.ink')).toBeInTheDocument();
+    expect(screen.getByText('ori-verify=deadbeef1234')).toBeInTheDocument();
+    expect(screen.getByText('记录类型：A 或 CNAME')).toBeInTheDocument();
+    expect(screen.getByText(/请直接添加/)).toBeInTheDocument();
   });
 });

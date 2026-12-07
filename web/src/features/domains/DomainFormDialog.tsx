@@ -123,7 +123,8 @@ export function DomainFormDialog({ orgId, open, onOpenChange, onCreated }: Domai
                 </p>
               )}
               <p className="text-xs text-muted-foreground">
-                建议填写二级或子域名（如 go.example.com）；暂不支持泛域名与 IP 地址。
+                推荐填写子域名（如 go.example.com，便于 CNAME 接入）；根域名（如
+                example.com）通常需配置 A 记录指向服务器 IP；暂不支持泛域名与 IP 地址。
               </p>
             </div>
 

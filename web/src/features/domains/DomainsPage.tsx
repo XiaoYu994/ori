@@ -37,6 +37,30 @@ const STATUS_META: Record<
   failed: { label: '验证失败', variant: 'destructive' },
 };
 
+interface DomainDNSGuide {
+  isApex: boolean;
+  relativeTXTHost: string;
+  fullTXTHost: string;
+  relativeTrafficHost: string;
+}
+
+/*
+  按常规二级主域推导 DNSPod / 阿里云 DNS 面板所需的相对主机记录，避免用户直接粘贴 FQDN 导致主域名被重复拼接：
+  - 两段根域名（如 oril.ink）：TXT 主机记录为 `_ori-verify`，流量接入主机记录为 `@`；
+  - 三段及以上子域名（如 go.oril.ink）：TXT 主机记录为 `_ori-verify.go`，流量接入主机记录为 `go`。
+*/
+function parseDomainDNSGuide(host: string, txtRecordHost: string): DomainDNSGuide {
+  const labels = host.split('.').filter(Boolean);
+  const isApex = labels.length <= 2;
+  const subPrefix = isApex ? '' : labels.slice(0, -2).join('.');
+  return {
+    isApex,
+    relativeTXTHost: subPrefix ? `_ori-verify.${subPrefix}` : '_ori-verify',
+    fullTXTHost: txtRecordHost,
+    relativeTrafficHost: subPrefix || '@',
+  };
+}
+
 export function DomainsPage() {
   const { org } = useCurrentOrg();
   const canManage = canManageDomains(org.role);
@@ -196,6 +220,7 @@ export function DomainsPage() {
             const meta = STATUS_META[dom.status];
             const verifying = verifyDomain.isPending && verifyingId === dom.id;
             const showVerifyGuide = dom.status !== 'verified';
+            const dnsGuide = parseDomainDNSGuide(dom.host, dom.txt_record_host);
             return (
               <div
                 key={dom.id}
@@ -257,59 +282,148 @@ export function DomainsPage() {
                 </div>
 
                 {showVerifyGuide ? (
-                  <div className="space-y-2 rounded-xl border border-ink/25 bg-paper-warm/65 p-3 text-xs">
-                    <div className="font-medium text-ink">
-                      请在 DNS 服务商添加以下 TXT 记录以证明域名所有权，随后点击「验证 DNS」：
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                      <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
-                        <div className="min-w-0">
-                          <div className="text-muted-foreground">TXT 主机记录</div>
-                          <div
-                            className="truncate font-mono font-semibold text-ink"
-                            title={dom.txt_record_host}
-                          >
-                            {dom.txt_record_host}
-                          </div>
-                        </div>
-                        <CopyButton
-                          value={dom.txt_record_host}
-                          label="复制主机记录"
-                          toastMessage="已复制 TXT 主机记录"
-                        />
+                  <div className="space-y-3 rounded-xl border border-ink/25 bg-paper-warm/65 p-3 text-xs">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-ink">
+                          步骤 1 · 添加所有权验证记录（随后点击「验证 DNS」）
+                        </span>
+                        <Badge variant="secondary" className="font-mono text-xs">
+                          记录类型：TXT
+                        </Badge>
                       </div>
 
-                      <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
-                        <div className="min-w-0">
-                          <div className="text-muted-foreground">TXT 记录值</div>
-                          <div
-                            className="truncate font-mono font-semibold text-ink"
-                            title={dom.verification_token}
-                          >
-                            {dom.verification_token}
+                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                        <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-muted-foreground">主机记录（DNSPod / 阿里云）</div>
+                            <div
+                              className="truncate font-mono font-semibold text-ink"
+                              title={dnsGuide.relativeTXTHost}
+                            >
+                              {dnsGuide.relativeTXTHost}
+                            </div>
+                            <div
+                              className="truncate text-muted-foreground"
+                              title={dnsGuide.fullTXTHost}
+                            >
+                              完整域名：<span className="font-mono">{dnsGuide.fullTXTHost}</span>
+                            </div>
                           </div>
+                          <CopyButton
+                            value={dnsGuide.relativeTXTHost}
+                            label="复制主机记录"
+                            toastMessage="已复制 TXT 主机记录"
+                          />
                         </div>
-                        <CopyButton
-                          value={dom.verification_token}
-                          label="复制验证值"
-                          toastMessage="已复制 TXT 记录值"
-                        />
+
+                        <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-muted-foreground">TXT 记录值</div>
+                            <div
+                              className="truncate font-mono font-semibold text-ink"
+                              title={dom.verification_token}
+                            >
+                              {dom.verification_token}
+                            </div>
+                            <div className="text-muted-foreground">
+                              请保留完整 <span className="font-mono">ori-verify=</span> 前缀
+                            </div>
+                          </div>
+                          <CopyButton
+                            value={dom.verification_token}
+                            label="复制验证值"
+                            toastMessage="已复制 TXT 记录值"
+                          />
+                        </div>
                       </div>
+
+                      <p className="text-muted-foreground">
+                        注意：记录类型必须选{' '}
+                        <span className="font-mono font-medium text-ink">TXT</span>
+                        （不要选 CNAME）；DNSPod / 阿里云 DNS
+                        会自动拼接主域名，填写主机记录时请勿重复填写主域名后缀（如
+                        <span className="font-mono"> .com.cn</span>{' '}
+                        等多段后缀请仅填主域名之前的子域前缀）。
+                      </p>
                     </div>
 
-                    {dom.cname_target && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
-                        <div className="min-w-0 flex-1">
-                          <span className="text-muted-foreground">流量接入 CNAME 指向：</span>
-                          <span className="font-mono font-semibold text-ink">
-                            {dom.cname_target}
+                    {(dom.cname_target || dnsGuide.isApex) && (
+                      <div className="space-y-2 border-t border-ink/15 pt-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-ink">
+                            步骤 2 · 配置流量接入（用于短链跳转与自动签发 HTTPS 证书）
                           </span>
+                          <Badge variant="outline" className="font-mono text-xs">
+                            {dnsGuide.isApex ? '记录类型：A 或 CNAME' : '记录类型：CNAME'}
+                          </Badge>
                         </div>
-                        <CopyButton
-                          value={dom.cname_target}
-                          label="复制 CNAME 目标"
-                          toastMessage={`已复制 ${dom.cname_target}`}
-                        />
+
+                        {dnsGuide.isApex ? (
+                          <div className="space-y-1.5 rounded-lg border border-ink/20 bg-card px-2.5 py-2">
+                            <div className="text-ink-secondary">
+                              根域名主机记录填{' '}
+                              <code className="font-mono font-semibold text-ink">@</code>
+                              ：若服务商禁止根域名 CNAME（或与 MX/TXT 冲突），请直接添加{' '}
+                              <span className="font-semibold text-ink">A 记录</span> 指向服务器公网
+                              IP。
+                            </div>
+                            {dom.cname_target && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                <div className="min-w-0 flex-1">
+                                  <span className="text-muted-foreground">
+                                    支持根域 CNAME 时指向：
+                                  </span>
+                                  <span className="font-mono font-semibold text-ink">
+                                    {dom.cname_target}
+                                  </span>
+                                </div>
+                                <CopyButton
+                                  value={dom.cname_target}
+                                  label="复制 CNAME 目标"
+                                  toastMessage={`已复制 ${dom.cname_target}`}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          dom.cname_target && (
+                            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                              <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
+                                <div className="min-w-0">
+                                  <div className="text-muted-foreground">CNAME 主机记录</div>
+                                  <div
+                                    className="truncate font-mono font-semibold text-ink"
+                                    title={dnsGuide.relativeTrafficHost}
+                                  >
+                                    {dnsGuide.relativeTrafficHost}
+                                  </div>
+                                </div>
+                                <CopyButton
+                                  value={dnsGuide.relativeTrafficHost}
+                                  label="复制 CNAME 主机记录"
+                                  toastMessage="已复制 CNAME 主机记录"
+                                />
+                              </div>
+                              <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-ink/20 bg-card px-2.5 py-1.5">
+                                <div className="min-w-0">
+                                  <div className="text-muted-foreground">CNAME 记录值</div>
+                                  <div
+                                    className="truncate font-mono font-semibold text-ink"
+                                    title={dom.cname_target}
+                                  >
+                                    {dom.cname_target}
+                                  </div>
+                                </div>
+                                <CopyButton
+                                  value={dom.cname_target}
+                                  label="复制 CNAME 目标"
+                                  toastMessage={`已复制 ${dom.cname_target}`}
+                                />
+                              </div>
+                            </div>
+                          )
+                        )}
                       </div>
                     )}
 
@@ -337,16 +451,46 @@ export function DomainsPage() {
                         验证通过于 {formatRelativeTime(dom.verified_at)}
                       </span>
                     )}
-                    {dom.cname_target && (
+                    {dnsGuide.isApex ? (
                       <span className="inline-flex items-center gap-1.5">
-                        <span>CNAME →</span>
-                        <code className="font-mono font-semibold text-ink">{dom.cname_target}</code>
-                        <CopyButton
-                          value={dom.cname_target}
-                          label="复制 CNAME 目标"
-                          toastMessage={`已复制 ${dom.cname_target}`}
-                        />
+                        <span>
+                          接入：<code className="font-mono font-semibold text-ink">@</code> → 服务器
+                          A 记录
+                          {dom.cname_target ? ' / CNAME' : ''}
+                        </span>
+                        {dom.cname_target && (
+                          <>
+                            <code className="font-mono font-semibold text-ink">
+                              {dom.cname_target}
+                            </code>
+                            <CopyButton
+                              value={dom.cname_target}
+                              label="复制 CNAME 目标"
+                              toastMessage={`已复制 ${dom.cname_target}`}
+                            />
+                          </>
+                        )}
                       </span>
+                    ) : (
+                      dom.cname_target && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>
+                            CNAME (
+                            <code className="font-mono font-semibold text-ink">
+                              {dnsGuide.relativeTrafficHost}
+                            </code>
+                            ) →
+                          </span>
+                          <code className="font-mono font-semibold text-ink">
+                            {dom.cname_target}
+                          </code>
+                          <CopyButton
+                            value={dom.cname_target}
+                            label="复制 CNAME 目标"
+                            toastMessage={`已复制 ${dom.cname_target}`}
+                          />
+                        </span>
+                      )
                     )}
                   </div>
                 )}
