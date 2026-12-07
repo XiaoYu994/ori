@@ -250,26 +250,35 @@ func TestRedirectQueriesHitDomainCodeIndex(t *testing.T) {
 	_, db, tenantID := openTestRedirectStore(t)
 	ctx := context.Background()
 
-	if _, err := db.ExecContext(ctx, `
-INSERT INTO tenants (name)
-SELECT 'redir-tenant-' || g
-FROM generate_series(1, 50) AS g;
-
-INSERT INTO domains (tenant_id, host, status, verification_token, verified_at)
+	seedStmts := []struct {
+		query string
+		args  []any
+	}{
+		{
+			query: `INSERT INTO tenants (name) SELECT 'redir-tenant-' || g FROM generate_series(1, 50) AS g`,
+		},
+		{
+			query: `INSERT INTO domains (tenant_id, host, status, verification_token, verified_at)
 SELECT ((g - 1) % 50) + $1, 'go-' || g || '.redir.example.com', 'verified', 'ori-verify=' || lpad(g::text, 32, '0'), now()
-FROM generate_series(1, 200) AS g;
-
-INSERT INTO links (domain_id, code, url, tenant_id)
-SELECT CASE WHEN g % 2 = 0 THEN ((g - 1) % 200) + 1 ELSE NULL END,
+FROM generate_series(1, 2000) AS g`,
+			args: []any{tenantID},
+		},
+		{
+			query: `INSERT INTO links (domain_id, code, url, tenant_id)
+SELECT CASE WHEN g % 2 = 0 THEN ((g - 1) % 2000) + 1 ELSE NULL END,
        'rd' || lpad(g::text, 6, '0'),
        'https://example.com/' || g,
        ((g - 1) % 50) + $1
-FROM generate_series(1, 6000) AS g;
-
-ANALYZE domains;
-ANALYZE links;
-`, tenantID); err != nil {
-		t.Fatalf("seed redirect synthetic data: %v", err)
+FROM generate_series(1, 6000) AS g`,
+			args: []any{tenantID},
+		},
+		{query: `ANALYZE domains`},
+		{query: `ANALYZE links`},
+	}
+	for _, stmt := range seedStmts {
+		if _, err := db.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+			t.Fatalf("seed redirect synthetic data (%s): %v", stmt.query, err)
+		}
 	}
 
 	explain := func(query string, args ...any) string {
