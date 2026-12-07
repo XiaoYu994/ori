@@ -4,14 +4,14 @@
 
 ---
 
-## 一、后续演进方向与暂缓项归档（阶段 D 收官）
+## 一、里程碑收官状态、后续演进边界与暂缓项归档
 
 后续新增扩展线或功能迭代开工前，仍需打通：**入口与能力降级 → `api/openapi.yaml` 契约（如涉 HTTP） → 事务与 RLS/审计/缓存 → 异步清理 → 并发/异常/实证测试**，收尾运行 `make selfcheck`（改动前端时同步运行 `make web-check`）并 Upsert 对应域文档。
 
-### 后续优先演进方向
+### 路线图收官状态与超大规模演进边界
 
-- **可选 Kafka + ClickHouse OLAP 扩展线**：单 PG + 可丢失 Redis 已覆盖千万级甜点区（实证见 [1 亿行 ClickHouse vs PG 17 容量复盘](postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md)）；后续沿 `click.Store` 与分析存储边界提供可选 OLAP 后端，应对单租户百万日行 / 数百万 UV 行拐点。
-- **AI Agent 接入（规划入口 cmd/ori-mcp）**：基于现有 API Key、OpenAPI 契约与租户隔离边界，构建 MCP Server 供 AI Agent 受控调用短链管理与数据分析能力。
+- **核心 SaaS 闭环（A1–D1）与双扩展线均已收官**：核心多租户闭环（17 表 RLS、RBAC、多方式认证、流式批量导入导出、自定义品牌域名与 L1+L2 两级跳转缓存）以及原定两大优先扩展线——**可选 Kafka + ClickHouse 亿级 OLAP 管线**（[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)、[analytics.md](domains/analytics.md)）与 **AI Agent 接入（`cmd/ori-mcp`，[mcp.md](mcp.md)）**——均已在 `main` 完成落地与全仓安全加固收口。
+- **后续按需演进边界（五千万~亿级短链阶段再触发）**：当前默认单 PG + 可丢失 Redis 稳健覆盖千万级短链甜点区，单租户百万日行 / 数百万 UV 行拐点可零改代码切换 OLAP 管线；仅当全库短链突破五千万~亿级或单租户超数十万链宽泛词检索触顶时，再按 [1 亿行 ClickHouse vs PG 17 容量复盘](postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md) 第五节推进全文检索外置与 `links` 分片演进。
 
 ### 闭环 D2：套餐订阅、额度包账本与平台级租户治理（已暂缓 / 放弃）
 
@@ -43,7 +43,7 @@
 
 ---
 
-## 三、已完成里程碑总览（阶段 1–16 & SaaS 闭环 A1–D1）
+## 三、已完成里程碑总览（阶段 1–16、SaaS 闭环 A1–D1 与扩展线）
 
 ### 核心工程阶段（阶段 1–16）
 
@@ -56,7 +56,7 @@
 - [x] 架构审查加固 & 模块化插件演进：四批系统加固（`arch-check`、运维端口、可信代理、按月分区与 `DROP TABLE`）、`TxHook`/`AuthMethod`/`Module`/`WorkerModule` 插件架构、5 分钟短 TTL 减法、分层 YAML+Env 配置与分层 URL 风控漏斗（[ADR 0001](adr/0001-modular-monolith-and-package-boundaries.md)、[ADR 0002](adr/0002-layered-config-and-secret-separation.md)、[ADR 0007](adr/0007-timeseries-partitioning-and-retention.md)、[jobs-integrations.md](domains/jobs-integrations.md)）
 - [ ] （可选练习）将 `Authorizer` 替换为 Casbin 实现验证策略模式边界
 
-### SaaS 闭环演进（A1–D1）
+### SaaS 闭环演进（A1–D1 与扩展线）
 
 - [x] **闭环 A1 + 多通道 OTP**：全登录方式通用的直兑邀请链接（`orii_` 令牌 `token_hash`、终态剥离邮件载荷令牌）、Phone OTP 与 Email OTP 及统一 `otp_challenges` 模型（[auth-tenancy.md](domains/auth-tenancy.md)）
 - [x] **点击分析 V2**：Bot 去噪、6 维体系（淘汰 `client`）、零 I/O GeoIP、24h 小时分区表、扫码归因 `?qr=1` 与 PG UV 边界锁定（[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)、[analytics.md](domains/analytics.md)）
@@ -73,3 +73,5 @@
 - [x] **点击分片并行落库与分析表结构深度调优**：`click.Recorder` 按 `LinkID` 分片并行写入 + 点击事务级 `synchronous_commit = off`（实测写吞吐提升 `3.7x ~ 8.3x`）、迁移 `033` 引入按月分区与 RLS 保护的 `tenant_dimension_daily` 租户维度预聚合表（16 表 RLS，组织看板维度聚合提速 `180.5x`）、重建 `idx_links_tenant_expiring` 覆盖 `expires_at` 消除 `status=expired` 全表扫描、单链统计单遍窗口查询与零访客表扫描，以及 `linkcache.DeleteCodes` 缓存键事实源收口（[ADR 0009](adr/0009-click-recording-and-analytics-storage.md)、[analytics.md](domains/analytics.md)、[links.md](domains/links.md)、[分片与预聚合调优复盘](postmortems/2026-12-02-sharded-click-recorder-and-analytics-schema-optimization.md)）
 - [x] **跳转读路径 L1 近端缓存与跨副本 Pub/Sub 失效**：基于 `otter/v2` 在 `redirector` 落地有界进程内 L1 缓存（默认 `32768` 条、正 `30s`/负 `10s`）+ Pipeline 零额外 RTT 广播失效（`ori:link:inv`）+ 64 分片无锁 `invSeq` 双检防脏回填 + 断连清空自动旁路；真实 Redis 7 对拍缓存并发提速 `663x`（`0 allocs/op`）、全栈 64 并发 HTTP 302 提速 `2.42x+`（`72.0k req/s`）且 Redis 读命令直降 `-99.999%`（[ADR 0008](adr/0008-redis-cache-ratelimit-and-pubsub.md)、[links.md](domains/links.md)、[L1 近端缓存实证](postmortems/2026-12-02-l1-local-cache-and-pubsub-invalidation.md)）
 - [x] **闭环 D1：自定义品牌域名与自定义短码（Expand-Contract 零停机演进）**：通过迁移 `034..037` 完成零停机 Expand-Contract（第 17 张 RLS 表 `domains`、`links.domain_id`、`CONCURRENTLY` 组合唯一索引 `(COALESCE(domain_id, 0), code)`、`VALIDATE CONSTRAINT` 与旧约束收缩）；`redirector` 支持默认域 `/r/*` 与已验证品牌域 `/{slug}`（`/internal/tls-ask` 对接生产 `Caddyfile` 按需 ACME TLS）、`ori:v2:link:<host>:<code>` 升维两级缓存及 `InvalidateDomain` 驱逐；`console` 与 `worker` 落地 `/api/v1/domains*`、自定义短码 `3..64` 位与保留路径黑名单、`?domain_id=` 歧义消除、`domain.verify` DNS TXT 异步核验与 SSE 推送，以及前端品牌域名管理页与多域名交互（[links.md](domains/links.md)、[auth-tenancy.md](domains/auth-tenancy.md)、[jobs-integrations.md](domains/jobs-integrations.md)、[platform.md](domains/platform.md)）
+- [x] **可选 Kafka + ClickHouse 亿级 OLAP 扩展管线**：基于 `4 vCPU / 2 GiB` 容器 1 亿行实测标定单 PG 拐点，沿 `click.Store` / `OverviewReader` 边界落地 `internal/analytics/clickkafka` 与 `internal/analytics/olap` 按需双轨切换、物化视图 `uniqCombined` 毫秒级聚合及 `links.clicks` 零写放大隔离（[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)、[analytics.md](domains/analytics.md)、[1 亿行 ClickHouse vs PG 17 容量复盘](postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md)）
+- [x] **独立纯 Go MCP 服务（`cmd/ori-mcp`）与全仓安全加固**：构建零数据库/Redis 直连依赖的 stdio MCP Server，经标准 REST API + 最小权限 API Key 暴露短链管理与统计工具；完成迁移 `038` `(tenant_id, code)` 在线索引与跨租户缓存/认证/并发锁序系统性收口（[mcp.md](mcp.md)、[links.md](domains/links.md)、[auth-tenancy.md](domains/auth-tenancy.md)）
