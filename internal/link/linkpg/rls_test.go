@@ -711,11 +711,22 @@ ANALYZE webhook_deliveries;
 
 	defaultScope := int64(0)
 	domainScopes := []struct {
-		name     string
-		domainID *int64
+		name              string
+		domainID          *int64
+		allowDomainActive bool
 	}{
+		{name: "unscoped", domainID: nil},
 		{name: "default domain", domainID: &defaultScope},
-		{name: "custom domain", domainID: &targetDomainID},
+		{name: "custom domain", domainID: &targetDomainID, allowDomainActive: true},
+	}
+
+	assertTenantCodeIndex := func(label, plan string, allowDomainActive bool) {
+		t.Helper()
+		hitCode := strings.Contains(plan, "idx_links_tenant_code")
+		hitDomain := allowDomainActive && strings.Contains(plan, "idx_links_tenant_domain_id")
+		if (!hitCode && !hitDomain) || strings.Contains(plan, "Seq Scan on links") || strings.Contains(plan, "Bitmap Heap Scan on links") {
+			t.Errorf("%s missed idx_links_tenant_code under RLS:\n%s", label, plan)
+		}
 	}
 
 	err := store.withTenantReadTx(ctx, targetTenant, func(tx *sql.Tx) error {
@@ -743,9 +754,7 @@ ANALYZE webhook_deliveries;
 				return err
 			}
 			getPlan := explainTxQuery(t, ctx, tx, getQ, getArgs...)
-			if !strings.Contains(getPlan, "uq_links_domain_code") || strings.Contains(getPlan, "Seq Scan on links") {
-				t.Errorf("GetForTenant(%s) missed uq_links_domain_code:\n%s", tc.name, getPlan)
-			}
+			assertTenantCodeIndex("GetForTenant("+tc.name+")", getPlan, tc.allowDomainActive)
 		}
 
 		hooksPlan := explainTxQuery(t, ctx, tx, `SELECT id FROM webhooks WHERE tenant_id = $1 AND enabled = TRUE AND 'link.created' = ANY(events)`, targetTenant)
@@ -776,18 +785,21 @@ ANALYZE webhook_deliveries;
 				return err
 			}
 			lockUpdPlan := explainTxQuery(t, ctx, tx, lockUpdQ, lockUpdArgs...)
-			if !strings.Contains(lockUpdPlan, "uq_links_domain_code") || strings.Contains(lockUpdPlan, "Seq Scan on links") {
-				t.Errorf("lockLinkForTenantUpdate(%s) missed uq_links_domain_code:\n%s", tc.name, lockUpdPlan)
+			assertTenantCodeIndex("lockLinkForTenantUpdate("+tc.name+")", lockUpdPlan, tc.allowDomainActive)
+
+			lockLifeQ, lockLifeArgs, err := buildLockLinkForTenantQuery(lockLinkForTenantLifecycleBaseSQL, "rl000004", targetTenant, tc.domainID, true)
+			if err != nil {
+				return err
 			}
+			lockLifePlan := explainTxQuery(t, ctx, tx, lockLifeQ, lockLifeArgs...)
+			assertTenantCodeIndex("lockLinkForTenantLifecycle("+tc.name+")", lockLifePlan, false)
 
 			bulkQ, bulkArgs, err := buildLockLinksForBulkQuery(targetTenant, []string{"rl000004", "rl000005"}, tc.domainID)
 			if err != nil {
 				return err
 			}
 			bulkPlan := explainTxQuery(t, ctx, tx, bulkQ, bulkArgs...)
-			if !strings.Contains(bulkPlan, "uq_links_domain_code") || strings.Contains(bulkPlan, "Seq Scan on links") {
-				t.Errorf("BulkAction(%s) missed uq_links_domain_code:\n%s", tc.name, bulkPlan)
-			}
+			assertTenantCodeIndex("BulkAction("+tc.name+")", bulkPlan, false)
 		}
 		return nil
 	}); err != nil {

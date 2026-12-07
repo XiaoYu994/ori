@@ -285,23 +285,13 @@ func scanUpdatedAdminLink(scanner rowScanner) (*link.AdminLink, time.Time, error
 	return &got, updatedAt.UTC(), nil
 }
 
+/*
+appendDomainIDFilter 为租户 RLS 查询追加可选域名作用域过滤。
+PG 17 在 ori_tenant RLS 下将 COALESCE(l.domain_id, 0) 视为非 leakproof 无法下推 uq_links_domain_code，
+因此租户作用域点查与批量加锁依赖 idx_links_tenant_code (tenant_id, code)，列表按域筛选依赖 idx_links_tenant_domain_id，
+统一保持原始 l.domain_id IS NULL / l.domain_id = $N 谓词即可。
+*/
 func appendDomainIDFilter(b *strings.Builder, args *[]any, domainID *int64) error {
-	if domainID == nil {
-		return nil
-	}
-	if *domainID < 0 {
-		return fmt.Errorf("list links: invalid domain_id %d", *domainID)
-	}
-	if *domainID == 0 {
-		b.WriteString(` AND l.domain_id IS NULL`)
-		return nil
-	}
-	*args = append(*args, *domainID)
-	fmt.Fprintf(b, ` AND l.domain_id = $%d`, len(*args))
-	return nil
-}
-
-func appendDomainCodeScopeFilter(b *strings.Builder, args *[]any, domainID *int64) error {
 	if domainID == nil {
 		return nil
 	}
@@ -309,11 +299,11 @@ func appendDomainCodeScopeFilter(b *strings.Builder, args *[]any, domainID *int6
 		return fmt.Errorf("invalid domain_id %d", *domainID)
 	}
 	if *domainID == 0 {
-		b.WriteString(` AND COALESCE(l.domain_id, 0) = 0`)
+		b.WriteString(` AND l.domain_id IS NULL`)
 		return nil
 	}
 	*args = append(*args, *domainID)
-	fmt.Fprintf(b, ` AND COALESCE(l.domain_id, 0) = $%d`, len(*args))
+	fmt.Fprintf(b, ` AND l.domain_id = $%d`, len(*args))
 	return nil
 }
 
@@ -325,7 +315,7 @@ func buildGetForTenantQuery(code string, tenantID int64, domainID *int64, analyt
 		b.WriteString(getForTenantBaseSQL)
 	}
 	args := []any{code, tenantID}
-	if err := appendDomainCodeScopeFilter(&b, &args, domainID); err != nil {
+	if err := appendDomainIDFilter(&b, &args, domainID); err != nil {
 		return "", nil, err
 	}
 	if domainID == nil {
@@ -852,7 +842,7 @@ func buildLockLinkForTenantQuery(baseSQL, code string, tenantID int64, domainID 
 	var b strings.Builder
 	b.WriteString(baseSQL)
 	args := []any{code, tenantID}
-	if err := appendDomainCodeScopeFilter(&b, &args, domainID); err != nil {
+	if err := appendDomainIDFilter(&b, &args, domainID); err != nil {
 		return "", nil, err
 	}
 	if domainID == nil {

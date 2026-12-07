@@ -270,7 +270,7 @@ func buildLockLinksForBulkQuery(tenantID int64, codes []string, domainID *int64)
 	var b strings.Builder
 	b.WriteString(lockLinksByCodesForBulkBaseSQL)
 	args := []any{tenantID, codes}
-	if err := appendDomainCodeScopeFilter(&b, &args, domainID); err != nil {
+	if err := appendDomainIDFilter(&b, &args, domainID); err != nil {
 		return "", nil, fmt.Errorf("bulk link action: %w", err)
 	}
 	b.WriteString("\nORDER BY l.id ASC\nFOR UPDATE OF l")

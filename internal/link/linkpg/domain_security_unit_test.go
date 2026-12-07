@@ -167,7 +167,8 @@ func TestSQLInvariantsDeadlocksIndexesAndSoftDelete(t *testing.T) {
 		t.Errorf("cleanupTrashedLinksSQL missing dm.deleted_at IS NULL:\n%s", cleanupTrashedLinksSQL)
 	}
 
-	// 3. 表达式唯一索引 uq_links_domain_code 对齐（点查用 COALESCE(l.domain_id, 0)，列表筛选仍保留 l.domain_id = $N 命中 idx_links_tenant_domain_id）。
+	// 3. 非 RLS 跨租户点查对齐 uq_links_domain_code（COALESCE(l.domain_id, 0)），
+	// 租户 RLS 查询则保持原始 l.domain_id IS NULL / l.domain_id = $N（命中 idx_links_tenant_code / idx_links_tenant_domain_id）。
 	if !strings.Contains(lockDefaultLinkForUpdateSQL, "COALESCE(l.domain_id, 0) = 0") {
 		t.Errorf("lockDefaultLinkForUpdateSQL mismatch:\n%s", lockDefaultLinkForUpdateSQL)
 	}
@@ -181,20 +182,20 @@ func TestSQLInvariantsDeadlocksIndexesAndSoftDelete(t *testing.T) {
 		domainID *int64
 		wantExpr string
 	}{
-		{name: "default", domainID: &zero, wantExpr: "COALESCE(l.domain_id, 0) = 0"},
-		{name: "custom", domainID: &custom, wantExpr: "COALESCE(l.domain_id, 0) = $3"},
+		{name: "default", domainID: &zero, wantExpr: "AND l.domain_id IS NULL"},
+		{name: "custom", domainID: &custom, wantExpr: "AND l.domain_id = $3"},
 	} {
 		getQ, _, err := buildGetForTenantQuery("promo", 7, tc.domainID, true)
-		if err != nil || !strings.Contains(getQ, tc.wantExpr) {
-			t.Errorf("buildGetForTenantQuery(%s) = (%s, %v), want %s", tc.name, getQ, err, tc.wantExpr)
+		if err != nil || !strings.Contains(getQ, tc.wantExpr) || strings.Contains(getQ, "COALESCE(l.domain_id, 0)") {
+			t.Errorf("buildGetForTenantQuery(%s) = (%s, %v), want %s without COALESCE", tc.name, getQ, err, tc.wantExpr)
 		}
 		lockQ, _, err := buildLockLinkForTenantQuery(lockLinkForTenantUpdateBaseSQL, "promo", 7, tc.domainID, true)
-		if err != nil || !strings.Contains(lockQ, tc.wantExpr) {
-			t.Errorf("buildLockLinkForTenantQuery(%s) = (%s, %v), want %s", tc.name, lockQ, err, tc.wantExpr)
+		if err != nil || !strings.Contains(lockQ, tc.wantExpr) || strings.Contains(lockQ, "COALESCE(l.domain_id, 0)") {
+			t.Errorf("buildLockLinkForTenantQuery(%s) = (%s, %v), want %s without COALESCE", tc.name, lockQ, err, tc.wantExpr)
 		}
 		bulkQ, _, err := buildLockLinksForBulkQuery(7, []string{"promo"}, tc.domainID)
-		if err != nil || !strings.Contains(bulkQ, tc.wantExpr) {
-			t.Errorf("buildLockLinksForBulkQuery(%s) = (%s, %v), want %s", tc.name, bulkQ, err, tc.wantExpr)
+		if err != nil || !strings.Contains(bulkQ, tc.wantExpr) || strings.Contains(bulkQ, "COALESCE(l.domain_id, 0)") {
+			t.Errorf("buildLockLinksForBulkQuery(%s) = (%s, %v), want %s without COALESCE", tc.name, bulkQ, err, tc.wantExpr)
 		}
 	}
 	listQ, _, err := buildListLinksQuery(link.SortID, nil, 7, 20, "", &custom, "", nil, false, nil, "", true)
