@@ -276,6 +276,11 @@ export function AccountSettingsPage() {
   const phoneBindMethods = authMethods.filter(isPhoneBindMethod);
 
   const identities = identitiesQuery.data ?? [];
+  const boundProviders = new Set(identities.map((item) => item.provider));
+  // 第三方跳转登录（如 GitHub、OIDC）在当前账号已绑定时隐藏重复绑定入口，并等待身份列表就绪避免首屏闪烁；邮箱/手机号仍保留多凭据绑定。
+  const availableRedirectBindMethods = identitiesQuery.isPending
+    ? []
+    : redirectBindMethods.filter((method) => !boundProviders.has(method.id));
   const canUnlink = identities.length > 1;
   const sessions = sessionsQuery.data ?? [];
   const otherSessionsCount = sessions.filter((s) => !s.current).length;
@@ -516,7 +521,7 @@ export function AccountSettingsPage() {
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="mr-1 text-xs font-medium text-ink-secondary">添加登录方式</span>
-                {redirectBindMethods.map((method) => {
+                {availableRedirectBindMethods.map((method) => {
                   const meta = PROVIDER_META[method.id] ?? {
                     label: method.id.toUpperCase(),
                     icon: KeyRound,
@@ -570,10 +575,15 @@ export function AccountSettingsPage() {
                   </Button>
                 ))}
                 {capabilitiesQuery.isSuccess &&
-                  redirectBindMethods.length === 0 &&
+                  !identitiesQuery.isPending &&
+                  availableRedirectBindMethods.length === 0 &&
                   emailBindMethods.length === 0 &&
                   phoneBindMethods.length === 0 && (
-                    <span className="text-xs text-muted-foreground">暂无其他可绑定的登录方式</span>
+                    <span className="text-xs text-muted-foreground">
+                      {redirectBindMethods.length > 0
+                        ? '当前可用登录方式均已绑定'
+                        : '暂无其他可绑定的登录方式'}
+                    </span>
                   )}
               </div>
             )}

@@ -43,6 +43,12 @@ const fullCapabilities = {
       link_url: '/api/v1/auth/oidc/link',
     },
     {
+      id: 'github',
+      kind: 'redirect',
+      login_url: '/api/v1/auth/github/login',
+      link_url: '/api/v1/auth/github/link',
+    },
+    {
       id: 'email',
       kind: 'email_otp',
       send_code_url: '/api/v1/auth/email/send-code',
@@ -260,8 +266,8 @@ describe('AccountSettingsPage', () => {
         identities = identities.filter((i) => i.id !== 2);
         return jsonResponse(null, 204);
       }
-      if (url === '/api/v1/auth/oidc/link' && init?.method === 'POST') {
-        return jsonResponse({ authorize_url: 'https://dex.local/auth?state=s1' });
+      if (url === '/api/v1/auth/github/link' && init?.method === 'POST') {
+        return jsonResponse({ authorize_url: 'https://github.com/login/oauth/authorize?state=s1' });
       }
       if (url === ENDPOINTS.account.sessionDetail(502) && init?.method === 'DELETE') {
         sessions = sessions.filter((s) => s.id !== 502);
@@ -313,10 +319,11 @@ describe('AccountSettingsPage', () => {
       expect(screen.queryByText('+86****8000')).not.toBeInTheDocument();
     });
 
-    // 4. 点击 OAuth 绑定触发 POST /link 并跳转外部授权页。
-    await user.click(screen.getByRole('button', { name: /绑定 单点登录（SSO）/ }));
+    // 4. 已绑定的 OIDC 不再显示重复绑定按钮；点击未绑定的 GitHub 触发 POST /link 并跳转外部授权页。
+    expect(screen.queryByRole('button', { name: /绑定 单点登录（SSO）/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /绑定 GitHub/ }));
     await waitFor(() => {
-      expect(assignSpy).toHaveBeenCalledWith('https://dex.local/auth?state=s1');
+      expect(assignSpy).toHaveBeenCalledWith('https://github.com/login/oauth/authorize?state=s1');
     });
 
     // 5. 踢出单个会话 #502 与下线其他所有设备。
@@ -422,5 +429,76 @@ describe('AccountSettingsPage', () => {
     } finally {
       setUnauthorizedHandler(null);
     }
+  });
+
+  it('hides bind GitHub button when GitHub is already bound and restores it after unlinking', async () => {
+    const user = userEvent.setup();
+    let identities = [
+      {
+        id: 11,
+        provider: 'github',
+        issuer: 'https://github.com',
+        label: 'octocat',
+        email: 'octocat@example.com',
+        email_verified: true,
+        created_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 12,
+        provider: 'email',
+        issuer: 'urn:ori:email',
+        label: 'octocat@example.com',
+        email: 'octocat@example.com',
+        email_verified: true,
+        created_at: '2026-12-01T00:05:00Z',
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === ENDPOINTS.auth.me) {
+        return jsonResponse({
+          user: { id: 7, email: 'octocat@example.com', name: 'Octocat' },
+          expires_at: '2026-12-10T00:00:00Z',
+          organizations: [],
+        });
+      }
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [
+            {
+              id: 'github',
+              kind: 'redirect',
+              login_url: '/api/v1/auth/github/login',
+              link_url: '/api/v1/auth/github/link',
+            },
+          ],
+          features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (url === ENDPOINTS.account.identities && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ items: identities });
+      }
+      if (url === ENDPOINTS.account.identityDetail(11) && init?.method === 'DELETE') {
+        identities = identities.filter((i) => i.id !== 11);
+        return jsonResponse(null, 204);
+      }
+      if (url === ENDPOINTS.account.sessions) {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${init?.method ?? 'GET'} ${url}`);
+    });
+
+    renderAccountSettings();
+
+    expect(await screen.findByText('octocat')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /绑定 GitHub/ })).not.toBeInTheDocument();
+    expect(screen.getByText('当前可用登录方式均已绑定')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /解绑 GitHub octocat/ }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: '确认解绑' }));
+
+    expect(await screen.findByRole('button', { name: /绑定 GitHub/ })).toBeInTheDocument();
   });
 });
