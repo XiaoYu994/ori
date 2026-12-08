@@ -460,10 +460,22 @@ func TestLLMJudge(t *testing.T) {
 				}
 				v, err := judge.Judge(ctx, "https://example.com/a", PageContent{Text: "some content"})
 				if err != nil {
-					t.Fatalf("Judge error = %v, want nil (filtered)", err)
+					t.Fatalf("Judge error = %v, want nil (filtered ban)", err)
 				}
-				if v.Unsafe || !v.Uncacheable || v.Stage != StageLLM || v.Outcome != OutcomeFiltered {
-					t.Fatalf("verdict = %+v, want uncacheable filtered", v)
+				if !v.Unsafe || v.Reason != link.BanReasonOther || !v.Uncacheable || v.Stage != StageLLM || v.Outcome != OutcomeFiltered || v.Detail == "" {
+					t.Fatalf("ban mode verdict = %+v, want unsafe uncacheable filtered ban(other)", v)
+				}
+
+				shadowJudge, err := NewLLMJudge(LLMOptions{BaseURL: srv.URL, Model: "test-model", Mode: LLMModeShadow})
+				if err != nil {
+					t.Fatalf("NewLLMJudge(shadow): %v", err)
+				}
+				sv, err := shadowJudge.Judge(ctx, "https://example.com/a", PageContent{Text: "some content"})
+				if err != nil {
+					t.Fatalf("shadow Judge error = %v, want nil", err)
+				}
+				if sv.Unsafe || !sv.Uncacheable || sv.Stage != StageLLM || sv.Outcome != OutcomeFiltered {
+					t.Fatalf("shadow mode verdict = %+v, want safe uncacheable filtered", sv)
 				}
 			})
 		}

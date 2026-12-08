@@ -176,7 +176,7 @@ type llmVerdictOutput struct {
 Judge 对抓取并净化的页面上下文执行语义研判：
 - 本地预算耗尽 -> 返回可延迟的 rateLimitError（OutcomeBudgetLimited），交由任务队列走 job.Defer 排队等待而不消耗重试次数；
 - 上游 429 -> 透传 rateLimitError 交由任务队列按 RetryAfter 退避重试；
-- 上游内容审核拦截 / 拒答 -> OutcomeFiltered，不重试、不误封、不写安全缓存；
+- 上游内容审核拦截 / 拒答 -> OutcomeFiltered（不重试、不写缓存；ban 模式直接封禁，shadow 模式仅记告警放行）；
 - shadow 模式命中或低于置信度门槛 -> 保留 Reason/Detail 供 Handler 记录日志（含 code），保持 Unsafe: false, Uncacheable: true。
 */
 func (j *LLMJudge) Judge(ctx context.Context, targetURL string, page PageContent) (Verdict, error) {
@@ -228,10 +228,16 @@ func (j *LLMJudge) Judge(ctx context.Context, targetURL string, page PageContent
 	}
 	if chatResp.ContentFiltered {
 		j.logger.WarnContext(ctx, "risk llm blocked or refused by upstream policy",
-			"provider", desc.Provider, "model", desc.Model, "finish_reason", chatResp.FinishReason)
+			"provider", desc.Provider, "model", desc.Model, "mode", pol.Mode, "finish_reason", chatResp.FinishReason)
 		span.SetAttributes(attribute.String("risk.outcome", OutcomeFiltered))
+		detail := fmt.Sprintf("llm(%s): blocked or refused by upstream safety policy", desc.Model)
+		if fr := cleanSingleLine(chatResp.FinishReason, 64); fr != "" {
+			detail += " (" + fr + ")"
+		}
 		return Verdict{
-			Unsafe:      false,
+			Unsafe:      pol.Mode != LLMModeShadow,
+			Reason:      link.BanReasonOther,
+			Detail:      detail,
 			Uncacheable: true,
 			Stage:       StageLLM,
 			Outcome:     OutcomeFiltered,

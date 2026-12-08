@@ -50,7 +50,7 @@
 - **L2 防 SSRF 安全抓取与结构信号提取**：
   - 复用 `internal/platform/safehttp`：**禁止先查 DNS 再二次拨号**，单次解析全部 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 之外的端口后直连已验 IP，跨域名重定向补做 `HostLimiter` 限速（正式编译无旁路开关，测试放行隔离于 `//go:build devtest`）。
   - 跳过二进制流，流式剥离 `<script>`/`<style>` 提取 `<title>`、`<meta description>`、最多 `4 KiB` 可见净文本、表单与密码框特征（`has_form`/`has_password_input` 等），并将 3xx 最终落地 URL、`<meta refresh>`、显式脚本跳转与跨域 `<form action>`（各去重上限 5 条）送回 L0/L1 二次复核。仅含脚本无可见正文与结构信号的空白壳标为 `script_only` 且 `Uncacheable=true`（不误封、不缓存）。
-- **L3 可选 LLM 语义研判**：内置版本化策略提示词（`prompts/risk_policy.txt`），经 `<untrusted_page_data>` 标签转义防提示词注入后调用 OpenAI 兼容接口；支持 `ban` / `shadow` 模式与每分钟预算限流（默认 `60/min`，预算耗尽在进入外呼前直接 `job.Defer` 排队，不消耗重试次数也不盲目放行）；遇厂商内容审核拦截（`outcome=filtered`）不重试、不误封、不写缓存。
+- **L3 可选 LLM 语义研判**：内置版本化策略提示词（`prompts/risk_policy.txt`），经 `<untrusted_page_data>` 标签转义防提示词注入后调用 OpenAI 兼容接口；支持 `ban` / `shadow` 模式与每分钟预算限流（默认 `60/min`，预算耗尽在进入外呼前直接 `job.Defer` 排队，不消耗重试次数也不盲目放行）；遇厂商内容审核拦截（`outcome=filtered`）不重试、不写缓存，`ban` 模式下直接以 `reason=other` 封禁，`shadow` 模式仅记告警放行。
 
 ### 防误封约束与明确“不做什么”
 
