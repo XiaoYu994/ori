@@ -140,6 +140,17 @@ rollback() {
 	exit 1
 }
 
+dump_health_diagnostics() {
+	local svc cids cid
+	for svc in redirector console worker; do
+		cids="$(dc ps -q "$svc" || true)"
+		while IFS= read -r cid; do
+			[ -n "$cid" ] || continue
+			docker inspect --format '{{.Name}} status={{.State.Status}}{{if .State.Health}} health={{.State.Health.Status}} streak={{.State.Health.FailingStreak}}{{range .State.Health.Log}} | exit={{.ExitCode}} {{printf "%q" .Output}}{{end}}{{end}}' "$cid" >&2 </dev/null || true
+		done <<<"$cids"
+	done
+}
+
 # 1. 先运行数据库迁移；失败时直接中止，不影响正在服务的旧业务容器。
 log "Step 1/4: running database migration (migrate up) with ${NEW_IMAGE} ..."
 ORI_IMAGE="$NEW_IMAGE" dc run -T --rm --no-deps migrate
@@ -151,6 +162,7 @@ set_env_image "$NEW_IMAGE"
 # 3. 仅重建应用容器（不重启 postgres / redis / caddy / prometheus / grafana / node-exporter）。
 log "Step 3/4: recreating application services (redirector, console, worker) ..."
 if ! dc up -d --no-deps --wait --wait-timeout 90 redirector console worker; then
+	dump_health_diagnostics
 	dc logs --tail=30 redirector console worker >&2 || true
 	rollback "application container recreate or healthcheck failed"
 fi

@@ -16,9 +16,13 @@ jobs:
   docker-release:
     name: docker-release
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     outputs:
       tag: ${{ steps.info.outputs.tag }}
+      primary_image: ${{ steps.info.outputs.primary_image }}
+      digest: ${{ steps.build.outputs.digest }}
+      has_mirror: ${{ steps.info.outputs.has_mirror }}
+      has_mirror_auth: ${{ steps.info.outputs.has_mirror_auth }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Prepare build metadata
@@ -34,13 +38,12 @@ jobs:
             echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "tag=${GITHUB_REF_NAME}"
             echo "primary_image=ghcr.io/${repo_lower}"
-            echo "images<<EOF"
-            echo "ghcr.io/${repo_lower}"
-            if [ -n "${MIRROR_IMAGE}" ]; then
-              echo "${MIRROR_IMAGE}"
-            fi
-            echo "EOF"
           } >> "$GITHUB_OUTPUT"
+          if [ -n "${MIRROR_IMAGE}" ]; then
+            echo "has_mirror=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_mirror=false" >> "$GITHUB_OUTPUT"
+          fi
           if [ -n "${MIRROR_REGISTRY}" ] && [ -n "${MIRROR_USERNAME}" ] && [ -n "${MIRROR_PASSWORD}" ]; then
             echo "has_mirror_auth=true" >> "$GITHUB_OUTPUT"
           else
@@ -54,18 +57,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Log in to China Mirror Registry (optional)
-        if: github.event_name == 'push' && steps.info.outputs.has_mirror_auth == 'true'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ${{ secrets.MIRROR_REGISTRY }}
-          username: ${{ secrets.MIRROR_USERNAME }}
-          password: ${{ secrets.MIRROR_PASSWORD }}
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ${{ steps.info.outputs.images }}
+          images: ${{ steps.info.outputs.primary_image }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern=v{{version}}
@@ -80,8 +76,7 @@ jobs:
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # 国内个人版镜像仓库（TCR/ACR）普遍拒收 Buildx 默认附带的 unknown/unknown 证明清单；
-          # GHCR 侧仍由下方独立的 actions/attest-build-provenance 步骤签发构建来源证明。
+          # 关闭 Buildx 内联 provenance/sbom，由下方独立的 actions/attest-build-provenance 签发构建来源证明。
           provenance: false
           sbom: false
           cache-from: type=gha
@@ -98,10 +93,114 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
+  # 将国内镜像仓库同步独立为单架构（linux/amd64）job：
+  # 1) 避免跨境慢速链路拖死主构建与 GHCR provenance 签名；
+  # 2) 仅同步生产所需单架构减少一半跨国上传流量，输出标准单架构 manifest 兼容国内个人版仓库；
+  # 3) 跨境网络抖动失败时可直接 Re-run failed jobs，无需重编译。
+  sync-mirror:
+    name: sync-mirror
+    needs: docker-release
+    if: github.event_name == 'push' && needs.docker-release.outputs.has_mirror == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to China Mirror Registry (optional)
+        if: needs.docker-release.outputs.has_mirror_auth == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ secrets.MIRROR_REGISTRY }}
+          username: ${{ secrets.MIRROR_USERNAME }}
+          password: ${{ secrets.MIRROR_PASSWORD }}
+      - name: Sync linux/amd64 image to China Mirror Registry
+        env:
+          PRIMARY_IMAGE: ${{ needs.docker-release.outputs.primary_image }}
+          DIGEST: ${{ needs.docker-release.outputs.digest }}
+          TAG: ${{ needs.docker-release.outputs.tag }}
+          MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
+        run: |
+          set -euo pipefail
+
+          retry_cmd() {
+            local max_attempts="$1"
+            local per_attempt_timeout="$2"
+            shift 2
+            local attempt=1
+            while [ "$attempt" -le "$max_attempts" ]; do
+              echo "Attempt ${attempt}/${max_attempts}: $*"
+              if timeout --kill-after=30s "$per_attempt_timeout" "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -eq "$max_attempts" ]; then
+                return 1
+              fi
+              sleep $((attempt * 5))
+              attempt=$((attempt + 1))
+            done
+          }
+
+          # 从多架构 OCI Index 解析精确的 linux/amd64 子清单摘要，
+          # 避免 Docker/containerd 存储驱动按多架构 Index 摘要 tag 推送时携带残缺多架构元数据。
+          AMD64_DIGEST=""
+          for attempt in 1 2 3; do
+            if raw_index="$(timeout --kill-after=15s 1m docker buildx imagetools inspect --raw "${PRIMARY_IMAGE}@${DIGEST}")"; then
+              AMD64_DIGEST="$(printf '%s' "${raw_index}" | python3 -c '
+          import json, sys
+          doc = json.load(sys.stdin)
+          for m in doc.get("manifests", []):
+              p = m.get("platform") or {}
+              if p.get("os") == "linux" and p.get("architecture") == "amd64":
+                  print(m["digest"])
+                  sys.exit(0)
+          sys.exit(1)
+          ' || true)"
+              if [ -n "${AMD64_DIGEST}" ]; then
+                break
+              fi
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              echo "Failed to resolve linux/amd64 manifest digest from ${PRIMARY_IMAGE}@${DIGEST}" >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+          SRC_IMAGE="${PRIMARY_IMAGE}@${AMD64_DIGEST}"
+          retry_cmd 3 3m docker pull "${SRC_IMAGE}"
+          SRC_ID="$(docker image inspect --format '{{.Id}}' "${SRC_IMAGE}")"
+
+          TAGS=("${TAG}")
+          if [ "${TAG#v}" != "${TAG}" ]; then
+            TAGS+=("${TAG#v}")
+          fi
+          # 仅正式语义化版本更新 latest，避免预发布 tag（如 v1.3.0-rc.1）覆盖 latest。
+          if [[ "${TAG}" != *-* ]]; then
+            TAGS+=("latest")
+          fi
+
+          for t in "${TAGS[@]}"; do
+            DST="${MIRROR_IMAGE}:${t}"
+            docker tag "${SRC_ID}" "${DST}"
+            retry_cmd 3 8m docker push "${DST}"
+          done
+
   deploy-prod:
     name: deploy-prod
-    needs: docker-release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [docker-release, sync-mirror]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.docker-release.result == 'success' &&
+      (needs.sync-mirror.result == 'success' || needs.sync-mirror.result == 'skipped')
     uses: ./.github/workflows/deploy.yml
     with:
       image_tag: ${{ needs.docker-release.outputs.tag }}
