@@ -31,13 +31,14 @@ func openMigrateTestDB(t *testing.T) (string, *sql.DB) {
 		t.Fatalf("refusing non-test database %q: must be ori_test or ori_*_test", name)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	db, err := pgdb.Open(ctx, dsn, pgdb.DefaultPoolConfig())
+	openCtx, cancelOpen := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelOpen()
+	db, err := pgdb.Open(openCtx, dsn, pgdb.DefaultPoolConfig())
 	if err != nil {
 		t.Fatalf("open postgres: %v", err)
 	}
-	release, err := pgdb.HoldTestDBLock(ctx, db)
+	// 等待同库其他集成测试包释放咨询锁可能超过 5s（如 linkpg / identitypg），不复用建连短超时。
+	release, err := pgdb.HoldTestDBLock(t.Context(), db)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("hold test db lock: %v", err)
@@ -175,8 +176,7 @@ func TestMigrateIntegrationTimeoutsAndNonTx(t *testing.T) {
 
 	/*
 		2. 验证单文件单语句可在 PostgreSQL 非事务模式运行，且多语句会自动触发隐式事务限制：
-		   VACUUM 与 CREATE INDEX CONCURRENTLY 命中完全相同的 PreventInTransactionBlock 检查，
-		   同时避免并发 go test ./... 下同库其他包等待 pg_advisory_lock 产生的活跃 VirtualXID 导致 CONCURRENTLY 互锁。
+		   VACUUM 与 CREATE INDEX CONCURRENTLY 命中完全相同的 PreventInTransactionBlock 检查。
 	*/
 	const (
 		tmpTable = "ori_migrate_it_tmp"
