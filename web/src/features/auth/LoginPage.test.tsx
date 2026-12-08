@@ -615,8 +615,10 @@ describe('LoginPage', () => {
     expect(demoRegion).toBeInTheDocument();
     expect(screen.queryByText(/暂不支持/)).not.toBeInTheDocument();
 
-    const adminButton = screen.getByRole('button', { name: /陈墨 \(Admin\)/ });
-    await user.click(adminButton);
+    const adminRadio = screen.getByRole('radio', { name: /管理员.*陈墨/ });
+    expect(adminRadio).not.toHaveTextContent('(Admin)');
+    await user.click(adminRadio);
+    await user.click(screen.getByRole('button', { name: '以「陈墨 · 管理员」进入工作台' }));
 
     await waitFor(() => {
       expect(screen.getByText('links destination')).toBeInTheDocument();
@@ -625,6 +627,62 @@ describe('LoginPage', () => {
     const demoCalls = fetchSpy.mock.calls.filter(([u]) => String(u) === '/api/v1/auth/demo/login');
     expect(demoCalls).toHaveLength(1);
     expect(JSON.parse(String(demoCalls[0]?.[1]?.body))).toEqual({ role: 'admin' });
+  });
+
+  it('uses tabbed showcase layout in invite_only + demo mode and keeps account login one click away', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [
+            { id: 'github', kind: 'redirect', login_url: '/api/v1/auth/github/login' },
+            {
+              id: 'email',
+              kind: 'email_otp',
+              send_code_url: '/api/v1/auth/email/send-code',
+              verify_code_url: '/api/v1/auth/email/verify',
+            },
+            { id: 'demo', kind: 'demo', login_url: '/api/v1/auth/demo/login' },
+          ],
+          features: { analytics: true, webhooks: true, risk_scan: true, email: true, events: true },
+          auth: {
+            demo: true,
+            registration_mode: 'invite_only',
+            allow_org_create: false,
+            demo_allowed_hosts: ['go.dev', 'github.com'],
+          },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // 默认停留在「在线演示」Tab，左侧展示产品亮点，不把邮箱/GitHub 表单混在同一张卡里。
+    expect(await screen.findByText('多层异步安全风控')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '以「林折羽 · 所有者」进入工作台' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('邮箱地址')).not.toBeInTheDocument();
+
+    // 切到「账号登录」Tab 后正常展示邮箱验证码与 GitHub 入口。
+    await user.click(screen.getByRole('button', { name: '账号登录' }));
+    expect(screen.getByLabelText('邮箱地址')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /使用 GitHub 账号登录/ })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '体验演示账号' })).not.toBeInTheDocument();
   });
 
   it('shows invite-only notice, registration_closed banner, and passes invite_token to email OTP', async () => {
