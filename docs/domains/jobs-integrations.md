@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-07 -->
+<!-- last-reviewed: 2026-12-08 -->
 
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
@@ -26,9 +26,11 @@
 
 - **L0 -> L1 -> L2 -> L3 责任链**：
   - **L0 本地规则短路**：统一剥离 FQDN 尾点，依次检查 `blocked_hosts`（黑名单优先，支持 IPv6）→ `allowed_hosts` → 入口 URL `blocked_keywords`。
-  - **L1 可选威胁情报（Google Safe Browsing v4）**：配置 `RISK_GSB_API_KEY` 时检查入口 URL，并在 L2 抓取后经 `CheckBatch` 批量补查 3xx 重定向最终落地 URL 以及 HTML 内嵌的 `meta refresh` / 跨域 `form action` 目标；错误与追踪均剥离 `?key=`；429/5xx 时 fail-open 降级继续走后续层级并标结果 `Uncacheable`。
-  - **L2 防 SSRF 安全抓取 + HTML 净文本与结构信号提取**：复用零业务依赖包 `internal/platform/safehttp`（禁止先查 DNS 再拨号，解析全 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 以外端口后直连已验 IP；跨域名重定向补做 `HostLimiter` 限速）；跳过二进制流，流式剥离 `<script>`/`<style>` 等标签提取 `<title>`、`<meta description>`、最多 `4 KiB` 净文本，以及 `<meta http-equiv="refresh">` 与跨域 `<form action>`（去重上限 `5` 条）送回 L0 规则复核。正式编译无关闭 SSRF 开关（测试放行严格隔离在 `//go:build devtest` 的 `--allow-test-host`）。
-  - **L3 可选 LLM 语义研判**：通过 `PolicyProvider`（嵌入 `prompts/risk_policy.txt` + 哈希版本）、防注入 `PromptAssembler`（`<untrusted_page_data>` 转义，附带 `meta_refresh` 与 `external_form_action`）与 `ChatModel`（OpenAI 兼容接口）实现；支持 `ban`/`shadow` 模式、每分钟预算限流（默认 `60/min`，本地预算耗尽前移至 L1/L2 前触发 `job.Defer` 延迟排队等待令牌恢复而不消耗重试次数或直接放行）、429 按 `Retry-After` 退避及厂商内容审核拦截（`outcome=filtered`，不重试、不误封、不写安全缓存）。
+  - **L1 威胁情报（本地定期同步 Feed + 可选 Google Safe Browsing v4）**：
+    - **本地威胁情报快照（`worker.risk.feeds`，`FeedStore`）**：支持按 `refresh_interval`（默认 `1h`、`RunOnStart` 后台首拉不阻塞启动）并发同步多个远程文本源（`format: url` 逐行 URL、`format: host` 域名/hosts 黑名单，默认 `max_entries=200000` 防 OOM、单源故障保留旧快照），经 `atomic.Pointer` 在 L0 白名单之后、L2 外网抓取之前执行无锁 O(1) 短路拦截（域名按点分层向上匹配且永不匹配单段 TLD），并在 L2 抓取后同步复核 3xx 落地 URL 与内嵌目标；
+    - **Google Safe Browsing v4**：配置 `RISK_GSB_API_KEY` 时检查入口 URL，并在 L2 抓取后经 `CheckBatch` 批量补查 3xx 重定向最终落地 URL 以及 HTML 内嵌的 `meta refresh` / 跨域 `form action` 目标；错误与追踪均剥离 `?key=`；429/5xx 时 fail-open 降级继续走后续层级并标结果 `Uncacheable`。
+  - **L2 防 SSRF 安全抓取 + HTML 净文本与表单/脚本结构信号提取**：复用零业务依赖包 `internal/platform/safehttp`（禁止先查 DNS 再拨号，解析全 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 以外端口后直连已验 IP；跨域名重定向补做 `HostLimiter` 限速）；跳过二进制流，流式剥离 `<script>`/`<style>` 等标签提取 `<title>`、`<meta description>`、最多 `4 KiB` 净文本、表单/输入控件特征（`has_form`/`has_password_input`、非隐藏 `input` 摘要、`<img alt>`），以及 `<meta http-equiv="refresh">`、显式跨域脚本重定向（`location.href`/`location.replace` 等）与跨域 `<form action>`（各去重上限 `5` 条）送回 L0/L1 复核；仅含脚本而无可见正文与结构信号的空白/JS 壳标为 `outcome=script_only` 且 `Uncacheable=true`（不误封，严禁写入安全缓存）。正式编译无关闭 SSRF 开关（测试放行严格隔离在 `//go:build devtest` 的 `--allow-test-host`）。
+  - **L3 可选 LLM 语义研判**：通过 `PolicyProvider`（嵌入 `prompts/risk_policy.txt` + 哈希版本）、防注入 `PromptAssembler`（`<untrusted_page_data>` 转义，附带 `meta_refresh`、`script_redirect`、`external_form_action`、`has_form`/`has_password_input`/`form_inputs`/`image_alts`）与 `ChatModel`（OpenAI 兼容接口）实现；支持 `ban`/`shadow` 模式、每分钟预算限流（默认 `60/min`，本地预算耗尽前移至 L1/L2 前触发 `job.Defer` 延迟排队等待令牌恢复而不消耗重试次数或直接放行）、429 按 `Retry-After` 退避及厂商内容审核拦截（`outcome=filtered`，不重试、不误封、不写安全缓存）。
 - **防误封与缓存治理**：
   - `VerdictCache`（`ori:risk:url:<sha256>`，fail-open）将启用层规则指纹（含策略哈希、不含密钥）编入缓存键，重启改配置自动失效；4xx/降级/`shadow`/低置信度不写安全缓存。
   - 封禁调用 `BanIfURL` 核对 `links.url` 未改写才生效（遇竞态改 URL 或已删除直接 `job.Skip`）；命中软删行会同步拉出回收站留证；封禁写 Redis 负缓存失败仅记 Warn 不重抓外网。

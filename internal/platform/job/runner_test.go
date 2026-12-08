@@ -1847,3 +1847,98 @@ func TestRunnerCommitErrorIncrementsMetricAndLogsError(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerPeriodicTaskRunOnStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newFakeQueue()
+		reg := prometheus.NewRegistry()
+
+		var immediateCalls atomic.Int32
+		var deferredCalls atomic.Int32
+		immediateDone := make(chan struct{})
+
+		runner := New(q, map[string]Handler{
+			"noop": func(context.Context, Job) error { return nil },
+		}, nil, reg, Options{
+			Concurrency:     1,
+			PollInterval:    time.Hour,
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+			PeriodicTasks: []PeriodicTask{
+				{
+					Name:       "immediate.task",
+					Interval:   time.Hour,
+					RunOnStart: true,
+					Run: func(context.Context) (int64, error) {
+						if immediateCalls.Add(1) == 1 {
+							close(immediateDone)
+						}
+						return 5, nil
+					},
+				},
+				{
+					Name:     "deferred.task",
+					Interval: time.Hour,
+					Run: func(context.Context) (int64, error) {
+						deferredCalls.Add(1)
+						return 1, nil
+					},
+				},
+			},
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- runner.Run(ctx) }()
+
+		<-immediateDone
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+
+		if got := immediateCalls.Load(); got != 1 {
+			t.Errorf("immediateCalls = %d, want 1", got)
+		}
+		if got := deferredCalls.Load(); got != 0 {
+			t.Errorf("deferredCalls = %d, want 0 (must wait jittered interval)", got)
+		}
+		if got := testutil.ToFloat64(runner.periodicRuns.WithLabelValues("immediate.task", "success")); got != 1 {
+			t.Errorf("periodicRuns{immediate.task,success} = %v, want 1", got)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		q := newFakeQueue()
+		var calls atomic.Int32
+		runner := New(q, map[string]Handler{
+			"noop": func(context.Context, Job) error { return nil },
+		}, nil, nil, Options{
+			Concurrency:     1,
+			PollInterval:    time.Hour,
+			ReapInterval:    time.Hour,
+			MetricsInterval: time.Hour,
+			PeriodicTasks: []PeriodicTask{
+				{
+					Name:       "cancelled.task",
+					Interval:   time.Hour,
+					RunOnStart: true,
+					Run: func(context.Context) (int64, error) {
+						calls.Add(1)
+						return 0, nil
+					},
+				},
+			},
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := runner.Run(ctx); err != nil {
+			t.Fatalf("Run with cancelled ctx = %v", err)
+		}
+		if got := calls.Load(); got != 0 {
+			t.Errorf("calls after pre-cancelled ctx = %d, want 0", got)
+		}
+	})
+}

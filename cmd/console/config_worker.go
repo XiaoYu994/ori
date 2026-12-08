@@ -29,6 +29,39 @@ const (
 	defaultAuditRetentionDays       = 180
 )
 
+// RiskFeedsConfig 配置可选的 L1 远程文本威胁情报源定期同步参数。Sources 为空时关闭。
+type RiskFeedsConfig struct {
+	RefreshInterval time.Duration
+	Timeout         time.Duration
+	MaxEntries      int
+	Sources         []risk.FeedSource
+}
+
+// Enabled 报告是否配置了至少一个远程威胁情报源。
+func (c RiskFeedsConfig) Enabled() bool {
+	return len(c.Sources) > 0
+}
+
+// LogValue 脱敏输出情报源列表与刷新参数，避免含查询凭据的源地址泄露到日志或 config dump。
+func (c RiskFeedsConfig) LogValue() slog.Value {
+	sources := make([]string, 0, len(c.Sources))
+	for _, src := range c.Sources {
+		sources = append(sources, fmt.Sprintf("%s(%s,%s)=%s", src.Name, src.Format, src.Reason, logx.RedactURL(src.URL)))
+	}
+	return slog.GroupValue(
+		slog.Duration("refresh_interval", c.RefreshInterval),
+		slog.Duration("timeout", c.Timeout),
+		slog.Int("max_entries", c.MaxEntries),
+		slog.Int("sources_count", len(c.Sources)),
+		slog.Any("sources", sources),
+	)
+}
+
+// String 实现 fmt.Stringer，防止 %+v/%v 意外打印出情报源 URL 中的潜在查询凭据。
+func (c RiskFeedsConfig) String() string {
+	return c.LogValue().String()
+}
+
 // RiskGSBConfig 配置可选的 Google Safe Browsing v4 威胁情报源。APIKey 为空时关闭。
 type RiskGSBConfig struct {
 	APIKey  string
@@ -116,6 +149,7 @@ type WorkerConfig struct {
 	RiskBlockedHosts              map[string]link.BanReason
 	RiskBlockedKeywords           map[string]link.BanReason
 	OutboundAllowedPorts          []int
+	RiskFeeds                     RiskFeedsConfig
 	RiskGSB                       RiskGSBConfig
 	RiskLLM                       RiskLLMConfig
 	WebhookSecretKey              string
@@ -164,6 +198,7 @@ func (cfg WorkerConfig) LogValue() slog.Value {
 		slog.Int("risk_blocked_hosts_count", len(cfg.RiskBlockedHosts)),
 		slog.Int("risk_blocked_keywords_count", len(cfg.RiskBlockedKeywords)),
 		slog.Int("outbound_allowed_ports_count", len(cfg.OutboundAllowedPorts)),
+		slog.Any("risk_feeds", cfg.RiskFeeds.LogValue()),
 		slog.Any("risk_gsb", cfg.RiskGSB.LogValue()),
 		slog.Any("risk_llm", cfg.RiskLLM.LogValue()),
 		slog.String("webhook_secret_key", logx.RedactSecret(cfg.WebhookSecretKey)),
@@ -213,13 +248,28 @@ type workerRetentionYAML struct {
 }
 
 type workerRiskYAML struct {
-	FetchTimeout    *config.Duration  `yaml:"fetch_timeout"`
-	HostRateLimit   *int              `yaml:"host_rate_limit"`
-	AllowedHosts    []string          `yaml:"allowed_hosts"`
-	BlockedHosts    map[string]string `yaml:"blocked_hosts"`
-	BlockedKeywords map[string]string `yaml:"blocked_keywords"`
-	GSB             workerRiskGSBYAML `yaml:"gsb"`
-	LLM             workerRiskLLMYAML `yaml:"llm"`
+	FetchTimeout    *config.Duration    `yaml:"fetch_timeout"`
+	HostRateLimit   *int                `yaml:"host_rate_limit"`
+	AllowedHosts    []string            `yaml:"allowed_hosts"`
+	BlockedHosts    map[string]string   `yaml:"blocked_hosts"`
+	BlockedKeywords map[string]string   `yaml:"blocked_keywords"`
+	Feeds           workerRiskFeedsYAML `yaml:"feeds"`
+	GSB             workerRiskGSBYAML   `yaml:"gsb"`
+	LLM             workerRiskLLMYAML   `yaml:"llm"`
+}
+
+type workerRiskFeedsYAML struct {
+	RefreshInterval *config.Duration           `yaml:"refresh_interval"`
+	Timeout         *config.Duration           `yaml:"timeout"`
+	MaxEntries      *int                       `yaml:"max_entries"`
+	Sources         []workerRiskFeedSourceYAML `yaml:"sources"`
+}
+
+type workerRiskFeedSourceYAML struct {
+	Name   string `yaml:"name"`
+	URL    string `yaml:"url"`
+	Format string `yaml:"format"`
+	Reason string `yaml:"reason"`
 }
 
 type workerRiskGSBYAML struct {
@@ -303,6 +353,19 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 	if err != nil {
 		return WorkerConfig{}, fmt.Errorf("worker.risk.blocked_keywords: %w", err)
 	}
+	rawFeedSources := make([]risk.FeedSource, 0, len(sec.Risk.Feeds.Sources))
+	for _, src := range sec.Risk.Feeds.Sources {
+		rawFeedSources = append(rawFeedSources, risk.FeedSource{
+			Name:   src.Name,
+			URL:    src.URL,
+			Format: src.Format,
+			Reason: link.BanReason(src.Reason),
+		})
+	}
+	feedSources, err := risk.NormalizeFeedSources(rawFeedSources)
+	if err != nil {
+		return WorkerConfig{}, fmt.Errorf("worker.risk.feeds: %w", err)
+	}
 
 	cfg := WorkerConfig{
 		BaseConfig:               base,
@@ -326,6 +389,12 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 		RiskBlockedHosts:         blockedHosts,
 		RiskBlockedKeywords:      blockedKeywords,
 		OutboundAllowedPorts:     outboundPorts,
+		RiskFeeds: RiskFeedsConfig{
+			RefreshInterval: risk.DefaultFeedRefreshInterval,
+			Timeout:         risk.DefaultFeedTimeout,
+			MaxEntries:      risk.DefaultFeedMaxEntries,
+			Sources:         feedSources,
+		},
 		RiskGSB: RiskGSBConfig{
 			APIKey:  strings.TrimSpace(os.Getenv("RISK_GSB_API_KEY")),
 			BaseURL: risk.DefaultGSBBaseURL,
@@ -407,6 +476,15 @@ func applyWorkerYAML(cfg *WorkerConfig, sec workerSection) {
 	}
 	if sec.Risk.HostRateLimit != nil {
 		cfg.RiskHostRateLimit = *sec.Risk.HostRateLimit
+	}
+	if sec.Risk.Feeds.RefreshInterval != nil {
+		cfg.RiskFeeds.RefreshInterval = sec.Risk.Feeds.RefreshInterval.Std()
+	}
+	if sec.Risk.Feeds.Timeout != nil {
+		cfg.RiskFeeds.Timeout = sec.Risk.Feeds.Timeout.Std()
+	}
+	if sec.Risk.Feeds.MaxEntries != nil {
+		cfg.RiskFeeds.MaxEntries = *sec.Risk.Feeds.MaxEntries
 	}
 	if u := strings.TrimRight(strings.TrimSpace(sec.Risk.GSB.BaseURL), "/"); u != "" {
 		cfg.RiskGSB.BaseURL = u
@@ -501,6 +579,9 @@ func validateWorker(cfg WorkerConfig) error {
 	if cfg.RiskHostRateLimit < 0 {
 		return errors.New("worker.risk.host_rate_limit must not be negative")
 	}
+	if err := validateRiskFeeds(cfg.RiskFeeds); err != nil {
+		return err
+	}
 	if err := validateRiskGSB(cfg.RiskGSB, cfg.JobTimeout); err != nil {
 		return err
 	}
@@ -552,6 +633,22 @@ func validateWorker(cfg WorkerConfig) error {
 	}
 	if cfg.Features.Analytics && cfg.OLAP.KafkaEnabled() != cfg.OLAP.ClickHouseEnabled() {
 		return errors.New("KAFKA_BROKERS and CLICKHOUSE_URL must both be set or both be empty when analytics is enabled")
+	}
+	return nil
+}
+
+func validateRiskFeeds(f RiskFeedsConfig) error {
+	if f.RefreshInterval < risk.MinFeedRefreshInterval {
+		return fmt.Errorf("worker.risk.feeds.refresh_interval must be at least %s", risk.MinFeedRefreshInterval)
+	}
+	if f.Timeout <= 0 {
+		return errors.New("worker.risk.feeds.timeout must be positive")
+	}
+	if f.Timeout >= job.DefaultPeriodicTimeout {
+		return fmt.Errorf("worker.risk.feeds.timeout must be less than %s", job.DefaultPeriodicTimeout)
+	}
+	if f.MaxEntries <= 0 {
+		return errors.New("worker.risk.feeds.max_entries must be positive")
 	}
 	return nil
 }

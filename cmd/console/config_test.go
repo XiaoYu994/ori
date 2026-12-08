@@ -128,6 +128,11 @@ func defaultWorkerConfig() WorkerConfig {
 		AuditRetentionDays:       defaultAuditRetentionDays,
 		RiskFetchTimeout:         risk.DefaultFetchTimeout,
 		RiskHostRateLimit:        risk.DefaultHostRateLimit,
+		RiskFeeds: RiskFeedsConfig{
+			RefreshInterval: risk.DefaultFeedRefreshInterval,
+			Timeout:         risk.DefaultFeedTimeout,
+			MaxEntries:      risk.DefaultFeedMaxEntries,
+		},
 		RiskGSB: RiskGSBConfig{
 			BaseURL: risk.DefaultGSBBaseURL,
 			Timeout: risk.DefaultGSBTimeout,
@@ -605,6 +610,15 @@ worker:
       "[2001:db8::1]": phishing
     blocked_keywords:
       smoke-phish: phishing
+    feeds:
+      refresh_interval: 30m
+      timeout: 10s
+      max_entries: 50000
+      sources:
+        - name: OpenPhish
+          url: https://feeds.example.com/openphish.txt
+          format: url
+          reason: phishing
     gsb:
       base_url: https://safebrowsing.example.com/
       timeout: 4s
@@ -622,26 +636,34 @@ worker:
 				"RISK_LLM_API_KEY": "llm-key",
 			},
 			want: WorkerConfig{
-				BaseConfig:                    defaultBaseConfig("127.0.0.1:8082"),
-				Features:                      config.FeatureFlags{Analytics: true, RiskScan: true},
-				Concurrency:                   16,
-				MaxPerTenant:                  2,
-				PollInterval:                  100 * time.Millisecond,
-				LeaseDuration:                 45 * time.Second,
-				JobTimeout:                    15 * time.Second,
-				ReapInterval:                  10 * time.Second,
-				CleanupInterval:               30 * time.Minute,
-				RetentionShort:                24 * time.Hour,
-				RetentionLong:                 168 * time.Hour,
-				StatsRetentionDays:            45,
-				HourlyStatsRetentionDays:      14,
-				AuditRetentionDays:            365,
-				RiskFetchTimeout:              3 * time.Second,
-				RiskHostRateLimit:             5,
-				RiskAllowedHosts:              []string{"docs.go.dev", "github.com"},
-				RiskBlockedHosts:              map[string]link.BanReason{"bad.example": link.BanReasonMalware, "2001:db8::1": link.BanReasonPhishing},
-				RiskBlockedKeywords:           map[string]link.BanReason{"smoke-phish": link.BanReasonPhishing},
-				OutboundAllowedPorts:          []int{80, 443, 8443},
+				BaseConfig:               defaultBaseConfig("127.0.0.1:8082"),
+				Features:                 config.FeatureFlags{Analytics: true, RiskScan: true},
+				Concurrency:              16,
+				MaxPerTenant:             2,
+				PollInterval:             100 * time.Millisecond,
+				LeaseDuration:            45 * time.Second,
+				JobTimeout:               15 * time.Second,
+				ReapInterval:             10 * time.Second,
+				CleanupInterval:          30 * time.Minute,
+				RetentionShort:           24 * time.Hour,
+				RetentionLong:            168 * time.Hour,
+				StatsRetentionDays:       45,
+				HourlyStatsRetentionDays: 14,
+				AuditRetentionDays:       365,
+				RiskFetchTimeout:         3 * time.Second,
+				RiskHostRateLimit:        5,
+				RiskAllowedHosts:         []string{"docs.go.dev", "github.com"},
+				RiskBlockedHosts:         map[string]link.BanReason{"bad.example": link.BanReasonMalware, "2001:db8::1": link.BanReasonPhishing},
+				RiskBlockedKeywords:      map[string]link.BanReason{"smoke-phish": link.BanReasonPhishing},
+				OutboundAllowedPorts:     []int{80, 443, 8443},
+				RiskFeeds: RiskFeedsConfig{
+					RefreshInterval: 30 * time.Minute,
+					Timeout:         10 * time.Second,
+					MaxEntries:      50000,
+					Sources: []risk.FeedSource{
+						{Name: "openphish", URL: "https://feeds.example.com/openphish.txt", Format: risk.FeedFormatURL, Reason: link.BanReasonPhishing},
+					},
+				},
 				RiskGSB:                       RiskGSBConfig{APIKey: "gsb-key", BaseURL: "https://safebrowsing.example.com", Timeout: 4 * time.Second},
 				RiskLLM:                       RiskLLMConfig{BaseURL: "https://llm.example.com/v1", APIKey: "llm-key", Model: "deepseek-chat", Mode: "shadow", MinConfidence: 0.9, Timeout: 6 * time.Second, MaxPerMin: 120},
 				WebhookTimeout:                webhook.DefaultTimeout,
@@ -779,6 +801,26 @@ smtp:
 			name:    "risk fetch timeout exceeds job timeout",
 			yaml:    "worker:\n  job_timeout: 5s\n  risk:\n    fetch_timeout: 5s\n",
 			wantErr: "worker.risk.fetch_timeout must be less than worker.job_timeout",
+		},
+		{
+			name:    "risk feeds refresh interval below minimum",
+			yaml:    "worker:\n  risk:\n    feeds:\n      refresh_interval: 30s\n",
+			wantErr: "worker.risk.feeds.refresh_interval must be at least 1m0s",
+		},
+		{
+			name:    "risk feeds timeout exceeds periodic limit",
+			yaml:    "worker:\n  risk:\n    feeds:\n      timeout: 30s\n",
+			wantErr: "worker.risk.feeds.timeout must be less than 30s",
+		},
+		{
+			name:    "risk feeds non-positive max entries",
+			yaml:    "worker:\n  risk:\n    feeds:\n      max_entries: 0\n",
+			wantErr: "worker.risk.feeds.max_entries must be positive",
+		},
+		{
+			name:    "risk feeds invalid source format",
+			yaml:    "worker:\n  risk:\n    feeds:\n      sources:\n        - name: bad\n          url: https://feeds.example.com/a.txt\n          format: xml\n",
+			wantErr: "worker.risk.feeds",
 		},
 		{
 			name:    "gsb timeout exceeds job timeout when enabled",
@@ -1069,6 +1111,10 @@ func workerConfigEqual(a, b WorkerConfig) bool {
 		a.AuditRetentionDays == b.AuditRetentionDays &&
 		a.RiskFetchTimeout == b.RiskFetchTimeout &&
 		a.RiskHostRateLimit == b.RiskHostRateLimit &&
+		a.RiskFeeds.RefreshInterval == b.RiskFeeds.RefreshInterval &&
+		a.RiskFeeds.Timeout == b.RiskFeeds.Timeout &&
+		a.RiskFeeds.MaxEntries == b.RiskFeeds.MaxEntries &&
+		slices.Equal(a.RiskFeeds.Sources, b.RiskFeeds.Sources) &&
 		a.RiskGSB == b.RiskGSB &&
 		a.RiskLLM == b.RiskLLM &&
 		a.WebhookSecretKey == b.WebhookSecretKey &&
@@ -1109,9 +1155,17 @@ func TestConsoleConfigRedaction(t *testing.T) {
 		BaseConfig:          base,
 		Concurrency:         8,
 		RiskBlockedKeywords: map[string]link.BanReason{"evil": link.BanReasonPhishing},
-		RiskGSB:             RiskGSBConfig{APIKey: "gsb-top-secret", BaseURL: "https://gsbuser:gsb-url-pass@safebrowsing.googleapis.com?key=gsb-query-secret", Timeout: time.Second},
-		RiskLLM:             RiskLLMConfig{BaseURL: "https://llmuser:llm-url-pass@api.deepseek.com?token=llm-query-secret", APIKey: "llm-top-secret", Model: "deepseek-chat", Mode: risk.LLMModeBan},
-		WebhookSecretKey:    webhookMasterKey,
+		RiskFeeds: RiskFeedsConfig{
+			RefreshInterval: time.Hour,
+			Timeout:         10 * time.Second,
+			MaxEntries:      1000,
+			Sources: []risk.FeedSource{
+				{Name: "private", URL: "https://feeds.example.com/list.txt?token=feed-query-secret", Format: risk.FeedFormatURL, Reason: link.BanReasonPhishing},
+			},
+		},
+		RiskGSB:          RiskGSBConfig{APIKey: "gsb-top-secret", BaseURL: "https://gsbuser:gsb-url-pass@safebrowsing.googleapis.com?key=gsb-query-secret", Timeout: time.Second},
+		RiskLLM:          RiskLLMConfig{BaseURL: "https://llmuser:llm-url-pass@api.deepseek.com?token=llm-query-secret", APIKey: "llm-top-secret", Model: "deepseek-chat", Mode: risk.LLMModeBan},
+		WebhookSecretKey: webhookMasterKey,
 		SMTP: mailer.SMTPConfig{
 			Host:     "smtp.example.com",
 			Username: "mailer",
@@ -1127,6 +1181,7 @@ func TestConsoleConfigRedaction(t *testing.T) {
 	combined := buf.String() + "\n" + fmt.Sprintf("%+v %+v %+v %+v %+v", conCfg, workerCfg, oidcCfg, ghCfg, phoneCfg)
 	for _, secret := range []string{
 		"pg-secret", "redis-secret", "oidc-top-secret", "github-top-secret", "sms-top-secret",
+		"feed-query-secret",
 		"gsb-top-secret", "gsb-url-pass", "gsb-query-secret",
 		"llm-top-secret", "llm-url-pass", "llm-query-secret",
 		webhookMasterKey, "smtp-top-secret",

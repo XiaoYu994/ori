@@ -20,6 +20,7 @@ const (
 	StageLocalAllow   = "local_allow"
 	StageLocalHost    = "local_host"
 	StageLocalKeyword = "local_keyword"
+	StageFeed         = "feed"
 	StageGSB          = "gsb"
 	StageFetch        = "fetch"
 	StageBodyKeyword  = "body_keyword"
@@ -39,6 +40,7 @@ const (
 	OutcomeUnreachable      = "unreachable"
 	OutcomeBinarySkipped    = "binary_skipped"
 	OutcomeHTTP4xx          = "http_4xx"
+	OutcomeScriptOnly       = "script_only"
 	OutcomeError            = "error"
 )
 
@@ -450,6 +452,27 @@ func (s *RuleScanner) FetchAndInspect(ctx context.Context, u *url.URL, trimmed s
 			Detail:  "matched body keyword: " + kw,
 			Stage:   StageBodyKeyword,
 			Outcome: OutcomeUnsafe,
+		}, page, nil
+	}
+	if len(page.InputHints) > 0 {
+		if reason, kw, matched := s.matchText(strings.Join(page.InputHints, "\n")); matched {
+			return Verdict{
+				Unsafe:  true,
+				Reason:  reason,
+				Detail:  "matched body keyword: " + kw,
+				Stage:   StageBodyKeyword,
+				Outcome: OutcomeUnsafe,
+			}, page, nil
+		}
+	}
+	if !page.HasSignals() && page.HasScript {
+		// 仅含脚本而无可见正文、表单或跳转信号的页面（如 SPA 壳、JS 反爬盾或混淆脚本）无法静态确认安全，
+		// 不误封，但严禁写入安全缓存。
+		return Verdict{
+			Unsafe:      false,
+			Uncacheable: true,
+			Stage:       StageFetch,
+			Outcome:     OutcomeScriptOnly,
 		}, page, nil
 	}
 	return Verdict{

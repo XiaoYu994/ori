@@ -266,6 +266,7 @@ func runWorker(cliOpts workerCLIOptions) error {
 			blockedHosts:    cfg.RiskBlockedHosts,
 			blockedKeywords: cfg.RiskBlockedKeywords,
 			hostRateLimit:   cfg.RiskHostRateLimit,
+			feeds:           cfg.RiskFeeds,
 			gsb:             cfg.RiskGSB,
 			llm:             cfg.RiskLLM,
 			logger:          logger,

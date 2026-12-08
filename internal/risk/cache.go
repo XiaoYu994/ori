@@ -65,6 +65,7 @@ type RuleVersionInput struct {
 	AllowedHosts     []string
 	BlockedHosts     map[string]link.BanReason
 	BlockedKeywords  map[string]link.BanReason
+	FeedSources      []string
 	GSBEnabled       bool
 	LLMModel         string
 	LLMMode          string
@@ -104,6 +105,16 @@ func ComputeRuleVersion(in RuleVersionInput) string {
 	}
 	for _, r := range sortedRules(kws) {
 		_, _ = fmt.Fprintf(h, "block_kw=%s:%s\n", r.pattern, r.reason)
+	}
+
+	if len(in.FeedSources) > 0 {
+		feeds := slices.Clone(in.FeedSources)
+		slices.Sort(feeds)
+		for _, f := range feeds {
+			if f = strings.TrimSpace(f); f != "" {
+				_, _ = fmt.Fprintf(h, "feed=%s\n", f)
+			}
+		}
 	}
 
 	_, _ = fmt.Fprintf(h, "gsb=%t\n", in.GSBEnabled)

@@ -11,6 +11,7 @@ import (
 // PipelineOptions 组装按代价递增分层的 URL 风控责任链。
 type PipelineOptions struct {
 	Rules   *RuleScanner
+	Feeds   *FeedStore
 	GSB     *GSBClient
 	LLM     *LLMJudge
 	Metrics *Metrics
@@ -18,12 +19,13 @@ type PipelineOptions struct {
 }
 
 /*
-Pipeline 按 L0（本地黑白名单/URL 关键词）-> L1（可选 Safe Browsing）-> L2（安全抓取 + HTML 净文本 + 规则）
+Pipeline 按 L0（本地黑白名单/URL 关键词）-> L1（本地威胁情报快照 + 可选 Safe Browsing）-> L2（安全抓取 + HTML 净文本与表单/脚本信号 + 规则）
 -> L3（可选 LLM 语义研判）分层串联风控检测并实现 Scanner 接口。
 任意可降级外部情报层（GSB、LLM 非 429 错误）出错时 fail-open 继续或收尾，且把未命中的安全结果标为 Uncacheable。
 */
 type Pipeline struct {
 	rules   *RuleScanner
+	feeds   *FeedStore
 	gsb     *GSBClient
 	llm     *LLMJudge
 	metrics *Metrics
@@ -41,6 +43,7 @@ func NewPipeline(opts PipelineOptions) (*Pipeline, error) {
 	}
 	return &Pipeline{
 		rules:   opts.Rules,
+		feeds:   opts.Feeds,
 		gsb:     opts.GSB,
 		llm:     opts.LLM,
 		metrics: opts.Metrics,
@@ -61,6 +64,13 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 	}
 	if done {
 		return localVerdict, nil
+	}
+
+	// L1a: 本地定期同步的只读威胁情报快照（零外网 I/O、零 LLM 预算消耗；置于 L0 白名单之后，允许运维用 allowed_hosts 兜底纠偏）。
+	if p.feeds != nil {
+		if fv, matched := p.feeds.CheckURL(trimmed); matched {
+			return fv, nil
+		}
 	}
 
 	// 若已启用 L3 LLM 且本地预算已耗尽，提前退让队列延迟执行，避免先白跑 L1 GSB 与 L2 外网抓取。
@@ -101,8 +111,8 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 		return fv, nil
 	}
 
-	// 若目标站发生了 3xx 重定向或 HTML 内嵌 meta refresh / 跨域 form action，统一在 L1 批量复核（去重）。
-	if p.gsb != nil {
+	// 若目标站发生了 3xx 重定向或 HTML 内嵌 meta refresh / 跨域 form action，统一在 L1 批量复核（先零 I/O 情报库，再 GSB）。
+	if p.feeds != nil || p.gsb != nil {
 		var postTargets []string
 		if page.FinalURL != "" && page.FinalURL != trimmed {
 			postTargets = append(postTargets, page.FinalURL)
@@ -113,20 +123,27 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 			}
 		}
 		if len(postTargets) > 0 {
-			gv, gerr := p.gsb.CheckBatch(ctx, postTargets)
-			if gerr != nil {
-				if ctx.Err() != nil {
-					return Verdict{}, ctx.Err()
+			if p.feeds != nil {
+				if fv, matched := p.feeds.CheckBatch(postTargets); matched {
+					return fv, nil
 				}
-				p.recordGSBFallback(ctx, gerr)
-				degraded = true
-			} else if gv.Unsafe {
-				return gv, nil
+			}
+			if p.gsb != nil {
+				gv, gerr := p.gsb.CheckBatch(ctx, postTargets)
+				if gerr != nil {
+					if ctx.Err() != nil {
+						return Verdict{}, ctx.Err()
+					}
+					p.recordGSBFallback(ctx, gerr)
+					degraded = true
+				} else if gv.Unsafe {
+					return gv, nil
+				}
 			}
 		}
 	}
 
-	if fv.Outcome == OutcomeHTTP4xx || fv.Outcome == OutcomeBinarySkipped {
+	if fv.Outcome == OutcomeHTTP4xx || fv.Outcome == OutcomeBinarySkipped || fv.Outcome == OutcomeScriptOnly {
 		if degraded {
 			fv.Uncacheable = true
 		}

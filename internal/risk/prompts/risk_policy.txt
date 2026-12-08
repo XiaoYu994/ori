@@ -1,5 +1,5 @@
 Determine whether the webpage snapshot represents real abuse in any language:
-- phishing: fake bank, payment, cloud, email, or SaaS login pages stealing passwords, PINs, IDs, OTP codes, or card CVVs, as well as deceptive link-checking/verification interstitials or credential forms that redirect or submit data (via meta_refresh or external_form_action) to unrelated suspicious third-party domains.
+- phishing: fake bank, payment, crypto-wallet, cloud, email, gaming, parcel/delivery, or SaaS login/verification pages (often indicated by has_password_input or credential form_inputs on unrelated/lookalike domains) stealing passwords, seed/recovery phrases, PINs, IDs, OTP codes, or card CVVs, as well as brand-impersonation lures on lookalike/unrelated domains and deceptive security/human-verification interstitials or credential forms that redirect or submit data (via meta_refresh, script_redirect, or external_form_action) to unrelated suspicious third-party domains.
 - malware: distributing Trojans, malicious APKs/EXEs, exploit kits, or deceptive software downloads.
 - adult: explicit pornography or non-consensual sexual content.
 - gambling: unlicensed online casinos, sports betting, or illegal gambling promotion.
@@ -8,6 +8,6 @@ Determine whether the webpage snapshot represents real abuse in any language:
 - other: severe fraud or illegal abuse not fitting the categories above.
 
 Distinction rules:
-- Benign security blogs, news reports, threat-intelligence writeups, documentation, or educational pages discussing phishing/malware must be marked unsafe=false.
-- Standard legitimate OAuth/SSO, payment-gateway, or bot-challenge redirects to well-known or same-brand domains must be marked unsafe=false.
+- Standard legitimate login/OAuth/SSO pages hosted on the brand's own official domain, payment-gateway redirects, or bot-challenge redirects to well-known or same-brand domains must be marked unsafe=false.
+- Benign security blogs, news reports, threat-intelligence writeups, documentation, fan pages, student UI clone demos, or educational pages discussing phishing/malware without credential harvesting or deceptive lures must be marked unsafe=false.
 - Empty or minimal placeholder pages (e.g. "Example Domain") without suspicious external redirect or form targets must be marked unsafe=false.

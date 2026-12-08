@@ -166,6 +166,77 @@ func TestExtractPageContent(t *testing.T) {
 			t.Errorf("selfNoBase MetaRefresh = %q, want empty", selfNoBasePage.MetaRefresh)
 		}
 	})
+
+	t.Run("extracts form inputs, password signal, image alt, and ignores hidden inputs", func(t *testing.T) {
+		doc := `<!doctype html>
+<html><body>
+  <img src="/logo.png" alt="Microsoft Account">
+  <img src="/dot.png" alt="x">
+  <form action="/login.php" method="post">
+    <input type="hidden" name="csrf" value="secret-token">
+    <input type="email" name="user" placeholder="Email or phone">
+    <input type="password" name="pwd" placeholder="Enter password">
+    <input type="submit" value="Sign In">
+  </form>
+</body></html>`
+		page, err := ExtractPageContent("text/html", strings.NewReader(doc), DefaultMaxBodyBytes, DefaultMaxExtractedTextBytes)
+		if err != nil {
+			t.Fatalf("ExtractPageContent error = %v", err)
+		}
+		if !page.HasForm || !page.HasPasswordInput || !page.HasSignals() {
+			t.Fatalf("flags = (HasForm=%v, HasPassword=%v, HasSignals=%v), want all true", page.HasForm, page.HasPasswordInput, page.HasSignals())
+		}
+		joinedHints := strings.Join(page.InputHints, "\n")
+		if strings.Contains(joinedHints, "csrf") || strings.Contains(joinedHints, "secret-token") {
+			t.Errorf("hidden input leaked into InputHints: %v", page.InputHints)
+		}
+		for _, want := range []string{"email(name=user, placeholder=Email or phone)", "password(name=pwd, placeholder=Enter password)", "submit(Sign In)"} {
+			if !slices.Contains(page.InputHints, want) {
+				t.Errorf("InputHints = %v, missing %q", page.InputHints, want)
+			}
+		}
+		if !slices.Equal(page.ImageAlts, []string{"Microsoft Account"}) {
+			t.Errorf("ImageAlts = %v, want [Microsoft Account]", page.ImageAlts)
+		}
+	})
+
+	t.Run("extracts cross-host script redirects without leaking normal js or comparisons", func(t *testing.T) {
+		doc := `<!doctype html>
+<html><head>
+  <noscript><script>location.href = "https://noscript-js.example/skip";</script></noscript>
+  <script>
+    var cdn = "https://cdn.example/app.js";
+    var mylocation = {};
+    mylocation.href = "https://ignored-ident.example/a";
+    if (location.href == "https://compare-only.example/b") {
+      location.href = "/same-host-route";
+    }
+    window.location = 'https://evil-hop.example/verify#frag';
+    location.replace("https:\/\/second-hop.example\/login");
+  </script>
+</head><body></body></html>`
+		page, err := ExtractPageContent("text/html", strings.NewReader(doc), DefaultMaxBodyBytes, DefaultMaxExtractedTextBytes)
+		if err != nil {
+			t.Fatalf("ExtractPageContent error = %v", err)
+		}
+		baseU, _ := url.Parse("https://landing.example/start")
+		page.FinalURL = baseU.String()
+		resolvePageTargets(&page, baseU)
+
+		if !page.HasScript {
+			t.Fatal("HasScript = false, want true")
+		}
+		wantTargets := []string{
+			"https://second-hop.example/login",
+			"https://evil-hop.example/verify",
+		}
+		if !slices.Equal(page.ScriptTargets, wantTargets) {
+			t.Errorf("ScriptTargets = %v, want %v", page.ScriptTargets, wantTargets)
+		}
+		if !slices.Equal(page.EmbeddedTargets(), wantTargets) {
+			t.Errorf("EmbeddedTargets = %v, want %v", page.EmbeddedTargets(), wantTargets)
+		}
+	})
 }
 
 func TestNormalizeHostRulesAndHostList(t *testing.T) {
@@ -1301,6 +1372,12 @@ func TestComputeRuleVersionChangesWithConfigAndExcludesSecrets(t *testing.T) {
 		t.Error("expected rule version change when GSB enabled")
 	}
 
+	withFeeds := base
+	withFeeds.FeedSources = []string{"openphish|https://cdn.example/feed.txt|url|phishing"}
+	if ComputeRuleVersion(withFeeds) == v1 {
+		t.Error("expected rule version change when threat feeds configured")
+	}
+
 	withNewModel := base
 	withNewModel.LLMModel = "qwen-plus"
 	if ComputeRuleVersion(withNewModel) == v1 {
@@ -1311,5 +1388,184 @@ func TestComputeRuleVersionChangesWithConfigAndExcludesSecrets(t *testing.T) {
 	vc2 := NewVerdictCache(nil, nil, VerdictCacheOptions{RuleVersion: ComputeRuleVersion(withNewHost)})
 	if vc1.cacheKey("https://example.com/a") == vc2.cacheKey("https://example.com/a") {
 		t.Error("expected cache keys to differ across rule versions")
+	}
+}
+
+func TestPipelineFeedStorePrecedenceAndPostFetchCheck(t *testing.T) {
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		switch r.URL.Path {
+		case "/meta-refresh":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><meta http-equiv="refresh" content="0;url=https://feed-phish.example/steal"></head><body>Redirecting...</body></html>`))
+		default:
+			_, _ = w.Write([]byte(`<html><body>ok</body></html>`))
+		}
+	}))
+	defer targetSrv.Close()
+
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("feed-phish.example\nallowed-override.example\n"))
+	}))
+	defer feedSrv.Close()
+
+	feeds, err := NewFeedStore(FeedStoreOptions{
+		Sources:    []FeedSource{{Name: "community", URL: feedSrv.URL, Format: FeedFormatHost, Reason: link.BanReasonPhishing}},
+		HTTPClient: feedSrv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewFeedStore: %v", err)
+	}
+	if _, err := feeds.Refresh(context.Background()); err != nil {
+		t.Fatalf("feeds.Refresh: %v", err)
+	}
+
+	var gsbHits atomic.Int32
+	gsbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		gsbHits.Add(1)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer gsbSrv.Close()
+	gsbClient, err := NewGSBClient(GSBOptions{APIKey: "k", BaseURL: gsbSrv.URL, HTTPClient: gsbSrv.Client()})
+	if err != nil {
+		t.Fatalf("NewGSBClient: %v", err)
+	}
+
+	targetU, _ := url.Parse(targetSrv.URL)
+	rules := NewRuleScanner(RuleScannerOptions{
+		HTTPClient:   NewSafeHTTPClient(safehttp.ClientOptions{Timeout: time.Second, AllowedHostPorts: []string{targetU.Host}}),
+		AllowedHosts: []string{"allowed-override.example"},
+	})
+	stubLLM := &stubChatModel{
+		desc: ModelDescriptor{Provider: "stub", Model: "stub-model"},
+		fn: func(context.Context, ChatRequest) (ChatResponse, error) {
+			return ChatResponse{Content: `{"unsafe":false,"reason":"other","confidence":0.1,"summary":"safe"}`}, nil
+		},
+	}
+	judge, err := NewLLMJudge(LLMOptions{ModelClient: stubLLM})
+	if err != nil {
+		t.Fatalf("NewLLMJudge: %v", err)
+	}
+
+	pipeline, err := NewPipeline(PipelineOptions{
+		Rules: rules,
+		Feeds: feeds,
+		GSB:   gsbClient,
+		LLM:   judge,
+	})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// 1. L0 allowed_hosts 优先于 L1 FeedStore，确保运维可兜底纠偏误报。
+	vAllow, err := pipeline.Scan(ctx, "https://allowed-override.example/home")
+	if err != nil || vAllow.Unsafe || vAllow.Stage != StageLocalAllow {
+		t.Fatalf("allowed override = (%+v, %v), want safe/local_allow", vAllow, err)
+	}
+
+	// 2. L1 FeedStore 命中直接短路，不调用 GSB、不抓取目标站、不消耗 LLM 预算。
+	vFeed, err := pipeline.Scan(ctx, "https://sub.feed-phish.example/login")
+	if err != nil || !vFeed.Unsafe || vFeed.Stage != StageFeed || vFeed.Reason != link.BanReasonPhishing {
+		t.Fatalf("direct feed hit = (%+v, %v), want unsafe/feed/phishing", vFeed, err)
+	}
+	if gsbHits.Load() != 0 || targetHits.Load() != 0 || stubLLM.calls.Load() != 0 {
+		t.Fatalf("direct feed hit triggered downstream calls: gsb=%d target=%d llm=%d", gsbHits.Load(), targetHits.Load(), stubLLM.calls.Load())
+	}
+
+	// 3. 入口 URL 未命中，但页面 meta refresh 指向情报库域名时，L2 抓取后由 FeedStore 短路封禁且不再发二次 GSB/LLM。
+	vEmbedded, err := pipeline.Scan(ctx, targetSrv.URL+"/meta-refresh")
+	if err != nil || !vEmbedded.Unsafe || vEmbedded.Stage != StageFeed || vEmbedded.Reason != link.BanReasonPhishing {
+		t.Fatalf("embedded feed hit = (%+v, %v), want unsafe/feed/phishing", vEmbedded, err)
+	}
+	if gsbHits.Load() != 1 || stubLLM.calls.Load() != 0 {
+		t.Fatalf("embedded feed hit downstream calls: gsb=%d (want 1 for entry only) llm=%d (want 0)", gsbHits.Load(), stubLLM.calls.Load())
+	}
+}
+
+func TestPipelineScriptOnlyFormInputsAndScriptRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/js-shell":
+			_, _ = w.Write([]byte(`<html><body><div id="root"></div><script>var data = atob("aGVsbG8=");</script></body></html>`))
+		case "/input-keyword":
+			_, _ = w.Write([]byte(`<html><body><form><input type="password" placeholder="verify your password immediately"></form></body></html>`))
+		case "/minimal-login":
+			_, _ = w.Write([]byte(`<html><body><img alt="Bank Brand"><form action="/auth"><input type="password" placeholder="PIN"></form></body></html>`))
+		case "/js-redirect":
+			_, _ = w.Write([]byte(`<html><body><script>location.replace("https://blocked-dest.example/steal");</script></body></html>`))
+		default:
+			_, _ = w.Write([]byte(`<html><body>plain</body></html>`))
+		}
+	}))
+	defer srv.Close()
+
+	u, _ := url.Parse(srv.URL)
+	rules := NewRuleScanner(RuleScannerOptions{
+		HTTPClient:   NewSafeHTTPClient(safehttp.ClientOptions{Timeout: time.Second, AllowedHostPorts: []string{u.Host}}),
+		BlockedHosts: map[string]link.BanReason{"blocked-dest.example": link.BanReasonPhishing},
+	})
+
+	var gotPrompt string
+	stubLLM := &stubChatModel{
+		desc: ModelDescriptor{Provider: "stub", Model: "stub-model"},
+		fn: func(_ context.Context, req ChatRequest) (ChatResponse, error) {
+			gotPrompt = req.UserPrompt
+			return ChatResponse{Content: `{"unsafe":true,"reason":"phishing","confidence":0.95,"summary":"fake bank pin form"}`}, nil
+		},
+	}
+	judge, err := NewLLMJudge(LLMOptions{ModelClient: stubLLM})
+	if err != nil {
+		t.Fatalf("NewLLMJudge: %v", err)
+	}
+	pipeline, err := NewPipeline(PipelineOptions{Rules: rules, LLM: judge})
+	if err != nil {
+		t.Fatalf("NewPipeline: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// 1. 纯脚本空白壳不可缓存为安全，且不浪费 LLM 调用。
+	vShell, err := pipeline.Scan(ctx, srv.URL+"/js-shell")
+	if err != nil || vShell.Unsafe || !vShell.Uncacheable || vShell.Stage != StageFetch || vShell.Outcome != OutcomeScriptOnly {
+		t.Fatalf("js-shell = (%+v, %v), want safe+uncacheable/fetch/script_only", vShell, err)
+	}
+	if stubLLM.calls.Load() != 0 {
+		t.Fatalf("js-shell should not call LLM, calls = %d", stubLLM.calls.Load())
+	}
+
+	// 2. 仅存于 input placeholder 中的违规关键词由 L2 直接拦截。
+	vInputKW, err := pipeline.Scan(ctx, srv.URL+"/input-keyword")
+	if err != nil || !vInputKW.Unsafe || vInputKW.Stage != StageBodyKeyword || vInputKW.Reason != link.BanReasonPhishing {
+		t.Fatalf("input-keyword = (%+v, %v), want unsafe/body_keyword/phishing", vInputKW, err)
+	}
+	if stubLLM.calls.Load() != 0 {
+		t.Fatalf("input-keyword should short-circuit before LLM, calls = %d", stubLLM.calls.Load())
+	}
+
+	// 3. 跨域脚本重定向指向黑名单域名时，由 L2/L0 嵌入式目标复核直接封禁。
+	vJSRedir, err := pipeline.Scan(ctx, srv.URL+"/js-redirect")
+	if err != nil || !vJSRedir.Unsafe || vJSRedir.Stage != StageLocalHost || vJSRedir.Reason != link.BanReasonPhishing {
+		t.Fatalf("js-redirect = (%+v, %v), want unsafe/local_host/phishing", vJSRedir, err)
+	}
+	if stubLLM.calls.Load() != 0 {
+		t.Fatalf("js-redirect should short-circuit before LLM, calls = %d", stubLLM.calls.Load())
+	}
+
+	// 4. 无可见正文的极简密码表单页凭结构信号进入 L3 LLM 并透传 has_password_input / form_inputs / image_alts。
+	vLogin, err := pipeline.Scan(ctx, srv.URL+"/minimal-login")
+	if err != nil || !vLogin.Unsafe || vLogin.Stage != StageLLM || vLogin.Reason != link.BanReasonPhishing {
+		t.Fatalf("minimal-login = (%+v, %v), want unsafe/llm/phishing", vLogin, err)
+	}
+	if stubLLM.calls.Load() != 1 {
+		t.Fatalf("minimal-login LLM calls = %d, want 1", stubLLM.calls.Load())
+	}
+	for _, want := range []string{"has_form: true", "has_password_input: true", "form_inputs: password(placeholder=PIN)", "image_alts: Bank Brand"} {
+		if !strings.Contains(gotPrompt, want) {
+			t.Errorf("LLM prompt missing %q:\n%s", want, gotPrompt)
+		}
 	}
 }

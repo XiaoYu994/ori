@@ -109,10 +109,12 @@ type Queue interface {
 }
 
 // PeriodicTask 描述随 worker 进程运行的周期性维护任务（例如分批清理过期会话与已完成任务）。
+// RunOnStart 为 true 时在后台循环启动后立即执行一次（不阻塞主进程启动钩子），随后继续按抖动与固定周期刷新。
 type PeriodicTask struct {
-	Name     string
-	Interval time.Duration
-	Run      func(ctx context.Context) (int64, error)
+	Name       string
+	Interval   time.Duration
+	RunOnStart bool
+	Run        func(ctx context.Context) (int64, error)
 }
 
 type permanentError struct {

@@ -143,6 +143,21 @@ worker:
     allowed_hosts: []     # 示例: ["github.com", "docs.go.dev"]
     blocked_hosts: {}     # 示例: {"evil.example": "phishing", "[2001:db8::1]": "malware"}
     blocked_keywords: {}  # 示例: {"verify your password": "phishing"}
+    # 可选 L1 远程文本威胁情报源定时同步（sources 为空时关闭；零外网查询延迟，允许按 allowed_hosts 兜底纠偏）。
+    feeds:
+      refresh_interval: "1h"
+      timeout: "20s"
+      max_entries: 200000
+      sources: []
+      # 示例（按需开启，支持 format: url / host）:
+      # - name: "openphish"
+      #   url: "https://cdn.jsdelivr.net/gh/openphish/public_feed@main/feed.txt"
+      #   format: "url"
+      #   reason: "phishing"
+      # - name: "phishing-army"
+      #   url: "https://phishing.army/download/phishing_army_blocklist.txt"
+      #   format: "host"
+      #   reason: "phishing"
     # Google Safe Browsing v4（通过 RISK_GSB_API_KEY 注入密钥后启用）。
     gsb:
       base_url: "https://safebrowsing.googleapis.com"

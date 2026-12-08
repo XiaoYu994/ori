@@ -58,12 +58,13 @@ const (
 	resultCommitError = "commit_error"
 
 	// CommitTimeout 是任务执行结束后写回队列状态的数据库超时上限；配置校验需保证其与 JobTimeout 之和不超过 LeaseDuration。
-	CommitTimeout         = 5 * time.Second
-	reapQueryLimit        = 5 * time.Second
-	maxReapBatchesPerTick = 20
-	periodicTimeout       = 30 * time.Second
-	maxClaimErrorBackoff  = 5 * time.Second
-	claimErrorLogInterval = 10 * time.Second
+	CommitTimeout = 5 * time.Second
+	// DefaultPeriodicTimeout 是单次周期任务执行的总超时上限，作为配置校验与运行期的单一事实来源。
+	DefaultPeriodicTimeout = 30 * time.Second
+	reapQueryLimit         = 5 * time.Second
+	maxReapBatchesPerTick  = 20
+	maxClaimErrorBackoff   = 5 * time.Second
+	claimErrorLogInterval  = 10 * time.Second
 )
 
 // 覆盖 1ms 到约 65s，适配空 handler 到 5s+ 外部抓取任务耗时。
@@ -868,6 +869,16 @@ func (r *Runner) refreshOldestPending(ctx context.Context) {
 }
 
 func (r *Runner) periodicLoop(ctx context.Context, task PeriodicTask) {
+	if task.RunOnStart {
+		if ctx.Err() != nil {
+			return
+		}
+		r.runPeriodicTask(ctx, task)
+		if ctx.Err() != nil {
+			return
+		}
+	}
+
 	// 启动首次执行在 [Interval/2, Interval) 内均匀抖动，避免多副本同频启动对齐惊群。
 	firstDelay := task.Interval
 	if half := task.Interval / 2; half > 0 {
@@ -897,7 +908,7 @@ func (r *Runner) periodicLoop(ctx context.Context, task PeriodicTask) {
 }
 
 func (r *Runner) runPeriodicTask(ctx context.Context, task PeriodicTask) {
-	tctx, cancel := context.WithTimeout(ctx, periodicTimeout)
+	tctx, cancel := context.WithTimeout(ctx, DefaultPeriodicTimeout)
 	defer cancel()
 
 	start := time.Now()

@@ -92,6 +92,10 @@ const maxPromptURLBytes = 1024
 var untrustedPromptReplacer = strings.NewReplacer("<", "&lt;", ">", "&gt;")
 
 func sanitizePromptURL(raw string) string {
+	return sanitizePromptField(raw, maxPromptURLBytes)
+}
+
+func sanitizePromptField(raw string, maxBytes int) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
@@ -102,7 +106,7 @@ func sanitizePromptURL(raw string) string {
 		}
 		return r
 	}, strings.ToValidUTF8(trimmed, ""))
-	return untrustedPromptReplacer.Replace(truncateUTF8(cleaned, maxPromptURLBytes))
+	return untrustedPromptReplacer.Replace(truncateUTF8(cleaned, maxBytes))
 }
 
 // buildLLMSystemPrompt 把动态业务策略嵌进代码锁死的协议外壳（防注入隔离 + JSON Schema + 合法 BanReason 枚举）。
@@ -135,10 +139,46 @@ func buildLLMUserPrompt(targetURL string, page PageContent) string {
 		b.WriteString("\nmeta_refresh: ")
 		b.WriteString(metaRefresh)
 	}
+	for _, target := range page.ScriptTargets {
+		if sanitized := sanitizePromptURL(target); sanitized != "" {
+			b.WriteString("\nscript_redirect: ")
+			b.WriteString(sanitized)
+		}
+	}
 	for _, action := range page.FormActions {
 		if sanitized := sanitizePromptURL(action); sanitized != "" {
 			b.WriteString("\nexternal_form_action: ")
 			b.WriteString(sanitized)
+		}
+	}
+	if page.HasForm {
+		b.WriteString("\nhas_form: true")
+	}
+	if page.HasPasswordInput {
+		b.WriteString("\nhas_password_input: true")
+	}
+	if len(page.InputHints) > 0 {
+		hints := make([]string, 0, len(page.InputHints))
+		for _, h := range page.InputHints {
+			if sanitized := sanitizePromptField(h, maxExtractedHintBytes); sanitized != "" {
+				hints = append(hints, sanitized)
+			}
+		}
+		if len(hints) > 0 {
+			b.WriteString("\nform_inputs: ")
+			b.WriteString(strings.Join(hints, "; "))
+		}
+	}
+	if len(page.ImageAlts) > 0 {
+		alts := make([]string, 0, len(page.ImageAlts))
+		for _, alt := range page.ImageAlts {
+			if sanitized := sanitizePromptField(alt, maxExtractedHintBytes); sanitized != "" {
+				alts = append(alts, sanitized)
+			}
+		}
+		if len(alts) > 0 {
+			b.WriteString("\nimage_alts: ")
+			b.WriteString(strings.Join(alts, "; "))
 		}
 	}
 	if page.Title != "" {

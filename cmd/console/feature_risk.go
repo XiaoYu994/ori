@@ -34,6 +34,7 @@ type riskWorkerModule struct {
 	blockedHosts    map[string]link.BanReason
 	blockedKeywords map[string]link.BanReason
 	hostRateLimit   int
+	feeds           RiskFeedsConfig
 	gsb             RiskGSBConfig
 	llm             RiskLLMConfig
 	logger          *slog.Logger
@@ -54,6 +55,30 @@ func (m riskWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	}
 
 	metrics := risk.NewMetrics(m.registry)
+
+	var feedStore *risk.FeedStore
+	if m.feeds.Enabled() {
+		var err error
+		feedStore, err = risk.NewFeedStore(risk.FeedStoreOptions{
+			Sources:    m.feeds.Sources,
+			Timeout:    m.feeds.Timeout,
+			MaxEntries: m.feeds.MaxEntries,
+			Logger:     m.logger,
+		})
+		if err != nil {
+			return fmt.Errorf("init risk feed store: %w", err)
+		}
+		refreshInterval := m.feeds.RefreshInterval
+		if refreshInterval <= 0 {
+			refreshInterval = risk.DefaultFeedRefreshInterval
+		}
+		r.Periodic(job.PeriodicTask{
+			Name:       "risk.feeds.refresh",
+			Interval:   refreshInterval,
+			RunOnStart: true,
+			Run:        feedStore.Refresh,
+		})
+	}
 
 	var gsbClient *risk.GSBClient
 	if m.gsb.Enabled() {
@@ -92,6 +117,7 @@ func (m riskWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 			AllowedHosts:    m.allowedHosts,
 			BlockedHosts:    m.blockedHosts,
 			BlockedKeywords: m.blockedKeywords,
+			FeedSources:     feedStore.FingerprintEntries(),
 			GSBEnabled:      gsbClient != nil,
 		}
 		if llmJudge != nil {
@@ -120,6 +146,7 @@ func (m riskWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	})
 	pipeline, err := risk.NewPipeline(risk.PipelineOptions{
 		Rules:   rules,
+		Feeds:   feedStore,
 		GSB:     gsbClient,
 		LLM:     llmJudge,
 		Metrics: metrics,
@@ -131,6 +158,8 @@ func (m riskWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 
 	if m.logger != nil {
 		m.logger.Info("risk scan pipeline configured",
+			"feeds_enabled", feedStore != nil,
+			"feeds_count", len(m.feeds.Sources),
 			"gsb_enabled", gsbClient != nil,
 			"llm_enabled", llmJudge != nil,
 			"llm_model", m.llm.Model,

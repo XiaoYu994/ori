@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +27,7 @@ import (
 	"ori/internal/platform/job"
 	"ori/internal/platform/mailer"
 	"ori/internal/platform/sms"
+	"ori/internal/risk"
 	"ori/internal/webhook"
 )
 
@@ -1061,5 +1064,51 @@ func TestDomainVerifyWorkerModuleRegistersHandler(t *testing.T) {
 	})
 	if !job.IsSkipped(err) || store.domainVerifyReads != 1 {
 		t.Fatalf("handler err=%v reads=%d, want skip and 1 store read", err, store.domainVerifyReads)
+	}
+}
+
+func TestRiskWorkerModuleRegistersFeedsPeriodicTask(t *testing.T) {
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("feed-banned.example\n"))
+	}))
+	defer feedSrv.Close()
+
+	store := &stubWorkerStore{}
+	assembled, err := assembleWorkerModules(nil, riskWorkerModule{
+		enabled:      true,
+		banner:       store,
+		fetchTimeout: time.Second,
+		feeds: RiskFeedsConfig{
+			RefreshInterval: 30 * time.Minute,
+			Timeout:         5 * time.Second,
+			MaxEntries:      100,
+			Sources: []risk.FeedSource{
+				{Name: "test-feed", URL: feedSrv.URL, Format: risk.FeedFormatHost, Reason: link.BanReasonPhishing},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("assembleWorkerModules: %v", err)
+	}
+	if len(assembled.periodic) != 1 {
+		t.Fatalf("periodic count = %d, want 1", len(assembled.periodic))
+	}
+	pt := assembled.periodic[0]
+	if pt.Name != "risk.feeds.refresh" || pt.Interval != 30*time.Minute || !pt.RunOnStart {
+		t.Fatalf("periodic task = %+v, want risk.feeds.refresh / 30m / RunOnStart=true", pt)
+	}
+	n, err := pt.Run(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("risk.feeds.refresh Run = (%d, %v), want (1, nil)", n, err)
+	}
+
+	if err := assembled.handlers[job.KindLinkRiskScan](context.Background(), job.Job{
+		ID:      7,
+		Payload: []byte(`{"link_id":7,"code":"Feed1234","url":"https://sub.feed-banned.example/login"}`),
+	}); err != nil {
+		t.Fatalf("risk handler: %v", err)
+	}
+	if store.banCalls != 1 {
+		t.Fatalf("banCalls = %d, want 1 phishing ban from feed", store.banCalls)
 	}
 }
