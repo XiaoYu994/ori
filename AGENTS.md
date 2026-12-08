@@ -8,7 +8,8 @@
 - **未收到明确修改指令时（纯提问、讨论、评审），只给结论与方案，不擅自改代码。**
 - **对外动作**：推送、开 PR 除非用户明确要求，不要自己执行。
 - **设计沉淀与四层记忆**：
-  - 普通需求与增量闭环**不开 ADR**：动手前在对话 Plan 对齐；编码时把反直觉不变量写进就地 Why 注释与回归/契约测试；收尾时 **Upsert 更新对应 1 份 `docs/domains/*.md`**、更新 `api/openapi.yaml`（如涉契约）并勾选 `docs/roadmap.md`。
+  - 普通需求与增量闭环**不开 ADR**：动手前在对话 Plan 对齐；编码时把反直觉不变量写进就地 Why 注释与回归/契约测试；收尾时 **Upsert 更新对应 1 份 `docs/domains/*.md`**（同步刷新顶部 `<!-- last-reviewed: YYYY-MM-DD -->`）、更新 `api/openapi.yaml`（如涉契约）并勾选 `docs/roadmap.md`；压测、索引调优或深度排障归入 `docs/postmortems/`。
+  - **活文档人类可读性红线（防压缩长难句）**：`docs/domains/*.md` 与 `docs/architecture.md` 采用**「业务主线（短句/表格/流向图）+ 实现与防坑约束（独立短条目）」**上下分层——完整保留锁序、缓存一致性、RLS 探针、HOT Update 禁建索引列等硬核不变量与源码路径锚点，但**严禁往既有句子里套分号与多层括号堆砌补丁**（单个列表项不超过 3 行，超长拆表或拆子项），不写历史迁移流水账与 `arch-check`/测试已守住的逐包清单。
   - 仅在涉及高逆转成本架构取舍或明确「不做什么」时，先立 `<= 100` 行精简 ADR（`docs/adr/`）。
   - **代码注释只写就地 Why 与不变量，不绑定 `ADR NNNN` 编号**（保持文档 → 代码单向依赖，避免文档重整波及源码；由 `make doc-check` 守门）。
   - 每个大闭环收尾做一次轻量 Doc-Gardening（核对域文档与 `docs/architecture.md` 无漂移、跑通 `make doc-check`）。
@@ -39,4 +40,4 @@
 - [docs/conventions.md](docs/conventions.md)：完整 Go 工程规范、日志（`logx.Throttler`）、测试（`testing/synctest`）与注释约定（**新增或重构 Go 源码及派发编码子代理前必读**）。
 - [internal/pgtx/AGENTS.md](internal/pgtx/AGENTS.md)：存储层、SQL、RLS 与分区红线（改动 PostgreSQL 存储或 `migrations/` 时必读）。
 - [web/AGENTS.md](web/AGENTS.md) & [web/README.md](web/README.md)：前端控制台约束与导读（改动 `web/` 时必读）。
-- [docs/README.md](docs/README.md)：唯一事实源地图与文档更新规则（含 `architecture.md`、`api.md`、`runbook.md`、`roadmap.md`、`adr/`、`postmortems/`）。
+- [docs/README.md](docs/README.md)：全仓文档导览与唯一事实源地图（含 `architecture.md`、`api.md`、`mcp.md`、`runbook.md`、`roadmap.md`、`adr/`、`postmortems/`）。
