@@ -14,6 +14,8 @@ export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {
   CANNOT_REVOKE_CURRENT_SESSION: '不能在此踢出当前正在使用的设备，请点击右上角“退出”',
   CONFLICT: '请求冲突，请刷新页面后重试',
   CSRF_REJECTED: '请求来源校验未通过，请刷新页面后重试',
+  DEMO_SANDBOX_RESTRICTED:
+    '演示沙盒仅允许创建指向示例白名单站点的短链，且暂不支持修改账号凭据或外部配置',
   DOMAIN_CONFLICT: '该域名已被其他组织绑定，请更换或联系原组织解绑',
   DOMAIN_IN_USE: '该域名下仍有活跃短链，如需删除请先确认强制解绑并级联清理',
   DOMAIN_LIMIT_EXCEEDED: '当前组织绑定的自定义域名数量已达上限',
@@ -85,6 +87,7 @@ export const ERROR_CODE_MESSAGES: Record<ErrorCode, string> = {
   PAYLOAD_TOO_LARGE: '提交内容过长，请精简后再试',
   PROVIDER_UNAVAILABLE: '外部验证或通知服务暂时不可用，请稍后重试',
   RATE_LIMIT_EXCEEDED: '操作过于频繁，请稍候片刻再试',
+  REGISTRATION_CLOSED: '当前暂未开放公开注册，仅限已有账号或受邀用户使用',
   REQUEST_TIMEOUT: '请求超时，请检查网络后重试',
   SERVICE_OVERLOADED: '当前访问人数较多，请稍后再试',
   SESSION_NOT_FOUND: '该设备会话已下线、过期或不存在',

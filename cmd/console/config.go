@@ -36,6 +36,7 @@ type ConsoleConfig struct {
 	PhoneOTP             PhoneOTPConfig
 	EmailOTP             EmailOTPConfig
 	Demo                 DemoAuthConfig
+	RegistrationMode     string
 	SMTP                 mailer.SMTPConfig
 	PublicURL            string
 	PublicBaseURL        string
@@ -188,14 +189,18 @@ func (c EmailOTPConfig) String() string {
 	return c.LogValue().String()
 }
 
-// DemoAuthConfig 控制演示模式一键登录（默认关闭，仅限本地或明确授权的演示环境）。
+// DemoAuthConfig 控制演示模式一键登录（默认关闭，仅限本地或明确授权的演示环境）及沙盒白名单域名。
 type DemoAuthConfig struct {
-	Enabled bool
+	Enabled            bool
+	AllowedTargetHosts []string
 }
 
-// LogValue 格式化演示模式登录开关状态。
+// LogValue 格式化演示模式登录开关状态与白名单数量。
 func (c DemoAuthConfig) LogValue() slog.Value {
-	return slog.GroupValue(slog.Bool("enabled", c.Enabled))
+	return slog.GroupValue(
+		slog.Bool("enabled", c.Enabled),
+		slog.Int("allowed_target_hosts_count", len(c.AllowedTargetHosts)),
+	)
 }
 
 // String 实现 fmt.Stringer。
@@ -216,6 +221,7 @@ func (cfg ConsoleConfig) LogValue() slog.Value {
 		slog.Any("phone_otp", cfg.PhoneOTP.LogValue()),
 		slog.Any("email_otp", cfg.EmailOTP.LogValue()),
 		slog.Any("demo", cfg.Demo.LogValue()),
+		slog.String("registration_mode", cfg.RegistrationMode),
 		slog.Any("smtp", cfg.SMTP.LogValue()),
 		slog.String("web_dist_dir", cfg.WebDistDir),
 		slog.String("public_base_url", cfg.PublicBaseURL),
@@ -248,15 +254,17 @@ type consoleSection struct {
 }
 
 type consoleAuthYAML struct {
-	OIDC     consoleOIDCYAML     `yaml:"oidc"`
-	GitHub   consoleGitHubYAML   `yaml:"github"`
-	PhoneOTP consolePhoneOTPYAML `yaml:"phone_otp"`
-	EmailOTP consoleEmailOTPYAML `yaml:"email_otp"`
-	Demo     consoleDemoYAML     `yaml:"demo"`
+	RegistrationMode string              `yaml:"registration_mode"`
+	OIDC             consoleOIDCYAML     `yaml:"oidc"`
+	GitHub           consoleGitHubYAML   `yaml:"github"`
+	PhoneOTP         consolePhoneOTPYAML `yaml:"phone_otp"`
+	EmailOTP         consoleEmailOTPYAML `yaml:"email_otp"`
+	Demo             consoleDemoYAML     `yaml:"demo"`
 }
 
 type consoleDemoYAML struct {
-	Enabled *bool `yaml:"enabled"`
+	Enabled            *bool    `yaml:"enabled"`
+	AllowedTargetHosts []string `yaml:"allowed_target_hosts"`
 }
 
 type consoleOIDCYAML struct {
@@ -453,6 +461,26 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 		return ConsoleConfig{}, err
 	}
 	cfg.Demo.Enabled = demoEnabled
+
+	if len(sec.Auth.Demo.AllowedTargetHosts) > 0 {
+		for i, raw := range sec.Auth.Demo.AllowedTargetHosts {
+			norm := console.NormalizeSandboxHosts([]string{raw})
+			if len(norm) == 0 {
+				return ConsoleConfig{}, fmt.Errorf("console.auth.demo.allowed_target_hosts[%d] is invalid: %q", i, raw)
+			}
+		}
+		cfg.Demo.AllowedTargetHosts = console.NormalizeSandboxHosts(sec.Auth.Demo.AllowedTargetHosts)
+	}
+
+	regMode := strings.ToLower(strings.TrimSpace(sec.Auth.RegistrationMode))
+	if regMode == "" {
+		regMode = identity.RegistrationModeOpen
+	}
+	if !identity.ValidRegistrationMode(regMode) {
+		return ConsoleConfig{}, fmt.Errorf("console.auth.registration_mode must be %q or %q, got %q",
+			identity.RegistrationModeOpen, identity.RegistrationModeInviteOnly, sec.Auth.RegistrationMode)
+	}
+	cfg.RegistrationMode = regMode
 
 	if err := validateDemoProductionGuard(cfg.Demo.Enabled, "demo auth"); err != nil {
 		return ConsoleConfig{}, err

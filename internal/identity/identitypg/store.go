@@ -34,10 +34,18 @@ func WithTxHooks(hooks ...pgtx.TxHook) Option {
 	}
 }
 
+// WithInviteOnlyRegistration 控制是否在创建新用户账号前强制校验待兑现邀请（invite_only 注册模式）。
+func WithInviteOnlyRegistration(enabled bool) Option {
+	return func(s *Store) {
+		s.inviteOnly = enabled
+	}
+}
+
 // Store 实现身份认证、多租户协作、API Key、OTP 与租户配额的 PostgreSQL 持久化。
 type Store struct {
-	db      *sql.DB
-	txHooks []pgtx.TxHook
+	db         *sql.DB
+	txHooks    []pgtx.TxHook
+	inviteOnly bool
 }
 
 // NewStore 构造身份与租户域 PostgreSQL 仓储。

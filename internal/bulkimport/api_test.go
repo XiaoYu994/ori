@@ -391,3 +391,66 @@ func TestBulkImportAPIListGetErrorsAndCSVStream(t *testing.T) {
 		t.Fatalf("ListImportJobErrors calls = %d, want 2", got)
 	}
 }
+
+type demoSandboxKeyAuth struct {
+	token string
+	extID string
+}
+
+func (a demoSandboxKeyAuth) Authenticate(_ context.Context, tok string) (identity.Principal, error) {
+	if tok != a.token {
+		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+	return identity.Principal{
+		ActorKind: identity.ActorAPIKey,
+		ActorID:   1,
+		Tenant:    tenant.Tenant{ID: 7, ExternalID: a.extID},
+		Scopes:    []identity.Perm{identity.PermLinksRead, identity.PermLinksWrite},
+	}, nil
+}
+
+func TestBulkImportDemoSandboxGuard(t *testing.T) {
+	var createCalls atomic.Int32
+	store := &stubAPIStore{
+		createFn: func(_ context.Context, tenantID int64, filename string, _ []byte, totalRows int) (ImportJob, error) {
+			createCalls.Add(1)
+			return ImportJob{ID: 1, TenantID: tenantID, Filename: filename, Status: StatusPending, TotalRows: totalRows}, nil
+		},
+	}
+	sandbox := console.NewDemoSandboxPolicy(console.DemoSandboxOptions{
+		OrgExternalIDs:     []string{"demo:team"},
+		AllowedTargetHosts: []string{"go.dev", "github.com"},
+	})
+	const key = "orik_dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:        demoSandboxKeyAuth{token: key, extID: "demo:team"},
+		Authorizer:  identity.NewMapAuthorizer(),
+		DemoSandbox: sandbox,
+		Modules:     []console.Module{NewConsoleModule(store, WithDemoSandbox(sandbox))},
+	})
+	h := srv.Routes()
+
+	postCSV := func(csvBody string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, console.APIV1Prefix+"/link-imports?filename=demo.csv", strings.NewReader(csvBody))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "text/csv; charset=utf-8")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// CSV 含任意非白名单目标必须同步拦截且不得创建导入任务。
+	recBlocked := postCSV("url,title\nhttps://go.dev/doc/,ok\nhttps://evil.example/phish,bad\n")
+	if recBlocked.Code != http.StatusForbidden || !bytes.Contains(recBlocked.Body.Bytes(), []byte(console.CodeDemoSandboxRestricted)) {
+		t.Fatalf("blocked csv = %d %s, want 403 %s", recBlocked.Code, recBlocked.Body.String(), console.CodeDemoSandboxRestricted)
+	}
+	if createCalls.Load() != 0 {
+		t.Fatalf("createCalls = %d, want 0 after sandbox block", createCalls.Load())
+	}
+
+	// 全部命中白名单域名的 CSV 放行。
+	recOK := postCSV("url,title\nhttps://pkg.go.dev/std,go\nhttps://github.com/XiaoYu994/ori,ori\n")
+	if recOK.Code != http.StatusAccepted || createCalls.Load() != 1 {
+		t.Fatalf("allowlisted csv = %d %s (calls=%d), want 202 and 1 call", recOK.Code, recOK.Body.String(), createCalls.Load())
+	}
+}

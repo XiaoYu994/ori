@@ -38,6 +38,10 @@ type Options struct {
 	WebDistDir string
 	// PublicBaseURL 是公开短链跳转基地址（如 https://s.example.com），随 /api/v1/capabilities 下发给前端展示与复制。
 	PublicBaseURL string
+	// RegistrationMode 控制公开注册准入（open 或 invite_only），并随 /api/v1/capabilities 宣告给前端。
+	RegistrationMode string
+	// DemoSandbox 非空时在 /api/v1/capabilities 下发演示沙盒允许的目标域名白名单。
+	DemoSandbox *DemoSandboxPolicy
 	// SessionTTL 是新建服务端会话的有效期；不大于 0 时使用 identity.DefaultSessionTTL。
 	SessionTTL time.Duration
 	// TrustProxyHeaders 与 TrustedProxyCIDRs 控制访问日志与鉴权前按 IP 限流的客户端 IP 解析。
@@ -55,26 +59,28 @@ type Options struct {
 
 // Server 持有管理进程壳层核心依赖与已注册的业务模块，复用 httpx 提供的运维端点与通用中间件。
 type Server struct {
-	base            *httpx.Server
-	logger          *slog.Logger
-	requestTimeout  time.Duration
-	keys            APIKeyAuthenticator
-	sessions        SessionAuthenticator
-	authz           Authorizer
-	csrf            *http.CrossOriginProtection
-	auth            *authHandler
-	modules         []Module
-	moduleSet       map[string]struct{}
-	errorMappers    []*ErrorMapper
-	shutdownOnce    sync.Once
-	shutdownCh      chan struct{}
-	idempotency     IdempotencyStore
-	riskScanEnabled bool
-	emailEnabled    bool
-	web             http.Handler
-	publicBaseURL   string
-	limiter         *redisrl.Limiter[int64]
-	ipLimiter       *ipRateLimiter
+	base             *httpx.Server
+	logger           *slog.Logger
+	requestTimeout   time.Duration
+	keys             APIKeyAuthenticator
+	sessions         SessionAuthenticator
+	authz            Authorizer
+	csrf             *http.CrossOriginProtection
+	auth             *authHandler
+	modules          []Module
+	moduleSet        map[string]struct{}
+	errorMappers     []*ErrorMapper
+	shutdownOnce     sync.Once
+	shutdownCh       chan struct{}
+	idempotency      IdempotencyStore
+	riskScanEnabled  bool
+	emailEnabled     bool
+	web              http.Handler
+	publicBaseURL    string
+	registrationMode string
+	demoSandbox      *DemoSandboxPolicy
+	limiter          *redisrl.Limiter[int64]
+	ipLimiter        *ipRateLimiter
 	// 限流指标只属于管理 API；在 newServer 里注册一次，不在 Routes 中重复注册。
 	rateLimited            prometheus.Counter
 	ipRateLimited          prometheus.Counter
@@ -97,6 +103,8 @@ type serverDeps struct {
 	emailEnabled           bool
 	webDistDir             string
 	publicBaseURL          string
+	registrationMode       string
+	demoSandbox            *DemoSandboxPolicy
 	sessionTTL             time.Duration
 	trustProxyHeaders      bool
 	trustedProxyCIDRs      []netip.Prefix
@@ -130,6 +138,8 @@ func New(logger *slog.Logger, requestTimeout time.Duration, registry *prometheus
 		emailEnabled:           opts.EmailEnabled,
 		webDistDir:             opts.WebDistDir,
 		publicBaseURL:          opts.PublicBaseURL,
+		registrationMode:       opts.RegistrationMode,
+		demoSandbox:            opts.DemoSandbox,
 		sessionTTL:             opts.SessionTTL,
 		trustProxyHeaders:      opts.TrustProxyHeaders,
 		trustedProxyCIDRs:      opts.TrustedProxyCIDRs,
@@ -226,6 +236,8 @@ func newServer(d serverDeps) *Server {
 		emailEnabled:           d.emailEnabled,
 		web:                    web,
 		publicBaseURL:          d.publicBaseURL,
+		registrationMode:       d.registrationMode,
+		demoSandbox:            d.demoSandbox,
 		limiter:                newTenantRateLimiter(d.rateLimitRedis, d.rateLimitTimeout, logger, rateLimitFallback, rateLimitRedisDuration),
 		ipLimiter:              newIPRateLimiter(d.ipRateLimit, d.ipRateBurst, defaultMaxIPBuckets, d.rateLimitRedis, d.rateLimitTimeout, logger, rateLimitFallback, rateLimitRedisDuration),
 		rateLimited:            newRateLimitedCounter(d.registry),

@@ -30,6 +30,7 @@ func initWebhooksConsoleModule(
 	allowTestHosts []string,
 	store webhook.APIStore,
 	sessionsEnabled bool,
+	demoSandbox *console.DemoSandboxPolicy,
 	logger *slog.Logger,
 ) (console.Module, error) {
 	if cfg.WebhookSecretKey == "" {
@@ -54,7 +55,7 @@ func initWebhooksConsoleModule(
 	return webhook.NewConsoleModule(store, cipher, safehttp.URLValidationOptions{
 		AllowedPorts:     cfg.OutboundAllowedPorts,
 		AllowedHostPorts: allowTestHosts,
-	}), nil
+	}, webhook.WithDemoSandbox(demoSandbox)), nil
 }
 
 func newWebhookCipherFromHex(hexKey string) (*webhook.SecretCipher, error) {

@@ -17,9 +17,14 @@ export interface DemoPersonaDescriptor {
   description?: string;
 }
 
+export type RegistrationMode = 'open' | 'invite_only';
+
 export interface AuthCapabilities {
   demo: boolean;
   demo_personas?: DemoPersonaDescriptor[];
+  demo_allowed_hosts?: string[];
+  registration_mode?: RegistrationMode;
+  allow_org_create?: boolean;
 }
 
 export interface AuthMethodDescriptor {
@@ -162,6 +167,28 @@ export function useDemoModeEnabled(enabled = true): boolean {
   return Boolean(data?.auth?.demo);
 }
 
+// 报告当前服务端是否允许用户自助创建新组织；未下发字段时默认 true 以兼容旧版能力响应。
+export function useAllowOrgCreate(enabled = true): boolean {
+  const { data } = useCapabilities(enabled);
+  return data?.auth?.allow_org_create ?? true;
+}
+
+// 返回演示沙盒允许创建跳转的目标域名白名单（未启用或未下发时为空数组）。
+export function useDemoAllowedHosts(enabled = true): string[] {
+  const { data } = useCapabilities(enabled);
+  return data?.auth?.demo_allowed_hosts ?? [];
+}
+
+// 判断当前登录账号是否属于后端宣告的演示角色账号。
+export function useIsDemoUser(userEmail?: string, enabled = true): boolean {
+  const { data } = useCapabilities(enabled);
+  const normalized = userEmail?.trim().toLowerCase();
+  if (!normalized || !data?.auth?.demo_personas) {
+    return false;
+  }
+  return data.auth.demo_personas.some((p) => p.email.trim().toLowerCase() === normalized);
+}
+
 export function isMeUnauthenticatedError(error: unknown): boolean {
   return error instanceof APIError && (error.status === 401 || error.status === 404);
 }
@@ -207,38 +234,64 @@ function useVerifyOTPMutation<TVars extends { url: string }>(
 
 export function useSendPhoneOTP() {
   return useMutation({
-    mutationFn: ({ url, phone }: { url: string; phone: string }) =>
+    mutationFn: ({
+      url,
+      phone,
+      inviteToken,
+    }: {
+      url: string;
+      phone: string;
+      inviteToken?: string;
+    }) =>
       apiRequest<SendOTPResponse>(url, {
         method: 'POST',
-        body: { phone },
+        body: inviteToken ? { phone, invite_token: inviteToken } : { phone },
         skipAuthRedirect: true,
       }),
   });
 }
 
 export function useVerifyPhoneOTP() {
-  return useVerifyOTPMutation<{ url: string; phone: string; code: string }>(({ phone, code }) => ({
-    phone,
-    code,
-  }));
+  return useVerifyOTPMutation<{ url: string; phone: string; code: string; inviteToken?: string }>(
+    ({ phone, code, inviteToken }) => {
+      const body: Record<string, string> = { phone, code };
+      if (inviteToken) {
+        body.invite_token = inviteToken;
+      }
+      return body;
+    },
+  );
 }
 
 export function useSendEmailOTP() {
   return useMutation({
-    mutationFn: ({ url, email }: { url: string; email: string }) =>
+    mutationFn: ({
+      url,
+      email,
+      inviteToken,
+    }: {
+      url: string;
+      email: string;
+      inviteToken?: string;
+    }) =>
       apiRequest<SendOTPResponse>(url, {
         method: 'POST',
-        body: { email },
+        body: inviteToken ? { email, invite_token: inviteToken } : { email },
         skipAuthRedirect: true,
       }),
   });
 }
 
 export function useVerifyEmailOTP() {
-  return useVerifyOTPMutation<{ url: string; email: string; code: string }>(({ email, code }) => ({
-    email,
-    code,
-  }));
+  return useVerifyOTPMutation<{ url: string; email: string; code: string; inviteToken?: string }>(
+    ({ email, code, inviteToken }) => {
+      const body: Record<string, string> = { email, code };
+      if (inviteToken) {
+        body.invite_token = inviteToken;
+      }
+      return body;
+    },
+  );
 }
 
 export function useDemoLogin() {

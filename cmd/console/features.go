@@ -127,7 +127,7 @@ func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *linkpg.Store {
 	)
 }
 
-func newConfiguredIdentityStore(db *sql.DB, f StoreFeatures, cache linkpg.LinkCacheInvalidator) *identitypg.Store {
+func newConfiguredIdentityStore(db *sql.DB, f StoreFeatures, cache linkpg.LinkCacheInvalidator, extraOpts ...identitypg.Option) *identitypg.Store {
 	hooks := []pgtx.TxHook{
 		linkpg.TenantDeleteHook(cache),
 		webhook.TenantDeleteHook(),
@@ -135,5 +135,8 @@ func newConfiguredIdentityStore(db *sql.DB, f StoreFeatures, cache linkpg.LinkCa
 	if f.Email {
 		hooks = append(hooks, invitejob.InvitationEmailHook())
 	}
-	return identitypg.NewStore(db, identitypg.WithTxHooks(hooks...))
+	opts := make([]identitypg.Option, 0, 1+len(extraOpts))
+	opts = append(opts, identitypg.WithTxHooks(hooks...))
+	opts = append(opts, extraOpts...)
+	return identitypg.NewStore(db, opts...)
 }

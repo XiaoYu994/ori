@@ -62,18 +62,35 @@ type APIStore interface {
 	Tester
 }
 
+// ConsoleOption 配置 Webhook 控制面模块的可选安全策略。
+type ConsoleOption func(*consoleModule)
+
+// WithDemoSandbox 注入演示沙盒策略，禁止在演示组织内新建、修改或主动触发外部 Webhook 投递。
+func WithDemoSandbox(policy *console.DemoSandboxPolicy) ConsoleOption {
+	return func(m *consoleModule) {
+		m.demoSandbox = policy
+	}
+}
+
 type consoleModule struct {
-	store   APIStore
-	cipher  *SecretCipher
-	urlOpts safehttp.URLValidationOptions
+	store       APIStore
+	cipher      *SecretCipher
+	urlOpts     safehttp.URLValidationOptions
+	demoSandbox *console.DemoSandboxPolicy
 }
 
 // NewConsoleModule 构造 Webhook 订阅与投递记录管理模块（/api/v1/webhooks*）。
-func NewConsoleModule(store APIStore, cipher *SecretCipher, urlOpts safehttp.URLValidationOptions) console.Module {
+func NewConsoleModule(store APIStore, cipher *SecretCipher, urlOpts safehttp.URLValidationOptions, opts ...ConsoleOption) console.Module {
 	if store == nil || cipher == nil {
 		return nil
 	}
-	return &consoleModule{store: store, cipher: cipher, urlOpts: urlOpts}
+	m := &consoleModule{store: store, cipher: cipher, urlOpts: urlOpts}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
 }
 
 func (m *consoleModule) Name() string { return console.ModuleWebhooks }
@@ -85,7 +102,7 @@ func (m *consoleModule) ErrorCodes() []string { return ErrorCodes() }
 func (m *consoleModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *consoleModule) RegisterRoutes(r console.RouteRegistrar) {
-	h := newAPIHandler(r.Logger, m.store, m.cipher, m.urlOpts)
+	h := newAPIHandler(r.Logger, m.store, m.cipher, m.urlOpts, m.demoSandbox)
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/webhooks", r.UserConsole(identity.PermWebhooksRead, h.handleList))
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/webhooks", r.UserConsole(identity.PermWebhooksWrite, h.handleCreate))
 	r.Mux.Handle("PATCH "+console.APIV1Prefix+"/webhooks/{id}", r.UserConsole(identity.PermWebhooksWrite, h.handleUpdate))
@@ -100,18 +117,20 @@ apiHandler 承接 /api/v1/webhooks* 的订阅管理、密钥轮换、异步测�
 仅允许拥有 webhooks:read / webhooks:write 的会话用户（owner、admin）调用，UserConsole 中间件会阻止 API Key 越权访问。
 */
 type apiHandler struct {
-	logger   *slog.Logger
-	webhooks APIStore
-	cipher   *SecretCipher
-	urlOpts  safehttp.URLValidationOptions
+	logger      *slog.Logger
+	webhooks    APIStore
+	cipher      *SecretCipher
+	urlOpts     safehttp.URLValidationOptions
+	demoSandbox *console.DemoSandboxPolicy
 }
 
-func newAPIHandler(logger *slog.Logger, webhooks APIStore, cipher *SecretCipher, urlOpts safehttp.URLValidationOptions) *apiHandler {
+func newAPIHandler(logger *slog.Logger, webhooks APIStore, cipher *SecretCipher, urlOpts safehttp.URLValidationOptions, demoSandbox *console.DemoSandboxPolicy) *apiHandler {
 	return &apiHandler{
-		logger:   logger,
-		webhooks: webhooks,
-		cipher:   cipher,
-		urlOpts:  urlOpts,
+		logger:      logger,
+		webhooks:    webhooks,
+		cipher:      cipher,
+		urlOpts:     urlOpts,
+		demoSandbox: demoSandbox,
 	}
 }
 
@@ -267,6 +286,10 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "webhooks cannot be modified or triggered in demo organizations")
+		return
+	}
 
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {
@@ -336,6 +359,10 @@ func (h *apiHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	logx.SetAction(r.Context(), "webhook.update")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "webhooks cannot be modified or triggered in demo organizations")
 		return
 	}
 
@@ -489,6 +516,10 @@ func (h *apiHandler) handleTest(w http.ResponseWriter, r *http.Request) {
 	logx.SetAction(r.Context(), "webhook.test")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "webhooks cannot be modified or triggered in demo organizations")
 		return
 	}
 

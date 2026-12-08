@@ -86,6 +86,46 @@ func allDemoEmails() []string {
 	return out
 }
 
+// AllDemoEmails 返回全部内置演示账号的规范化邮箱列表，供演示沙盒策略阻止账号逃逸或凭据篡改。
+func AllDemoEmails() []string {
+	return allDemoEmails()
+}
+
+// DefaultSandboxTargetHosts 返回公开演示沙盒默认允许创建跳转的良性展示目标域名白名单（覆盖全部内置演示链接与常见技术站）。
+func DefaultSandboxTargetHosts() []string {
+	return []string{
+		"baidu.com",
+		"bilibili.com",
+		"caddyserver.com",
+		"developer.mozilla.org",
+		"example.com",
+		"example.org",
+		"excalidraw.com",
+		"github.com",
+		"go.dev",
+		"grafana.com",
+		"juejin.cn",
+		"jwt.io",
+		"kubernetes.io",
+		"martinfowler.com",
+		"news.ycombinator.com",
+		"opentelemetry.io",
+		"postgresql.org",
+		"prometheus.io",
+		"react.dev",
+		"redis.io",
+		"tailwindcss.com",
+		"tanstack.com",
+		"vite.dev",
+		"vitejs.dev",
+		"vitest.dev",
+		"vuejs.org",
+		"webhooks.fyi",
+		"wikipedia.org",
+		"zhihu.com",
+	}
+}
+
 type tagSpec struct {
 	Name  string
 	Color link.TagColor

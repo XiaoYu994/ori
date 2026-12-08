@@ -138,6 +138,57 @@ func dispatchOTPChallenge(
 	})
 }
 
+// OTPLoginGuard 在 invite_only 注册模式下于发码前核验目标是否具备登录或受邀注册资格。
+type OTPLoginGuard interface {
+	CanSendLoginOTP(ctx context.Context, channel identity.OTPChannel, target, inviteToken string) (bool, error)
+}
+
+func enforceOTPSendPolicy(
+	w http.ResponseWriter,
+	r *http.Request,
+	logger *slog.Logger,
+	sessions console.SessionManager,
+	demoSandbox *console.DemoSandboxPolicy,
+	loginGuard OTPLoginGuard,
+	channel identity.OTPChannel,
+	target, inviteToken string,
+) bool {
+	if demoSandbox != nil && channel == identity.OTPChannelEmail && demoSandbox.IsDemoUser(target) {
+		console.WriteDemoSandboxRestricted(logger, w, r, "demo accounts cannot request OTP codes")
+		return false
+	}
+	if sessions != nil {
+		if cookies := console.SessionCookies(r); len(cookies) == 1 && identity.SessionToken.Valid(cookies[0].Value) {
+			info, err := sessions.GetSessionInfo(console.WithRequestSessionMeta(r), cookies[0].Value)
+			if err == nil {
+				if demoSandbox.IsDemoUser(info.User.Email) {
+					console.WriteDemoSandboxRestricted(logger, w, r, "demo accounts cannot bind external identities")
+					return false
+				}
+				// 已登录真实用户向自己账号绑定新邮箱或手机号，放行发码。
+				return true
+			}
+			if !errors.Is(err, identity.ErrUnauthenticated) {
+				httpx.HandleStoreError(logger, w, r, "check otp sender session", err)
+				return false
+			}
+		}
+	}
+	if loginGuard == nil {
+		return true
+	}
+	allowed, err := loginGuard.CanSendLoginOTP(r.Context(), channel, target, inviteToken)
+	if err != nil {
+		httpx.HandleStoreError(logger, w, r, "check otp login policy", err)
+		return false
+	}
+	if !allowed {
+		console.WriteMappedError(logger, w, r, "check otp login policy", identity.ErrRegistrationClosed)
+		return false
+	}
+	return true
+}
+
 func verifyOTPChallengeAndIssue(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -145,7 +196,7 @@ func verifyOTPChallengeAndIssue(
 	store OTPStore,
 	issuer console.SessionIssuer,
 	channel identity.OTPChannel,
-	target, code string,
+	target, code, inviteToken string,
 	id identity.ExternalIdentity,
 	secureCookies bool,
 ) {
@@ -156,6 +207,7 @@ func verifyOTPChallengeAndIssue(
 
 	issuer.IssueSession(w, r, id, console.IssueSessionOptions{
 		SecureCookie: secureCookies,
+		InviteToken:  inviteToken,
 	})
 }
 
@@ -170,6 +222,7 @@ func verifyOTPChallengeAndBind(
 	logger *slog.Logger,
 	store OTPStore,
 	binder console.IdentityBinder,
+	demoSandbox *console.DemoSandboxPolicy,
 	providerID string,
 	channel identity.OTPChannel,
 	target, code string,
@@ -177,6 +230,10 @@ func verifyOTPChallengeAndBind(
 ) {
 	info, ok := console.SessionInfoOrInternalError(logger, w, r)
 	if !ok {
+		return
+	}
+	if demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(logger, w, r, "demo accounts cannot bind external identities")
 		return
 	}
 	if binder == nil {

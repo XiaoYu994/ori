@@ -57,10 +57,14 @@ type IdentityBinder interface {
 	BindIdentityToUser(ctx context.Context, userID int64, id identity.ExternalIdentity) (identity.BindIdentityResult, error)
 }
 
-// IssueSessionOptions 控制认证成功后的会话 Cookie 安全属性与可选站内重定向。
+// IssueSessionOptions 控制认证成功后的会话 Cookie 安全属性、可选站内重定向及注册门禁附带上下文。
 type IssueSessionOptions struct {
 	SecureCookie bool
 	ReturnTo     string
+	// ProviderID 在跳转型 OAuth/OIDC 回调中传入，用于浏览器 HTML 请求遇到注册关闭时跳回 /login 展示友好提示。
+	ProviderID string
+	// InviteToken 由 OTP 核验等非跳转登录方式可选传入，用于在 invite_only 模式下核验无邮箱直兑邀请令牌。
+	InviteToken string
 }
 
 /*

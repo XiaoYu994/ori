@@ -59,6 +59,11 @@
   - **验证码交互型**（`PhoneOTPAuthMethod` 与 `EmailOTPAuthMethod`，挂载 `/api/v1/auth/{id}/send-code`·`verify`·`bind`）；
   - **受控演示登录**（`DemoAuthMethod`：默认关闭，`ORI_ENV=production` 下须同时显式设置 `ALLOW_DEMO_IN_PRODUCTION=true` 才允许启动，挂载 `POST /api/v1/auth/demo/login`）。
 - 所有已启用登录方式由 `GET /api/v1/capabilities` 自动对外宣告，前端零硬编码。
+- **注册准入与公开演示沙盒（`registration_mode` + `DemoSandboxPolicy`）**：
+  - `console.auth.registration_mode` 支持 `open`（默认）与 `invite_only`：`invite_only` 禁止陌生人自助建号与 `POST /api/v1/orgs` 自建组织，仅放行已有账号与持有有效待兑现邀请的用户。
+  - OTP 发码前先核验准入，拒绝时直接返回 `403 REGISTRATION_CLOSED` 且零发信、零落库；浏览器 OAuth 回调遇拒跳回 `/login?auth_error=registration_closed`。
+  - 开启 `DEMO_MODE=true` 时默认激活 [sandbox.go](../../internal/console/sandbox.go) 的 `DemoSandboxPolicy`（白名单默认取 `demo.DefaultSandboxTargetHosts()`，可用 `console.auth.demo.allowed_target_hosts` 覆盖并经 `capabilities.auth.demo_allowed_hosts` 下发）。
+  - 演示组织创建/修改/导入/抓标题仅允许指向白名单站点，并禁止绑自定义域名、重命名组织、发成员邀请与改/测 Webhook；演示账号禁止自建组织、改资料、发 OTP 或绑/解绑凭据（统一返 `403 DEMO_SANDBOX_RESTRICTED`）。
 
 ### 账号合并红线与 OTP 挑战状态机
 
@@ -105,6 +110,6 @@
 ## 7. 核心源码地图
 
 - **身份模型、RBAC 与 OAuth/短信底座**：[internal/identity/](../../internal/identity)、[internal/identity/oauth/](../../internal/identity/oauth)、[internal/identity/invitejob/](../../internal/identity/invitejob)、[internal/platform/sms/](../../internal/platform/sms)
-- **控制面鉴权外壳**：[internal/console/auth.go](../../internal/console/auth.go)、[internal/console/authhandler.go](../../internal/console/authhandler.go)
+- **控制面鉴权外壳**：[internal/console/auth.go](../../internal/console/auth.go)、[internal/console/authhandler.go](../../internal/console/authhandler.go)、[internal/console/sandbox.go](../../internal/console/sandbox.go)
 - **认证与组织 HTTP 模块**：[internal/identity/identityapi/](../../internal/identity/identityapi)（`oauth.go` / `otp*.go` / `account.go` / `org.go` / `member.go` / `invitation.go` / `apikey.go`）
 - **PostgreSQL 仓储实现**：[internal/identity/identitypg/](../../internal/identity/identitypg)（`session.go` / `account.go` / `otp.go` / `org.go` / `tenant.go` / `member.go` / `invitation.go` / `apikey.go`）

@@ -93,6 +93,8 @@ console:
   access_log_slow_threshold: "500ms"
 
   auth:
+    # 注册准入模式：open（默认，允许公开自助注册与自建组织）或 invite_only（仅放行已有账号与持有有效邀请的用户，禁止公网自助建号/建组织）。
+    registration_mode: "open"
     # OIDC 登录（需同时通过环境变量提供 OIDC_CLIENT_SECRET，并配置上面的 console.public_url）。
     oidc:
       issuer: ""
@@ -117,8 +119,10 @@ console:
       max_per_hour: 5
       max_attempts: 5
     # 演示模式一键登录（仅限本地/演示环境，严格默认关闭；可用 DEMO_MODE=true 开启）。
+    # 开启后内置演示组织默认启用目标域名白名单沙盒，留空 allowed_target_hosts 时自动使用内置技术展示域名白名单。
     demo:
       enabled: false
+      allowed_target_hosts: []
 
 # 后台任务进程（cmd/console worker）专属配置。
 worker:

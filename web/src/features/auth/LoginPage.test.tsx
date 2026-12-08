@@ -626,4 +626,69 @@ describe('LoginPage', () => {
     expect(demoCalls).toHaveLength(1);
     expect(JSON.parse(String(demoCalls[0]?.[1]?.body))).toEqual({ role: 'admin' });
   });
+
+  it('shows invite-only notice, registration_closed banner, and passes invite_token to email OTP', async () => {
+    const user = userEvent.setup();
+    const token = `orii_${'ab'.repeat(32)}`;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/me') {
+        return jsonResponse({ code: 'UNAUTHORIZED', message: 'unauthorized' }, 401);
+      }
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [
+            {
+              id: 'email',
+              kind: 'email_otp',
+              send_code_url: '/api/v1/auth/email/send-code',
+              verify_code_url: '/api/v1/auth/email/verify',
+            },
+            { id: 'demo', kind: 'demo', login_url: '/api/v1/auth/demo/login' },
+          ],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: true,
+            events: true,
+          },
+          auth: { demo: true, registration_mode: 'invite_only', allow_org_create: false },
+        });
+      }
+      if (url === '/api/v1/auth/email/send-code' && init?.method === 'POST') {
+        return jsonResponse({ expires_in: 300, cooldown_seconds: 60 }, 200);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter
+          initialEntries={[
+            `/login?auth_error=registration_closed&provider=github&return_to=${encodeURIComponent(`/invitations/accept?token=${token}`)}`,
+          ]}
+        >
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/当前暂未开放公开注册/)).toBeInTheDocument();
+    await user.type(await screen.findByLabelText('邮箱地址'), 'invitee@example.com');
+    await user.click(screen.getByRole('button', { name: '获取验证码' }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/v1/auth/email/send-code',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ email: 'invitee@example.com', invite_token: token }),
+        }),
+      );
+    });
+  });
 });

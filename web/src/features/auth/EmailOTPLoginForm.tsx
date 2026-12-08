@@ -15,6 +15,7 @@ interface EmailOTPLoginFormProps {
   sendCodeUrl: string;
   verifyCodeUrl: string;
   returnTo: string;
+  inviteToken?: string;
 }
 
 interface FormErrorState {
@@ -28,6 +29,7 @@ export function EmailOTPLoginForm({
   sendCodeUrl,
   verifyCodeUrl,
   returnTo,
+  inviteToken,
 }: EmailOTPLoginFormProps) {
   const navigate = useNavigate();
   const codeInputRef = useRef<HTMLInputElement>(null);
@@ -71,7 +73,11 @@ export function EmailOTPLoginForm({
     }
     setFormError(null);
     try {
-      const res = await sendOTP.mutateAsync({ url: sendCodeUrl, email: normalizedEmail });
+      const res = await sendOTP.mutateAsync({
+        url: sendCodeUrl,
+        email: normalizedEmail,
+        inviteToken,
+      });
       setSentEmail(normalizedEmail);
       setCooldown(Math.max(res.cooldown_seconds, 1));
       setExpiresInSec(res.expires_in);
@@ -127,6 +133,7 @@ export function EmailOTPLoginForm({
         url: verifyCodeUrl,
         email: normalizedEmail,
         code: trimmedCode,
+        inviteToken,
       });
       void navigate(returnTo, { replace: true });
     } catch (err) {

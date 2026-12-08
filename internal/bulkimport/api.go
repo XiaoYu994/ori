@@ -29,16 +29,33 @@ type APIStore interface {
 	ListImportJobErrors(ctx context.Context, tenantID, jobID int64, afterRow, limit int) ([]ImportJobError, error)
 }
 
+// ConsoleOption 配置批量导入 HTTP 模块的可选安全策略。
+type ConsoleOption func(*consoleModule)
+
+// WithDemoSandbox 注入演示沙盒策略，在演示组织提交 CSV 批量导入前校验所有行目标 URL 均命中白名单域名。
+func WithDemoSandbox(policy *console.DemoSandboxPolicy) ConsoleOption {
+	return func(m *consoleModule) {
+		m.demoSandbox = policy
+	}
+}
+
 type consoleModule struct {
-	store APIStore
+	store       APIStore
+	demoSandbox *console.DemoSandboxPolicy
 }
 
 // NewConsoleModule 构造 CSV 批量导入短链管理 HTTP 模块（/api/v1/link-imports*）。
-func NewConsoleModule(store APIStore) console.Module {
+func NewConsoleModule(store APIStore, opts ...ConsoleOption) console.Module {
 	if store == nil {
 		return nil
 	}
-	return &consoleModule{store: store}
+	m := &consoleModule{store: store}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
 }
 
 func (m *consoleModule) Name() string { return console.ModuleBulkImport }
@@ -60,9 +77,10 @@ func (m *consoleModule) StreamRoutes() []string {
 
 func (m *consoleModule) RegisterRoutes(r console.RouteRegistrar) {
 	h := &apiHandler{
-		logger:     r.Logger,
-		store:      m.store,
-		shutdownCh: r.ShutdownCh,
+		logger:      r.Logger,
+		store:       m.store,
+		demoSandbox: m.demoSandbox,
+		shutdownCh:  r.ShutdownCh,
 	}
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/link-imports",
 		r.Console(identity.PermLinksWrite, console.WrapModuleIdempotencyWithLimit(r, console.IdempotencyScopeTenant, "POST "+console.APIV1Prefix+"/link-imports", MaxCSVBytes, h.handleCreate)))
@@ -73,9 +91,10 @@ func (m *consoleModule) RegisterRoutes(r console.RouteRegistrar) {
 }
 
 type apiHandler struct {
-	logger     *slog.Logger
-	store      APIStore
-	shutdownCh <-chan struct{}
+	logger      *slog.Logger
+	store       APIStore
+	demoSandbox *console.DemoSandboxPolicy
+	shutdownCh  <-chan struct{}
 }
 
 type importJobResponse struct {
@@ -185,6 +204,14 @@ func (h *apiHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if parseErr != nil {
 		console.WriteMappedError(h.logger, w, r, "parse import csv", parseErr)
 		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		for _, row := range rows {
+			if !h.demoSandbox.AllowsTargetURL(row.RawURL) {
+				console.WriteDemoSandboxRestricted(h.logger, w, r, "demo sandbox only allows target URLs on allowlisted showcase domains")
+				return
+			}
+		}
 	}
 
 	created, err := h.store.CreateImportJob(r.Context(), p.Tenant.ID, filename, body, len(rows))

@@ -7,6 +7,7 @@ Package identity 定义管理请求的认证主体（Principal）、API Key 与�
 package identity
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/mail"
@@ -34,6 +35,8 @@ var (
 	ErrOrgDeleteConfirmMismatch = errors.New("organization confirmation name does not match")
 	// ErrOrgProtected 表示受保护的内置演示组织不允许解散。
 	ErrOrgProtected = errors.New("built-in demo organization cannot be deleted")
+	// ErrRegistrationClosed 表示当前仅限已有账号或受邀用户登录，禁止公开自助注册与自建组织。
+	ErrRegistrationClosed = errors.New("registration is closed; an invitation is required")
 	// ErrInvitationPending 表示同一租户对该邮箱已存在待兑现邀请。
 	ErrInvitationPending = errors.New("pending invitation already exists")
 	// ErrInvitationExpiresNotFuture 表示创建邀请时给出的过期时间不在将来。
@@ -68,10 +71,40 @@ const (
 	// DemoIssuer 是演示模式一键登录写入 user_identities.issuer 的固定标识。
 	DemoIssuer = "urn:ori:demo"
 
+	// RegistrationModeOpen 允许公网任意新用户自助登录注册与自建组织（默认）。
+	RegistrationModeOpen = "open"
+	// RegistrationModeInviteOnly 仅允许已有账号或持有效邀请的用户登录，禁止公开自助注册与自建组织。
+	RegistrationModeInviteOnly = "invite_only"
+
 	// maxNormalizedEmailBytes 按 RFC 5321 限制裸 addr-spec 长度不超过 254 字节，
 	// 同时保证邮箱 OTP 以规范化邮箱作为 user_identities.subject 时始终满足 <= maxSubjectBytes（255）。
 	maxNormalizedEmailBytes = 254
 )
+
+// ValidRegistrationMode 报告 mode 是否为受支持的注册准入模式。
+func ValidRegistrationMode(mode string) bool {
+	return mode == RegistrationModeOpen || mode == RegistrationModeInviteOnly
+}
+
+type registrationInviteTokenKey struct{}
+
+// WithRegistrationInviteToken 将当前登录流程携带的直兑邀请明文令牌挂入 context，供 invite_only 注册门禁校验。
+func WithRegistrationInviteToken(ctx context.Context, token string) context.Context {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, registrationInviteTokenKey{}, trimmed)
+}
+
+// RegistrationInviteTokenFrom 从 context 读取登录流程携带的直兑邀请令牌（不存在时返回空串）。
+func RegistrationInviteTokenFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(registrationInviteTokenKey{}).(string)
+	return v
+}
 
 // Role 表示用户在组织内的固定角色。
 type Role string

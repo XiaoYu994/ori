@@ -11,7 +11,13 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { authKeys, isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
+import {
+  authKeys,
+  isMeUnauthenticatedError,
+  useAllowOrgCreate,
+  useLogout,
+  useMe,
+} from '@/features/auth/api';
 import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
 import { subscribeAuthLogout, subscribeAuthSessionChanged } from '@/lib/auth-broadcast';
 import { MAX_ORG_NAME_BYTES } from '@/lib/constants';
@@ -25,6 +31,7 @@ export function OnboardingPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const meQuery = useMe();
+  const allowOrgCreate = useAllowOrgCreate();
   const createOrg = useCreateOrg();
   const logout = useLogout();
   const idem = useDraftIdempotencyKey();
@@ -158,15 +165,18 @@ export function OnboardingPage() {
             <div className="flex items-center justify-between gap-2">
               <div className="space-y-1.5">
                 <span className="hl-swipe-yellow inline-block px-2 py-0.5 text-xs font-semibold text-ink">
-                  初始化工作台
+                  {allowOrgCreate ? '初始化工作台' : '等待组织邀请'}
                 </span>
-                <CardTitle className="text-xl">创建你的第一个组织</CardTitle>
+                <CardTitle className="text-xl">
+                  {allowOrgCreate ? '创建你的第一个组织' : '当前账号暂未加入组织'}
+                </CardTitle>
               </div>
               <CourierCat pose="success" className="size-16 shrink-0" />
             </div>
             <CardDescription>
-              每个组织拥有完全隔离的短链、统计、成员与 API{'\u00A0'}
-              Key 空间。创建后你将自动成为所有者。
+              {allowOrgCreate
+                ? '每个组织拥有完全隔离的短链、统计、成员与 API\u00A0Key 空间。创建后你将自动成为所有者。'
+                : '当前工作台仅限受邀加入，暂未开放自助创建组织。请通过管理员发送的邀请链接加入对应组织。'}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -178,35 +188,41 @@ export function OnboardingPage() {
                   `用户 #${meQuery.data.user.id}`}
               </strong>
             </p>
-            <form className="space-y-4" onSubmit={handleSubmit} noValidate>
-              <div className="space-y-2">
-                <Label htmlFor="first-org-name">组织名称</Label>
-                <Input
-                  id="first-org-name"
-                  placeholder="例如：Acme Studio"
-                  autoFocus
-                  required
-                  aria-invalid={Boolean(formError)}
-                  value={name}
-                  onChange={(e) => {
-                    setName(e.target.value);
-                    setFormError(null);
-                  }}
-                />
+            {allowOrgCreate ? (
+              <form className="space-y-4" onSubmit={handleSubmit} noValidate>
+                <div className="space-y-2">
+                  <Label htmlFor="first-org-name">组织名称</Label>
+                  <Input
+                    id="first-org-name"
+                    placeholder="例如：Acme Studio"
+                    autoFocus
+                    required
+                    aria-invalid={Boolean(formError)}
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      setFormError(null);
+                    }}
+                  />
+                </div>
+                {formError && (
+                  <ErrorAlert compact message={formError.message} error={formError.error} />
+                )}
+                <Button
+                  type="submit"
+                  variant="highlight"
+                  className="w-full"
+                  disabled={createOrg.isPending}
+                >
+                  {createOrg.isPending ? '创建中…' : '创建组织并进入工作台'}
+                  <ArrowRight className="size-4" />
+                </Button>
+              </form>
+            ) : (
+              <div className="rounded-lg border-[1.25px] border-ink/75 bg-paper-warm px-3.5 py-3 text-xs leading-relaxed text-ink-secondary">
+                若已收到邀请链接，请直接打开链接完成加入；如需申请独立组织体验权限，请联系站点管理员。
               </div>
-              {formError && (
-                <ErrorAlert compact message={formError.message} error={formError.error} />
-              )}
-              <Button
-                type="submit"
-                variant="highlight"
-                className="w-full"
-                disabled={createOrg.isPending}
-              >
-                {createOrg.isPending ? '创建中…' : '创建组织并进入工作台'}
-                <ArrowRight className="size-4" />
-              </Button>
-            </form>
+            )}
           </CardContent>
         </Card>
       </div>

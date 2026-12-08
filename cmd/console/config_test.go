@@ -98,6 +98,7 @@ func defaultConsoleConfig() ConsoleConfig {
 			MaxPerHour:  identity.DefaultOTPMaxPerHour,
 			MaxAttempts: identity.DefaultOTPMaxAttempts,
 		},
+		RegistrationMode: identity.RegistrationModeOpen,
 		SMTP: mailer.SMTPConfig{
 			Port:    mailer.DefaultSMTPPort,
 			TLSMode: mailer.TLSModeStartTLS,
@@ -1078,7 +1079,9 @@ func consoleConfigEqual(a, b ConsoleConfig) bool {
 		a.GitHub == b.GitHub &&
 		phoneOTPConfigEqual(a.PhoneOTP, b.PhoneOTP) &&
 		a.EmailOTP == b.EmailOTP &&
-		a.Demo == b.Demo &&
+		a.Demo.Enabled == b.Demo.Enabled &&
+		slices.Equal(a.Demo.AllowedTargetHosts, b.Demo.AllowedTargetHosts) &&
+		a.RegistrationMode == b.RegistrationMode &&
 		a.SMTP == b.SMTP &&
 		a.PublicURL == b.PublicURL &&
 		a.WebDistDir == b.WebDistDir &&
@@ -1254,6 +1257,49 @@ func TestLoadConsoleDemoModeAndProductionGuard(t *testing.T) {
 	}
 	if gotOverride.Demo.Enabled {
 		t.Fatal("expected DEMO_MODE=false to override YAML enabled: true")
+	}
+}
+
+func TestLoadConsoleRegistrationModeAndDemoAllowedHosts(t *testing.T) {
+	applyEnv(t, baseConsoleTestEnv(), nil)
+	gotDefault, err := loadConsoleConfig("")
+	if err != nil {
+		t.Fatalf("default loadConsoleConfig: %v", err)
+	}
+	if gotDefault.RegistrationMode != identity.RegistrationModeOpen {
+		t.Fatalf("default RegistrationMode = %q, want open", gotDefault.RegistrationMode)
+	}
+
+	inviteYAML := writeTempYAML(t, `
+console:
+  auth:
+    registration_mode: "invite_only"
+    demo:
+      allowed_target_hosts:
+        - "Go.Dev."
+        - "github.com"
+        - "go.dev"
+`)
+	gotInvite, err := loadConsoleConfig(inviteYAML)
+	if err != nil {
+		t.Fatalf("invite_only loadConsoleConfig: %v", err)
+	}
+	if gotInvite.RegistrationMode != identity.RegistrationModeInviteOnly {
+		t.Fatalf("RegistrationMode = %q, want invite_only", gotInvite.RegistrationMode)
+	}
+	wantHosts := []string{"github.com", "go.dev"}
+	if !slices.Equal(gotInvite.Demo.AllowedTargetHosts, wantHosts) {
+		t.Fatalf("AllowedTargetHosts = %v, want %v", gotInvite.Demo.AllowedTargetHosts, wantHosts)
+	}
+
+	badModeYAML := writeTempYAML(t, "console:\n  auth:\n    registration_mode: closed\n")
+	if _, err := loadConsoleConfig(badModeYAML); err == nil || !strings.Contains(err.Error(), "registration_mode") {
+		t.Fatalf("expected invalid registration_mode error, got %v", err)
+	}
+
+	badHostYAML := writeTempYAML(t, "console:\n  auth:\n    demo:\n      allowed_target_hosts:\n        - com\n")
+	if _, err := loadConsoleConfig(badHostYAML); err == nil || !strings.Contains(err.Error(), "allowed_target_hosts") {
+		t.Fatalf("expected invalid allowed_target_hosts error, got %v", err)
 	}
 }
 

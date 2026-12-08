@@ -18,6 +18,8 @@ import (
 type EmailOTPOptions struct {
 	Store         OTPStore
 	Sender        mailer.Sender
+	LoginGuard    OTPLoginGuard
+	DemoSandbox   *console.DemoSandboxPolicy
 	TTL           time.Duration
 	Cooldown      time.Duration
 	MaxPerHour    int
@@ -38,6 +40,8 @@ type EmailOTPAuthMethod struct {
 	bindPath       string
 	store          OTPStore
 	sender         mailer.Sender
+	loginGuard     OTPLoginGuard
+	demoSandbox    *console.DemoSandboxPolicy
 	settings       resolvedOTPSettings
 }
 
@@ -60,6 +64,8 @@ func NewEmailOTPAuthMethod(id string, opts EmailOTPOptions) (*EmailOTPAuthMethod
 		bindPath:       base + "/bind",
 		store:          opts.Store,
 		sender:         opts.Sender,
+		loginGuard:     opts.LoginGuard,
+		demoSandbox:    opts.DemoSandbox,
 		settings:       resolveOTPSettings(opts.TTL, opts.Cooldown, opts.MaxPerHour, opts.MaxAttempts, opts.SecureCookies),
 	}, nil
 }
@@ -96,7 +102,7 @@ func (m *EmailOTPAuthMethod) RegisterRoutes(tk console.AuthToolkit) {
 		return wrap(console.NoStore(console.RequireCSRF(tk.Logger, tk.CSRF)(h)))
 	}
 	tk.Mux.Handle("POST "+m.sendCodePath, guard(func(w http.ResponseWriter, r *http.Request) {
-		m.handleSendCode(w, r, tk.Logger)
+		m.handleSendCode(w, r, tk.Logger, tk.Sessions)
 	}))
 	tk.Mux.Handle("POST "+m.verifyCodePath, guard(func(w http.ResponseWriter, r *http.Request) {
 		m.handleVerify(w, r, tk.Logger, tk.Issuer)
@@ -109,15 +115,17 @@ func (m *EmailOTPAuthMethod) RegisterRoutes(tk console.AuthToolkit) {
 }
 
 type sendEmailOTPRequest struct {
-	Email string `json:"email"`
+	Email       string `json:"email"`
+	InviteToken string `json:"invite_token,omitempty"`
 }
 
 type verifyEmailOTPRequest struct {
-	Email string `json:"email"`
-	Code  string `json:"code"`
+	Email       string `json:"email"`
+	Code        string `json:"code"`
+	InviteToken string `json:"invite_token,omitempty"`
 }
 
-func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Request, logger *slog.Logger) {
+func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Request, logger *slog.Logger, sessions console.SessionManager) {
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
@@ -139,6 +147,9 @@ func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 		console.WriteMappedError(logger, w, r, "normalize email otp target", err)
 		return
 	}
+	if !enforceOTPSendPolicy(w, r, logger, sessions, m.demoSandbox, m.loginGuard, identity.OTPChannelEmail, email, req.InviteToken) {
+		return
+	}
 
 	dispatchOTPChallenge(
 		w, r, logger, m.store, m.settings,
@@ -149,29 +160,29 @@ func (m *EmailOTPAuthMethod) handleSendCode(w http.ResponseWriter, r *http.Reque
 	)
 }
 
-func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.Request, logger *slog.Logger) (string, string, identity.ExternalIdentity, bool) {
+func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.Request, logger *slog.Logger) (string, string, string, identity.ExternalIdentity, bool) {
 	if httpx.IsClientGone(logger, r) {
-		return "", "", identity.ExternalIdentity{}, false
+		return "", "", "", identity.ExternalIdentity{}, false
 	}
 
 	body, ok := console.ReadSmallRequestBody(logger, w, r)
 	if !ok {
-		return "", "", identity.ExternalIdentity{}, false
+		return "", "", "", identity.ExternalIdentity{}, false
 	}
 	var req verifyEmailOTPRequest
 	if err := console.DecodeStrict(body, &req); err != nil {
 		httpx.WriteAPIError(logger, r.Context(), w, otpDecodeError(err, "email", CodeInvalidEmail, identity.ErrInvalidEmail.Error()))
-		return "", "", identity.ExternalIdentity{}, false
+		return "", "", "", identity.ExternalIdentity{}, false
 	}
 
 	email, err := identity.NormalizeEmail(req.Email)
 	if err != nil {
 		console.WriteMappedError(logger, w, r, "normalize email otp target", err)
-		return "", "", identity.ExternalIdentity{}, false
+		return "", "", "", identity.ExternalIdentity{}, false
 	}
 	if !identity.ValidOTPCode(req.Code) {
 		httpx.WriteAPIError(logger, r.Context(), w, console.InvalidFieldError(CodeOTPInvalid, identity.ErrOTPInvalid.Error(), "code"))
-		return "", "", identity.ExternalIdentity{}, false
+		return "", "", "", identity.ExternalIdentity{}, false
 	}
 
 	id := identity.ExternalIdentity{
@@ -182,19 +193,19 @@ func (m *EmailOTPAuthMethod) parseVerifyRequest(w http.ResponseWriter, r *http.R
 		Name:                "",
 		LinkByVerifiedEmail: true,
 	}
-	return email, req.Code, id, true
+	return email, req.Code, req.InviteToken, id, true
 }
 
 func (m *EmailOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request, logger *slog.Logger, issuer console.SessionIssuer) {
 	logx.SetAction(r.Context(), "auth.otp_verify")
 	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
-	email, code, id, ok := m.parseVerifyRequest(w, r, logger)
+	email, code, inviteToken, id, ok := m.parseVerifyRequest(w, r, logger)
 	if !ok {
 		return
 	}
 	verifyOTPChallengeAndIssue(
 		w, r, logger, m.store, issuer,
-		identity.OTPChannelEmail, email, code, id,
+		identity.OTPChannelEmail, email, code, inviteToken, id,
 		m.settings.secureCookies,
 	)
 }
@@ -202,12 +213,12 @@ func (m *EmailOTPAuthMethod) handleVerify(w http.ResponseWriter, r *http.Request
 func (m *EmailOTPAuthMethod) handleBind(w http.ResponseWriter, r *http.Request, logger *slog.Logger, binder console.IdentityBinder) {
 	logx.SetAction(r.Context(), "auth.otp_bind")
 	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
-	email, code, id, ok := m.parseVerifyRequest(w, r, logger)
+	email, code, _, id, ok := m.parseVerifyRequest(w, r, logger)
 	if !ok {
 		return
 	}
 	verifyOTPChallengeAndBind(
-		w, r, logger, m.store, binder, m.id,
+		w, r, logger, m.store, binder, m.demoSandbox, m.id,
 		identity.OTPChannelEmail, email, code, id,
 	)
 }

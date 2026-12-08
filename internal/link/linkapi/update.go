@@ -63,6 +63,10 @@ func (h *linkHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if update.URL != nil {
 		logx.AddAttrs(r.Context(), slog.String("dest_host", logx.URLHost(*update.URL)))
+		if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) && !h.demoSandbox.AllowsTargetURL(*update.URL) {
+			console.WriteDemoSandboxRestricted(h.logger, w, r, "demo sandbox only allows target URLs on allowlisted showcase domains")
+			return
+		}
 	}
 	if update.Disabled != nil {
 		logx.AddAttrs(r.Context(), slog.Bool("disabled", *update.Disabled))

@@ -496,3 +496,60 @@ func TestHandleUpdateRejectsExplicitNullFields(t *testing.T) {
 		t.Fatalf("UpdateWebhook calls = %d, want 0", whStore.updateCalls)
 	}
 }
+
+type demoWebhookSessionStore struct {
+	extID string
+}
+
+func (s demoWebhookSessionStore) AuthenticateSessionForOrg(context.Context, string, int64) (identity.Principal, error) {
+	return identity.Principal{
+		ActorKind: identity.ActorUser,
+		ActorID:   7,
+		Tenant:    tenant.Tenant{ID: 1, ExternalID: s.extID},
+		Role:      identity.RoleOwner,
+	}, nil
+}
+func (s demoWebhookSessionStore) CreateSessionForIdentity(context.Context, identity.ExternalIdentity, time.Duration) (identity.IssuedSession, error) {
+	return identity.IssuedSession{}, nil
+}
+func (s demoWebhookSessionStore) GetSessionInfo(context.Context, string) (identity.SessionInfo, error) {
+	return identity.SessionInfo{}, nil
+}
+func (s demoWebhookSessionStore) RevokeSession(context.Context, string) error { return nil }
+
+func TestWebhookDemoSandboxGuard(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cipher := newTestWebhookCipher(t)
+	whStore := &stubWebhookStore{}
+	sandbox := console.NewDemoSandboxPolicy(console.DemoSandboxOptions{
+		OrgExternalIDs: []string{"demo:team"},
+	})
+	sessToken := "oris_" + strings.Repeat("dd", 32)
+	h := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   demoWebhookSessionStore{extID: "demo:team"},
+		Modules:    []console.Module{NewConsoleModule(whStore, cipher, safehttp.URLValidationOptions{}, WithDemoSandbox(sandbox))},
+	}).Routes()
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodPost, path: "/api/v1/webhooks", body: `{"url":"https://attacker.example/hook","events":["link.created"]}`},
+		{method: http.MethodPatch, path: "/api/v1/webhooks/1", body: `{"url":"https://attacker.example/hook"}`},
+		{method: http.MethodPost, path: "/api/v1/webhooks/1/test", body: ``},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: sessToken})
+		req.Header.Set("X-Org-ID", "1")
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), console.CodeDemoSandboxRestricted) {
+			t.Fatalf("%s %s = %d %s, want 403 %s", tc.method, tc.path, rec.Code, rec.Body.String(), console.CodeDemoSandboxRestricted)
+		}
+	}
+	if whStore.gotCreate != nil || whStore.updateCalls != 0 {
+		t.Fatalf("side effects after sandbox block: create=%+v updateCalls=%d", whStore.gotCreate, whStore.updateCalls)
+	}
+}

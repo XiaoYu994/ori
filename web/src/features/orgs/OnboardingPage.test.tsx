@@ -54,6 +54,19 @@ describe('OnboardingPage', () => {
     const user = userEvent.setup();
     let fail = true;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
+          auth: { demo: false, registration_mode: 'open', allow_org_create: true },
+        });
+      }
       if (String(input) === ENDPOINTS.auth.me) {
         if (fail) {
           return new Response(
@@ -89,6 +102,19 @@ describe('OnboardingPage', () => {
   it('stays on onboarding instead of looping to /login when background /me refetch fails with cached data', async () => {
     let meCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
+          auth: { demo: false, registration_mode: 'open', allow_org_create: true },
+        });
+      }
       if (String(input) === ENDPOINTS.auth.me) {
         meCalls += 1;
         if (meCalls === 1) {
@@ -115,6 +141,19 @@ describe('OnboardingPage', () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
+          auth: { demo: false, registration_mode: 'open', allow_org_create: true },
+        });
+      }
       if (url === ENDPOINTS.auth.me) {
         return jsonResponse({
           user: { id: 1, email: 'new@example.com', name: 'Newbie' },
@@ -159,6 +198,19 @@ describe('OnboardingPage', () => {
     const user = userEvent.setup();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
+          auth: { demo: false, registration_mode: 'open', allow_org_create: true },
+        });
+      }
       if (url === ENDPOINTS.auth.me) {
         return jsonResponse({
           user: { id: 1, email: 'new@example.com', name: 'Newbie' },
@@ -180,5 +232,37 @@ describe('OnboardingPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('login-page')).toHaveTextContent('/login?return_to=%2Fonboarding');
     });
+  });
+
+  it('hides org creation form when allow_org_create is false in invite_only mode', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: true,
+            email: false,
+            events: false,
+          },
+          auth: { demo: false, registration_mode: 'invite_only', allow_org_create: false },
+        });
+      }
+      if (url === ENDPOINTS.auth.me) {
+        return jsonResponse({
+          user: { id: 1, email: 'invited@example.com', name: 'Invited' },
+          expires_at: '2026-12-01T00:00:00Z',
+          organizations: [],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderOnboarding();
+
+    expect(await screen.findByText('当前账号暂未加入组织')).toBeInTheDocument();
+    expect(screen.queryByLabelText('组织名称')).not.toBeInTheDocument();
   });
 });

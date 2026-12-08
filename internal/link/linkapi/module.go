@@ -57,6 +57,7 @@ type linkHandler struct {
 	store            LinkCreator
 	admin            LinkAdminStore
 	titleFetcher     TitleFetcher
+	demoSandbox      *console.DemoSandboxPolicy
 	authz            console.Authorizer
 	analyticsEnabled bool
 	shutdownCh       <-chan struct{}
@@ -81,9 +82,17 @@ func WithTitleFetcher(fetcher TitleFetcher) LinksOption {
 	}
 }
 
+// WithLinkDemoSandbox 注入演示沙盒策略，在演示组织创建、更新或抓取标题时限制目标 URL 仅指向白名单域名。
+func WithLinkDemoSandbox(policy *console.DemoSandboxPolicy) LinksOption {
+	return func(m *linksModule) {
+		m.demoSandbox = policy
+	}
+}
+
 type linksModule struct {
 	store        LinkStore
 	titleFetcher TitleFetcher
+	demoSandbox  *console.DemoSandboxPolicy
 }
 
 // NewLinksModule 构造核心短链 CRUD 管理模块（/api/v1/links*，同时支持会话与 API Key 鉴权）。
@@ -117,6 +126,7 @@ func (m *linksModule) RegisterRoutes(r console.RouteRegistrar) {
 		store:            m.store,
 		admin:            m.store,
 		titleFetcher:     m.titleFetcher,
+		demoSandbox:      m.demoSandbox,
 		authz:            r.Authorizer,
 		analyticsEnabled: r.HasModule != nil && r.HasModule(console.ModuleAnalytics),
 		shutdownCh:       r.ShutdownCh,

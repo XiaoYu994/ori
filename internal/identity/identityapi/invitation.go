@@ -29,14 +29,16 @@ type invitationHandler struct {
 	logger      *slog.Logger
 	sessions    console.SessionManager
 	invitations InvitationStore
+	demoSandbox *console.DemoSandboxPolicy
 	maxOwned    int
 }
 
-func newInvitationHandler(logger *slog.Logger, sessions console.SessionManager, invitations InvitationStore) *invitationHandler {
+func newInvitationHandler(logger *slog.Logger, sessions console.SessionManager, invitations InvitationStore, demoSandbox *console.DemoSandboxPolicy) *invitationHandler {
 	return &invitationHandler{
 		logger:      logger,
 		sessions:    sessions,
 		invitations: invitations,
+		demoSandbox: demoSandbox,
 		maxOwned:    identity.DefaultMaxOwnedOrgs,
 	}
 }
@@ -135,6 +137,10 @@ func (h *invitationHandler) handleCreate(w http.ResponseWriter, r *http.Request)
 	logx.SetAction(r.Context(), "invitation.create")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "invitations cannot be sent from demo organizations")
 		return
 	}
 

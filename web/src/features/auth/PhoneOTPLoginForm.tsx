@@ -22,6 +22,7 @@ interface PhoneOTPLoginFormProps {
   sendCodeUrl: string;
   verifyCodeUrl: string;
   returnTo: string;
+  inviteToken?: string;
 }
 
 interface FormErrorState {
@@ -35,6 +36,7 @@ export function PhoneOTPLoginForm({
   sendCodeUrl,
   verifyCodeUrl,
   returnTo,
+  inviteToken,
 }: PhoneOTPLoginFormProps) {
   const navigate = useNavigate();
   const codeInputRef = useRef<HTMLInputElement>(null);
@@ -78,7 +80,11 @@ export function PhoneOTPLoginForm({
     }
     setFormError(null);
     try {
-      const res = await sendOTP.mutateAsync({ url: sendCodeUrl, phone: normalizedPhone });
+      const res = await sendOTP.mutateAsync({
+        url: sendCodeUrl,
+        phone: normalizedPhone,
+        inviteToken,
+      });
       setSentPhone(normalizedPhone);
       setCooldown(Math.max(res.cooldown_seconds, 1));
       setExpiresInSec(res.expires_in);
@@ -134,6 +140,7 @@ export function PhoneOTPLoginForm({
         url: verifyCodeUrl,
         phone: normalizedPhone,
         code: trimmedCode,
+        inviteToken,
       });
       void navigate(returnTo, { replace: true });
     } catch (err) {

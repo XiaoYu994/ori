@@ -225,7 +225,7 @@ describe('ConsoleLayout', () => {
     });
   });
 
-  it('displays dismissible demo mode banner only when auth.demo is true', async () => {
+  it('displays dismissible demo mode banner only for demo persona users', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
       if (url === '/api/v1/capabilities') {
@@ -240,6 +240,15 @@ describe('ConsoleLayout', () => {
           },
           auth: {
             demo: true,
+            demo_personas: [
+              {
+                role: 'owner',
+                name: '演示所有者',
+                email: 'demo-owner@ori.local',
+                description: '完整权限',
+              },
+            ],
+            demo_allowed_hosts: ['go.dev', 'github.com'],
           },
         });
       }
@@ -247,12 +256,29 @@ describe('ConsoleLayout', () => {
     });
 
     const user = userEvent.setup();
-    renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+    const { unmount } = renderWithOrg(<ConsoleLayout />, {
+      orgId: 4,
+      role: 'owner',
+      userEmail: 'demo-owner@ori.local',
+    });
 
     const banner = await screen.findByRole('status');
-    expect(banner).toHaveTextContent('公开演示环境：支持创建短链与完整体验，演示数据会定期重置');
+    expect(banner).toHaveTextContent('公开演示环境：支持创建短链与完整体验');
+    expect(banner).toHaveTextContent('go.dev');
 
     await user.click(screen.getByRole('button', { name: '收起演示提示' }));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    unmount();
+
+    // 真实非演示账号即便在开启 DEMO_MODE 的实例中也不展示演示沙盒重置提示。
+    renderWithOrg(<ConsoleLayout />, {
+      orgId: 1,
+      role: 'owner',
+      userEmail: 'real-owner@example.com',
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: 'Webhooks' })).not.toBeInTheDocument();
+    });
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 

@@ -28,6 +28,7 @@ import (
 	"ori/internal/demo"
 	"ori/internal/identity"
 	"ori/internal/identity/identityapi"
+	"ori/internal/identity/identitypg"
 	"ori/internal/identity/oauth"
 	"ori/internal/link"
 	"ori/internal/link/linkapi"
@@ -153,7 +154,29 @@ func runServe(cliOpts serveCLIOptions) error {
 		store = cachedStore
 		tenantDeleteCache = cachedStore
 	}
-	identityStore := newConfiguredIdentityStore(db, storeFeatures, tenantDeleteCache)
+	inviteOnly := cfg.RegistrationMode == identity.RegistrationModeInviteOnly
+	identityStore := newConfiguredIdentityStore(db, storeFeatures, tenantDeleteCache, identitypg.WithInviteOnlyRegistration(inviteOnly))
+	consoleHost := extractNormalizedURLHost(cfg.PublicURL)
+	publicBaseHost := extractNormalizedURLHost(cfg.PublicBaseURL)
+	var demoSandbox *console.DemoSandboxPolicy
+	if cfg.Demo.Enabled {
+		sandboxHosts := cfg.Demo.AllowedTargetHosts
+		if len(sandboxHosts) == 0 {
+			sandboxHosts = demo.DefaultSandboxTargetHosts()
+		}
+		if consoleHost != "" && consoleHost != publicBaseHost {
+			sandboxHosts = append(append([]string(nil), sandboxHosts...), consoleHost)
+		}
+		demoSandbox = console.NewDemoSandboxPolicy(console.DemoSandboxOptions{
+			OrgExternalIDs:     []string{demo.TeamOrgExternalID, demo.PersonalOrgExternalID},
+			UserEmails:         demo.AllDemoEmails(),
+			AllowedTargetHosts: sandboxHosts,
+		})
+	}
+	var otpLoginGuard identityapi.OTPLoginGuard
+	if inviteOnly {
+		otpLoginGuard = identityStore
+	}
 	var rlRedis redisrl.Scripter
 	var eventSub events.Subscriber
 	if rdb != nil {
@@ -171,7 +194,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		eventSub = broker
 	}
 
-	authMethods, err := initAuthMethods(cfg, identityStore, cliOpts.allowTestHosts, logger)
+	authMethods, err := initAuthMethods(cfg, identityStore, otpLoginGuard, demoSandbox, cliOpts.allowTestHosts, logger)
 	if err != nil {
 		return err
 	}
@@ -182,16 +205,17 @@ func runServe(cliOpts serveCLIOptions) error {
 		modules        []console.Module
 	)
 	titleFetcher := newTitleFetcher(cfg, cliOpts.allowTestHosts)
-	if m := linkapi.NewLinksModule(store, linkapi.WithTitleFetcher(titleFetcher)); m != nil {
+	if m := linkapi.NewLinksModule(store, linkapi.WithTitleFetcher(titleFetcher), linkapi.WithLinkDemoSandbox(demoSandbox)); m != nil {
 		modules = append(modules, m)
 	}
 	var domainOpts []linkapi.DomainsOption
 	if cachedStore != nil {
 		domainOpts = append(domainOpts, linkapi.WithDomainCacheInvalidator(cachedStore))
 	}
+	if demoSandbox != nil {
+		domainOpts = append(domainOpts, linkapi.WithDomainDemoSandbox(demoSandbox))
+	}
 	var reservedHosts []string
-	consoleHost := extractNormalizedURLHost(cfg.PublicURL)
-	publicBaseHost := extractNormalizedURLHost(cfg.PublicBaseURL)
 	if consoleHost != "" {
 		reservedHosts = append(reservedHosts, consoleHost)
 	}
@@ -252,7 +276,7 @@ func runServe(cliOpts serveCLIOptions) error {
 	if m := linkapi.NewTagsModule(pgStore); m != nil {
 		modules = append(modules, m)
 	}
-	if m := bulkimport.NewConsoleModule(bulkImportStore); m != nil {
+	if m := bulkimport.NewConsoleModule(bulkImportStore, bulkimport.WithDemoSandbox(demoSandbox)); m != nil {
 		modules = append(modules, m)
 	}
 	/*
@@ -264,20 +288,26 @@ func runServe(cliOpts serveCLIOptions) error {
 		sessions = identityStore
 		identityBinder = identityStore
 		var orgOpts []identityapi.OrgsOption
+		if inviteOnly {
+			orgOpts = append(orgOpts, identityapi.WithOrgSelfCreateDisabled(true))
+		}
 		if cfg.Demo.Enabled {
-			orgOpts = append(orgOpts, identityapi.WithProtectedOrgExternalIDs(demo.TeamOrgExternalID, demo.PersonalOrgExternalID))
+			orgOpts = append(orgOpts,
+				identityapi.WithProtectedOrgExternalIDs(demo.TeamOrgExternalID, demo.PersonalOrgExternalID),
+				identityapi.WithOrgDemoSandbox(demoSandbox),
+			)
 		}
 		modules = append(modules,
-			identityapi.NewAccountModule(identityStore, identityStore),
+			identityapi.NewAccountModule(identityStore, identityStore, identityapi.WithAccountDemoSandbox(demoSandbox)),
 			identityapi.NewOrgsModule(identityStore, identityStore, orgOpts...),
 			identityapi.NewMembersModule(identityStore),
-			identityapi.NewInvitationsModule(identityStore, identityStore),
+			identityapi.NewInvitationsModule(identityStore, identityStore, identityapi.WithInvitationDemoSandbox(demoSandbox)),
 			identityapi.NewAPIKeysModule(identityStore),
 			auditapi.NewModule(auditStore),
 		)
 	}
 	whStore := webhook.NewStore(db)
-	whModule, err := initWebhooksConsoleModule(cfg, cliOpts.allowTestHosts, whStore, sessions != nil, logger)
+	whModule, err := initWebhooksConsoleModule(cfg, cliOpts.allowTestHosts, whStore, sessions != nil, demoSandbox, logger)
 	if err != nil {
 		return err
 	}
@@ -325,6 +355,8 @@ func runServe(cliOpts serveCLIOptions) error {
 		EmailEnabled:           cfg.EmailEnabled,
 		WebDistDir:             cfg.WebDistDir,
 		PublicBaseURL:          cfg.PublicBaseURL,
+		RegistrationMode:       cfg.RegistrationMode,
+		DemoSandbox:            demoSandbox,
 		TrustProxyHeaders:      cfg.Proxy.TrustHeaders,
 		TrustedProxyCIDRs:      cfg.Proxy.TrustedCIDRs,
 		IPRateLimit:            cfg.IPRateLimit,
@@ -395,7 +427,14 @@ func extractNormalizedURLHost(rawURL string) string {
 /*
 initAuthMethods 按配置初始化已启用的登录方式插件（OIDC / GitHub / 邮箱 OTP / 手机号 OTP）。
 */
-func initAuthMethods(cfg ConsoleConfig, otpStore identityapi.OTPStore, allowTestHosts []string, logger *slog.Logger) ([]console.AuthMethod, error) {
+func initAuthMethods(
+	cfg ConsoleConfig,
+	otpStore identityapi.OTPStore,
+	loginGuard identityapi.OTPLoginGuard,
+	demoSandbox *console.DemoSandboxPolicy,
+	allowTestHosts []string,
+	logger *slog.Logger,
+) ([]console.AuthMethod, error) {
 	var methods []console.AuthMethod
 	if cfg.OIDC.Enabled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -409,7 +448,7 @@ func initAuthMethods(cfg ConsoleConfig, otpStore identityapi.OTPStore, allowTest
 		if err != nil {
 			return nil, fmt.Errorf("init oidc provider: %w", err)
 		}
-		m, err := identityapi.NewOAuthAuthMethod("oidc", provider)
+		m, err := identityapi.NewOAuthAuthMethod("oidc", provider, identityapi.WithOAuthDemoSandbox(demoSandbox))
 		if err != nil {
 			return nil, fmt.Errorf("init oidc auth method: %w", err)
 		}
@@ -425,21 +464,21 @@ func initAuthMethods(cfg ConsoleConfig, otpStore identityapi.OTPStore, allowTest
 		if err != nil {
 			return nil, fmt.Errorf("init github provider: %w", err)
 		}
-		m, err := identityapi.NewOAuthAuthMethod("github", provider)
+		m, err := identityapi.NewOAuthAuthMethod("github", provider, identityapi.WithOAuthDemoSandbox(demoSandbox))
 		if err != nil {
 			return nil, fmt.Errorf("init github auth method: %w", err)
 		}
 		methods = append(methods, m)
 		logger.Info("initialized github auth method")
 	}
-	emailMethod, err := initEmailOTPAuthMethod(cfg.EmailOTP, cfg.SMTP, otpStore, logger)
+	emailMethod, err := initEmailOTPAuthMethod(cfg.EmailOTP, cfg.SMTP, otpStore, loginGuard, demoSandbox, logger)
 	if err != nil {
 		return nil, err
 	}
 	if emailMethod != nil {
 		methods = append(methods, emailMethod)
 	}
-	phoneMethod, err := initPhoneOTPAuthMethod(cfg.PhoneOTP, otpStore, allowTestHosts, logger)
+	phoneMethod, err := initPhoneOTPAuthMethod(cfg.PhoneOTP, otpStore, loginGuard, demoSandbox, allowTestHosts, logger)
 	if err != nil {
 		return nil, err
 	}

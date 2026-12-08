@@ -97,6 +97,10 @@ func (h *linkHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) && !h.demoSandbox.AllowsTargetURL(l.URL) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo sandbox only allows target URLs on allowlisted showcase domains")
+		return
+	}
 	l.TenantID = p.Tenant.ID
 	if p.ActorKind == identity.ActorUser && p.ActorID > 0 {
 		uid := p.ActorID

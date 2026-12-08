@@ -67,6 +67,7 @@ components:
         - CANNOT_REVOKE_CURRENT_SESSION
         - CONFLICT
         - CSRF_REJECTED
+        - DEMO_SANDBOX_RESTRICTED
         - DOMAIN_CONFLICT
         - DOMAIN_IN_USE
         - DOMAIN_LIMIT_EXCEEDED
@@ -136,6 +137,7 @@ components:
         - PAYLOAD_TOO_LARGE
         - PROVIDER_UNAVAILABLE
         - RATE_LIMIT_EXCEEDED
+        - REGISTRATION_CLOSED
         - REQUEST_TIMEOUT
         - SERVICE_OVERLOADED
         - SESSION_NOT_FOUND
@@ -309,7 +311,7 @@ components:
           type: string
     AuthCapabilities:
       type: object
-      required: [demo]
+      required: [demo, allow_org_create]
       additionalProperties: false
       properties:
         demo:
@@ -318,6 +320,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DemoPersonaDescriptor"
+        demo_allowed_hosts:
+          type: array
+          items:
+            type: string
+        registration_mode:
+          type: string
+          enum: [open, invite_only]
+        allow_org_create:
+          type: boolean
     CapabilitiesResponse:
       type: object
       required: [auth_methods, features]
@@ -419,6 +430,8 @@ components:
         email:
           type: string
           maxLength: 254
+        invite_token:
+          type: string
     VerifyEmailOTPRequest:
       type: object
       required: [email, code]
@@ -429,12 +442,16 @@ components:
           maxLength: 254
         code:
           type: string
+        invite_token:
+          type: string
     SendPhoneOTPRequest:
       type: object
       required: [phone]
       additionalProperties: false
       properties:
         phone:
+          type: string
+        invite_token:
           type: string
     VerifyPhoneOTPRequest:
       type: object
@@ -444,6 +461,8 @@ components:
         phone:
           type: string
         code:
+          type: string
+        invite_token:
           type: string
     UpdateAccountProfileRequest:
       type: object

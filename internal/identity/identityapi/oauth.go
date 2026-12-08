@@ -53,11 +53,22 @@ type OAuthAuthMethod struct {
 	cookieName   string
 	client       OAuthClient
 	flowKey      []byte
+	demoSandbox  *console.DemoSandboxPolicy
 	now          func() time.Time
 }
 
+// OAuthOption 配置跳转型 OAuth/OIDC 登录插件的可选安全策略。
+type OAuthOption func(*OAuthAuthMethod)
+
+// WithOAuthDemoSandbox 注入演示沙盒策略，禁止演示账号发起外部身份绑定。
+func WithOAuthDemoSandbox(policy *console.DemoSandboxPolicy) OAuthOption {
+	return func(m *OAuthAuthMethod) {
+		m.demoSandbox = policy
+	}
+}
+
 // NewOAuthAuthMethod 为给定 OAuthClient 构造跳转型登录插件，路由统一落在 /api/v1/auth/{id}/login·link·callback。
-func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error) {
+func NewOAuthAuthMethod(id string, client OAuthClient, opts ...OAuthOption) (*OAuthAuthMethod, error) {
 	if !console.ValidAuthMethodID(id) {
 		return nil, fmt.Errorf("oauth auth method: invalid id %q", id)
 	}
@@ -76,7 +87,7 @@ func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error)
 	h.Write(rawKey)
 	key := h.Sum(nil)
 	base := console.APIV1Prefix + "/auth/" + id
-	return &OAuthAuthMethod{
+	m := &OAuthAuthMethod{
 		id:           id,
 		loginPath:    base + "/login",
 		linkPath:     base + "/link",
@@ -85,7 +96,13 @@ func NewOAuthAuthMethod(id string, client OAuthClient) (*OAuthAuthMethod, error)
 		client:       client,
 		flowKey:      key,
 		now:          time.Now,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m, nil
 }
 
 // Descriptor 返回下发给前端的能力描述，包含跳转登录入口与已登录绑定入口路径。
@@ -187,6 +204,10 @@ func (m *OAuthAuthMethod) handleLink(w http.ResponseWriter, r *http.Request, log
 	logx.AddAttrs(r.Context(), slog.String("provider", m.id))
 	info, ok := console.SessionInfoOrInternalError(logger, w, r)
 	if !ok {
+		return
+	}
+	if m.demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(logger, w, r, "demo accounts cannot bind external identities")
 		return
 	}
 
@@ -318,6 +339,7 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 	issuer.IssueSession(w, r, id, console.IssueSessionOptions{
 		SecureCookie: spec.secure,
 		ReturnTo:     flow.ReturnTo,
+		ProviderID:   m.id,
 	})
 }
 

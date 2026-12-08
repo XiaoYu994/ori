@@ -121,9 +121,20 @@ function parseAuthErrorBanner(searchParams: URLSearchParams): string | null {
       return `${provider} 服务暂时不可用，请稍后重试或改用其他登录方式。`;
     case 'auth_failed':
       return `${provider} 身份验证未通过，请重试。`;
+    case 'registration_closed':
+      return '当前暂未开放公开注册，仅限已有账号或受邀用户登录。';
     default:
       return `${provider} 登录失败，请重试或改用其他方式。`;
   }
+}
+
+function extractInviteTokenFromReturnTo(returnTo: string): string | undefined {
+  if (!returnTo.startsWith(`${ROUTE_PATTERNS.invitationAccept}?`)) {
+    return undefined;
+  }
+  const query = returnTo.slice(returnTo.indexOf('?') + 1);
+  const tok = new URLSearchParams(query).get('token')?.trim();
+  return tok || undefined;
 }
 
 export function LoginPage() {
@@ -161,6 +172,10 @@ export function LoginPage() {
   const demoMethods = authMethods.filter(isDemoMethod);
   const demoEnabled = Boolean(capabilities?.auth?.demo) || demoMethods.length > 0;
   const demoLoginUrl = demoMethods[0]?.login_url;
+  const isInviteOnly = capabilities?.auth?.registration_mode === 'invite_only';
+  const inviteToken = extractInviteTokenFromReturnTo(returnTo);
+  const isInvitationReturn = returnTo.startsWith(ROUTE_PATTERNS.invitationAccept);
+  const promoteDemoFirst = isInviteOnly && demoEnabled && !isInvitationReturn;
   const hasEmailOTP = emailOTPMethods.length > 0;
   const hasPhoneOTP = phoneOTPMethods.length > 0;
   const hasBothOTP = hasEmailOTP && hasPhoneOTP;
@@ -254,10 +269,21 @@ export function LoginPage() {
                 </div>
               )}
 
-              {returnTo.startsWith(ROUTE_PATTERNS.invitationAccept) && (
+              {isInvitationReturn && (
                 <div className="flex items-start gap-2 rounded-lg border-[1.25px] border-ink bg-hl-mint/40 px-3 py-2.5 text-xs font-medium text-ink">
                   <MailCheck className="mt-0.5 size-3.5 shrink-0" />
                   <span>登录后将自动返回继续处理你的组织邀请。</span>
+                </div>
+              )}
+
+              {!isInvitationReturn && isInviteOnly && (
+                <div className="flex items-start gap-2 rounded-lg border-[1.25px] border-ink/75 bg-paper-warm px-3 py-2 text-xs text-ink-secondary">
+                  <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-ink" />
+                  <span>
+                    {demoEnabled
+                      ? '当前工作台仅限已有账号或受邀用户登录；欢迎直接点击下方演示账号一键体验。'
+                      : '当前工作台暂未开放公开注册，仅限已有账号或受邀用户登录。'}
+                  </span>
                 </div>
               )}
 
@@ -285,6 +311,28 @@ export function LoginPage() {
 
               {!checkingSession && hasInteractiveMethod && (
                 <div className="space-y-4">
+                  {promoteDemoFirst && (
+                    <>
+                      <DemoLoginSection
+                        loginUrl={demoLoginUrl}
+                        personas={capabilities?.auth?.demo_personas}
+                        onLoggedIn={() => void navigate(returnTo, { replace: true })}
+                      />
+                      {hasStandardInteractiveMethod && (
+                        <div className="relative py-0.5">
+                          <div className="absolute inset-0 flex items-center" aria-hidden="true">
+                            <span className="w-full border-t border-dashed border-ink/30" />
+                          </div>
+                          <div className="relative flex justify-center text-xs">
+                            <span className="bg-card px-2.5 text-muted-foreground">
+                              已有账号或受邀用户登录
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
                   {hasOTPMethod && (
                     <div className="space-y-4">
                       {hasBothOTP && (
@@ -345,6 +393,7 @@ export function LoginPage() {
                               sendCodeUrl={method.send_code_url}
                               verifyCodeUrl={method.verify_code_url}
                               returnTo={returnTo}
+                              inviteToken={inviteToken}
                             />
                           ))}
 
@@ -357,6 +406,7 @@ export function LoginPage() {
                               sendCodeUrl={method.send_code_url}
                               verifyCodeUrl={method.verify_code_url}
                               returnTo={returnTo}
+                              inviteToken={inviteToken}
                             />
                           ))}
                       </div>
@@ -410,7 +460,7 @@ export function LoginPage() {
                     </div>
                   )}
 
-                  {demoEnabled && hasStandardInteractiveMethod && (
+                  {demoEnabled && !promoteDemoFirst && hasStandardInteractiveMethod && (
                     <div className="relative py-0.5">
                       <div className="absolute inset-0 flex items-center" aria-hidden="true">
                         <span className="w-full border-t border-dashed border-ink/30" />
@@ -421,7 +471,7 @@ export function LoginPage() {
                     </div>
                   )}
 
-                  {demoEnabled && (
+                  {demoEnabled && !promoteDemoFirst && (
                     <DemoLoginSection
                       loginUrl={demoLoginUrl}
                       personas={capabilities?.auth?.demo_personas}

@@ -28,7 +28,8 @@ func (h *linkHandler) handleFetchTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logx.SetAction(r.Context(), "link.fetch_title")
-	if _, ok := console.PrincipalOrInternalError(h.logger, w, r); !ok {
+	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
+	if !ok {
 		return
 	}
 
@@ -52,6 +53,10 @@ func (h *linkHandler) handleFetchTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logx.AddAttrs(r.Context(), slog.String("dest_host", logx.URLHost(validURL)))
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) && !h.demoSandbox.AllowsTargetURL(validURL) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo sandbox only allows target URLs on allowlisted showcase domains")
+		return
+	}
 
 	title := ""
 	if h.titleFetcher != nil {

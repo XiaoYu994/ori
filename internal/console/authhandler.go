@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"ori/internal/audit"
@@ -208,8 +210,15 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 	}
 
 	auditCtx := audit.WithMeta(WithRequestSessionMeta(r), audit.SystemMeta(httpx.RequestIDFrom(r.Context())))
+	if inviteToken := resolveRegistrationInviteToken(opts.InviteToken, returnTo); inviteToken != "" {
+		auditCtx = identity.WithRegistrationInviteToken(auditCtx, inviteToken)
+	}
 	issued, err := h.sessions.CreateSessionForIdentity(auditCtx, id, h.sessionTTL)
 	if err != nil {
+		if errors.Is(err, identity.ErrRegistrationClosed) && opts.ProviderID != "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+			http.Redirect(w, r, loginRegistrationClosedURL(opts.ProviderID, returnTo), http.StatusFound)
+			return
+		}
 		WriteMappedError(h.logger, w, r, "create session", err)
 		return
 	}
@@ -325,4 +334,30 @@ func (h *authHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:     info.ExpiresAt.UTC(),
 		Organizations: orgs,
 	})
+}
+
+func resolveRegistrationInviteToken(explicitToken, returnTo string) string {
+	if tok := strings.TrimSpace(explicitToken); tok != "" {
+		return tok
+	}
+	if !strings.HasPrefix(returnTo, "/invitations/accept?") {
+		return ""
+	}
+	parsed, err := url.Parse(returnTo)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(parsed.Query().Get("token"))
+}
+
+func loginRegistrationClosedURL(providerID, returnTo string) string {
+	q := url.Values{}
+	q.Set("auth_error", "registration_closed")
+	if providerID != "" {
+		q.Set("provider", providerID)
+	}
+	if safe, ok := ValidateReturnTo(returnTo); ok && safe != "" {
+		q.Set("return_to", safe)
+	}
+	return "/login?" + q.Encode()
 }

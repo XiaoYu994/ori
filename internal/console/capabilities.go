@@ -3,6 +3,7 @@ package console
 import (
 	"net/http"
 
+	"ori/internal/identity"
 	"ori/internal/platform/httpx"
 )
 
@@ -19,8 +20,11 @@ type featureCapabilities struct {
 }
 
 type authCapabilities struct {
-	Demo         bool                    `json:"demo"`
-	DemoPersonas []DemoPersonaDescriptor `json:"demo_personas,omitempty"`
+	Demo             bool                    `json:"demo"`
+	DemoPersonas     []DemoPersonaDescriptor `json:"demo_personas,omitempty"`
+	DemoAllowedHosts []string                `json:"demo_allowed_hosts,omitempty"`
+	RegistrationMode string                  `json:"registration_mode,omitempty"`
+	AllowOrgCreate   bool                    `json:"allow_org_create"`
 }
 
 /*
@@ -43,6 +47,15 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	if s.auth != nil {
 		methods = s.auth.descriptors()
 		authCaps = s.auth.authCapabilities()
+	}
+	regMode := s.registrationMode
+	if regMode == "" {
+		regMode = identity.RegistrationModeOpen
+	}
+	authCaps.RegistrationMode = regMode
+	authCaps.AllowOrgCreate = regMode != identity.RegistrationModeInviteOnly
+	if authCaps.Demo && s.demoSandbox != nil {
+		authCaps.DemoAllowedHosts = s.demoSandbox.AllowedHosts()
 	}
 	httpx.WriteJSON(s.logger, r.Context(), w, http.StatusOK, capabilitiesResponse{
 		AuthMethods: methods,

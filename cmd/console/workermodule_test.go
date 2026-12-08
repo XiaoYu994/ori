@@ -640,12 +640,12 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 func TestInitOTPAuthMethods(t *testing.T) {
 	store := stubOTPConsoleStore{}
 
-	m, err := initPhoneOTPAuthMethod(PhoneOTPConfig{}, store, nil, nil)
+	m, err := initPhoneOTPAuthMethod(PhoneOTPConfig{}, store, nil, nil, nil, nil)
 	if err != nil || m != nil {
 		t.Fatalf("disabled initPhoneOTPAuthMethod = (%v, %v), want (nil, nil)", m, err)
 	}
 
-	m, err = initPhoneOTPAuthMethod(PhoneOTPConfig{Provider: sms.ProviderLog}, store, nil, nil)
+	m, err = initPhoneOTPAuthMethod(PhoneOTPConfig{Provider: sms.ProviderLog}, store, nil, nil, nil, nil)
 	if err != nil || m == nil || m.Descriptor().Kind != console.AuthFlowPhoneOTP {
 		t.Fatalf("log initPhoneOTPAuthMethod = (%v, %v)", m, err)
 	}
@@ -654,7 +654,7 @@ func TestInitOTPAuthMethods(t *testing.T) {
 	if _, err := initPhoneOTPAuthMethod(PhoneOTPConfig{
 		Provider:   sms.ProviderWebhook,
 		WebhookURL: "http://127.0.0.1:18092/sms",
-	}, store, nil, nil); err == nil {
+	}, store, nil, nil, nil, nil); err == nil {
 		t.Fatal("webhook loopback without allowlist = nil, want error")
 	}
 
@@ -662,22 +662,22 @@ func TestInitOTPAuthMethods(t *testing.T) {
 	m, err = initPhoneOTPAuthMethod(PhoneOTPConfig{
 		Provider:   sms.ProviderWebhook,
 		WebhookURL: "http://127.0.0.1:18092/sms",
-	}, store, []string{"127.0.0.1:18092"}, nil)
+	}, store, nil, nil, []string{"127.0.0.1:18092"}, nil)
 	if err != nil || m == nil || m.Descriptor().SendCodeURL != "/api/v1/auth/phone/send-code" {
 		t.Fatalf("webhook with allowlist = (%v, %v)", m, err)
 	}
 
-	em, err := initEmailOTPAuthMethod(EmailOTPConfig{}, mailer.SMTPConfig{}, store, nil)
+	em, err := initEmailOTPAuthMethod(EmailOTPConfig{}, mailer.SMTPConfig{}, store, nil, nil, nil)
 	if err != nil || em != nil {
 		t.Fatalf("disabled initEmailOTPAuthMethod = (%v, %v), want (nil, nil)", em, err)
 	}
 
-	em, err = initEmailOTPAuthMethod(EmailOTPConfig{Provider: mailer.ProviderLog}, mailer.SMTPConfig{}, store, nil)
+	em, err = initEmailOTPAuthMethod(EmailOTPConfig{Provider: mailer.ProviderLog}, mailer.SMTPConfig{}, store, nil, nil, nil)
 	if err != nil || em == nil || em.Descriptor().Kind != console.AuthFlowEmailOTP {
 		t.Fatalf("log initEmailOTPAuthMethod = (%v, %v)", em, err)
 	}
 
-	if _, err := initEmailOTPAuthMethod(EmailOTPConfig{Provider: mailer.ProviderSMTP}, mailer.SMTPConfig{}, store, nil); err == nil {
+	if _, err := initEmailOTPAuthMethod(EmailOTPConfig{Provider: mailer.ProviderSMTP}, mailer.SMTPConfig{}, store, nil, nil, nil); err == nil {
 		t.Fatal("email otp smtp without host = nil, want error")
 	}
 
@@ -685,7 +685,7 @@ func TestInitOTPAuthMethods(t *testing.T) {
 		Host: "smtp.example.com",
 		Port: 587,
 		From: "noreply@example.com",
-	}, store, nil)
+	}, store, nil, nil, nil)
 	if err != nil || em == nil || em.Descriptor().SendCodeURL != "/api/v1/auth/email/send-code" {
 		t.Fatalf("smtp initEmailOTPAuthMethod = (%v, %v)", em, err)
 	}

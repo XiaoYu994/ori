@@ -68,12 +68,20 @@ func WithDomainCNAMETarget(target string) DomainsOption {
 	}
 }
 
+// WithDomainDemoSandbox 注入演示沙盒策略，禁止在演示组织内绑定新的自定义品牌域名。
+func WithDomainDemoSandbox(policy *console.DemoSandboxPolicy) DomainsOption {
+	return func(m *domainsModule) {
+		m.demoSandbox = policy
+	}
+}
+
 type domainsModule struct {
 	store         DomainStore
 	cache         DomainCacheInvalidator
 	reservedHosts map[string]struct{}
 	maxPerTenant  int
 	cnameTarget   string
+	demoSandbox   *console.DemoSandboxPolicy
 }
 
 // NewDomainsModule 构造自定义品牌域名管理 HTTP 模块（/api/v1/domains*）。
@@ -106,6 +114,7 @@ func (m *domainsModule) RegisterRoutes(r console.RouteRegistrar) {
 		reservedHosts: m.reservedHosts,
 		maxPerTenant:  m.maxPerTenant,
 		cnameTarget:   m.cnameTarget,
+		demoSandbox:   m.demoSandbox,
 	}
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/domains", r.Console(identity.PermLinksRead, h.handleList))
 	r.Mux.Handle("POST "+console.APIV1Prefix+"/domains", r.UserConsole(identity.PermDomainsWrite, console.WrapModuleIdempotency(r, console.IdempotencyScopeTenant, "POST "+console.APIV1Prefix+"/domains", h.handleCreate)))
@@ -120,6 +129,7 @@ type domainHandler struct {
 	reservedHosts map[string]struct{}
 	maxPerTenant  int
 	cnameTarget   string
+	demoSandbox   *console.DemoSandboxPolicy
 }
 
 type createDomainRequest struct {
@@ -191,6 +201,10 @@ func (h *domainHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	logx.SetAction(r.Context(), "domain.create")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "custom domains cannot be bound in demo organizations")
 		return
 	}
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)

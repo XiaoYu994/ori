@@ -5,19 +5,23 @@ import { Button } from './ui/button';
 
 interface DemoModeBannerProps {
   className?: string;
+  allowedHosts?: string[];
 }
 
 /*
   公开演示模式提示横幅：
   当服务端开启 DEMO_MODE=true 时在工作台顶部提示访客支持创建短链与完整体验，
-  并说明数据会定期自动重置、请勿提交真实敏感信息；可在当前页面手动收起。
+  存在沙盒白名单时一并说明仅允许指向示例白名单域名，且数据定期自动重置；可在当前页面手动收起。
 */
-export function DemoModeBanner({ className }: DemoModeBannerProps) {
+export function DemoModeBanner({ className, allowedHosts }: DemoModeBannerProps) {
   const [dismissed, setDismissed] = useState(false);
 
   if (dismissed) {
     return null;
   }
+
+  const hostExamples =
+    allowedHosts && allowedHosts.length > 0 ? allowedHosts.slice(0, 4).join('、') : '';
 
   return (
     <div
@@ -30,7 +34,9 @@ export function DemoModeBanner({ className }: DemoModeBannerProps) {
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <Sparkles className="size-4 shrink-0 text-ink" />
         <p className="min-w-0 font-medium leading-relaxed">
-          公开演示环境：支持创建短链与完整体验，演示数据会定期重置，请勿提交真实敏感信息。
+          {hostExamples
+            ? `公开演示环境：支持创建短链与完整体验（沙盒仅开放 ${hostExamples} 等 ${allowedHosts?.length ?? 0} 个示例白名单站点），演示数据会定期重置。`
+            : '公开演示环境：支持创建短链与完整体验，演示数据会定期重置，请勿提交真实敏感信息。'}
         </p>
       </div>
       <Button

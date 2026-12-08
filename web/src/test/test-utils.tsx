@@ -11,6 +11,7 @@ interface RenderWithOrgOptions {
   role?: Role;
   orgId?: number;
   orgName?: string;
+  userEmail?: string;
   linkUsage?: number;
   linkQuota?: number;
   route?: string;
@@ -20,6 +21,7 @@ export function renderWithOrg(ui: ReactElement, opts: RenderWithOrgOptions = {})
   const orgId = opts.orgId ?? 1;
   const role = opts.role ?? 'owner';
   const orgName = opts.orgName ?? 'Acme';
+  const userEmail = opts.userEmail ?? 'alice@example.com';
   const linkUsage = opts.linkUsage ?? 3;
   const linkQuota = opts.linkQuota ?? 1000;
 
@@ -31,7 +33,7 @@ export function renderWithOrg(ui: ReactElement, opts: RenderWithOrgOptions = {})
   });
 
   const ctxValue: OrgContextValue = {
-    user: { id: 7, email: 'alice@example.com', name: 'Alice' },
+    user: { id: 7, email: userEmail, name: 'Alice' },
     org: { id: orgId, name: orgName, role, link_usage: linkUsage, link_quota: linkQuota },
     organizations: [
       { id: orgId, name: orgName, role, link_usage: linkUsage, link_quota: linkQuota },

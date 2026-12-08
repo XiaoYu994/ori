@@ -90,6 +90,29 @@ WHERE i.email IS NOT NULL
 ORDER BY i.id
 FOR UPDATE OF i`
 
+	// 沿部分索引判断指定邮箱是否存在尚未过期、未撤销、未取代且属于活跃组织的待兑现邀请。
+	hasPendingEmailInvitationSQL = `SELECT EXISTS (
+    SELECT 1
+    FROM invitations i
+    WHERE i.email IS NOT NULL
+      AND i.email = $1
+      AND i.accepted_at IS NULL
+      AND i.revoked_at IS NULL
+      AND i.superseded_at IS NULL
+      AND (i.expires_at IS NULL OR i.expires_at > now())
+      AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = i.tenant_id AND t.deleted_at IS NULL)
+)`
+
+	// 按 token_hash 查验直兑邀请令牌是否仍处于待兑现且未过期的有效态，并返回可选绑定邮箱。
+	findPendingInvitationEmailByTokenHashSQL = `SELECT i.email
+FROM invitations i
+JOIN tenants t ON t.id = i.tenant_id AND t.deleted_at IS NULL
+WHERE i.token_hash = $1
+  AND i.accepted_at IS NULL
+  AND i.revoked_at IS NULL
+  AND i.superseded_at IS NULL
+  AND (i.expires_at IS NULL OR i.expires_at > now())`
+
 	markInvitationAcceptedSQL = `UPDATE invitations
 SET accepted_at = now(),
     accepted_by = $1
@@ -210,7 +233,7 @@ func (s *Store) CreateSessionForIdentity(ctx context.Context, id identity.Extern
 func (s *Store) createSessionForIdentityTx(ctx context.Context, id identity.ExternalIdentity, token string, hash []byte, ttl time.Duration) (identity.IssuedSession, error) {
 	var out identity.IssuedSession
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
-		user, err := upsertExternalUserTx(ctx, tx, id)
+		user, err := upsertExternalUserTx(ctx, tx, id, s.inviteOnly)
 		if err != nil {
 			return err
 		}
@@ -251,7 +274,7 @@ func (s *Store) createSessionForIdentityTx(ctx context.Context, id identity.Exte
 	return out, nil
 }
 
-func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity) (identity.User, error) {
+func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity, inviteOnly bool) (identity.User, error) {
 	var existingUserID int64
 	findErr := tx.QueryRowContext(ctx, findIdentityUserIDSQL, id.Issuer, id.Subject).Scan(&existingUserID)
 	switch {
@@ -291,7 +314,7 @@ func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalI
 				case checkErr == nil:
 					return linkExternalIdentityTx(ctx, tx, verifiedUserID, id)
 				case errors.Is(checkErr, sql.ErrNoRows):
-					return insertExternalUserTx(ctx, tx, id)
+					return insertExternalUserWithPolicyTx(ctx, tx, id, inviteOnly)
 				default:
 					return identity.User{}, fmt.Errorf("create session for identity: verify locked user email: %w", checkErr)
 				}
@@ -299,11 +322,112 @@ func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalI
 				return identity.User{}, fmt.Errorf("create session for identity: find verified user: %w", vErr)
 			}
 		}
-		return insertExternalUserTx(ctx, tx, id)
+		return insertExternalUserWithPolicyTx(ctx, tx, id, inviteOnly)
 
 	default:
 		return identity.User{}, fmt.Errorf("create session for identity: find identity: %w", findErr)
 	}
+}
+
+func insertExternalUserWithPolicyTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity, inviteOnly bool) (identity.User, error) {
+	if inviteOnly {
+		allowed, err := hasValidRegistrationInviteTx(ctx, tx, id.Email, id.EmailVerified, identity.RegistrationInviteTokenFrom(ctx))
+		if err != nil {
+			return identity.User{}, err
+		}
+		if !allowed {
+			return identity.User{}, identity.ErrRegistrationClosed
+		}
+	}
+	return insertExternalUserTx(ctx, tx, id)
+}
+
+func hasValidRegistrationInviteTx(ctx context.Context, tx *sql.Tx, email string, emailVerified bool, inviteToken string) (bool, error) {
+	if emailVerified && email != "" {
+		var ok bool
+		if err := tx.QueryRowContext(ctx, hasPendingEmailInvitationSQL, email).Scan(&ok); err != nil {
+			return false, fmt.Errorf("check pending email invitation: %w", err)
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	if identity.InvitationToken.Valid(inviteToken) {
+		var invEmail sql.NullString
+		err := tx.QueryRowContext(ctx, findPendingInvitationEmailByTokenHashSQL, identity.HashToken(inviteToken)).Scan(&invEmail)
+		switch {
+		case err == nil:
+			if !invEmail.Valid || invEmail.String == "" {
+				return true, nil
+			}
+			if emailVerified && email == invEmail.String {
+				return true, nil
+			}
+		case !errors.Is(err, sql.ErrNoRows):
+			return false, fmt.Errorf("check pending token invitation: %w", err)
+		}
+	}
+	return false, nil
+}
+
+/*
+CanSendLoginOTP 在 invite_only 模式下于生成验证码挑战与发信前核验目标是否具备登录/注册资格：
+已有同凭据用户、已有同已验证邮箱用户（供 Email OTP 挂载）或存在对应待兑现邀请时返回 true；
+未开启 invite_only 时直接返回 true。
+*/
+func (s *Store) CanSendLoginOTP(ctx context.Context, channel identity.OTPChannel, target, inviteToken string) (bool, error) {
+	if !s.inviteOnly {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var allowed bool
+	err := s.withTx(ctx, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
+		var issuer string
+		switch channel {
+		case identity.OTPChannelEmail:
+			issuer = identity.EmailIssuer
+		case identity.OTPChannelPhone:
+			issuer = identity.PhoneIssuer
+		default:
+			return fmt.Errorf("check login otp: invalid channel %q", channel)
+		}
+		var existingUserID int64
+		if err := tx.QueryRowContext(ctx, findIdentityUserIDSQL, issuer, target).Scan(&existingUserID); err == nil {
+			allowed = true
+			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("check otp identity: %w", err)
+		}
+
+		if channel == identity.OTPChannelEmail {
+			var verifiedUserID int64
+			if err := tx.QueryRowContext(ctx, findVerifiedUserByEmailSQL, target).Scan(&verifiedUserID); err == nil {
+				allowed = true
+				return nil
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("check otp verified email: %w", err)
+			}
+			ok, err := hasValidRegistrationInviteTx(ctx, tx, target, true, inviteToken)
+			if err != nil {
+				return err
+			}
+			allowed = ok
+			return nil
+		}
+
+		ok, err := hasValidRegistrationInviteTx(ctx, tx, "", false, inviteToken)
+		if err != nil {
+			return err
+		}
+		allowed = ok
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return allowed, nil
 }
 
 func updateUserProfileTx(ctx context.Context, tx *sql.Tx, userID int64, id identity.ExternalIdentity) (identity.User, error) {

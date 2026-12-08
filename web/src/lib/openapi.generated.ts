@@ -3347,6 +3347,7 @@ export interface components {
       | 'CANNOT_REVOKE_CURRENT_SESSION'
       | 'CONFLICT'
       | 'CSRF_REJECTED'
+      | 'DEMO_SANDBOX_RESTRICTED'
       | 'DOMAIN_CONFLICT'
       | 'DOMAIN_IN_USE'
       | 'DOMAIN_LIMIT_EXCEEDED'
@@ -3416,6 +3417,7 @@ export interface components {
       | 'PAYLOAD_TOO_LARGE'
       | 'PROVIDER_UNAVAILABLE'
       | 'RATE_LIMIT_EXCEEDED'
+      | 'REGISTRATION_CLOSED'
       | 'REQUEST_TIMEOUT'
       | 'SERVICE_OVERLOADED'
       | 'SESSION_NOT_FOUND'
@@ -3543,6 +3545,10 @@ export interface components {
     AuthCapabilities: {
       demo: boolean;
       demo_personas?: components['schemas']['DemoPersonaDescriptor'][];
+      demo_allowed_hosts?: string[];
+      /** @enum {string} */
+      registration_mode?: 'open' | 'invite_only';
+      allow_org_create: boolean;
     };
     CapabilitiesResponse: {
       auth_methods: components['schemas']['AuthMethodDescriptor'][];
@@ -3590,17 +3596,21 @@ export interface components {
     };
     SendEmailOTPRequest: {
       email: string;
+      invite_token?: string;
     };
     VerifyEmailOTPRequest: {
       email: string;
       code: string;
+      invite_token?: string;
     };
     SendPhoneOTPRequest: {
       phone: string;
+      invite_token?: string;
     };
     VerifyPhoneOTPRequest: {
       phone: string;
       code: string;
+      invite_token?: string;
     };
     UpdateAccountProfileRequest: {
       name: string;

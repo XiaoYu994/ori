@@ -24,6 +24,8 @@ provider 为空时返回 nil，表示关闭手机号验证码登录。
 func initPhoneOTPAuthMethod(
 	cfg PhoneOTPConfig,
 	store identityapi.OTPStore,
+	loginGuard identityapi.OTPLoginGuard,
+	demoSandbox *console.DemoSandboxPolicy,
 	allowTestHosts []string,
 	logger *slog.Logger,
 ) (console.AuthMethod, error) {
@@ -58,6 +60,8 @@ func initPhoneOTPAuthMethod(
 	method, err := identityapi.NewPhoneOTPAuthMethod("phone", identityapi.PhoneOTPOptions{
 		Store:         store,
 		Sender:        sender,
+		LoginGuard:    loginGuard,
+		DemoSandbox:   demoSandbox,
 		TTL:           cfg.TTL,
 		Cooldown:      cfg.Cooldown,
 		MaxPerHour:    cfg.MaxPerHour,
@@ -81,6 +85,8 @@ func initEmailOTPAuthMethod(
 	cfg EmailOTPConfig,
 	smtpCfg mailer.SMTPConfig,
 	store identityapi.OTPStore,
+	loginGuard identityapi.OTPLoginGuard,
+	demoSandbox *console.DemoSandboxPolicy,
 	logger *slog.Logger,
 ) (console.AuthMethod, error) {
 	if !cfg.Enabled() {
@@ -108,6 +114,8 @@ func initEmailOTPAuthMethod(
 	method, err := identityapi.NewEmailOTPAuthMethod("email", identityapi.EmailOTPOptions{
 		Store:         store,
 		Sender:        sender,
+		LoginGuard:    loginGuard,
+		DemoSandbox:   demoSandbox,
 		TTL:           cfg.TTL,
 		Cooldown:      cfg.Cooldown,
 		MaxPerHour:    cfg.MaxPerHour,

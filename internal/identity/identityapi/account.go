@@ -36,14 +36,16 @@ accountHandler 承接纯用户级账号治理 API（/api/v1/account/*），
 不依赖 X-Org-ID 也不受组织 RBAC 限制，仅认唯一 ori_session 会话 Cookie。
 */
 type accountHandler struct {
-	logger *slog.Logger
-	store  AccountStore
+	logger      *slog.Logger
+	store       AccountStore
+	demoSandbox *console.DemoSandboxPolicy
 }
 
-func newAccountHandler(logger *slog.Logger, store AccountStore) *accountHandler {
+func newAccountHandler(logger *slog.Logger, store AccountStore, demoSandbox *console.DemoSandboxPolicy) *accountHandler {
 	return &accountHandler{
-		logger: logger,
-		store:  store,
+		logger:      logger,
+		store:       store,
+		demoSandbox: demoSandbox,
 	}
 }
 
@@ -96,6 +98,10 @@ func (h *accountHandler) handleUpdateProfile(w http.ResponseWriter, r *http.Requ
 	logx.SetAction(r.Context(), "account.update_profile")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo accounts cannot update profile")
 		return
 	}
 	logx.SetResource(r.Context(), "user", strconv.FormatInt(info.User.ID, 10))
@@ -165,6 +171,10 @@ func (h *accountHandler) handleUnlinkIdentity(w http.ResponseWriter, r *http.Req
 	logx.SetAction(r.Context(), "account.unlink_identity")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo accounts cannot unlink login identities")
 		return
 	}
 
@@ -245,6 +255,10 @@ func (h *accountHandler) handleRevokeSession(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo accounts cannot revoke other visitor sessions")
+		return
+	}
 
 	sessionID, ok := console.ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
@@ -277,6 +291,10 @@ func (h *accountHandler) handleRevokeOtherSessions(w http.ResponseWriter, r *htt
 	logx.SetAction(r.Context(), "account.revoke_other_sessions")
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo accounts cannot revoke other visitor sessions")
 		return
 	}
 

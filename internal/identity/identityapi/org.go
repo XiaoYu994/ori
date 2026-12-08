@@ -30,14 +30,18 @@ orgHandler 承接 POST /api/v1/orgs 与当前组织生命周期接口（PATCH /a
 type orgHandler struct {
 	logger               *slog.Logger
 	orgs                 OrgStore
+	disableSelfCreate    bool
+	demoSandbox          *console.DemoSandboxPolicy
 	protectedExternalIDs []string
 	maxOwned             int
 }
 
-func newOrgHandler(logger *slog.Logger, orgs OrgStore, protectedExternalIDs ...string) *orgHandler {
+func newOrgHandler(logger *slog.Logger, orgs OrgStore, disableSelfCreate bool, demoSandbox *console.DemoSandboxPolicy, protectedExternalIDs ...string) *orgHandler {
 	return &orgHandler{
 		logger:               logger,
 		orgs:                 orgs,
+		disableSelfCreate:    disableSelfCreate,
+		demoSandbox:          demoSandbox,
 		protectedExternalIDs: slices.Clone(protectedExternalIDs),
 		maxOwned:             identity.DefaultMaxOwnedOrgs,
 	}
@@ -72,6 +76,14 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo accounts cannot create new organizations")
+		return
+	}
+	if h.disableSelfCreate {
+		console.WriteMappedError(h.logger, w, r, "create org", identity.ErrRegistrationClosed)
+		return
+	}
 
 	req, ok := h.decodeOrgNameBody(w, r)
 	if !ok {
@@ -104,6 +116,10 @@ func (h *orgHandler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Role != identity.RoleOwner {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, console.CodeForbidden, "forbidden")
+		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo organizations cannot be renamed")
 		return
 	}
 

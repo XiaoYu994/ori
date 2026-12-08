@@ -35,11 +35,14 @@ const (
 	CodeInvalidIdempotencyKey = "INVALID_IDEMPOTENCY_KEY"
 	CodeIdempotencyInProgress = "IDEMPOTENCY_IN_PROGRESS"
 	CodeIdempotencyKeyReused  = "IDEMPOTENCY_KEY_REUSED"
+	CodeRegistrationClosed    = "REGISTRATION_CLOSED"
+	CodeDemoSandboxRestricted = "DEMO_SANDBOX_RESTRICTED"
 )
 
 var coreErrorCodes = []string{
 	CodeCSRFRejected,
 	CodeConflict,
+	CodeDemoSandboxRestricted,
 	CodeForbidden,
 	CodeIdempotencyInProgress,
 	CodeIdempotencyKeyReused,
@@ -54,6 +57,7 @@ var coreErrorCodes = []string{
 	CodeOrgNotFound,
 	CodePayloadTooLarge,
 	CodeRateLimitExceeded,
+	CodeRegistrationClosed,
 	CodeRequestTimeout,
 	CodeServiceOverloaded,
 	CodeUnauthorized,
@@ -149,6 +153,8 @@ func mapCoreError(err error) (*httpx.APIError, bool) {
 		return httpx.NewAPIError(http.StatusUnauthorized, CodeUnauthorized, "unauthorized"), true
 	case errors.Is(err, identity.ErrForbidden):
 		return httpx.NewAPIError(http.StatusForbidden, CodeForbidden, "forbidden"), true
+	case errors.Is(err, identity.ErrRegistrationClosed):
+		return httpx.NewAPIError(http.StatusForbidden, CodeRegistrationClosed, identity.ErrRegistrationClosed.Error()), true
 	case errors.Is(err, identity.ErrOrgNotFound):
 		return httpx.NewAPIError(http.StatusNotFound, CodeOrgNotFound, identity.ErrOrgNotFound.Error()), true
 	case errors.Is(err, identity.ErrInvalidSessionTTL):
