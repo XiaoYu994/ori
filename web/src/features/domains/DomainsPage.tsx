@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, Globe, Loader2, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCurrentOrg } from '@/app/org-context';
@@ -69,11 +69,16 @@ export function DomainsPage() {
     capabilitiesQuery.isSuccess && Boolean(capabilitiesQuery.data.features.domains);
   const domainsDisabledByServer =
     capabilitiesQuery.isSuccess && !capabilitiesQuery.data.features.domains;
+  const eventsEnabled =
+    capabilitiesQuery.isSuccess && Boolean(capabilitiesQuery.data.features.events);
 
   useDocumentTitle(`自定义域名 · ${org.name}`);
 
   const [formOpenOrgId, setFormOpenOrgId] = useState<number | null>(null);
   const [verifyingId, setVerifyingId] = useState<number | null>(null);
+  const [queuedVerify, setQueuedVerify] = useState<
+    Record<number, { baseline: string; remainingPolls: number }>
+  >({});
   const [deleteState, setDeleteState] = useState<{
     orgId: number;
     domain: CustomDomain;
@@ -87,11 +92,64 @@ export function DomainsPage() {
   const verifyDomain = useVerifyDomain(org.id);
   const deleteDomain = useDeleteDomain(org.id);
 
+  function domainVersionKey(dom: CustomDomain): string {
+    return `${dom.status}|${dom.last_checked_at ?? ''}|${dom.updated_at}`;
+  }
+
+  const domains = domainsQuery.data ?? [];
+  const awaitingVerifyIds = new Set<number>();
+  let needsFallbackPoll = false;
+  for (const dom of domains) {
+    const entry = queuedVerify[dom.id];
+    if (!entry) continue;
+    if (domainVersionKey(dom) !== entry.baseline) continue;
+    if (entry.remainingPolls <= 0) continue;
+    awaitingVerifyIds.add(dom.id);
+    if (!eventsEnabled) {
+      needsFallbackPoll = true;
+    }
+  }
+
+  const { refetch: refetchDomains } = domainsQuery;
+  const hasAnyAwaiting = awaitingVerifyIds.size > 0;
+
+  // 未开启 SSE 时为刚触发 DNS 校验的域名提供有限次短轮询兜底；开启 SSE 时仍设定时自动释放按钮态防永久等待。
+  useEffect(() => {
+    if (!hasAnyAwaiting) return;
+    const timer = window.setInterval(() => {
+      if (needsFallbackPoll) {
+        void refetchDomains();
+      }
+      setQueuedVerify((prev) => {
+        const next: Record<number, { baseline: string; remainingPolls: number }> = {};
+        for (const [idStr, item] of Object.entries(prev)) {
+          if (item.remainingPolls > 1) {
+            next[Number(idStr)] = { ...item, remainingPolls: item.remainingPolls - 1 };
+          }
+        }
+        return next;
+      });
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyAwaiting, needsFallbackPoll, refetchDomains]);
+
   async function handleVerify(domain: CustomDomain) {
     setVerifyingId(domain.id);
     try {
-      await verifyDomain.mutateAsync(domain.id);
-      toast.success('已提交 DNS TXT 校验任务，结果将通过实时通知更新');
+      const updated = await verifyDomain.mutateAsync(domain.id);
+      if (domain.status !== 'verified' && updated.status === 'verified') {
+        toast.success(`域名 ${updated.host} 已验证通过`);
+      } else {
+        setQueuedVerify((prev) => ({
+          ...prev,
+          [domain.id]: { baseline: domainVersionKey(updated), remainingPolls: 5 },
+        }));
+        toast.success(
+          eventsEnabled
+            ? '已提交 DNS TXT 校验任务，结果将通过实时通知更新'
+            : '已提交 DNS TXT 校验任务，正在自动刷新校验状态',
+        );
+      }
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
@@ -143,9 +201,9 @@ export function DomainsPage() {
     );
   }
 
-  const domains = domainsQuery.data ?? [];
   const count = domains.length;
   const reachedLimit = count >= MAX_DOMAINS_PER_TENANT;
+  const hasPendingDomains = domains.some((dom) => dom.status !== 'verified');
 
   const addButton = !canManage ? null : reachedLimit ? (
     <Tooltip>
@@ -184,6 +242,26 @@ export function DomainsPage() {
                 {count} / {MAX_DOMAINS_PER_TENANT}
               </Badge>
             )}
+            {!eventsEnabled && hasPendingDomains && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="刷新域名验证状态"
+                    disabled={domainsQuery.isFetching}
+                    onClick={() => void domainsQuery.refetch()}
+                    className="px-2.5"
+                  >
+                    <RefreshCw
+                      className={cn('size-3.5', domainsQuery.isFetching && 'animate-spin')}
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>刷新域名验证状态</TooltipContent>
+              </Tooltip>
+            )}
             {addButton}
           </>
         }
@@ -218,7 +296,8 @@ export function DomainsPage() {
         <div className="ink-box divide-y divide-border-soft overflow-hidden bg-card">
           {domains.map((dom) => {
             const meta = STATUS_META[dom.status];
-            const verifying = verifyDomain.isPending && verifyingId === dom.id;
+            const verifying =
+              (verifyDomain.isPending && verifyingId === dom.id) || awaitingVerifyIds.has(dom.id);
             const showVerifyGuide = dom.status !== 'verified';
             const dnsGuide = parseDomainDNSGuide(dom.host, dom.txt_record_host);
             return (
@@ -260,7 +339,11 @@ export function DomainsPage() {
                         ) : (
                           <RefreshCw className="size-3.5" />
                         )}
-                        {dom.status === 'verified' ? '重新验证' : '验证 DNS'}
+                        {verifying
+                          ? '校验中…'
+                          : dom.status === 'verified'
+                            ? '重新验证'
+                            : '验证 DNS'}
                       </Button>
                       <Button
                         type="button"
@@ -303,11 +386,16 @@ export function DomainsPage() {
                             >
                               {dnsGuide.relativeTXTHost}
                             </div>
-                            <div
-                              className="truncate text-muted-foreground"
-                              title={dnsGuide.fullTXTHost}
-                            >
-                              完整域名：<span className="font-mono">{dnsGuide.fullTXTHost}</span>
+                            <div className="flex min-w-0 items-center gap-1 text-muted-foreground">
+                              <span className="truncate" title={dnsGuide.fullTXTHost}>
+                                完整域名：<span className="font-mono">{dnsGuide.fullTXTHost}</span>
+                              </span>
+                              <CopyButton
+                                value={dnsGuide.fullTXTHost}
+                                label="复制完整域名"
+                                toastMessage="已复制完整 TXT 域名"
+                                className="size-6 shrink-0"
+                              />
                             </div>
                           </div>
                           <CopyButton

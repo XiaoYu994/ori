@@ -43,7 +43,8 @@ import {
   hasControlChars,
   utf8ByteLength,
 } from '@/lib/form-helpers';
-import { formatShortLabel, isValidCustomSlug } from '@/lib/short-url';
+import { copyToClipboard } from '@/lib/format';
+import { buildShortUrl, formatShortLabel, isValidCustomSlug } from '@/lib/short-url';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import {
   type AdminLink,
@@ -195,6 +196,7 @@ export function LinkFormDialog({
       <ConfirmDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}
+        destructive={false}
         title="放弃未保存的更改？"
         description="当前短链表单包含尚未保存的修改，关闭后输入将会丢失。"
         confirmLabel="确认放弃"
@@ -537,7 +539,10 @@ function LinkFormInner({
         idempotencyKey: linkIdem.getKey(JSON.stringify(reqBody)),
       });
       linkIdem.reset();
-      toast.success(`已生成短链 ${formatShortLabel(created.code, undefined, created.domain_host)}`);
+      const shortUrl = buildShortUrl(created.code, publicBaseUrl, created.domain_host);
+      const shortLabel = formatShortLabel(created.code, undefined, created.domain_host);
+      const copied = await copyToClipboard(shortUrl);
+      toast.success(copied ? `已生成并复制 ${shortLabel}` : `已生成短链 ${shortLabel}`);
       setCreatedLink(created);
       onDirtyChange(false);
     } catch (err) {

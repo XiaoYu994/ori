@@ -115,20 +115,20 @@ describe('CreateOrgDialog (Zod + RHF + Idempotency-Key)', () => {
     expect(seenKeys[2]).not.toBe(seenKeys[0]);
   });
 
-  it('prompts ConfirmDialog when closing with unsaved input', async () => {
+  it('guards accidental Escape with ConfirmDialog while allowing explicit Cancel directly', async () => {
     const user = userEvent.setup();
     renderCreateOrgDialog();
 
     const input = screen.getByLabelText('组织名称');
     await user.type(input, 'Unsaved Org');
-    await user.click(screen.getByRole('button', { name: '取消' }));
+    await user.keyboard('{Escape}');
 
     expect(await screen.findByText('放弃未保存的更改？')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '继续编辑' }));
     expect(screen.getByLabelText('组织名称')).toHaveValue('Unsaved Org');
 
+    // 单字段弹窗主动点击「取消」直接关闭，不再弹二次确认。
     await user.click(screen.getByRole('button', { name: '取消' }));
-    await user.click(await screen.findByRole('button', { name: '确认放弃' }));
     await waitFor(() => {
       expect(screen.queryByLabelText('组织名称')).not.toBeInTheDocument();
     });

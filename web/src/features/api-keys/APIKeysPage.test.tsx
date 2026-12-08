@@ -117,7 +117,7 @@ describe('APIKeysPage', () => {
       );
     });
 
-    // 默认掩码防泄露，点击显示明文才暴露完整字符串。
+    // 默认掩码防泄露，在原弹窗内平滑切换为一次性密钥结果视图。
     const secretNode = await screen.findByTestId('issued-api-key-secret');
     expect(secretNode).not.toHaveTextContent(plaintext);
     await user.click(screen.getByRole('button', { name: '显示明文密钥' }));
@@ -130,11 +130,15 @@ describe('APIKeysPage', () => {
     await user.click(screen.getByLabelText('在示例命令中填入本次明文'));
     expect(curlNode).toHaveTextContent(`Authorization: Bearer ${plaintext}`);
 
-    // 未勾选确认前禁止关闭一次性密钥横幅。
-    const dismissBtn = screen.getByRole('button', { name: '我已保存，关闭' });
-    expect(dismissBtn).toBeDisabled();
-    await user.click(screen.getByLabelText(/我已安全复制并保存该密钥/));
-    expect(dismissBtn).toBeEnabled();
+    // 未复制前点击关闭会先弹出二次确认拦截，避免误关丢失一次性明文。
+    await user.click(screen.getByRole('button', { name: '我已保存，关闭' }));
+    expect(await screen.findByText('尚未复制明文密钥，确认离开？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '返回复制' }));
+
+    // 复制密钥后按钮变为「完成」，可直接无阻断关闭弹窗。
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce(undefined);
+    await user.click(screen.getByRole('button', { name: '复制密钥' }));
+    await user.click(await screen.findByRole('button', { name: '完成' }));
 
     expect(await screen.findByText('ci-reader')).toBeInTheDocument();
     expect(screen.queryByText('#11')).not.toBeInTheDocument();
@@ -172,7 +176,7 @@ describe('APIKeysPage', () => {
     expect(screen.getByText('尚未使用')).toBeInTheDocument();
   });
 
-  it('resets OneTimeSecretBanner mask and uses safe toast fallback on second key', async () => {
+  it('resets OneTimeSecretView mask and copied state on second key and uses safe toast fallback', async () => {
     const user = userEvent.setup();
     const secret1 = 'orik_' + 'a'.repeat(64);
     const secret2 = 'orik_' + 'b'.repeat(64);
@@ -214,15 +218,17 @@ describe('APIKeysPage', () => {
     const secretNode1 = await screen.findByTestId('issued-api-key-secret');
     await user.click(screen.getByRole('button', { name: '显示明文密钥' }));
     expect(secretNode1).toHaveTextContent(secret1);
-    await user.click(screen.getByLabelText(/我已安全复制并保存该密钥/));
-    expect(screen.getByRole('button', { name: '我已保存，关闭' })).toBeEnabled();
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce(undefined);
+    await user.click(screen.getByRole('button', { name: '复制密钥' }));
+    expect(await screen.findByRole('button', { name: '完成' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '创建 API Key' }));
+    // 在弹窗内点击「继续创建下一把」签发第二把密钥，必须重置遮罩态与复制状态。
+    await user.click(screen.getByRole('button', { name: '继续创建下一把' }));
     await user.click(await screen.findByRole('button', { name: '确认创建' }));
 
     const secretNode2 = await screen.findByTestId('issued-api-key-secret');
     expect(secretNode2).not.toHaveTextContent(secret2);
-    expect(screen.getByRole('button', { name: '我已保存，关闭' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '我已保存，关闭' })).toBeInTheDocument();
 
     vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'));
     const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '');

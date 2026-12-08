@@ -405,12 +405,21 @@ export function MembersPage() {
                     {inv.status === 'pending' && (
                       <div className="flex items-center gap-2 self-start sm:self-center">
                         {hasEmail ? (
-                          <CopyButton
-                            value={`${window.location.origin}${routes.login()}`}
-                            variant="pill"
-                            label="复制登录入口"
-                            toastMessage="已复制工作台登录入口，可发给受邀成员"
-                          />
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="inline-flex">
+                                <CopyButton
+                                  value={`${window.location.origin}${routes.login()}`}
+                                  variant="pill"
+                                  label="复制登录页"
+                                  toastMessage="已复制工作台登录页地址，受邀邮箱登录后将自动加入"
+                                />
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              复制工作台通用登录页；受邀成员用该已验证邮箱登录后将自动加入组织
+                            </TooltipContent>
+                          </Tooltip>
                         ) : (
                           <span className="text-xs text-muted-foreground">
                             凭创建时直兑链接加入
@@ -441,6 +450,11 @@ export function MembersPage() {
         actorRole={org.role}
         open={inviteOpen}
         onOpenChange={setInviteOpen}
+        onClosedAfterInvite={() => {
+          if (section !== 'invitations') {
+            handleTabChange('invitations');
+          }
+        }}
       />
 
       <ConfirmDialog

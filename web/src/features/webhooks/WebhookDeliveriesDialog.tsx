@@ -38,12 +38,14 @@ const DELIVERY_STATUS_META: Record<
 interface WebhookDeliveriesDialogProps {
   orgId: number;
   webhook: WebhookSubscription | null;
+  initialPollingDeliveryId?: string | null;
   onOpenChange: (open: boolean) => void;
 }
 
 export function WebhookDeliveriesDialog({
   orgId,
   webhook,
+  initialPollingDeliveryId,
   onOpenChange,
 }: WebhookDeliveriesDialogProps) {
   const deliveriesQuery = useInfiniteWebhookDeliveries(
@@ -56,7 +58,11 @@ export function WebhookDeliveriesDialog({
     webhookId: number;
     deliveryId: string;
     remaining: number;
-  } | null>(null);
+  } | null>(() =>
+    webhook && initialPollingDeliveryId
+      ? { webhookId: webhook.id, deliveryId: initialPollingDeliveryId, remaining: 5 }
+      : null,
+  );
 
   const { refetch } = deliveriesQuery;
   const items = deliveriesQuery.data?.pages.flatMap((page) => page.items) ?? [];

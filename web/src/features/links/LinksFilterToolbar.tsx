@@ -63,7 +63,6 @@ interface LinksFilterToolbarProps {
   trimmedSearch: string;
   searchTooLong: boolean;
   canDirectLookup: boolean;
-  activeFilterCount: number;
   hasActiveFilters: boolean;
   selectedTagIds: number[];
   tagMode: TagMatchMode;
@@ -121,7 +120,6 @@ export function LinksFilterToolbar({
   trimmedSearch,
   searchTooLong,
   canDirectLookup,
-  activeFilterCount,
   hasActiveFilters,
   selectedTagIds,
   tagMode,
@@ -175,7 +173,7 @@ export function LinksFilterToolbar({
                 );
               })}
             </div>
-            {activeFilterCount >= 2 && (
+            {hasActiveFilters && (
               <Button
                 type="button"
                 variant="ghost"

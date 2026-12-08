@@ -66,6 +66,29 @@ import { useLinksGlobalShortcuts } from './useLinksGlobalShortcuts';
 import { useLinksQueryParams } from './useLinksQueryParams';
 import { useListScrollMargin } from './useListScrollMargin';
 
+function TrashedNoticeBanner() {
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl border-[1.25px] border-dashed border-ink/70 bg-paper-warm/75 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center gap-3.5">
+        <CourierCat pose="stamp" className="h-14 w-18 shrink-0" />
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="hl-swipe-peach inline-block px-1.5 py-0.5 text-sm font-bold text-ink">
+              退件暂存箱
+            </span>
+            <span className="stamp-archived inline-flex items-center rounded px-1.5 py-0.5 font-mono text-xs font-semibold">
+              保留 30 天
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-ink-secondary">
+            软删除短链已暂停跳转，30 天内可随时一键恢复且历史统计不丢失，到期后自动清理。
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function LinksPage() {
   const { org } = useCurrentOrg();
   const navigate = useNavigate();
@@ -99,6 +122,10 @@ export function LinksPage() {
   const domainsQuery = useDomains(org.id, domainsEnabled);
   const orgTags = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data]);
   const orgDomains = useMemo(() => domainsQuery.data ?? [], [domainsQuery.data]);
+  const verifiedDomains = useMemo(
+    () => orgDomains.filter((d) => d.status === 'verified'),
+    [orgDomains],
+  );
   const linksQuery = useInfiniteLinks(
     org.id,
     query.effectiveSort,
@@ -466,32 +493,14 @@ export function LinksPage() {
           ref={quickShortenRef}
           orgId={org.id}
           publicBaseUrl={publicBaseUrl}
+          verifiedDomains={verifiedDomains}
           quotaUnavailable={quotaUnavailable}
           onShowQRCode={setQrLink}
         />
       )}
 
       {/* 回收站提示横幅：契合 Ori 邮局退件暂存风格 */}
-      {query.trashed && (
-        <div className="flex flex-col gap-3 rounded-2xl border-[1.25px] border-dashed border-ink/70 bg-paper-warm/75 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-3.5">
-            <CourierCat pose="stamp" className="h-14 w-18 shrink-0" />
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="hl-swipe-peach inline-block px-1.5 py-0.5 text-sm font-bold text-ink">
-                  退件暂存箱
-                </span>
-                <span className="stamp-archived inline-flex items-center rounded px-1.5 py-0.5 font-mono text-xs font-semibold">
-                  保留 30 天
-                </span>
-              </div>
-              <p className="text-xs leading-relaxed text-ink-secondary">
-                软删除短链已暂停跳转，30 天内可随时一键恢复且历史统计不丢失，到期后自动清理。
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
+      {query.trashed && <TrashedNoticeBanner />}
 
       <LinksFilterToolbar
         orgId={org.id}
@@ -508,7 +517,6 @@ export function LinksPage() {
         trimmedSearch={query.trimmedSearch}
         searchTooLong={query.searchTooLong}
         canDirectLookup={query.canDirectLookup}
-        activeFilterCount={query.activeFilterCount}
         hasActiveFilters={query.hasActiveFilters}
         selectedTagIds={query.selectedTagIds}
         tagMode={query.tagMode}
@@ -549,11 +557,20 @@ export function LinksPage() {
           illustration={<CourierCat pose="empty" />}
           title={query.trashed ? '回收站为空' : '当前组织还没有短链'}
           description={
-            query.trashed
-              ? '软删除后的短链会在这里保留 30 天，期间可随时恢复，到期后由后台自动物理清理。'
-              : writable
-                ? '在上方粘贴长链接即可折叠生成短链，也可点击下方按钮创建并获取分享二维码。'
-                : '组织成员创建短链后，你可以在这里浏览状态与访问统计。'
+            query.trashed ? (
+              '软删除后的短链会在这里保留 30 天，期间可随时恢复，到期后由后台自动物理清理。'
+            ) : writable ? (
+              <>
+                <span className="hidden sm:inline">
+                  在上方粘贴长链接即可折叠生成短链，也可点击下方按钮创建并获取分享二维码。
+                </span>
+                <span className="sm:hidden">
+                  点击下方按钮创建第一条短链，并获取可分享的二维码。
+                </span>
+              </>
+            ) : (
+              '组织成员创建短链后，你可以在这里浏览状态与访问统计。'
+            )
           }
           action={
             !query.trashed && writable && !quotaUnavailable ? (

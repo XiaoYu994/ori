@@ -170,6 +170,11 @@ describe('WebhooksPage', () => {
     expect(secretNode).not.toHaveTextContent(secret);
     await user.click(screen.getByRole('button', { name: '显示明文密钥' }));
     expect(secretNode).toHaveTextContent(secret);
+
+    // 复制密钥并关闭弹窗后回到列表继续后续操作。
+    vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce(undefined);
+    await user.click(screen.getByRole('button', { name: '复制密钥' }));
+    await user.click(await screen.findByRole('button', { name: '完成' }));
     expect(await screen.findByText('https://hooks.example.com/events')).toBeInTheDocument();
 
     const toastSuccessSpy = vi.spyOn(toast, 'success');

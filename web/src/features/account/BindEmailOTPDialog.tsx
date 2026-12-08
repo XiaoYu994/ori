@@ -230,6 +230,7 @@ export function BindEmailOTPDialog({
       <ConfirmDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}
+        destructive={false}
         title="放弃绑定邮箱草稿？"
         description="邮箱或验证码尚未提交，关闭后当前输入将会清空。"
         confirmLabel="确认放弃"

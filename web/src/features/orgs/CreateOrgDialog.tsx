@@ -135,7 +135,7 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
                 type="button"
                 variant="outline"
                 disabled={createOrg.isPending}
-                onClick={() => handleOpenChange(false)}
+                onClick={closeImmediately}
               >
                 取消
               </Button>
@@ -150,6 +150,7 @@ export function CreateOrgDialog({ open, onOpenChange, onCreated }: CreateOrgDial
       <ConfirmDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}
+        destructive={false}
         title="放弃未保存的更改？"
         description="新建组织表单包含尚未保存的内容，关闭后输入将会丢失。"
         confirmLabel="确认放弃"

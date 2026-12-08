@@ -1,13 +1,11 @@
 import { useMemo, useState } from 'react';
-import { KeyRound, Lock, Plus, Terminal, Trash2 } from 'lucide-react';
+import { KeyRound, Lock, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCurrentOrg } from '@/app/org-context';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorAlert } from '@/components/ErrorAlert';
-import { OneTimeSecretBanner } from '@/components/OneTimeSecretBanner';
 import { PageHeader } from '@/components/PageHeader';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -18,19 +16,11 @@ import { canManageAPIKeys, ROLE_LABELS } from '@/features/auth/permissions';
 import { useMembers } from '@/features/members/api';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
-import { ENDPOINTS } from '@/lib/endpoints';
 import { formatDateTime, formatRelativeTime } from '@/lib/format';
 import { useDocumentTitle } from '@/lib/use-document-title';
-import {
-  type APIKeyInfo,
-  type APIKeyScope,
-  type APIKeyStatus,
-  type IssuedAPIKey,
-  useAPIKeys,
-  useRevokeAPIKey,
-} from './api';
+import { type APIKeyInfo, type APIKeyStatus, useAPIKeys, useRevokeAPIKey } from './api';
 import { IssueAPIKeyDialog } from './IssueAPIKeyDialog';
-import { buildRemoteMCPConfig, MCPSetupCard } from './MCPSetupCard';
+import { MCPSetupCard } from './MCPSetupCard';
 
 const KEY_STATUS_META: Record<
   APIKeyStatus,
@@ -43,17 +33,6 @@ const KEY_STATUS_META: Record<
 
 type KeyFilter = 'all' | 'active' | 'inactive';
 
-function buildCurlExample(scopes: APIKeyScope[], tokenExpr: string): string {
-  const origin = window.location.origin;
-  if (scopes.includes('links:write')) {
-    return `curl -sS -X POST ${origin}${ENDPOINTS.links.listCreate} \\\n  -H 'Authorization: Bearer ${tokenExpr}' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"url":"https://example.com"}'`;
-  }
-  if (scopes.includes('links:read')) {
-    return `curl -sS '${origin}${ENDPOINTS.links.listCreate}?limit=10' \\\n  -H 'Authorization: Bearer ${tokenExpr}'`;
-  }
-  return `curl -sS '${origin}${ENDPOINTS.links.stats('<短码>')}' \\\n  -H 'Authorization: Bearer ${tokenExpr}'`;
-}
-
 export function APIKeysPage() {
   const { org } = useCurrentOrg();
   const allowed = canManageAPIKeys(org.role);
@@ -62,13 +41,7 @@ export function APIKeysPage() {
 
   const [filter, setFilter] = useState<KeyFilter>('all');
   const [issueOpen, setIssueOpen] = useState(false);
-  const [issuedSecret, setIssuedSecret] = useState<{ orgId: number; key: IssuedAPIKey } | null>(
-    null,
-  );
-  const [embedPlaintextInCurl, setEmbedPlaintextInCurl] = useState(false);
-  const [issuedSnippetTab, setIssuedSnippetTab] = useState<'curl' | 'mcp'>('curl');
   const [revokingKey, setRevokingKey] = useState<APIKeyInfo | null>(null);
-  const visibleSecret = issuedSecret && issuedSecret.orgId === org.id ? issuedSecret.key : null;
   const mcpEnabled = useMCPEnabled(allowed);
 
   const keysQuery = useAPIKeys(org.id, allowed);
@@ -116,15 +89,6 @@ export function APIKeysPage() {
     );
   }
 
-  const activeSnippetTab = mcpEnabled ? issuedSnippetTab : 'curl';
-  const snippetTokenExpr =
-    visibleSecret && embedPlaintextInCurl ? visibleSecret.api_key : '$ORI_API_KEY';
-  const issuedSnippet = visibleSecret
-    ? activeSnippetTab === 'mcp'
-      ? buildRemoteMCPConfig(window.location.origin, snippetTokenExpr)
-      : buildCurlExample(visibleSecret.scopes, snippetTokenExpr)
-    : '';
-
   return (
     <div className="space-y-6">
       <PageHeader
@@ -136,105 +100,6 @@ export function APIKeysPage() {
           </Button>
         }
       />
-
-      {visibleSecret && (
-        <OneTimeSecretBanner
-          key={visibleSecret.api_key}
-          title={
-            visibleSecret.name
-              ? `API Key「${visibleSecret.name}」已创建`
-              : `API Key #${visibleSecret.id} 已创建`
-          }
-          description="密钥明文仅在创建时完整展示一次，关闭后将无法再次查看，请妥善保存。"
-          secret={visibleSecret.api_key}
-          secretTestId="issued-api-key-secret"
-          copyLabel="复制密钥"
-          copyToastMessage="已复制明文 API Key"
-          onDismiss={() => {
-            setIssuedSecret(null);
-            setEmbedPlaintextInCurl(false);
-            setIssuedSnippetTab('curl');
-          }}
-        >
-          <div className="overflow-hidden rounded-xl border-[1.25px] border-ink bg-ink text-primary-foreground">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 px-3 py-2 text-xs text-white/80">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 font-mono">
-                  <Terminal className="size-3.5" />
-                  {activeSnippetTab === 'mcp'
-                    ? '远程 MCP 客户端配置'
-                    : '按所选权限生成的快速验证命令'}
-                </span>
-                {mcpEnabled && (
-                  <div
-                    role="tablist"
-                    aria-label="示例片段类型"
-                    className="inline-flex items-center gap-1 rounded-md bg-white/10 p-0.5"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeSnippetTab === 'curl'}
-                      onClick={() => setIssuedSnippetTab('curl')}
-                      className={cn(
-                        'rounded px-2 py-0.5 text-xs transition-colors cursor-pointer',
-                        activeSnippetTab === 'curl'
-                          ? 'bg-hl-yellow font-bold text-ink'
-                          : 'text-white/80 hover:text-white',
-                      )}
-                    >
-                      cURL
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeSnippetTab === 'mcp'}
-                      onClick={() => setIssuedSnippetTab('mcp')}
-                      className={cn(
-                        'rounded px-2 py-0.5 text-xs transition-colors cursor-pointer',
-                        activeSnippetTab === 'mcp'
-                          ? 'bg-hl-yellow font-bold text-ink'
-                          : 'text-white/80 hover:text-white',
-                      )}
-                    >
-                      远程 MCP
-                    </button>
-                  </div>
-                )}
-              </div>
-              <div className="flex items-center gap-3">
-                <label className="inline-flex items-center gap-1.5 text-xs text-white/85 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    className="size-3.5 rounded accent-hl-yellow"
-                    checked={embedPlaintextInCurl}
-                    onChange={(e) => setEmbedPlaintextInCurl(e.target.checked)}
-                  />
-                  在示例命令中填入本次明文
-                </label>
-                <CopyButton
-                  value={issuedSnippet}
-                  variant="pill"
-                  label={activeSnippetTab === 'mcp' ? '复制配置' : '复制命令'}
-                  toastMessage={
-                    activeSnippetTab === 'mcp' ? '已复制远程 MCP 配置' : '已复制示例命令'
-                  }
-                  fallbackMessage="剪贴板不可用，请从下方命令框手动复制"
-                  className="h-6 border-white/30 bg-white/10 text-white hover:bg-white/20 hover:text-white"
-                />
-              </div>
-            </div>
-            <pre
-              data-testid={
-                activeSnippetTab === 'mcp' ? 'issued-api-key-mcp' : 'issued-api-key-curl'
-              }
-              className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-amber-100"
-            >
-              {issuedSnippet}
-            </pre>
-          </div>
-        </OneTimeSecretBanner>
-      )}
 
       {keysQuery.data && keysQuery.data.length > 0 && (
         <div role="group" aria-label="密钥状态筛选" className="flex items-center gap-1.5">
@@ -251,7 +116,7 @@ export function APIKeysPage() {
               aria-pressed={filter === item.id}
               onClick={() => setFilter(item.id)}
               className={cn(
-                'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer',
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
                 filter === item.id
                   ? 'hl-swipe-mint font-bold text-ink'
                   : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
@@ -410,10 +275,8 @@ export function APIKeysPage() {
         orgId={org.id}
         open={issueOpen}
         onOpenChange={setIssueOpen}
-        onIssued={(issued) => {
-          setEmbedPlaintextInCurl(false);
-          setIssuedSnippetTab('curl');
-          setIssuedSecret({ orgId: org.id, key: issued });
+        onIssued={() => {
+          if (filter === 'inactive') setFilter('all');
         }}
       />
 

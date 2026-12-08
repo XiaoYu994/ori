@@ -67,6 +67,7 @@ interface InviteMemberDialogProps {
   actorRole: Role;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onClosedAfterInvite?: () => void;
 }
 
 export function InviteMemberDialog({
@@ -74,6 +75,7 @@ export function InviteMemberDialog({
   actorRole,
   open,
   onOpenChange,
+  onClosedAfterInvite,
 }: InviteMemberDialogProps) {
   const [expiration, setExpiration] = useState<ExpirationSelection>(() =>
     createInitialExpiration('create'),
@@ -81,6 +83,7 @@ export function InviteMemberDialog({
   const [expiresAtError, setExpiresAtError] = useState<string | null>(null);
   const [formError, setFormError] = useState<FormError | null>(null);
   const [createdInv, setCreatedInv] = useState<CreatedInvitation | null>(null);
+  const [hasCreatedInSession, setHasCreatedInSession] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [pendingInviteAction, setPendingInviteAction] = useState<'close' | 'another' | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -119,6 +122,16 @@ export function InviteMemberDialog({
     setConfirmDiscard(false);
   }
 
+  function closeDialog() {
+    const shouldNotify = hasCreatedInSession;
+    resetDraft();
+    setHasCreatedInSession(false);
+    onOpenChange(false);
+    if (shouldNotify) {
+      onClosedAfterInvite?.();
+    }
+  }
+
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen && createInvitation.isPending) return;
     if (!nextOpen) {
@@ -130,8 +143,7 @@ export function InviteMemberDialog({
         setConfirmDiscard(true);
         return;
       }
-      resetDraft();
-      onOpenChange(false);
+      closeDialog();
       return;
     }
     onOpenChange(true);
@@ -162,6 +174,7 @@ export function InviteMemberDialog({
         created.email ? `已登记对 ${created.email} 的邀请` : '已生成一次性直兑邀请链接',
       );
       setCreatedInv(created);
+      setHasCreatedInSession(true);
     } catch (err) {
       if (err instanceof APIError && err.field === 'expires_at') {
         setExpiresAtError(err.message);
@@ -415,14 +428,12 @@ export function InviteMemberDialog({
       <ConfirmDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}
+        destructive={false}
         title="放弃未保存的更改？"
         description="成员邀请草稿尚未提交，关闭后填写内容将会丢失。"
         confirmLabel="确认放弃"
         cancelLabel="继续编辑"
-        onConfirm={() => {
-          resetDraft();
-          onOpenChange(false);
-        }}
+        onConfirm={closeDialog}
       />
 
       <ConfirmDialog
@@ -436,9 +447,10 @@ export function InviteMemberDialog({
         cancelLabel="返回复制"
         onConfirm={() => {
           const action = pendingInviteAction;
-          resetDraft();
           if (action === 'close') {
-            onOpenChange(false);
+            closeDialog();
+          } else {
+            resetDraft();
           }
         }}
       />

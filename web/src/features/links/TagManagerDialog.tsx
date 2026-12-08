@@ -144,6 +144,7 @@ function TagManagerDialogShell({
       <ConfirmDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}
+        destructive={false}
         title="放弃未保存的标签修改？"
         description="标签输入区仍有尚未提交的内容，关闭后修改将会丢失。"
         confirmLabel="确认放弃"

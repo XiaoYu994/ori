@@ -16,7 +16,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
 import { ErrorAlert } from '@/components/ErrorAlert';
-import { OneTimeSecretBanner } from '@/components/OneTimeSecretBanner';
+import { OneTimeSecretDialog } from '@/components/OneTimeSecretDialog';
 import { PageHeader } from '@/components/PageHeader';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -79,6 +79,7 @@ export function WebhooksPage() {
   const [deliveriesHook, setDeliveriesHook] = useState<{
     orgId: number;
     webhook: WebhookSubscription;
+    pollingDeliveryId?: string;
   } | null>(null);
 
   const visibleSecret =
@@ -89,7 +90,7 @@ export function WebhooksPage() {
   const activeDeleting =
     deletingHook && deletingHook.orgId === org.id ? deletingHook.webhook : null;
   const activeDeliveries =
-    deliveriesHook && deliveriesHook.orgId === org.id ? deliveriesHook.webhook : null;
+    deliveriesHook && deliveriesHook.orgId === org.id ? deliveriesHook : null;
 
   const webhooksQuery = useWebhooks(org.id, allowed && webhooksEnabled);
   const updateWebhook = useUpdateWebhook(org.id);
@@ -114,7 +115,12 @@ export function WebhooksPage() {
       toast.success(`已向「${label}」发送测试请求（${res.delivery_id}）`, {
         action: {
           label: '查看投递记录',
-          onClick: () => setDeliveriesHook({ orgId: org.id, webhook: sub }),
+          onClick: () =>
+            setDeliveriesHook({
+              orgId: org.id,
+              webhook: sub,
+              pollingDeliveryId: res.delivery_id,
+            }),
         },
       });
     } catch (err) {
@@ -231,27 +237,6 @@ export function WebhooksPage() {
           </>
         }
       />
-
-      {visibleSecret && (
-        <OneTimeSecretBanner
-          key={visibleSecret.secret}
-          title={`请立即保存 Webhook「${formatWebhookLabel(visibleSecret)}」的签名密钥`}
-          description={
-            <>
-              明文密钥仅在创建或更换时展示一次。接收端可通过请求头{' '}
-              <code className="font-mono text-ink">
-                X-Ori-Signature: t=&lt;unix&gt;,v1=&lt;hex&gt;
-              </code>{' '}
-              校验推送来源与内容完整性。
-            </>
-          }
-          secret={visibleSecret.secret}
-          secretTestId="webhook-plaintext-secret"
-          copyLabel="复制密钥"
-          copyToastMessage="已复制 Webhook 签名密钥"
-          onDismiss={() => setRevealedSecret(null)}
-        />
-      )}
 
       {webhooksQuery.isError && (
         <ErrorAlert
@@ -437,15 +422,40 @@ export function WebhooksPage() {
           onOpenChange={(nextOpen) => {
             if (!nextOpen) setFormState(null);
           }}
-          onCreated={(created) => {
-            setRevealedSecret({ orgId: org.id, webhook: created });
-          }}
+        />
+      )}
+
+      {visibleSecret && (
+        <OneTimeSecretDialog
+          key={visibleSecret.secret}
+          open
+          title={`请立即保存 Webhook「${formatWebhookLabel(visibleSecret)}」的新签名密钥`}
+          description={
+            <>
+              明文密钥仅在更换时展示一次，旧密钥已失效。接收端可通过请求头{' '}
+              <code className="font-mono text-ink">
+                X-Ori-Signature: t=&lt;unix&gt;,v1=&lt;hex&gt;
+              </code>{' '}
+              校验推送来源与内容完整性。
+            </>
+          }
+          secret={visibleSecret.secret}
+          secretTestId="webhook-plaintext-secret"
+          copyLabel="复制密钥"
+          copyToastMessage="已复制 Webhook 签名密钥"
+          onClose={() => setRevealedSecret(null)}
         />
       )}
 
       <WebhookDeliveriesDialog
+        key={
+          activeDeliveries
+            ? `${activeDeliveries.webhook.id}:${activeDeliveries.pollingDeliveryId ?? ''}`
+            : 'closed'
+        }
         orgId={org.id}
-        webhook={activeDeliveries}
+        webhook={activeDeliveries?.webhook ?? null}
+        initialPollingDeliveryId={activeDeliveries?.pollingDeliveryId}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setDeliveriesHook(null);
         }}

@@ -1,23 +1,32 @@
 import { type FormEvent, type Ref, useImperativeHandle, useRef, useState } from 'react';
-import { CornerDownLeft, Send, Sparkles, X } from 'lucide-react';
+import { CornerDownLeft, Globe, Send, Sparkles, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { Button } from '@/components/ui/button';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import type { CustomDomain } from '@/features/domains/api';
 import { cn } from '@/lib/cn';
 import { type FormError, formErrorFrom } from '@/lib/form-helpers';
-import { copyToClipboard } from '@/lib/format';
+import { copyToClipboard, extractHost } from '@/lib/format';
 import { buildShortUrl, formatShortLabel } from '@/lib/short-url';
 import { useDraftIdempotencyKey } from '@/lib/use-idempotency-key';
 import { type AdminLink, useCreateLink } from './api';
 
 type QuickPreset = 'never' | '24h' | '7d';
 
-const QUICK_PRESETS: ReadonlyArray<{ id: QuickPreset; label: string }> = [
-  { id: 'never', label: '永不过期' },
-  { id: '24h', label: '24h' },
-  { id: '7d', label: '7天' },
+const QUICK_PRESET_OPTIONS: ReadonlyArray<{ value: QuickPreset; label: string }> = [
+  { value: 'never', label: '永不过期' },
+  { value: '24h', label: '24h' },
+  { value: '7d', label: '7天' },
 ];
 
 export interface QuickShortenBarHandle {
@@ -28,6 +37,7 @@ interface QuickShortenBarProps {
   ref?: Ref<QuickShortenBarHandle>;
   orgId: number;
   publicBaseUrl?: string;
+  verifiedDomains?: CustomDomain[];
   quotaUnavailable: boolean;
   onShowQRCode: (link: AdminLink) => void;
 }
@@ -36,18 +46,26 @@ export function QuickShortenBar({
   ref,
   orgId,
   publicBaseUrl,
+  verifiedDomains = [],
   quotaUnavailable,
   onShowQRCode,
 }: QuickShortenBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [quickUrl, setQuickUrl] = useState('');
   const [quickPreset, setQuickPreset] = useState<QuickPreset>('never');
+  const [selectedDomainId, setSelectedDomainId] = useState<number | undefined>(undefined);
   const [quickError, setQuickError] = useState<FormError | null>(null);
   const [quickCreated, setQuickCreated] = useState<AdminLink | null>(null);
   const cachedExpiryRef = useRef<{ draftFingerprint: string; expiresAt: string } | null>(null);
 
   const createLink = useCreateLink(orgId);
   const quickIdem = useDraftIdempotencyKey();
+
+  const activeDomainId =
+    selectedDomainId !== undefined && verifiedDomains.some((d) => d.id === selectedDomainId)
+      ? selectedDomainId
+      : undefined;
+  const defaultHost = publicBaseUrl ? extractHost(publicBaseUrl) : '';
 
   useImperativeHandle(
     ref,
@@ -63,12 +81,16 @@ export function QuickShortenBar({
   );
 
   // 同一草稿与快捷有效期重试时复用相同的 expires_at，避免重算毫秒时间戳与原 Idempotency-Key 冲突触发 422。
-  function resolveQuickExpiresAt(raw: string, preset: QuickPreset): string | undefined {
+  function resolveQuickExpiresAt(
+    raw: string,
+    preset: QuickPreset,
+    domainId: number | undefined,
+  ): string | undefined {
     if (preset === 'never') {
       cachedExpiryRef.current = null;
       return undefined;
     }
-    const draftFingerprint = `${raw}|${preset}`;
+    const draftFingerprint = `${raw}|${preset}|${domainId ?? 'default'}`;
     const cached = cachedExpiryRef.current;
     if (cached && cached.draftFingerprint === draftFingerprint) {
       const cachedMs = Date.parse(cached.expiresAt);
@@ -90,9 +112,10 @@ export function QuickShortenBar({
       return;
     }
     setQuickError(null);
-    const expiresAt = resolveQuickExpiresAt(raw, quickPreset);
+    const expiresAt = resolveQuickExpiresAt(raw, quickPreset, activeDomainId);
     const reqBody = {
       url: raw,
+      ...(activeDomainId !== undefined ? { domain_id: activeDomainId } : {}),
       ...(expiresAt ? { expires_at: expiresAt } : {}),
     };
     try {
@@ -161,33 +184,47 @@ export function QuickShortenBar({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-soft pt-2 sm:border-t-0 sm:pt-0">
-          <div
-            role="group"
-            aria-label="快捷有效期"
-            className="inline-flex items-center rounded-lg border border-ink/40 bg-paper-warm/70 p-0.5 text-xs"
-          >
-            {QUICK_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                aria-pressed={quickPreset === preset.id}
-                onClick={() => {
-                  if (preset.id !== quickPreset) {
-                    setQuickPreset(preset.id);
-                    cachedExpiryRef.current = null;
-                  }
-                }}
-                className={cn(
-                  'cursor-pointer rounded-md px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
-                  quickPreset === preset.id
-                    ? 'border border-ink bg-card text-ink'
-                    : 'text-ink-secondary hover:text-ink',
-                )}
+          {verifiedDomains.length > 0 && (
+            <Select
+              value={activeDomainId !== undefined ? String(activeDomainId) : 'default'}
+              disabled={quotaUnavailable || createLink.isPending}
+              onValueChange={(next) => {
+                setSelectedDomainId(next === 'default' ? undefined : Number(next));
+                cachedExpiryRef.current = null;
+              }}
+            >
+              <SelectTrigger
+                aria-label="极速缩短域名"
+                className="h-8 max-w-[170px] px-2.5 font-mono text-xs"
               >
-                {preset.label}
-              </button>
-            ))}
-          </div>
+                <Globe className="size-3.5 shrink-0 text-ink-secondary" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="default" className="font-mono text-xs">
+                  {defaultHost || '平台默认域'}
+                </SelectItem>
+                {verifiedDomains.map((dom) => (
+                  <SelectItem key={dom.id} value={String(dom.id)} className="font-mono text-xs">
+                    {dom.host}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          <SegmentedControl<QuickPreset>
+            ariaLabel="快捷有效期"
+            size="sm"
+            value={quickPreset}
+            onChange={(next) => {
+              if (next !== quickPreset) {
+                setQuickPreset(next);
+                cachedExpiryRef.current = null;
+              }
+            }}
+            options={QUICK_PRESET_OPTIONS}
+          />
 
           <Button
             type="submit"

@@ -84,7 +84,8 @@ describe('DomainsPage', () => {
     expect(screen.getByText('已验证')).toBeInTheDocument();
     expect(screen.getByText('4 条活跃短链')).toBeInTheDocument();
 
-    // Trigger DNS verification
+    // Trigger DNS verification -> transitions button to awaiting state + provides full FQDN copy button
+    expect(screen.getByRole('button', { name: '复制完整域名' })).toBeInTheDocument();
     const verifyButtons = screen.getAllByRole('button', { name: '验证 DNS' });
     await user.click(verifyButtons[0]!);
     await waitFor(() => {
@@ -93,6 +94,7 @@ describe('DomainsPage', () => {
         expect.objectContaining({ method: 'POST' }),
       );
     });
+    expect(await screen.findByRole('button', { name: '校验中…' })).toBeDisabled();
 
     // Delete verified domain with active links -> force=true
     const deleteButtons = screen.getAllByRole('button', { name: '删除' });

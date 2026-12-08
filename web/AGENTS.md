@@ -26,7 +26,7 @@
    - 禁止无理由使用 `any` 或 `!` 非空断言绕过 `noUncheckedIndexedAccess`；注释格式同根仓库（单行 `//`，多行 `/* ... */` 块内行首不加 `*`）。
 
 4. **安全、守卫与故障追踪红线**：
-   - **一次性敏感凭证**：连续签发或轮换密钥时必须向 `<OneTimeSecretBanner>` 传入密钥值作为 `key` 重置遮罩与确认态；复制敏感值时必须给 `<CopyButton>` 传入不含明文的 `fallbackMessage`，禁止剪贴板失败时经 `toast` 泄露明文。
+   - **一次性敏感凭证**：连续签发或轮换密钥时必须向 `<OneTimeSecretDialog>` / `<OneTimeSecretView>` 传入密钥值作为 `key` 重置遮罩与复制态；复制敏感值时必须给 `<CopyButton>` 传入不含明文的 `fallbackMessage`，禁止剪贴板失败时经 `toast` 泄露明文。
    - **表单校验与提交态保护**：业务表单统一使用 `noValidate` 走中文受控校验；后端按字节限长的字段（组织名、API Key 名称、搜索词、`return_to` 等）须复用 `src/lib/form-helpers.ts` 的 `utf8ByteLength` / `hasControlChars`（禁止在业务页面重复 `new TextEncoder()` 或用 `string.length` / HTML `maxLength` 替代）；提交中（`isPending`）弹窗须在 `onOpenChange` 拦截误关闭。
    - **鉴权守卫、故障追踪与 CSP 边界**：判断 `/me` 未登录统一复用 `isMeUnauthenticatedError`（禁止把 5xx 或断网当未登录跳转 `/login`）；页面与区块加载失败的 `<ErrorAlert>` 须透传 `error` 以在 5xx 时展示可复制的 `X-Request-ID`；新增受保护入口需接入 `setUnauthorizedHandler` 与 `subscribeAuthLogout`；个人设置等无须绑定当前组织或兼容无组织用户的控制台页面在 `src/app/AuthGuard.tsx` 中复用 `UserRouteGuard` + `UserConsoleLayout`；[webhandler.go](../internal/console/webhandler.go) 下发严格 CSP（`script-src 'self'`、`img-src 'self' data:`、`frame-ancestors 'none'` 等），禁止引入外部 CDN 脚本/样式/字体或内联脚本。
 

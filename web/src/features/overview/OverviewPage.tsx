@@ -36,6 +36,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useCapabilities } from '@/features/auth/api';
+import { readHideBotsPreference, writeHideBotsPreference } from '@/lib/analytics-prefs';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
@@ -133,8 +134,13 @@ export function OverviewPage() {
   const range = parseOverviewRange(searchParams.get('range'));
   const days = rangeToDays(range);
 
-  const [hideBots, setHideBots] = useState(false);
+  const [hideBots, setHideBots] = useState(readHideBotsPreference);
   const [dimTab, setDimTab] = useState<EnvDimTab>('devices');
+
+  function handleHideBotsChange(next: boolean) {
+    setHideBots(next);
+    writeHideBotsPreference(next);
+  }
 
   useDocumentTitle(`数据概览 · ${org.name}`);
 
@@ -195,7 +201,7 @@ export function OverviewPage() {
                   <Switch
                     id="overview-hide-bots"
                     checked={hideBots}
-                    onCheckedChange={setHideBots}
+                    onCheckedChange={handleHideBotsChange}
                   />
                   <span>隐藏爬虫</span>
                 </label>

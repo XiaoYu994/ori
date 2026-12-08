@@ -147,7 +147,7 @@ describe('MembersPage', () => {
 
     expect(await screen.findByText('carol@example.com')).toBeInTheDocument();
     expect(screen.getByText('待加入')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制登录入口' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制登录页' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '撤销邀请' })).toBeInTheDocument();
   });
 
@@ -290,7 +290,7 @@ describe('MembersPage', () => {
     await user.click(await screen.findByRole('tab', { name: /邀请记录/ }));
     expect(await screen.findByText('直兑链接邀请')).toBeInTheDocument();
     expect(screen.getByText('不限邮箱')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '复制登录入口' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制登录页' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '邀请成员' }));
     await user.click(screen.getByRole('radio', { name: /直兑链接（不限邮箱）/ }));

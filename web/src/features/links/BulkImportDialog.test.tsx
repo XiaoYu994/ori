@@ -358,4 +358,34 @@ describe('BulkImportDialog', () => {
     await user.click(screen.getByRole('button', { name: '确认开始导入' }));
     expect(await screen.findByText(/请等待 \d+ 秒后再重试/)).toBeInTheDocument();
   });
+
+  it('disables submit when all preview rows are invalid and clears draft on cancel', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (new URL(String(input), 'http://localhost').pathname === '/api/v1/link-imports') {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(<BulkImportDialog orgId={5} open onOpenChange={onOpenChange} />, {
+      orgId: 5,
+      role: 'member',
+    });
+
+    const invalidFile = new File(['url\nftp://bad-1\nftp://bad-2\n'], 'all-bad.csv', {
+      type: 'text/csv',
+    });
+    await user.upload(screen.getByLabelText('选择 CSV 文件'), invalidFile);
+
+    expect(
+      await screen.findByText('当前 CSV 中没有可通过预检的有效记录，请修正文件后重新上传。'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '确认开始导入' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByText('all-bad.csv')).not.toBeInTheDocument();
+  });
 });

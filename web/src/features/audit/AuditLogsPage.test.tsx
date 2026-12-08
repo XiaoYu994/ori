@@ -513,4 +513,44 @@ describe('AuditLogsPage', () => {
     await user.click(screen.getByRole('combobox', { name: '按操作筛选' }));
     expect(await screen.findByText('自定义域名')).toBeInTheDocument();
   });
+
+  it('collapses advanced filters by default and shows unapplied hint when advanced draft is edited', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const parsed = new URL(String(input), 'http://localhost');
+      if (parsed.pathname === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [],
+          features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+        });
+      }
+      if (parsed.pathname === '/api/v1/audit-logs') {
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(<AuditLogsPage />, { orgId: 5, role: 'owner' });
+
+    expect(await screen.findByRole('button', { name: /高级筛选/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.queryByLabelText('请求编号')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /高级筛选/ }));
+    const reqInput = await screen.findByLabelText('请求编号');
+    await user.type(reqInput, 'req-99');
+    expect(
+      screen.getByText('当前存在未应用的筛选修改，请点击「应用筛选」或按 Enter 生效。'),
+    ).toBeInTheDocument();
+
+    // 即使已输入高级草稿，再次点击「高级筛选」仍可正常收起面板。
+    await user.click(screen.getByRole('button', { name: /高级筛选/ }));
+    expect(screen.getByRole('button', { name: /高级筛选/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.queryByLabelText('请求编号')).not.toBeInTheDocument();
+  });
 });

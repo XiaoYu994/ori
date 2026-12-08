@@ -510,7 +510,7 @@ describe('LinkStatsPage', () => {
     const backLink = await screen.findByRole('link', { name: /返回数据概览/ });
     expect(backLink).toHaveAttribute('href', '/orgs/1/overview?range=30d');
 
-    await user.click(await screen.findByRole('button', { name: '删除' }));
+    // 软删除直接移入回收站并跳回来源页，通过 Toast「撤销」可逆恢复（与列表页一致）。
     await user.click(await screen.findByRole('button', { name: '移入回收站' }));
 
     expect(await screen.findByText('overview destination')).toBeInTheDocument();

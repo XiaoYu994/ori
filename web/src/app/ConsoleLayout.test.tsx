@@ -300,4 +300,23 @@ describe('ConsoleLayout', () => {
       expect(screen.queryByRole('link', { name: '自定义域名' })).not.toBeInTheDocument();
     });
   });
+
+  it('isolates account settings and logout inside bottom user dropdown menu', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        auth_methods: [],
+        features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+      }),
+    );
+
+    renderWithOrg(<ConsoleLayout />, { orgId: 4, role: 'owner' });
+
+    // 侧边栏底部默认不直接裸露「退出登录」按钮，防止点击账号设置时误触登出。
+    expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /账号菜单/ }));
+    expect(await screen.findByRole('menuitem', { name: '账号设置' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '退出登录' })).toBeInTheDocument();
+  });
 });

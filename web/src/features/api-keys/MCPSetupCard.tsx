@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Bot } from 'lucide-react';
 import { CopyButton } from '@/components/CopyButton';
 import { Badge } from '@/components/ui/badge';
-import { cn } from '@/lib/cn';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ENDPOINTS } from '@/lib/endpoints';
 
 export function buildRemoteMCPEndpoint(origin: string): string {
@@ -68,30 +68,22 @@ export function MCPSetupCard() {
           </Badge>
         </div>
 
-        <div role="tablist" aria-label="MCP 接入方式" className="flex items-center gap-1">
-          {(
-            [
-              { id: 'remote', label: '远程 HTTP（推荐）' },
-              { id: 'stdio', label: '本地 stdio' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              onClick={() => setTab(item.id)}
-              className={cn(
-                'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
-                tab === item.id
-                  ? 'hl-swipe-yellow font-bold text-ink'
-                  : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
-              )}
+        <Tabs value={tab} onValueChange={(next) => setTab(next as MCPTransportTab)}>
+          <TabsList aria-label="MCP 接入方式" className="gap-1 border-b-0">
+            <TabsTrigger
+              value="remote"
+              className="rounded-lg px-2.5 py-1 text-xs data-[state=active]:hl-swipe-yellow data-[state=active]:font-bold data-[state=active]:text-ink data-[state=active]:after:hidden"
             >
-              {item.label}
-            </button>
-          ))}
-        </div>
+              远程 HTTP（推荐）
+            </TabsTrigger>
+            <TabsTrigger
+              value="stdio"
+              className="rounded-lg px-2.5 py-1 text-xs data-[state=active]:hl-swipe-yellow data-[state=active]:font-bold data-[state=active]:text-ink data-[state=active]:after:hidden"
+            >
+              本地 stdio
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
       <div className="space-y-3 p-4 text-xs">

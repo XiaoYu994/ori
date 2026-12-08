@@ -16,7 +16,6 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { toast } from 'sonner';
 import { useCurrentOrg } from '@/app/org-context';
 import { routes } from '@/app/routes';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { CopyButton } from '@/components/CopyButton';
 import { CourierCat } from '@/components/CourierCat';
 import { EmptyState } from '@/components/EmptyState';
@@ -33,6 +32,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useCapabilities } from '@/features/auth/api';
 import { canReadAuditLogs, canWriteLinks } from '@/features/auth/permissions';
+import { readHideBotsPreference, writeHideBotsPreference } from '@/lib/analytics-prefs';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { extractHost, formatDateTime } from '@/lib/format';
@@ -117,10 +117,14 @@ export function LinkStatsPage() {
     to: range === 'custom' ? (searchParams.get('to') ?? '') : '',
   };
   const customRangeError = range === 'custom' ? validateCustomStatsWindow(customWindow) : null;
-  const [hideBots, setHideBots] = useState(false);
+  const [hideBots, setHideBots] = useState(readHideBotsPreference);
   const [qrOpen, setQrOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
+
+  function handleHideBotsChange(next: boolean) {
+    setHideBots(next);
+    writeHideBotsPreference(next);
+  }
 
   const detailQuery = useLinkDetail(org.id, code, domainId);
   const detailNotFound =
@@ -223,7 +227,7 @@ export function LinkStatsPage() {
     }
   }
 
-  async function handleConfirmDelete() {
+  async function handleSoftDelete() {
     if (!link) return;
     const deletedCode = link.code;
     const label = formatShortLabel(deletedCode, undefined, link.domain_host);
@@ -244,7 +248,6 @@ export function LinkStatsPage() {
           },
         },
       });
-      setDeleteOpen(false);
       void navigate(backTarget, { replace: true });
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -415,10 +418,11 @@ export function LinkStatsPage() {
                               variant="destructiveOutline"
                               size="sm"
                               className="h-7 px-2.5 text-xs"
-                              onClick={() => setDeleteOpen(true)}
+                              disabled={deleteLink.isPending}
+                              onClick={() => void handleSoftDelete()}
                             >
                               <Trash2 className="size-3" />
-                              删除
+                              {deleteLink.isPending ? '移入中…' : '移入回收站'}
                             </Button>
                           </>
                         )}
@@ -427,59 +431,6 @@ export function LinkStatsPage() {
                   ) : null}
                 </div>
               </div>
-
-              {activeTab === 'stats' && (
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        aria-label="刷新统计"
-                        disabled={isRefreshing}
-                        onClick={() => {
-                          void detailQuery.refetch();
-                          if (analyticsEnabled && !customRangeError) {
-                            void statsQuery.refetch();
-                          }
-                        }}
-                        className="px-2.5"
-                      >
-                        <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>刷新统计</TooltipContent>
-                  </Tooltip>
-                  {analyticsEnabled && (
-                    <>
-                      <label
-                        htmlFor="hide-bots-switch"
-                        className="inline-flex h-9 cursor-pointer select-none items-center gap-2 rounded-lg border-[1.25px] border-ink/80 bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:bg-paper-warm/50"
-                      >
-                        <Switch
-                          id="hide-bots-switch"
-                          checked={hideBots}
-                          onCheckedChange={setHideBots}
-                        />
-                        <span>隐藏爬虫</span>
-                      </label>
-                      <SegmentedControl<StatsRange>
-                        ariaLabel="统计时间窗口"
-                        size="md"
-                        value={range}
-                        onChange={handleChangeRange}
-                        options={[
-                          { value: '24h', label: '24 小时' },
-                          { value: '7d', label: '近 7 天' },
-                          { value: '30d', label: '近 30 天' },
-                          { value: '90d', label: '近 90 天' },
-                          { value: 'custom', label: '自定义' },
-                        ]}
-                      />
-                    </>
-                  )}
-                </div>
-              )}
             </CardContent>
           </Card>
         )}
@@ -530,6 +481,56 @@ export function LinkStatsPage() {
           </TabsList>
 
           <TabsContent value="stats" className="space-y-4">
+            {analyticsEnabled && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-soft bg-paper-warm/50 px-3.5 py-2.5">
+                <SegmentedControl<StatsRange>
+                  ariaLabel="统计时间窗口"
+                  size="sm"
+                  value={range}
+                  onChange={handleChangeRange}
+                  options={[
+                    { value: '24h', label: '24 小时' },
+                    { value: '7d', label: '近 7 天' },
+                    { value: '30d', label: '近 30 天' },
+                    { value: '90d', label: '近 90 天' },
+                    { value: 'custom', label: '自定义' },
+                  ]}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    htmlFor="hide-bots-switch"
+                    className="inline-flex h-8 cursor-pointer select-none items-center gap-2 rounded-lg border-[1.25px] border-ink/80 bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:bg-paper-warm/50"
+                  >
+                    <Switch
+                      id="hide-bots-switch"
+                      checked={hideBots}
+                      onCheckedChange={handleHideBotsChange}
+                    />
+                    <span>隐藏爬虫</span>
+                  </label>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label="刷新统计"
+                        disabled={isRefreshing}
+                        onClick={() => {
+                          void detailQuery.refetch();
+                          if (!customRangeError) {
+                            void statsQuery.refetch();
+                          }
+                        }}
+                        className="px-2.5"
+                      >
+                        <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>刷新统计</TooltipContent>
+                  </Tooltip>
+                </div>
+              </div>
+            )}
             {analyticsEnabled && range === 'custom' && (
               <LinkStatsCustomRangeBar
                 window={customWindow}
@@ -578,16 +579,6 @@ export function LinkStatsPage() {
           effectiveDomainId={effectiveDomainId}
         />
       )}
-
-      <ConfirmDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={`移入回收站 ${formatShortLabel(code, undefined, link?.domain_host)}？`}
-        description="移入回收站后该短链将立即停止跳转并保留 30 天，期间可随时恢复且历史统计不会丢失（不返还本月创建配额）。"
-        confirmLabel="移入回收站"
-        pending={deleteLink.isPending}
-        onConfirm={handleConfirmDelete}
-      />
     </div>
   );
 }

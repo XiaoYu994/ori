@@ -137,7 +137,7 @@ export function DomainFormDialog({ orgId, open, onOpenChange, onCreated }: Domai
                 type="button"
                 variant="outline"
                 disabled={createDomain.isPending}
-                onClick={() => handleOpenChange(false)}
+                onClick={() => onOpenChange(false)}
               >
                 取消
               </Button>
@@ -152,6 +152,7 @@ export function DomainFormDialog({ orgId, open, onOpenChange, onCreated }: Domai
       <ConfirmDialog
         open={confirmDiscard}
         onOpenChange={setConfirmDiscard}
+        destructive={false}
         title="放弃未保存的域名输入？"
         description="关闭后已填写的域名将不会被保存。"
         confirmLabel="确认放弃"

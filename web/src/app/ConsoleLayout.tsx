@@ -16,14 +16,13 @@ import {
   Users,
   Webhook,
 } from 'lucide-react';
-import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
+import { NavLink, Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 import { BrandLogo } from '@/components/BrandLogo';
 import { DemoModeBanner } from '@/components/DemoModeBanner';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { RateLimitBanner } from '@/components/RateLimitBanner';
 import { StampAvatar } from '@/components/StampAvatar';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   DropdownMenu,
@@ -378,54 +377,69 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
         </div>
       </div>
 
-      {/* 底部当前登录账号 */}
+      {/* 底部当前登录账号：统一使用下拉菜单隔离「账号设置」与「退出登录」，避免窄图标误触登出 */}
       <div className="p-3 pt-1">
-        <div className="flex items-center gap-2.5 rounded-xl border-[1.25px] border-border-soft bg-card/90 px-2.5 py-2">
-          <StampAvatar seed={user.email || `user-${user.id}`} label={userDisplayName} size="sm" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-ink" title={userDisplayName}>
-              {userDisplayName}
-            </div>
-            {user.email && user.name && (
-              <div className="truncate text-xs text-muted-foreground" title={user.email}>
-                {user.email}
-              </div>
-            )}
-          </div>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Link
-                to={routes.accountSettings()}
-                aria-label="账号设置"
-                onClick={() => setMobileMenuOpen(false)}
-                className={cn(
-                  'inline-flex size-7 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
-                  isAccountSettingsRoute
-                    ? 'border border-ink bg-hl-yellow/90 text-ink'
-                    : 'text-ink-secondary hover:bg-paper-warm hover:text-ink',
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label={`账号菜单：${userDisplayName}`}
+              className={cn(
+                'flex w-full cursor-pointer items-center gap-2.5 rounded-xl border-[1.25px] bg-card/90 px-2.5 py-2 text-left transition-colors hover:border-ink hover:bg-paper-warm/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink',
+                isAccountSettingsRoute ? 'border-ink bg-hl-yellow/25' : 'border-border-soft',
+              )}
+            >
+              <StampAvatar
+                seed={user.email || `user-${user.id}`}
+                label={userDisplayName}
+                size="sm"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-ink" title={userDisplayName}>
+                  {userDisplayName}
+                </div>
+                {user.email && user.name && (
+                  <div className="truncate text-xs text-muted-foreground" title={user.email}>
+                    {user.email}
+                  </div>
                 )}
-              >
-                <Settings className="size-3.5" />
-              </Link>
-            </TooltipTrigger>
-            <TooltipContent side="top">账号设置</TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="退出登录"
-                disabled={logout.isPending}
-                className="size-7 text-ink-secondary hover:text-ink"
-                onClick={() => void handleLogout()}
-              >
-                <LogOut className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">退出登录</TooltipContent>
-          </Tooltip>
-        </div>
+              </div>
+              <ChevronsUpDown className="size-3.5 shrink-0 text-ink-secondary" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="start" className="w-56">
+            <DropdownMenuLabel className="space-y-0.5">
+              <div className="truncate text-xs font-semibold text-ink">{userDisplayName}</div>
+              {user.email && user.name && (
+                <div className="truncate font-mono text-xs font-normal text-muted-foreground">
+                  {user.email}
+                </div>
+              )}
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => {
+                setMobileMenuOpen(false);
+                void navigate(routes.accountSettings());
+              }}
+            >
+              <Settings className="size-4 text-ink-secondary" />
+              账号设置
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              disabled={logout.isPending}
+              onSelect={() => {
+                setMobileMenuOpen(false);
+                void handleLogout();
+              }}
+              className="text-stamp-red focus:bg-red-50 focus:text-stamp-red"
+            >
+              <LogOut className="size-4" />
+              {logout.isPending ? '退出中…' : '退出登录'}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );

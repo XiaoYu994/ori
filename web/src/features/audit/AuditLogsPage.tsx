@@ -1,5 +1,12 @@
 import { type FormEvent, useMemo, useState } from 'react';
-import { Download, Lock, RefreshCw, ScrollText } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  Lock,
+  RefreshCw,
+  ScrollText,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import { useCurrentOrg } from '@/app/org-context';
@@ -180,6 +187,18 @@ export function AuditLogsPage() {
   const [metaKeyDraft, setMetaKeyDraft] = useState<AuditMetaFilterKey | ''>(metaKeyFilter);
   const [metaValueDraft, setMetaValueDraft] = useState(metaValueFilter);
   const [draftError, setDraftError] = useState<string | null>(null);
+  const hasUrlAdvanced = Boolean(
+    targetIdFilter || requestIdFilter || metaKeyFilter || metaValueFilter || rawMetaKey,
+  );
+  const [prevHasUrlAdvanced, setPrevHasUrlAdvanced] = useState(hasUrlAdvanced);
+  const [advancedExpanded, setAdvancedExpanded] = useState(hasUrlAdvanced);
+
+  if (prevHasUrlAdvanced !== hasUrlAdvanced) {
+    setPrevHasUrlAdvanced(hasUrlAdvanced);
+    if (hasUrlAdvanced) {
+      setAdvancedExpanded(true);
+    }
+  }
 
   if (prevUrlFrom !== urlFrom) {
     setPrevUrlFrom(urlFrom);
@@ -277,6 +296,22 @@ export function AuditLogsPage() {
     () => logsQuery.data?.pages.flatMap((page) => page.items) ?? [],
     [logsQuery.data],
   );
+
+  const activeAdvancedCount =
+    (targetIdFilter ? 1 : 0) +
+    (requestIdFilter ? 1 : 0) +
+    (metaKeyFilter || metaValueFilter || rawMetaKey ? 1 : 0);
+
+  const hasUnappliedDateDraft =
+    rangeFilter === 'custom' &&
+    (fromDraft.trim() !== toDateInputValue(urlFrom) || toDraft.trim() !== toDateInputValue(urlTo));
+  const hasUnappliedAdvancedDraft =
+    targetIdDraft.trim() !== targetIdFilter ||
+    requestIdDraft.trim() !== requestIdFilter ||
+    metaKeyDraft !== metaKeyFilter ||
+    metaValueDraft.trim() !== metaValueFilter;
+  const hasUnappliedDraft = hasUnappliedDateDraft || hasUnappliedAdvancedDraft;
+  const advancedOpen = advancedExpanded;
 
   const hasAnyFilter = Boolean(
     rangeFilter !== '30d' ||
@@ -405,6 +440,7 @@ export function AuditLogsPage() {
     setRequestIdDraft('');
     setMetaKeyDraft('');
     setMetaValueDraft('');
+    setAdvancedExpanded(false);
     setSearchParams({}, { replace: true });
   }
 
@@ -567,73 +603,116 @@ export function AuditLogsPage() {
               </SelectContent>
             </Select>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            aria-label="目标 ID"
-            placeholder={targetTypeFilter ? '目标 ID（如 AbC12345）' : '先选对象类型再填目标 ID'}
-            className="h-9 w-44 text-xs"
-            value={targetIdDraft}
-            onChange={(e) => {
-              setTargetIdDraft(e.target.value);
-              setDraftError(null);
-            }}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            {!advancedOpen && (rangeFilter === 'custom' || hasUnappliedDraft) && (
+              <Button
+                type="submit"
+                size="sm"
+                variant={hasUnappliedDraft ? 'highlight' : 'secondary'}
+              >
+                应用筛选
+              </Button>
+            )}
 
-          <Input
-            aria-label="请求编号"
-            placeholder="请求编号 / job:ID"
-            className="h-9 w-44 text-xs"
-            value={requestIdDraft}
-            onChange={(e) => {
-              setRequestIdDraft(e.target.value);
-              setDraftError(null);
-            }}
-          />
-
-          <Select
-            name="meta_key"
-            value={metaKeyDraft}
-            onValueChange={(next) => {
-              setMetaKeyDraft(next as AuditMetaFilterKey | '');
-              setDraftError(null);
-            }}
-          >
-            <SelectTrigger id="audit-meta-key-filter" aria-label="元数据键">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">元数据键（可选）</SelectItem>
-              {META_FILTER_KEYS.map((mk) => (
-                <SelectItem key={mk} value={mk}>
-                  {META_FILTER_KEY_LABELS[mk]}（{mk}）
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Input
-            aria-label="元数据值"
-            placeholder="元数据精确值"
-            className="h-9 w-56 text-xs"
-            value={metaValueDraft}
-            onChange={(e) => {
-              setMetaValueDraft(e.target.value);
-              setDraftError(null);
-            }}
-          />
-
-          <Button type="submit" size="sm" variant="secondary">
-            应用筛选
-          </Button>
-
-          {(hasAnyFilter || draftError) && (
-            <Button type="button" variant="ghost" size="sm" onClick={handleResetFilters}>
-              重置筛选
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvancedExpanded((prev) => !prev)}
+              className={cn((advancedOpen || activeAdvancedCount > 0) && 'border-ink bg-card')}
+            >
+              <SlidersHorizontal className="size-3.5" />
+              高级筛选
+              {activeAdvancedCount > 0 && (
+                <span className="rounded-full bg-hl-yellow px-1.5 text-xs font-bold tabular-nums text-ink">
+                  {activeAdvancedCount}
+                </span>
+              )}
+              <ChevronDown
+                className={cn(
+                  'size-3.5 text-ink-secondary transition-transform',
+                  advancedOpen && 'rotate-180',
+                )}
+              />
             </Button>
-          )}
+
+            {(hasAnyFilter || hasUnappliedDraft || draftError) && (
+              <Button type="button" variant="ghost" size="sm" onClick={handleResetFilters}>
+                重置筛选
+              </Button>
+            )}
+          </div>
         </div>
+
+        {advancedOpen && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-dashed border-ink/20 pt-3">
+            <Input
+              aria-label="目标 ID"
+              placeholder={targetTypeFilter ? '目标 ID（如 AbC12345）' : '先选对象类型再填目标 ID'}
+              className="h-9 w-44 text-xs"
+              value={targetIdDraft}
+              onChange={(e) => {
+                setTargetIdDraft(e.target.value);
+                setDraftError(null);
+              }}
+            />
+
+            <Input
+              aria-label="请求编号"
+              placeholder="请求编号 / job:ID"
+              className="h-9 w-44 text-xs"
+              value={requestIdDraft}
+              onChange={(e) => {
+                setRequestIdDraft(e.target.value);
+                setDraftError(null);
+              }}
+            />
+
+            <Select
+              name="meta_key"
+              value={metaKeyDraft}
+              onValueChange={(next) => {
+                setMetaKeyDraft(next as AuditMetaFilterKey | '');
+                setDraftError(null);
+              }}
+            >
+              <SelectTrigger id="audit-meta-key-filter" aria-label="元数据键">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">元数据键（可选）</SelectItem>
+                {META_FILTER_KEYS.map((mk) => (
+                  <SelectItem key={mk} value={mk}>
+                    {META_FILTER_KEY_LABELS[mk]}（{mk}）
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Input
+              aria-label="元数据值"
+              placeholder="元数据精确值"
+              className="h-9 w-56 text-xs"
+              value={metaValueDraft}
+              onChange={(e) => {
+                setMetaValueDraft(e.target.value);
+                setDraftError(null);
+              }}
+            />
+
+            <Button type="submit" size="sm" variant={hasUnappliedDraft ? 'highlight' : 'secondary'}>
+              应用筛选
+            </Button>
+          </div>
+        )}
+
+        {hasUnappliedDraft && !shownValidationError && (
+          <p className="text-xs font-medium text-ink-secondary">
+            当前存在未应用的筛选修改，请点击「应用筛选」或按 Enter 生效。
+          </p>
+        )}
 
         {shownValidationError && (
           <p role="alert" className="text-xs font-medium text-stamp-red">

@@ -1153,7 +1153,7 @@ describe('LinksPage', () => {
     expect(await screen.findByTestId('detail-route')).toBeInTheDocument();
   });
 
-  it('shows 重置筛选 button only when two or more filters are active and clears all filters on click', async () => {
+  it('shows 重置筛选 button whenever any filter is active and clears all filters on click', async () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input);
@@ -1190,9 +1190,9 @@ describe('LinksPage', () => {
     });
 
     expect(await screen.findByText('/r/Dis11111')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '重置筛选' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重置筛选' })).toBeInTheDocument();
 
-    // 叠加第二个筛选条件（标签）后应出现「重置筛选」
+    // 叠加标签筛选后点击「重置筛选」应一并清空状态与标签筛选
     await user.click(screen.getByRole('button', { name: '标签筛选' }));
     await user.click(await screen.findByRole('menuitem', { name: /#促销/ }));
     await user.keyboard('{Escape}');
