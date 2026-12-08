@@ -46,7 +46,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 		m.RegisterRoutes(reg)
 	}
 	if s.web != nil {
-		mux.Handle("/", s.web)
+		mux.Handle("/", wrapWebWithAPIMethodCheck(mux, s.web, s.logger))
 	}
 }
 

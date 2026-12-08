@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -372,6 +374,103 @@ func TestRemoteMCPAuthAndMethodGuards(t *testing.T) {
 			t.Errorf("Allow = %q, want POST", allow)
 		}
 	})
+}
+
+func TestRemoteMCPMethodNotAllowedWithWebDistDir(t *testing.T) {
+	webDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html>ori-console</html>"), 0o600); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+
+	keyAuth := &stubKeyAuth{
+		principals: map[string]identity.Principal{
+			tenantAFullKey: {
+				Tenant:    tenant.Tenant{ID: 1, RateLimit: 100},
+				ActorKind: identity.ActorAPIKey,
+				ActorID:   101,
+				Scopes:    []identity.Perm{identity.PermLinksRead, identity.PermLinksWrite, identity.PermStatsRead},
+			},
+		},
+	}
+	sessions := &stubSessionStore{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	consoleSrv := console.New(logger, 5*time.Second, prometheus.NewRegistry(), console.Options{
+		Keys:       keyAuth,
+		Sessions:   sessions,
+		Authorizer: identity.NewMapAuthorizer(),
+		WebDistDir: webDir,
+		Modules: []console.Module{
+			linkapi.NewLinksModule(&memAdminLinkStore{}),
+			mcpapi.NewConsoleModule(mcpapi.Options{Version: "test-web-spa"}),
+		},
+	})
+	httpSrv := httptest.NewServer(consoleSrv.Routes())
+	t.Cleanup(httpSrv.Close)
+
+	endpoint := httpSrv.URL + "/api/v1/mcp"
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodDelete} {
+		t.Run(method+"_returns_405_with_Allow_POST", func(t *testing.T) {
+			req, err := http.NewRequestWithContext(context.Background(), method, endpoint, nil)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			req.Header.Set("Authorization", "Bearer "+tenantAFullKey)
+			resp, err := httpSrv.Client().Do(req)
+			if err != nil {
+				t.Fatalf("%s /api/v1/mcp: %v", method, err)
+			}
+			rawBody, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Fatalf("%s status = %d body=%s, want 405", method, resp.StatusCode, string(rawBody))
+			}
+			if got := resp.Header.Get("Allow"); got != http.MethodPost {
+				t.Errorf("%s Allow = %q, want %q", method, got, http.MethodPost)
+			}
+			if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+				t.Errorf("%s Cache-Control = %q, want no-store", method, got)
+			}
+			if method != http.MethodHead {
+				var errResp struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(rawBody, &errResp); err != nil {
+					t.Fatalf("%s decode body %q: %v", method, string(rawBody), err)
+				}
+				if errResp.Code != console.CodeMethodNotAllowed {
+					t.Errorf("%s code = %q, want %q", method, errResp.Code, console.CodeMethodNotAllowed)
+				}
+			}
+		})
+	}
+	if keyAuth.calls.Load() != 0 || sessions.calls.Load() != 0 {
+		t.Fatalf("disallowed methods must not invoke auth stores: key=%d session=%d", keyAuth.calls.Load(), sessions.calls.Load())
+	}
+
+	// 验证 POST /api/v1/mcp 与 SPA 首页在挂载 WebDistDir 后均正常工作。
+	reqPost, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+	reqPost.Header.Set("Authorization", "Bearer "+tenantAFullKey)
+	reqPost.Header.Set("Content-Type", "application/json")
+	reqPost.Header.Set("Accept", "application/json, text/event-stream")
+	postResp, err := httpSrv.Client().Do(reqPost)
+	if err != nil {
+		t.Fatalf("POST /api/v1/mcp: %v", err)
+	}
+	_ = postResp.Body.Close()
+	if postResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST status = %d, want 200", postResp.StatusCode)
+	}
+
+	spaResp, err := httpSrv.Client().Get(httpSrv.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	spaBody, _ := io.ReadAll(spaResp.Body)
+	_ = spaResp.Body.Close()
+	if spaResp.StatusCode != http.StatusOK || !strings.Contains(string(spaBody), "ori-console") {
+		t.Fatalf("GET / status=%d body=%q, want 200 ori-console", spaResp.StatusCode, string(spaBody))
+	}
 }
 
 func TestRemoteMCPEndToEndToolsResourcesAndScopes(t *testing.T) {

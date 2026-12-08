@@ -2351,6 +2351,18 @@ assert_eq "$status" 204 '删除自定义域名状态码'
 
 echo 'smoke: remote mcp (streamable http)'
 status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X GET -H "Authorization: Bearer $SMOKE_API_KEY" \
+	"$CONSOLE_BASE/api/v1/mcp")
+assert_eq "$status" 405 '启用 WEB_DIST_DIR 时 GET /api/v1/mcp 应返回 405'
+assert_eq "$(header Allow)" 'POST' 'GET /api/v1/mcp 应返回 Allow: POST'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
+	-X DELETE -H "Authorization: Bearer $SMOKE_API_KEY" \
+	"$CONSOLE_BASE/api/v1/mcp")
+assert_eq "$status" 405 '启用 WEB_DIST_DIR 时 DELETE /api/v1/mcp 应返回 405'
+assert_eq "$(header Allow)" 'POST' 'DELETE /api/v1/mcp 应返回 Allow: POST'
+
+status=$(curl -sS --max-time 10 -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' \
 	-X POST -H 'Content-Type: application/json' \
 	-H 'Accept: application/json, text/event-stream' \
 	-d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \

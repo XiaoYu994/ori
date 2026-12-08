@@ -74,6 +74,55 @@ func setWebSecurityHeaders(w http.ResponseWriter) {
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 }
 
+var apiProbeMethods = [...]string{
+	http.MethodGet,
+	http.MethodHead,
+	http.MethodPost,
+	http.MethodPut,
+	http.MethodPatch,
+	http.MethodDelete,
+	http.MethodOptions,
+}
+
+/*
+wrapWebWithAPIMethodCheck 包装 SPA 根路由 "/"，在请求落入 /api/* 且同一 mux 为该路径
+注册了其他 HTTP 方法时还原 405 Method Not Allowed + Allow 响应头：
+Go 1.22+ ServeMux 在挂载无方法 "/" 兜底后，不会对仅有其他方法注册的精确 API 路由
+（如 POST /api/v1/mcp、POST /api/v1/auth/logout）自动合成 405。
+*/
+func wrapWebWithAPIMethodCheck(mux *http.ServeMux, next http.Handler, logger *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isReservedAPIPath(path.Clean("/" + r.URL.Path)) {
+			if allowed := allowedAPIMethods(mux, r); len(allowed) > 0 {
+				w.Header().Set("Allow", strings.Join(allowed, ", "))
+				w.Header().Set("Cache-Control", "no-store")
+				httpx.WriteError(logger, r.Context(), w, http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func allowedAPIMethods(mux *http.ServeMux, r *http.Request) []string {
+	if mux == nil || r == nil || r.URL == nil {
+		return nil
+	}
+	probe := *r
+	var allowed []string
+	for _, m := range apiProbeMethods {
+		if m == r.Method {
+			continue
+		}
+		probe.Method = m
+		_, pat := mux.Handler(&probe)
+		if pat != "" && pat != "/" {
+			allowed = append(allowed, m)
+		}
+	}
+	return allowed
+}
+
 func isReservedAPIPath(cleanPath string) bool {
 	return cleanPath == "/api" || strings.HasPrefix(cleanPath, "/api/")
 }
