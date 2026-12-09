@@ -27,6 +27,7 @@ import urllib.request
 MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
 MAX_ALERTS_IN_CARD = 10
 UPSTREAM_TIMEOUT_SECONDS = 10
+REQUEST_READ_TIMEOUT_SECONDS = 15
 
 DISPLAY_LABEL_KEYS = (
     "job",
@@ -304,7 +305,10 @@ def send_to_feishu(
             status_code = getattr(resp, "status", 200)
             raw_body = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        return False, f"http_status={exc.code}"
+        try:
+            return False, f"http_status={exc.code}"
+        finally:
+            exc.close()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return False, f"network_error={type(exc).__name__}"
 
@@ -337,6 +341,10 @@ def make_handler(cfg: RelayConfig) -> type[BaseHTTPRequestHandler]:
     class RelayHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(REQUEST_READ_TIMEOUT_SECONDS)
+
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             # Silence default BaseHTTPRequestHandler stderr logging; we emit structured JSON.
             return
@@ -364,24 +372,25 @@ def make_handler(cfg: RelayConfig) -> type[BaseHTTPRequestHandler]:
                 return
 
             content_len_raw = self.headers.get("Content-Length")
-            if content_len_raw is not None:
-                try:
-                    content_len = int(content_len_raw)
-                except ValueError:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
-                    return
-                if content_len < 0:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
-                    return
-                if content_len > MAX_BODY_BYTES:
-                    self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "payload_too_large"}, close_conn=True)
-                    return
-                raw = self.rfile.read(content_len)
-            else:
-                raw = self.rfile.read(MAX_BODY_BYTES + 1)
-                if len(raw) > MAX_BODY_BYTES:
-                    self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "payload_too_large"}, close_conn=True)
-                    return
+            if content_len_raw is None:
+                self._send_json(
+                    HTTPStatus.LENGTH_REQUIRED,
+                    {"error": "content_length_required"},
+                    close_conn=True,
+                )
+                return
+            try:
+                content_len = int(content_len_raw)
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
+                return
+            if content_len < 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_content_length"})
+                return
+            if content_len > MAX_BODY_BYTES:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "payload_too_large"}, close_conn=True)
+                return
+            raw = self.rfile.read(content_len)
 
             try:
                 payload = json.loads(raw.decode("utf-8"))

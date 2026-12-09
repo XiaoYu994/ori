@@ -168,6 +168,40 @@ verify_restored_db() {
 	local target_db="$1"
 	log "Verifying migration state, core tables, and RLS isolation on ${target_db} ..."
 	run_psql "$target_db" "
+DO \$\$
+DECLARE
+    v_mig_count INT;
+    v_version BIGINT;
+    v_dirty BOOLEAN;
+    v_table TEXT;
+    v_rls_enabled BOOLEAN;
+    v_rls_tables TEXT[] := ARRAY[
+        'tenants', 'domains', 'links', 'link_clicks_daily', 'tenant_dimension_daily',
+        'tags', 'link_tags', 'api_keys', 'memberships', 'invitations', 'audit_logs',
+        'webhooks', 'webhook_deliveries', 'idempotency_keys', 'import_jobs',
+        'import_job_errors', 'jobs'
+    ];
+BEGIN
+    SELECT count(*) INTO v_mig_count FROM schema_migrations;
+    IF v_mig_count <> 1 THEN
+        RAISE EXCEPTION 'schema_migrations verification failed: expected 1 row, got %', v_mig_count;
+    END IF;
+    SELECT version, dirty INTO v_version, v_dirty FROM schema_migrations;
+    IF v_version IS NULL OR v_version <= 0 OR v_dirty THEN
+        RAISE EXCEPTION 'schema_migrations verification failed: version=%, dirty=%', v_version, v_dirty;
+    END IF;
+
+    FOREACH v_table IN ARRAY v_rls_tables LOOP
+        SELECT c.relrowsecurity
+        INTO v_rls_enabled
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = v_table;
+        IF NOT FOUND OR NOT v_rls_enabled THEN
+            RAISE EXCEPTION 'RLS verification failed: public.% missing or relrowsecurity disabled', v_table;
+        END IF;
+    END LOOP;
+END \$\$;
 SELECT version, dirty FROM schema_migrations;
 SELECT
     (SELECT count(*) FROM tenants) AS tenants_count,
@@ -176,7 +210,15 @@ SELECT
 BEGIN;
 SET LOCAL ROLE ori_tenant;
 SELECT set_config('app.tenant_id', '0', true);
-SELECT count(*) AS rls_probe_count FROM links;
+DO \$\$
+DECLARE
+    v_probe BIGINT;
+BEGIN
+    SELECT count(*) INTO v_probe FROM public.links;
+    IF v_probe <> 0 THEN
+        RAISE EXCEPTION 'RLS isolation probe failed: ori_tenant saw % rows for tenant_id=0', v_probe;
+    END IF;
+END \$\$;
 ROLLBACK;
 "
 }
@@ -237,6 +279,7 @@ if [ "$SKIP_PRE_BACKUP" -eq 0 ]; then
 		--compose-file "$COMPOSE_FILE"
 		--env-file "$ENV_FILE"
 		--prefix "ori-pre-restore"
+		--snapshot-only
 	)
 	if [ -n "$PROJECT_NAME" ]; then
 		pre_args+=(--project-name "$PROJECT_NAME")

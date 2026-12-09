@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import ssl
 import sys
 import threading
 import time
@@ -216,6 +217,12 @@ class UptimeProbeTest(unittest.TestCase):
                 uptime_probe.gen_feishu_sign(feishu_received[0]["timestamp"], "probe-secret"),
             )
             mock_smtp_ssl.assert_called_once()
+            _, smtp_kwargs = mock_smtp_ssl.call_args
+            tls_ctx = smtp_kwargs.get("context")
+            self.assertIsInstance(tls_ctx, ssl.SSLContext)
+            assert isinstance(tls_ctx, ssl.SSLContext)
+            self.assertEqual(tls_ctx.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(tls_ctx.check_hostname)
             mock_smtp_ssl.return_value.__enter__.return_value.send_message.assert_called_once()
 
 

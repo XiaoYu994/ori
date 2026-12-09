@@ -372,7 +372,12 @@ def send_smtp_alert(cfg: ProbeConfig, results: list[CheckResult]) -> None:
     msg.set_content("\n".join(body_lines))
 
     if port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=cfg.timeout_seconds) as client:
+        with smtplib.SMTP_SSL(
+            host,
+            port,
+            timeout=cfg.timeout_seconds,
+            context=ssl.create_default_context(),
+        ) as client:
             if cfg.smtp_username:
                 client.login(cfg.smtp_username, cfg.smtp_password)
             client.send_message(msg)

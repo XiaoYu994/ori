@@ -15,6 +15,7 @@ RETENTION_DAYS_ARG=""
 MIN_KEEP_ARG=""
 PROJECT_NAME=""
 PREFIX="ori"
+SNAPSHOT_ONLY=0
 
 usage() {
 	cat <<'EOF'
@@ -28,6 +29,7 @@ Usage: backup-pg.sh [options]
   --min-keep <N>          Override BACKUP_MIN_KEEP (default: 3)
   --project-name <name>   Optional docker compose project name
   --prefix <prefix>       Dump filename prefix (default: ori)
+  --snapshot-only         Take local verified snapshot only (skip metrics, remote upload, and retention pruning)
 EOF
 }
 
@@ -87,6 +89,10 @@ while [ "$#" -gt 0 ]; do
 		PREFIX="$2"
 		shift 2
 		;;
+	--snapshot-only)
+		SNAPSHOT_ONLY=1
+		shift
+		;;
 	-h | --help)
 		usage
 		exit 0
@@ -134,6 +140,9 @@ MIN_KEEP="${MIN_KEEP:-3}"
 RCLONE_REMOTE="$(read_env_var "BACKUP_RCLONE_REMOTE")"
 UPLOAD_CMD="$(read_env_var "BACKUP_UPLOAD_CMD")"
 
+case "$PREFIX" in
+'' | *[!A-Za-z0-9_-]*) die "unsafe --prefix value: '$PREFIX'" ;;
+esac
 case "$RETENTION_DAYS" in
 '' | *[!0-9]*) die "BACKUP_RETENTION_DAYS must be a non-negative integer, got '$RETENTION_DAYS'" ;;
 esac
@@ -141,18 +150,21 @@ case "$MIN_KEEP" in
 '' | *[!0-9]*) die "BACKUP_MIN_KEEP must be a non-negative integer, got '$MIN_KEEP'" ;;
 esac
 
-mkdir -p "$BACKUP_DIR" "$METRICS_DIR"
+mkdir -p "$BACKUP_DIR"
 chmod 750 "$BACKUP_DIR"
-chmod 755 "$METRICS_DIR"
 
 METRICS_FILE="${METRICS_DIR}/ori_pg_backup.prom"
 PREV_SUCCESS_TS=0
-if [ -f "$METRICS_FILE" ]; then
-	parsed_prev="$(awk '/^ori_pg_backup_last_success_timestamp_seconds[[:space:]]+/ {print $2; exit}' "$METRICS_FILE" 2>/dev/null || true)"
-	case "$parsed_prev" in
-	'' | *[!0-9]*) PREV_SUCCESS_TS=0 ;;
-	*) PREV_SUCCESS_TS="$parsed_prev" ;;
-	esac
+if [ "$SNAPSHOT_ONLY" -eq 0 ]; then
+	mkdir -p "$METRICS_DIR"
+	chmod 755 "$METRICS_DIR"
+	if [ -f "$METRICS_FILE" ]; then
+		parsed_prev="$(awk '/^ori_pg_backup_last_success_timestamp_seconds[[:space:]]+/ {print $2; exit}' "$METRICS_FILE" 2>/dev/null || true)"
+		case "$parsed_prev" in
+		'' | *[!0-9]*) PREV_SUCCESS_TS=0 ;;
+		*) PREV_SUCCESS_TS="$parsed_prev" ;;
+		esac
+	fi
 fi
 
 START_TS="$(date +%s)"
@@ -164,6 +176,9 @@ cleanup_and_write_metrics() {
 	set +e
 	if [ -n "$TMP_DUMP" ] && [ -f "$TMP_DUMP" ]; then
 		rm -f "$TMP_DUMP"
+	fi
+	if [ "$SNAPSHOT_ONLY" -eq 1 ]; then
+		return 0
 	fi
 	local end_ts duration success_ts metrics_tmp
 	end_ts="$(date +%s)"
@@ -253,37 +268,42 @@ TMP_DUMP=""
 DUMP_SIZE="$(wc -c <"$FINAL_DUMP" | tr -d '[:space:]')"
 log "Backup archive verified: size=${DUMP_SIZE} bytes, sha256=$(cut -d' ' -f1 "$SHA_FILE")"
 
-if [ -n "$RCLONE_REMOTE" ]; then
-	command -v rclone >/dev/null 2>&1 || die "BACKUP_RCLONE_REMOTE is set but rclone is not installed"
-	log "Uploading backup to rclone remote: ${RCLONE_REMOTE}"
-	rclone copy "$FINAL_DUMP" "$RCLONE_REMOTE"
-	rclone copy "$SHA_FILE" "$RCLONE_REMOTE"
-fi
+if [ "$SNAPSHOT_ONLY" -eq 0 ]; then
+	if [ -n "$RCLONE_REMOTE" ]; then
+		command -v rclone >/dev/null 2>&1 || die "BACKUP_RCLONE_REMOTE is set but rclone is not installed"
+		log "Uploading backup to rclone remote: ${RCLONE_REMOTE}"
+		rclone copy "$FINAL_DUMP" "$RCLONE_REMOTE"
+		rclone copy "$SHA_FILE" "$RCLONE_REMOTE"
+	fi
 
-if [ -n "$UPLOAD_CMD" ]; then
-	log "Running custom BACKUP_UPLOAD_CMD ..."
-	BACKUP_FILE="$FINAL_DUMP" BACKUP_SHA256_FILE="$SHA_FILE" bash -c "$UPLOAD_CMD"
-fi
+	if [ -n "$UPLOAD_CMD" ]; then
+		log "Running custom BACKUP_UPLOAD_CMD ..."
+		BACKUP_FILE="$FINAL_DUMP" BACKUP_SHA256_FILE="$SHA_FILE" bash -c "$UPLOAD_CMD"
+	fi
 
-# Retention pruning: keep at least MIN_KEEP newest dumps even if all are older than RETENTION_DAYS.
-if [ "$RETENTION_DAYS" -gt 0 ]; then
-	cutoff_epoch=$((START_TS - RETENTION_DAYS * 86400))
-	mapfile -t dump_files < <(
-		find "$BACKUP_DIR" -maxdepth 1 -type f -name 'ori-*.dump' -exec stat -c '%Y %n' {} + 2>/dev/null |
-			sort -rn |
-			cut -d' ' -f2-
-	)
-	for idx in "${!dump_files[@]}"; do
-		if [ "$idx" -lt "$MIN_KEEP" ]; then
-			continue
-		fi
-		f="${dump_files[$idx]}"
-		mtime="$(stat -c '%Y' "$f" 2>/dev/null || echo "$START_TS")"
-		if [ "$mtime" -lt "$cutoff_epoch" ]; then
-			log "Pruning expired backup: $f"
-			rm -f -- "$f" "${f}.sha256"
-		fi
-	done
+	# Retention pruning: keep at least MIN_KEEP newest dumps matching this prefix's UTC timestamp format
+	# (never prune pre-restore safety snapshots such as ori-pre-restore-*.dump).
+	if [ "$RETENTION_DAYS" -gt 0 ]; then
+		cutoff_epoch=$((START_TS - RETENTION_DAYS * 86400))
+		mapfile -t dump_files < <(
+			find "$BACKUP_DIR" -maxdepth 1 -type f \
+				-name "${PREFIX}-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z*.dump" \
+				-exec stat -c '%Y %n' {} + 2>/dev/null |
+				sort -rn |
+				cut -d' ' -f2-
+		)
+		for idx in "${!dump_files[@]}"; do
+			if [ "$idx" -lt "$MIN_KEEP" ]; then
+				continue
+			fi
+			f="${dump_files[$idx]}"
+			mtime="$(stat -c '%Y' "$f" 2>/dev/null || echo "$START_TS")"
+			if [ "$mtime" -lt "$cutoff_epoch" ]; then
+				log "Pruning expired backup: $f"
+				rm -f -- "$f" "${f}.sha256"
+			fi
+		done
+	fi
 fi
 
 BACKUP_OK=1

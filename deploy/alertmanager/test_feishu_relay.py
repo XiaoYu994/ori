@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import threading
 import unittest
 from unittest import mock
@@ -222,6 +223,47 @@ class FeishuRelayHTTPTest(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             body = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(body["status"], "skipped")
+
+    def test_missing_content_length_returns_411_and_http_error_closes_stream(self) -> None:
+        _, relay_url = self._start_server(feishu_relay.make_handler(feishu_relay.RelayConfig()))
+        parsed_relay = urllib.parse.urlparse(relay_url)
+        conn = http.client.HTTPConnection(parsed_relay.hostname, parsed_relay.port, timeout=3)
+        try:
+            conn.putrequest("POST", "/webhook")
+            conn.putheader("Content-Type", "application/json")
+            conn.endheaders()
+            resp = conn.getresponse()
+            body = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(resp.status, 411)
+            self.assertEqual(body["error"], "content_length_required")
+        finally:
+            conn.close()
+
+        closed = {"called": False}
+
+        class FakeHTTPError(urllib.error.HTTPError):
+            def close(self) -> None:
+                closed["called"] = True
+                super().close()
+
+        err = FakeHTTPError("https://feishu.example/hook", 500, "boom", {}, None)  # type: ignore[arg-type]
+        with mock.patch.object(feishu_relay.urllib.request, "urlopen", side_effect=err):
+            ok, detail = feishu_relay.send_to_feishu("https://feishu.example/hook", {"msg_type": "interactive"})
+        self.assertFalse(ok)
+        self.assertEqual(detail, "http_status=500")
+        self.assertTrue(closed["called"])
+
+    def test_slow_client_socket_times_out_promptly(self) -> None:
+        with mock.patch.object(feishu_relay, "REQUEST_READ_TIMEOUT_SECONDS", 0.2):
+            _, relay_url = self._start_server(feishu_relay.make_handler(feishu_relay.RelayConfig()))
+            parsed_relay = urllib.parse.urlparse(relay_url)
+            assert parsed_relay.hostname is not None and parsed_relay.port is not None
+            with socket.create_connection((parsed_relay.hostname, parsed_relay.port), timeout=2) as sock:
+                sock.settimeout(2)
+                sock.sendall(b"POST /webhook HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\n{")
+                # Server should close the stalled connection after REQUEST_READ_TIMEOUT_SECONDS without hanging.
+                data = sock.recv(1024)
+                self.assertEqual(data, b"")
 
 
 if __name__ == "__main__":
