@@ -386,8 +386,8 @@ func (r *Reader) GetByHostCode(ctx context.Context, host, code string) (*link.Li
 		defer span.End()
 	}
 
+	// Redis 键等 L1 未命中再拼：默认域 L1 键即 code 本身，热命中因此零分配。
 	l1Key := linkL1Key(host, code)
-	redisKey := linkRedisKey(host, code)
 
 	if r.l1 != nil {
 		start := time.Now()
@@ -395,7 +395,7 @@ func (r *Reader) GetByHostCode(ctx context.Context, host, code string) (*link.Li
 			if cached == nil || !cached.Servable(start) {
 				if cached != nil {
 					r.l1.invalidateKey(l1Key, invReasonExpiredHit)
-					_ = r.rdb.Del(ctx, redisKey).Err()
+					_ = r.rdb.Del(ctx, linkRedisKey(host, code)).Err()
 				}
 				r.finishL1Hit(start)
 				logx.SetCacheResult(ctx, "l1_neg_hit")
@@ -418,6 +418,7 @@ func (r *Reader) GetByHostCode(ctx context.Context, host, code string) (*link.Li
 		l1Seq = r.l1.snapshotSeq(l1Key)
 	}
 
+	redisKey := linkRedisKey(host, code)
 	cached, result := r.readCache(ctx, redisKey, host, code, traceOn)
 	if result == resultHit {
 		/*

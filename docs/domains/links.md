@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-08 -->
+<!-- last-reviewed: 2026-12-09 -->
 
 # 短链、标签、自定义域名与跳转缓存域
 
@@ -27,7 +27,7 @@
 ### 读取链路与缓存分层
 
 ```txt
-跳转请求 -> [自定义域先验域名状态] -> L1 进程内 otter (零 RTT / 零分配) -> L2 Redis -> singleflight + 舱壁 -> PostgreSQL
+跳转请求 -> [自定义域先验域名状态] -> L1 进程内 otter (零 RTT / 默认域命中零分配) -> L2 Redis -> singleflight + 舱壁 -> PostgreSQL
 ```
 
 | 层级 | 存储形态与键规则 | TTL（均带 10% 随机抖动） | 启用与降级条件 |

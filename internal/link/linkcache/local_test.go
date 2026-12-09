@@ -204,6 +204,50 @@ func TestLocalCacheCanceledCtxAndExpiredEntrySideEffects(t *testing.T) {
 	}
 }
 
+// 默认域 L1 命中必须零分配且不发 Redis 命令；在 L1 检查前拼 Redis 键会破坏前者。
+func TestLocalCacheDefaultDomainHitZeroAllocs(t *testing.T) {
+	hook := &memoryRedisHook{}
+	rdb := newMemoryRedisClient(hook)
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	r := NewReader(&fakeStore{}, rdb, prometheus.NewRegistry(), Options{
+		LocalCache: LocalCacheOptions{
+			Enabled:     true,
+			MaxEntries:  256,
+			PositiveTTL: 30 * time.Second,
+			NegativeTTL: 10 * time.Second,
+		},
+	})
+	t.Cleanup(r.Close)
+	r.l1.active.Store(true)
+
+	const code = "Hot00001"
+	key := linkL1Key("", code)
+	r.l1.putIfCurrent(key, &link.Link{ID: 1, Code: code, URL: "https://ok.example.com", TenantID: 1}, r.l1.snapshotSeq(key))
+
+	ctx := context.Background()
+	// 生产未配 OTLP 时装的是 noop provider，热路径据此跳过 Span。
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(noop.NewTracerProvider())
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+	allocs := testing.AllocsPerRun(100, func() {
+		l, err := r.GetByHostCode(ctx, "", code)
+		if err != nil || l == nil {
+			t.Fatalf("GetByHostCode = (%v, %v)", l, err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("default-domain L1 hit allocs = %v, want 0", allocs)
+	}
+	// memoryRedisHook 收到首条命令才初始化 data，仍为 nil 即未发过命令。
+	hook.mu.Lock()
+	touched := hook.data != nil
+	hook.mu.Unlock()
+	if touched {
+		t.Fatal("default-domain L1 hit issued redis commands")
+	}
+}
+
 func TestLocalCacheBoundedSizeUnderRandomPenetration(t *testing.T) {
 	rdb := newMemoryRedisClient(&memoryRedisHook{})
 	t.Cleanup(func() { _ = rdb.Close() })
