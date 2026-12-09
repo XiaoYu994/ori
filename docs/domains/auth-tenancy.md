@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-08 -->
+<!-- last-reviewed: 2026-12-09 -->
 
 # 认证、多身份、组织 RBAC 与租户隔离域
 
@@ -82,7 +82,7 @@
 
 - **多身份绑定与解绑防锁死**：
   - `BindIdentityToUser` 与 `UnlinkUserIdentity` 均在事务内先锁 `users WHERE id = $1 FOR UPDATE`。
-  - 已被他人绑定的 `(issuer, subject)` 一律返回 `409 IDENTITY_ALREADY_BOUND`（严禁跨 `user_id` 并户）；解绑强制要求剩余身份数 `>= 2`（否则返 `409 LAST_IDENTITY_REQUIRED`）。
+  - 已被他人绑定的 `(issuer, subject)` 一律返回 `409 IDENTITY_ALREADY_BOUND`（严禁跨 `user_id` 并户）；解绑后至少保留 1 种登录身份（即解绑前身份数须 `>= 2`，否则返 `409 LAST_IDENTITY_REQUIRED`）。
   - 绑定新验证邮箱仅在 `users.email == ''` 时回填，不覆盖已有主档信息且不静默兑现邀请；解绑后经 `syncUserEmailAfterUnlink` 检查，若原主档邮箱已无保留身份支撑，自动回退到最早保留的已验证邮箱或清空。
   - **OAuth Link CSRF 防护**：`/link` 将当前 `BindUserID` 签入 HMAC 流程 Cookie，`/callback` 在向外部 IdP 换取令牌前强制复核当前 `ori_session` 与 `BindUserID` 一致。
 - **多设备会话治理（`/api/v1/account/sessions*`）**：
