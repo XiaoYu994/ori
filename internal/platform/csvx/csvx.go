@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,11 +165,18 @@ func StreamHTTP(
 	streamCtx, cancel := context.WithTimeout(r.Context(), maxDuration)
 	defer cancel()
 
+	rc := http.NewResponseController(w)
+	if chunkWriteTimeout > 0 {
+		_ = rc.SetWriteDeadline(time.Now().Add(chunkWriteTimeout))
+	}
+
 	if opts.ShutdownCh != nil {
 		wg.Go(func() {
 			select {
 			case <-opts.ShutdownCh:
 				cancel()
+				// 进程优雅关停时立即把写截止拉到现在，唤醒卡在慢客户端 w.Write/Flush 上的主协程。
+				_ = rc.SetWriteDeadline(time.Now())
 			case <-streamCtx.Done():
 			}
 		})
@@ -190,8 +198,16 @@ func StreamHTTP(
 
 	var prodErr error
 	wg.Go(func() {
-		cw := csv.NewWriter(pw)
 		var err error
+		defer func() {
+			if rec := recover(); rec != nil {
+				err = fmt.Errorf("csv stream panic: %v\n%s", rec, debug.Stack())
+			}
+			prodErr = err
+			_ = pw.CloseWithError(err)
+		}()
+
+		cw := csv.NewWriter(pw)
 		if len(opts.Header) > 0 {
 			if err = cw.Write(SanitizeRow(opts.Header)); err == nil {
 				cw.Flush()
@@ -225,11 +241,8 @@ func StreamHTTP(
 		if cwErr := cw.Error(); err == nil && cwErr != nil {
 			err = cwErr
 		}
-		prodErr = err
-		_ = pw.CloseWithError(err)
 	})
 
-	rc := http.NewResponseController(w)
 	buf := make([]byte, pipeReadBufSize)
 	var writeErr error
 	for {

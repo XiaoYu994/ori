@@ -258,6 +258,11 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// HeaderCommitted 报告响应头是否已提交给底层 ResponseWriter，供 recoverer 避免污染半截 200 响应体。
+func (w *statusWriter) HeaderCommitted() bool {
+	return w.wrote
+}
+
 // Unwrap 把内层 ResponseWriter 暴露给 http.ResponseController，否则外层中间件会挡住 Flush、SetWriteDeadline 等能力。
 func (w *statusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter

@@ -305,10 +305,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.pollLoop(ctx, inFlightCtx, sem, &workerWG)
 
 	r.logger.Info("worker stopping, waiting for in-flight jobs", "timeout", r.opts.ShutdownTimeout)
-	bgWG.Wait()
 
+	// 从进入停机排空那一刻起计总超时，统一约束后台周期协程（bgWG）与在途任务（workerWG），
+	// 避免某个长周期任务阻塞 bgWG.Wait() 导致停机超时计时器迟迟无法启动。
 	drained := make(chan struct{})
 	go func() {
+		bgWG.Wait()
 		workerWG.Wait()
 		close(drained)
 	}()
@@ -529,7 +531,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			hasDelay: true,
 		})
 
-	case parentCtx.Err() != nil && !IsPermanent(err):
+	case !panicked && parentCtx.Err() != nil && !IsPermanent(err):
 		if rerr := r.queue.Retry(commitCtx, RetryParams{
 			ID:             j.ID,
 			LockedBy:       r.opts.WorkerID,

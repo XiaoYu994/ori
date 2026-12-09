@@ -232,6 +232,11 @@ func NewMetrics(registry *prometheus.Registry) *Metrics {
 			Help: "Total number of tenant events dropped by event_type and reason.",
 		}, []string{"event_type", "reason"}),
 	}
+	for _, evType := range AllEventTypes() {
+		m.droppedTotal.WithLabelValues(string(evType), ReasonSlowConsumer)
+	}
+	m.droppedTotal.WithLabelValues("unknown", "invalid_channel")
+	m.droppedTotal.WithLabelValues("unknown", "decode_error")
 	if registry != nil {
 		registry.MustRegister(m.publishedTotal, m.publishDuration, m.droppedTotal)
 	}

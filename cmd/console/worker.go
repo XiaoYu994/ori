@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -343,17 +342,39 @@ func runWorker(cliOpts workerCLIOptions) error {
 		PeriodicTasks:   assembled.periodic,
 	})
 
+	var (
+		opsSrv  *httpx.Server
+		stopOps func(context.Context) error
+	)
+	if cfg.Addr != "" {
+		opsSrv = httpx.New(logger, cfg.RequestTimeout, registry)
+		opsSrv.SetReadiness(httpx.ReadyCheck{Name: "postgres", Ping: db.PingContext})
+		_, stopOps, err = httpx.StartOpsServer(cfg.Addr, opsSrv.Handler(nil), logger)
+		if err != nil {
+			return err
+		}
+	}
+
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// 收到第一次信号后立即恢复默认信号处理，支持再按一次信号立即退出。
+	// 收到第一次信号后立即恢复默认信号处理，同时将运维口 /readyz 翻为 503 摘流；
+	// 保持 /healthz 与 /metrics 在 worker 排空窗口内持续存活，直到任务与 OLAP 全部收敛后再关闭运维端口。
 	go func() {
 		<-signalCtx.Done()
 		stop()
+		if opsSrv != nil {
+			opsSrv.SetDraining()
+		}
 	}()
 
 	if cfg.PprofAddr != "" {
 		_, stopPprof, err := httpx.StartDebugServer(cfg.PprofAddr, logger, levelVar)
 		if err != nil {
+			if stopOps != nil {
+				opsCtx, opsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = stopOps(opsCtx)
+				opsCancel()
+			}
 			return err
 		}
 		defer stopPprof()
@@ -361,30 +382,6 @@ func runWorker(cliOpts workerCLIOptions) error {
 
 	runCtx, cancelRun := context.WithCancel(signalCtx)
 	defer cancelRun()
-
-	var (
-		opsErrCh chan error
-		opsDone  bool
-	)
-	if cfg.Addr != "" {
-		ln, err := (&net.ListenConfig{}).Listen(runCtx, "tcp", cfg.Addr)
-		if err != nil {
-			return err
-		}
-		opsSrv := httpx.New(logger, cfg.RequestTimeout, registry)
-		opsSrv.SetReadiness(httpx.ReadyCheck{Name: "postgres", Ping: db.PingContext})
-		opsErrCh = make(chan error, 1)
-		opsDone = true
-		go func() {
-			opsErrCh <- httpx.Serve(runCtx, ln, opsSrv.Handler(nil), logger, httpx.ServeConfig{
-				Addr:            cfg.Addr,
-				RequestTimeout:  cfg.RequestTimeout,
-				DrainDelay:      0, // worker 运维端口只给探活和抓取指标，随信号尽快收敛
-				ShutdownTimeout: cfg.ShutdownTimeout,
-				OnShutdown:      opsSrv.SetDraining,
-			})
-		}()
-	}
 
 	var (
 		olapErrCh chan error
@@ -405,14 +402,19 @@ func runWorker(cliOpts workerCLIOptions) error {
 	runErr := runner.Run(runCtx)
 	cancelRun()
 	stop()
+	if opsSrv != nil {
+		opsSrv.SetDraining()
+	}
 
 	var olapErr error
 	if olapDone {
 		olapErr = <-olapErrCh
 	}
 	var opsErr error
-	if opsDone {
-		opsErr = <-opsErrCh
+	if stopOps != nil {
+		opsCtx, opsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		opsErr = stopOps(opsCtx)
+		opsCancel()
 	}
 	return errors.Join(runErr, olapErr, opsErr)
 }

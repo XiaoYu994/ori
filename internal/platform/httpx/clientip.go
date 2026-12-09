@@ -107,7 +107,7 @@ func resolveClientIP(r *http.Request, trustProxy bool, trustedProxies []netip.Pr
 			field := strings.TrimSpace(part)
 			if field != "" {
 				ip, err := netip.ParseAddr(field)
-				if err != nil {
+				if err != nil || ip.Zone() != "" {
 					return formatNetIP(peerIP, peerRaw), true
 				}
 				ip = ip.Unmap()
@@ -139,7 +139,7 @@ func parseRemoteIP(remoteAddr string) (netip.Addr, string, bool) {
 	if err != nil {
 		return netip.Addr{}, "", false
 	}
-	return ip.Unmap(), host, true
+	return ip.WithZone("").Unmap(), host, true
 }
 
 // formatNetIP 在输入文本已经与规范 IP 字符串完全一致时直接复用原子串，消除 netip.Addr.String 堆分配。
@@ -153,7 +153,7 @@ func formatNetIP(ip netip.Addr, raw string) string {
 }
 
 func isTrustedProxy(ip netip.Addr, prefixes []netip.Prefix) bool {
-	ip = ip.Unmap()
+	ip = ip.WithZone("").Unmap()
 	for _, p := range prefixes {
 		if p.Contains(ip) {
 			return true
@@ -193,7 +193,7 @@ func scanRightmostForwardedIP(header string) (ipStr string, found bool, invalid 
 		field := strings.TrimSpace(part)
 		if field != "" {
 			ip, err := netip.ParseAddr(field)
-			if err != nil {
+			if err != nil || ip.Zone() != "" {
 				return "", false, true
 			}
 			return formatNetIP(ip.Unmap(), field), true, false

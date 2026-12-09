@@ -14,7 +14,7 @@ var (
 	oriTokenPattern      = regexp.MustCompile(`\b(?:orik|oris|orii|whsec)_[A-Za-z0-9_-]+`)
 	bearerTokenPattern   = regexp.MustCompile(`(?i)\bBearer\s+[^\s"',;]+`)
 	urlCredsPattern      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s"'@]*):([^/\s"'@]*)@`)
-	sensitiveQueryRegexp = regexp.MustCompile(`(?i)([?&](?:password|passwd|secret|token|access_token|refresh_token|api_key|apikey|auth)=)([^&\s"']+)`)
+	sensitiveQueryRegexp = regexp.MustCompile(`(?i)([?&](?:password|passwd|secret|token|access_token|refresh_token|api_key|apikey|key|auth)=)([^&\s"']+)`)
 )
 
 // redactedError 保持 error 类型语义，使 tint 文本模式仍能高亮错误同时 JSON/文本均输出脱敏文本。

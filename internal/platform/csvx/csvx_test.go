@@ -307,3 +307,66 @@ func TestWithFirstBatchContextShutdownAndTimeout(t *testing.T) {
 		t.Fatal("expected isShutdown true after ShutdownCh close")
 	}
 }
+
+func TestStreamHTTPProducerPanicRecoveredWithoutCrashingProcess(t *testing.T) {
+	var reported error
+	req := httptest.NewRequest(http.MethodGet, "/export", nil)
+	rec := httptest.NewRecorder()
+
+	runStreamHTTPExpectAbort(t, func() {
+		StreamHTTP(rec, req, StreamOptions{
+			Filename: "panic.csv",
+			Header:   []string{"id"},
+			OnError: func(err error) {
+				reported = err
+			},
+		}, func(_ context.Context, emit func([]string) error) error {
+			_ = emit([]string{"1"})
+			panic("boom in csv producer")
+		})
+	})
+	if reported == nil || !strings.Contains(reported.Error(), "boom in csv producer") {
+		t.Fatalf("OnError = %v, want panic message captured", reported)
+	}
+}
+
+func TestStreamHTTPHeadAndClearedWriteTimeoutOnRealServer(t *testing.T) {
+	// 构造 WriteTimeout=80ms 的真实 http.Server，模拟首包耗时 180ms 超过默认写超时的场景：
+	// 若上层（streamConsoleRoute）已清除默认 WriteTimeout，则 HEAD 与流式输出必须正常完成而不被 80ms 截断。
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		time.Sleep(180 * time.Millisecond)
+		StreamHTTP(w, r, StreamOptions{
+			Filename:          "slow-first-batch.csv",
+			Header:            []string{"id"},
+			ChunkWriteTimeout: time.Second,
+		}, func(_ context.Context, emit func([]string) error) error {
+			return emit([]string{"ok"})
+		})
+	}))
+	srv.Config.WriteTimeout = 80 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	headResp, err := srv.Client().Head(srv.URL)
+	if err != nil {
+		t.Fatalf("HEAD after slow first batch failed: %v", err)
+	}
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || headResp.Header.Get("Content-Type") != "text/csv; charset=utf-8" {
+		t.Fatalf("HEAD status=%d ct=%q, want 200 text/csv", headResp.StatusCode, headResp.Header.Get("Content-Type"))
+	}
+
+	getResp, err := srv.Client().Get(srv.URL)
+	if err != nil {
+		t.Fatalf("GET after slow first batch failed: %v", err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	body, err := io.ReadAll(getResp.Body)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if getResp.StatusCode != http.StatusOK || string(body) != "id\nok\n" {
+		t.Fatalf("GET status=%d body=%q, want 200 id\\nok\\n", getResp.StatusCode, string(body))
+	}
+}

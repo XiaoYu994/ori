@@ -67,6 +67,12 @@ func newWorkerMetrics(registry *prometheus.Registry) *workerMetrics {
 			Help: "Total number of processed bulk CSV link import rows by outcome.",
 		}, []string{"outcome"}),
 	}
+	for _, st := range []string{"completed", "failed", "skipped"} {
+		m.jobs.WithLabelValues(st)
+	}
+	for _, out := range []string{"succeeded", "failed"} {
+		m.rows.WithLabelValues(out)
+	}
 	if registry != nil {
 		registry.MustRegister(m.jobs, m.rows)
 	}

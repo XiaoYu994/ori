@@ -21,7 +21,8 @@ const (
 	// PartitionKeyTimestamptz 用于 TIMESTAMPTZ 类型按月分区（UTC 零点界限）。
 	PartitionKeyTimestamptz
 
-	partitionLockTimeoutSQL = `SET LOCAL lock_timeout = '3s'`
+	ensureMonthlyPartitionSQL = `SELECT ori_ensure_monthly_partition($1, $2, $3)`
+	dropMonthlyPartitionSQL   = `SELECT ori_drop_monthly_partition($1, $2, $3)`
 
 	listChildPartitionsSQL = `SELECT c.relname
 FROM pg_inherits i
@@ -96,48 +97,22 @@ func EnsureMonthlyPartitions(ctx context.Context, db *sql.DB, specs []PartitionS
 }
 
 func ensureSingleMonthPartition(ctx context.Context, db *sql.DB, spec PartitionSpec, monthStart time.Time) (bool, error) {
-	monthEnd := monthStart.AddDate(0, 1, 0)
-	childName := fmt.Sprintf("%s_%04d_%02d", spec.name, monthStart.Year(), int(monthStart.Month()))
-
-	var fromLiteral, toLiteral string
-	switch spec.keyKind {
-	case PartitionKeyDate:
-		fromLiteral = monthStart.Format("2006-01-02")
-		toLiteral = monthEnd.Format("2006-01-02")
-	case PartitionKeyTimestamptz:
-		fromLiteral = monthStart.Format("2006-01-02 15:04:05+00")
-		toLiteral = monthEnd.Format("2006-01-02 15:04:05+00")
-	default:
+	year := monthStart.Year()
+	month := int(monthStart.Month())
+	childName := fmt.Sprintf("%s_%04d_%02d", spec.name, year, month)
+	if spec.keyKind != PartitionKeyDate && spec.keyKind != PartitionKeyTimestamptz {
 		return false, fmt.Errorf("ensure partition %s: unknown key kind %d", childName, spec.keyKind)
 	}
 
-	created := false
+	var created bool
 	err := WithTx(ctx, db, nil, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
-			return fmt.Errorf("ensure partition %s: lock_timeout: %w", childName, err)
-		}
-		// 对同一月子表名加事务级 advisory lock 串行化并发建表，且先置 lock_timeout 避免长期等锁。
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, childName); err != nil {
-			return fmt.Errorf("ensure partition %s: advisory lock: %w", childName, err)
-		}
-		var existing sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1)`, childName).Scan(&existing); err != nil {
-			return fmt.Errorf("ensure partition %s: check exists: %w", childName, err)
-		}
-		if existing.Valid {
-			return nil
-		}
-		ddl := fmt.Sprintf(
-			`CREATE TABLE IF NOT EXISTS %s PARTITION OF %s FOR VALUES FROM ('%s') TO ('%s')`,
-			childName, spec.name, fromLiteral, toLiteral,
-		)
-		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+		if err := tx.QueryRowContext(ctx, ensureMonthlyPartitionSQL, spec.name, year, month).Scan(&created); err != nil {
 			if pgdb.IsUniqueViolation(err) || pgdb.IsDuplicateTable(err) {
+				created = false
 				return nil
 			}
-			return fmt.Errorf("ensure partition %s: create: %w", childName, err)
+			return fmt.Errorf("ensure partition %s: %w", childName, err)
 		}
-		created = true
 		return nil
 	})
 	if err != nil {
@@ -174,6 +149,12 @@ func DropExpiredMonthlyPartitions(ctx context.Context, db *sql.DB, specs []Parti
 	return dropped, errors.Join(errs...)
 }
 
+type expiredMonthlyPartition struct {
+	name  string
+	year  int
+	month int
+}
+
 func dropExpiredForSpec(ctx context.Context, db *sql.DB, spec PartitionSpec, cutoff time.Time) (int64, error) {
 	candidates, err := listExpiredPartitions(ctx, db, spec, cutoff)
 	if err != nil {
@@ -184,40 +165,43 @@ func dropExpiredForSpec(ctx context.Context, db *sql.DB, spec PartitionSpec, cut
 		dropped int64
 		errs    []error
 	)
-	for _, childName := range candidates {
+	for _, cand := range candidates {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, err)
 			return dropped, errors.Join(errs...)
 		}
-		if err := dropSinglePartition(ctx, db, childName); err != nil {
+		didDrop, err := dropSinglePartition(ctx, db, spec.name, cand)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		dropped++
+		if didDrop {
+			dropped++
+		}
 	}
 	return dropped, errors.Join(errs...)
 }
 
-func listExpiredPartitions(ctx context.Context, db *sql.DB, spec PartitionSpec, cutoff time.Time) ([]string, error) {
+func listExpiredPartitions(ctx context.Context, db *sql.DB, spec PartitionSpec, cutoff time.Time) ([]expiredMonthlyPartition, error) {
 	rows, err := db.QueryContext(ctx, listChildPartitionsSQL, spec.name)
 	if err != nil {
 		return nil, fmt.Errorf("list partitions for %s: %w", spec.name, err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var candidates []string
+	var candidates []expiredMonthlyPartition
 	for rows.Next() {
 		var childName string
 		if err := rows.Scan(&childName); err != nil {
 			return nil, fmt.Errorf("scan partition for %s: %w", spec.name, err)
 		}
-		monthEnd, ok := parseMonthlyPartitionEnd(spec.pattern, childName)
+		year, month, monthEnd, ok := parseMonthlyPartition(spec.pattern, childName)
 		if !ok {
 			// 非 YYYY_MM 格式（例如 *_default）一律跳过，绝不误删兜底分区。
 			continue
 		}
 		if !monthEnd.After(cutoff) {
-			candidates = append(candidates, childName)
+			candidates = append(candidates, expiredMonthlyPartition{name: childName, year: year, month: month})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -226,30 +210,37 @@ func listExpiredPartitions(ctx context.Context, db *sql.DB, spec PartitionSpec, 
 	return candidates, nil
 }
 
-func parseMonthlyPartitionEnd(pattern *regexp.Regexp, childName string) (time.Time, bool) {
+func parseMonthlyPartition(pattern *regexp.Regexp, childName string) (year, month int, monthEnd time.Time, ok bool) {
 	m := pattern.FindStringSubmatch(childName)
 	if m == nil {
-		return time.Time{}, false
+		return 0, 0, time.Time{}, false
 	}
 	year, err := strconv.Atoi(m[1])
 	if err != nil {
-		return time.Time{}, false
+		return 0, 0, time.Time{}, false
 	}
-	month, err := strconv.Atoi(m[2])
+	month, err = strconv.Atoi(m[2])
 	if err != nil || month < 1 || month > 12 {
-		return time.Time{}, false
+		return 0, 0, time.Time{}, false
 	}
-	return time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0), true
+	return year, month, time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0), true
 }
 
-func dropSinglePartition(ctx context.Context, db *sql.DB, childName string) error {
-	return WithTx(ctx, db, nil, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, partitionLockTimeoutSQL); err != nil {
-			return fmt.Errorf("drop partition %s: lock_timeout: %w", childName, err)
-		}
-		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+childName); err != nil {
-			return fmt.Errorf("drop partition %s: %w", childName, err)
+func parseMonthlyPartitionEnd(pattern *regexp.Regexp, childName string) (time.Time, bool) {
+	_, _, monthEnd, ok := parseMonthlyPartition(pattern, childName)
+	return monthEnd, ok
+}
+
+func dropSinglePartition(ctx context.Context, db *sql.DB, parentName string, part expiredMonthlyPartition) (bool, error) {
+	var dropped bool
+	err := WithTx(ctx, db, nil, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, dropMonthlyPartitionSQL, parentName, part.year, part.month).Scan(&dropped); err != nil {
+			return fmt.Errorf("drop partition %s: %w", part.name, err)
 		}
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	return dropped, nil
 }

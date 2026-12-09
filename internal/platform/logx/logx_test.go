@@ -662,3 +662,14 @@ func TestURLHostFastPathEquivalence(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactTextScrubsKeyQueryParam(t *testing.T) {
+	raw := `Post "https://safebrowsing.googleapis.com/v4/threatMatches:find?key=AIzaSySecret12345&alt=json": context deadline exceeded`
+	got := RedactText(raw)
+	if strings.Contains(got, "AIzaSySecret12345") {
+		t.Fatalf("RedactText leaked ?key= parameter: %s", got)
+	}
+	if !strings.Contains(got, "key=REDACTED&alt=json") {
+		t.Fatalf("RedactText = %q, want key=REDACTED&alt=json", got)
+	}
+}

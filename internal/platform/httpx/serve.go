@@ -117,6 +117,11 @@ func serve(
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer shutdownCancel()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		// Shutdown 超时后主动 Close 强制断开滞留连接并回收 Serve 协程，避免上层关库时仍有活跃请求运行。
+		_ = httpSrv.Close()
+		if serveErr := <-errCh; serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			return fmt.Errorf("shutdown: %w (serve: %w)", err, serveErr)
+		}
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -152,6 +157,9 @@ func StartOpsServer(addr string, handler http.Handler, logger *slog.Logger) (bou
 	logger.Info("ops listening", "addr", bound)
 	return bound, func(ctx context.Context) error {
 		shutdownErr := httpSrv.Shutdown(ctx)
+		if shutdownErr != nil {
+			_ = httpSrv.Close()
+		}
 		serveErr := <-errCh
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			return errors.Join(shutdownErr, serveErr)

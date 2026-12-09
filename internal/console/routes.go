@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
@@ -139,6 +140,10 @@ func (s *Server) streamConsoleRoute(perm identity.Perm, h http.HandlerFunc) http
 		if httpx.IsClientGone(s.logger, r) {
 			return
 		}
+		// 流式路由（SSE、CSV 导出）解除 http.Server 默认短 WriteTimeout，
+		// 改由各流式 handler 通过 WithFirstBatchContext / ResponseController 自行施加有界写截止，
+		// 避免首包查询超过 10s 后连接在写回 JSON 504 或 HEAD 响应头前被底层提前切断。
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		h.ServeHTTP(w, r.WithContext(withAuthenticatedContext(baseCtx, authedPrincipal)))
 	})
 }

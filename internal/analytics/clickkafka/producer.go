@@ -143,10 +143,11 @@ type kafkaClient interface {
 
 // ProducerOptions 配置 Kafka 点击生产者。
 type ProducerOptions struct {
-	Brokers  []string
-	Topic    string
-	Logger   *slog.Logger
-	Registry prometheus.Registerer
+	Brokers         []string
+	Topic           string
+	DeliveryTimeout time.Duration // 单批 Kafka 写入超时；<= 0 时默认与 click.DefaultWriteTimeout 对齐
+	Logger          *slog.Logger
+	Registry        prometheus.Registerer
 }
 
 /*
@@ -164,6 +165,24 @@ type Producer struct {
 	closeOnce sync.Once
 }
 
+func producerClientOpts(opts ProducerOptions) []kgo.Opt {
+	deliveryTimeout := opts.DeliveryTimeout
+	if deliveryTimeout <= 0 {
+		deliveryTimeout = click.DefaultWriteTimeout
+	}
+	return []kgo.Opt{
+		kgo.SeedBrokers(opts.Brokers...),
+		kgo.DefaultProduceTopic(opts.Topic),
+		kgo.AllowAutoTopicCreation(),
+		kgo.ProducerBatchCompression(kgo.Lz4Compression(), kgo.NoCompression()),
+		// 点击分析链路按 At-Least-Once 投递设计；关闭幂等写并设 RecordDeliveryTimeout，
+		// 否则 franz-go 默认 allowIdempotentProduceCancellation=false 会忽略 ProduceSync 的 ctx 取消，
+		// 在 Broker 抖动或停机排空期间永久卡死 click.Recorder.Close()（先于 Producer.Close() 执行）。
+		kgo.DisableIdempotentWrite(),
+		kgo.RecordDeliveryTimeout(deliveryTimeout),
+	}
+}
+
 // NewProducer 建立 Kafka 客户端连接、执行启动期 fail-fast Ping 并注册指标。
 func NewProducer(ctx context.Context, opts ProducerOptions) (*Producer, error) {
 	if len(opts.Brokers) == 0 {
@@ -172,12 +191,7 @@ func NewProducer(ctx context.Context, opts ProducerOptions) (*Producer, error) {
 	if opts.Topic == "" {
 		return nil, errors.New("clickkafka: topic must not be empty")
 	}
-	cl, err := kgo.NewClient(
-		kgo.SeedBrokers(opts.Brokers...),
-		kgo.DefaultProduceTopic(opts.Topic),
-		kgo.AllowAutoTopicCreation(),
-		kgo.ProducerBatchCompression(kgo.Lz4Compression(), kgo.NoCompression()),
-	)
+	cl, err := kgo.NewClient(producerClientOpts(opts)...)
 	if err != nil {
 		return nil, fmt.Errorf("clickkafka: init client: %w", err)
 	}

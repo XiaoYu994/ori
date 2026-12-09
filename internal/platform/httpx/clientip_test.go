@@ -130,6 +130,23 @@ func TestClientIPWithTrustedProxies(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("rejects IPv6 zone in XFF and strips zone from RemoteAddr", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = "[fe80::1%eth0]:1234"
+		r.Header.Set("X-Forwarded-For", "fe80::2%eth0")
+		if got, _ := resolveClientIP(r, true, nil); got != "fe80::1" {
+			t.Fatalf("resolveClientIP(single-hop zoned XFF) = %q, want fe80::1", got)
+		}
+
+		trusted := []netip.Prefix{netip.MustParsePrefix("fe80::/10")}
+		r2 := httptest.NewRequest(http.MethodGet, "/", nil)
+		r2.RemoteAddr = "[fe80::1%eth0]:1234"
+		r2.Header.Set("X-Forwarded-For", "203.0.113.5, fe80::2%eth0")
+		if got, trustedOK := resolveClientIP(r2, true, trusted); !trustedOK || got != "fe80::1" {
+			t.Fatalf("resolveClientIP(trusted cidrs zoned XFF) = (%q, %v), want (fe80::1, true)", got, trustedOK)
+		}
+	})
 }
 
 func TestClientIPFrom(t *testing.T) {

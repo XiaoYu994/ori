@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -273,4 +274,55 @@ func TestProducerRecordClicksBehaviorAndSideEffects(t *testing.T) {
 			t.Fatalf("produceCalls = %d, want 0", cl.produceCalls)
 		}
 	})
+}
+
+func TestProducerHonorsContextDeadlineWithoutIdempotentDeadlock(t *testing.T) {
+	// 启动只 accept 不应答的黑洞 TCP 监听器，模拟 Kafka Broker 网络黑洞或停机挂死场景。
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blackhole: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 256)
+				for {
+					if _, rErr := conn.Read(buf); rErr != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	cl, err := kgo.NewClient(producerClientOpts(ProducerOptions{
+		Brokers:         []string{ln.Addr().String()},
+		Topic:           "ori.clicks.v1",
+		DeliveryTimeout: time.Second,
+	})...)
+	if err != nil {
+		t.Fatalf("kgo.NewClient: %v", err)
+	}
+	p := newProducerWithClient(cl, "ori.clicks.v1", nil, prometheus.NewRegistry())
+	defer p.Close()
+
+	// 即使 Producer.Close() 尚未调用（对应 redirector 停机时 rec.Close 早于 producer.Close），
+	// RecordClicks 也必须在 ctx 超时内及时返回，绝不能因默认幂等写忽略 ctx 取消而永久死锁。
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = p.RecordClicks(ctx, []click.Click{{TenantID: 1, LinkID: 42, At: time.Now().UTC()}})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error from blackhole broker, got nil")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("RecordClicks took %v (want prompt ctx cancellation < 2s): %v", elapsed, err)
+	}
 }
