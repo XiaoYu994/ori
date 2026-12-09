@@ -12,7 +12,7 @@
 
 - **同模块多进程与静态依赖门禁**：`cmd/redirector`（只读公开跳转）、`cmd/console serve`（按 `feature_*.go` 垂直装配管理 API 与可选前端静态资源 `console.web_dist_dir`）、`cmd/console worker`（后台任务与分区维护）与 `cmd/ori-mcp`（纯 REST 客户端 MCP）互不发内部 RPC；由 `Makefile` `arch-check` 强制守护 `internal/platform/...` 零业务依赖、阻断测试包 `internal/platform/chaos` 进入生产二进制，并锁定 OpenTelemetry SDK 仅归属 `internal/platform/tracex`。
 - **独立运维端口与回环动态调级**：
-  - 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` 物理剥离到独立内网监听（**先于业务口启动、晚于业务口关闭**，确保 `DRAIN_DELAY` 摘流窗口期上游可观测到 `503`）。
+  - 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` 经 `httpx.StartOpsServer` 物理剥离到独立内网监听（含 `worker` 进程，**先于业务启动、晚于排空关闭**，确保摘流窗口期上游观测到 `503`）。
   - 三进程支持各自配置回环 `pprof_addr`，挂载 `/debug/pprof/` 与免重启动态调级端点 `GET/PUT /debug/log/level`（支持 `ttl` 到期自动回滚、强制记录调级日志，并经 `ori_log_level` 指标暴露当前级别）。
 - **HTTP、网关、迁移与容器安全基线**：
   - **HTTP 与反代**：`httpx.WriteJSON` 统一带 `X-Content-Type-Options: nosniff`，所有 HTTP Server 限制 `MaxHeaderBytes = 64 KiB`；Nginx/Caddy 入口剥离外部伪造的 `traceparent`/`tracestate`，并为 SSE 与 CSV 流式导出关闭响应缓冲；生产 [Caddyfile](../../deploy/prod/Caddyfile) 按单副本 IP 轮询并通过内网 `/internal/tls-ask` 为已验证自定义域名按需签发 ACME 证书（详见 [deploy/README.md](../../deploy/README.md)）。
@@ -30,7 +30,8 @@
 管理路由 (console) : noStore (会话路径) -> ipRateLimit -> authenticate -> rateLimit -> requirePerm -> [requireUser] -> [requireIdempotency] -> handler
 ```
 
-- **流式路由短超时豁免与防死锁**：SSE（`GET /api/v1/events`）与 CSV 流式导出（`links/export`、`audit-logs/export`、`link-imports/{id}/errors.csv`）经 `SetStreamRoutes` / `StreamRouteProvider` 豁免全局 `5s` 短超时与常规耗时直方图。SSE 握手期仍受短超时保护，建流后切回长连接并监听 `SetDraining` 停机广播即刻退出；`internal/platform/csvx` 基于 `io.Pipe` 边查边写，退出或停机时严格**先 `cancel()` 再 `wg.Wait()`** 防止管道阻塞死锁。
+- **流式路由与外网路由独立超时**：SSE 与 CSV 流式导出经 `StreamRouteProvider` 豁免全局 `5s` 短超时，并在鉴权后清除 `WriteTimeout`（`csvx.StreamHTTP` 对 producer 协程做 `recover()`，停机时先拉前写截止时间并 `cancel()` 再 `wg.Wait()`）；涉外网往返路由（如 OAuth 回调）可经 `RouteTimeoutProvider` 声明最小请求超时并同步放宽单请求 `WriteDeadline`。
+- **异常恢复与 IP 解析边界**：`recoverer` 在响应头已提交时转 `http.ErrAbortHandler` 防止尾部拼脏 JSON；`clientip` 拒绝 XFF 带 zone 的 IPv6 并剥离 `RemoteAddr` zone。
 
 ### 扁平错误模型、OpenAPI 与远程 MCP
 
@@ -69,8 +70,8 @@
 - **配置优先级与密钥隔离**：遵循 **代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag**；所有连接串与密钥严格 Env-only（YAML 开启 `KnownFields(true)` 拒绝未知或敏感字段）；可用 `console config dump` 脱敏核验生效值。
 - **Logs（`internal/platform/logx` + Alloy/Loki）**：
   - 统一 `slog` 根与 `contextHandler` 自动去重注入 `request_id`/`client_request_id`/`tenant_id`/`actor`/`job_id`/`job_kind`/`trace_id`/`span_id`；HTTP 请求与后台任务分别通过 `RequestEvent` 与 `JobEvent` 在收尾时输出**唯一一条宽日志（Canonical Log Line）**，支持与 Trace 采样对齐及慢请求阈值过滤。
-  - **内存与脱敏硬约束**：`RequestEvent` 采用 `[2]slog.Attr` Small-Vector 控制堆尺寸，**严禁放入 `sync.Pool` 池化**（避免下游 `context.WithoutCancel` 异步持引用引发数据竞争）；日志层内置键名 + 字符串值双层纵深脱敏（自动抹除 `orik_`/`oris_`/`orii_`/`whsec_` 令牌、`Bearer` 头与 URL 密码）；高频故障循环统一用 `logx.Throttler` 节流防日志风暴。容器 JSON 日志由 Alloy 按 `ori.logs=true` 采集入 Loki。
-- **Metrics & Alerting**：各进程使用自建 Prometheus Registry 暴露 `/metrics`（指标清单见 [api.md](../api.md)），配合 `deploy/alerts.yml` 29 条告警规则与 Alertmanager 分级路由（`critical` 走飞书+邮件，`warning` 走飞书），辅以单机 PG 备份恢复演练脚本与外部公网/TLS 拨测。
+  - **内存与脱敏硬约束**：`RequestEvent` 采用 `[2]slog.Attr` Small-Vector 控制堆尺寸，**严禁放入 `sync.Pool` 池化**；日志层内置键名 + 字符串值双层纵深脱敏（自动抹除 `orik_`/`oris_`/`orii_`/`whsec_` 令牌、`Bearer` 头、URL 密码及 `?key=` 等敏感查询参数）；高频故障循环统一用 `logx.Throttler` 节流。容器 JSON 日志由 Alloy 按 `ori.logs=true` 采集入 Loki。
+- **Metrics & Alerting**：各进程使用自建 Prometheus Registry 暴露 `/metrics`（指标清单见 [api.md](../api.md)），配合 `deploy/alerts.yml` 29 条告警规则与 Alertmanager 飞书/邮件双路由（`feishu-relay.py` 强制 `Content-Length`、设读超时并安全关闭错误流），辅以 `backup-pg.sh`（支持 `--snapshot-only` 与按前缀时间戳精确裁剪）、`restore-pg.sh`（PL/pgSQL 强断言迁移状态、17 张表 RLS 与 `ori_tenant` 探针）及启用系统根 CA 校验的 `uptime-probe.py`。
 - **Traces（`internal/platform/tracex`）**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用 OTLP/HTTP 上报，串联 HTTP、`singleflight` Span Link、`pgx.QueryTracer`（脱敏不记 SQL 参数值，连接池区分 `ori-redirector`/`ori-console`/`ori-worker` `application_name`）与 `jobs.traceparent` 跨进程消费链路；**未配置时显式安装无锁 `noop.TracerProvider`**，供热路径零分配短路。
 
 ---

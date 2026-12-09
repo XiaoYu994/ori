@@ -142,7 +142,7 @@ SELECT id, code, tenant_id FROM links ORDER BY id DESC LIMIT 5;
 ROLLBACK;
 ```
 
-> 生产账号收敛建议：业务 `DATABASE_URL` 可使用非超管、非表属主且具备 `BYPASSRLS` + `GRANT ori_tenant` 的最小 DML 账号（仅 `MIGRATE_DATABASE_URL` 持有 DDL 属主权限），这样白名单跨租户路径正常工作，同时 `withTenantTx` 事务通过 `SET LOCAL ROLE ori_tenant` 自动剥夺 `BYPASSRLS` 强制执行 RLS。
+> 生产账号收敛建议：业务 `DATABASE_URL` 可使用非超管、非表属主且具备 `BYPASSRLS` + `GRANT ori_tenant` 的最小 DML 账号（如 `ori_app`，仅 `MIGRATE_DATABASE_URL` 持有 DDL 属主权限），这样白名单跨租户路径正常工作，同时 `withTenantTx` 事务通过 `SET LOCAL ROLE ori_tenant` 自动剥夺 `BYPASSRLS` 强制执行 RLS。若在运行迁移 `042` 之后才创建运行角色，请为其授予月分区维护助手执行权限：`GRANT EXECUTE ON FUNCTION ori_ensure_monthly_partition(TEXT, INT, INT), ori_drop_monthly_partition(TEXT, INT, INT) TO ori_app;`。
 
 ### 生产大表迁移在线建索引说明（`027` / `033`）
 

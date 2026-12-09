@@ -14,7 +14,7 @@
 
 - **随机短码与自定义短码**：默认生成 8 位大小写敏感 Base62 随机短码（`link.GenerateCode`）；创建时也可指定 `3..64` 位自定义短码（`link.ValidSlug`：首尾 Base62、中间允许 `-`/`_`，拦截 `r`/`api`/`healthz`/`login` 等保留路径并与 `ck_links_code_slug_format` 对齐，冲突返回 `409 LINK_CODE_CONFLICT`）。
 - **按 `Host` 分流**：
-  - **平台默认域名**（`redirector.default_hosts` / `PUBLIC_HOSTS`）：仅响应 `GET|HEAD /r/{code}`。
+  - **平台默认域名**（`redirector.public_hosts` / `PUBLIC_HOSTS`）：仅响应 `GET|HEAD /r/{code}`。
   - **已验证自定义品牌域名**（`domains.status = 'verified'`）：同时支持根路径 `GET|HEAD /{slug}` 与 `/r/{slug}`；未验证或未知域名一律返回 `404`，防止 Host Header 注入。
 - **低开销 `302` 与 `HEAD` 语义**：`HEAD` 请求只做校验与返回响应头，不记点击。纯 ASCII `http/https` 目标地址直写 `Location` 与 `302 Found` 头（跳过 `http.Redirect` 的 URL 解析与冗余 HTML 响应体）；含非 ASCII 字符的地址回退标准 `http.Redirect` 保留百分号转义。
 - **不可跳转态统一 `404`**：不存在、域名未验证、已过期、已停用、已封禁或已进回收站的短链，在公开跳转面一律返回 `404`，不对外暴露具体内部状态。浏览器导航（显式 `Accept: text/html`）返回零脚本 CSP 静态 `404` 页面（带 `Vary: Accept` 与 `Cache-Control: no-store`），其他客户端返回 `LINK_NOT_FOUND` JSON。
@@ -33,15 +33,15 @@
 | 层级 | 存储形态与键规则 | TTL（均带 10% 随机抖动） | 启用与降级条件 |
 | --- | --- | --- | --- |
 | **L1 近端缓存** | `otter/v2`（默认 `max_entries=32768`，约 `8~12 MiB`），直接存只读 `*link.Link` 与域名验证态 | 正缓存 `min(30s, 剩余寿命)`<br>负缓存 `10s` | 仅在 `REDIS_URL` 非空且 `ori:link:inv` Pub/Sub 订阅健康（`ori_cache_l1_active = 1`）时启用；断连或重连瞬间自动清空并旁路至 L2，支持 `enabled: false` 关闭 |
-| **L2 集中缓存** | 短链键 `ori:v2:link:<host>:<code>`（默认域 `<host>` 用 `_` 占位）<br>域名键 `ori:v2:domain:<host>`（`"1"` / `"0"`） | 正缓存 `min(5m, 剩余寿命)`<br>负缓存 `1m`（JSON `null`） | `REDIS_URL` 为空时整体不启用；Redis 瞬态故障时走独立 `fallback` 舱壁回源 PG |
+| **L2 集中缓存** | 短链键 `ori:v2:link:<host>:<code>`（默认域 `<host>` 用 `_` 占位）<br>域名键 `ori:v2:domain:verified:<host>`（`"1"` / `"0"`） | 正缓存 `min(5m, 剩余寿命)`<br>负缓存 `1m`（JSON `null`） | `REDIS_URL` 为空时整体不启用；Redis 瞬态故障时走独立 `fallback` 舱壁回源 PG |
 
 - **缓存载荷瘦身与二次校验**：点击计数与 `tags` 通过 `json:"-"` 排除在缓存外，避免高频点击或改标签引发缓存失效风暴。L1/L2 命中正缓存后均二次校验 `Servable(now)`；自定义域名跳转在查短链前先经 `IsVerifiedDomain` 校验（L1 命中零 RTT）。
 
 ### 实现与防坑约束
 
-- **回源写 vs 管理写防覆盖**：读未命中回源写 L2 使用 `SET NX`；管理端写操作（`Create`/`Update`/`Delete`/`Restore`/`Ban`/`Unban`/`BulkAction`）在 DB 提交后，用 `context.WithoutCancel` + `1s` 超时通过单次 Pipeline 无条件 `SET` 覆盖 L2，并同步 `PUBLISH ori:link:inv`（载荷为 `host|code`）。
+- **回源写 vs 管理写防覆盖**：读未命中回源写 L2 使用 `SET NX`；管理端写操作在 DB 提交后，用 `context.WithoutCancel` + `1s` 超时经单次 Pipeline 无条件 `SET` 覆盖 L2，并同步 `PUBLISH ori:link:inv`（载荷为 `code`、`host/code` 或 `domain:<host>`）。
 - **64 分片 `invSeq` 防在途旧快照脏回填 L1**：`singleflight` leader 在回源读库前采样分片序列号并随结果返回给等待者双检，拦截并发变更期间的陈旧快照写入 L1；域名级失效仅递增 `invShard(host)` 并驱逐该域名验证态，不清空全量 32k 短链缓存。
-- **缓存键收口与防脏键污染**：归属已软删自定义域名（`DomainID != nil && DomainHost == ""`）或 `cacheable == false` 的链接一律跳过写缓存；域名验证变更或强删统一调 `linkcache.SetDomainVerified` / `linkcache.InvalidateDomain`（无条件 `SET` 覆盖，禁 `DEL + SetNX` 二次毒化）；批量删键统一调 `linkcache.DeleteCodes`，严禁跨包硬编码 `ori:v2:link:` 前缀。
+- **缓存键收口与防脏键污染**：归属已软删自定义域名（`DomainID != nil && DomainHost == ""`）或 `cacheable == false` 的链接一律跳过写缓存；域验证失效或组织解散时**先置 `domain:verified="0"` 并广播 `domain:<host>`，再批删关联短链缓存**。批量删键统一调 `linkcache.DeleteTargets`，严禁跨包硬编码键前缀。
 - **并发舱壁、热路径零分配与容错边界**：回源经 `singleflight` 合并（`cache.fetch_timeout` 默认 `1s`），普通未命中与 Redis 故障 `fallback` 各受独立舱壁保护（默认并发均为 `8`，满载直接返 `503`）。热命中在未采样时跳过空 OTel Span 并经 `sync.Once` 懒绑定 Prometheus 指标。常规写操作遇 Redis 失败不阻断主流程（由 `5m` TTL 兜底），唯独 `Ban`/`Unban` 写缓存失败返回 `cache.ErrNotUpdated` 提示重跑。
 
 ---
@@ -65,9 +65,9 @@
 
 ### 实现与防坑约束
 
-- **按域名唯一与跨域名消歧**：全库受 `(COALESCE(domain_id, 0), code)` 唯一索引 `uq_links_domain_code` 约束。同一组织在不同域名下存在同名 `code` 且管理请求未传 `?domain_id=`（`0` 代表默认域名、`>0` 代表自定义域名）时，返回 `409 LINK_CODE_AMBIGUOUS`。
-- **RLS 下的双索引分工（防全表扫描）**：非 RLS 跨租户点查（`redirector` 与运维 `Ban`/`Unban`）使用 `COALESCE(l.domain_id, 0)` 命中 `uq_links_domain_code`；但 PostgreSQL 17 在 `ori_tenant` RLS 下将 `CoalesceExpr` 视作非 `LEAKPROOF`，无法下推表达式索引前导列，因此租户内按 `code` 点查、加锁与 `BulkAction` 依赖普通复合索引 `idx_links_tenant_code (tenant_id, code)` 实现 `O(log N)` 检索。
-- **关联域名的写操作锁序**：`PATCH`、`POST /restore`、`BulkAction(restore|enable)` 与 `Unban` 统一按 **`domains FOR SHARE -> links FOR UPDATE`** 加锁核验关联自定义域名，拒绝已删（`404 DOMAIN_NOT_FOUND`）或未验证域名（`409 DOMAIN_NOT_VERIFIED`）。
+- **按域名唯一与跨域名消歧**：全库受 `(COALESCE(domain_id, 0), code)` 唯一索引 `uq_links_domain_code` 约束。未传 `?domain_id=` 时仅在同生命周期集合（活跃 vs 回收站）内做消歧，避免回收站历史短码与活跃短码互相误触发 `409 LINK_CODE_AMBIGUOUS`。
+- **RLS 下的双索引分工（防全表扫描）**：非 RLS 跨租户点查（`redirector` 与运维 `Ban`/`Unban`）使用 `COALESCE(l.domain_id, 0)` 命中 `uq_links_domain_code`；但 PG 17 在 `ori_tenant` RLS 下将 `CoalesceExpr` 视作非 `LEAKPROOF`，因此租户内按 `code` 点查、加锁与 `BulkAction` 依赖普通复合索引 `idx_links_tenant_code (tenant_id, code)` 实现 `O(log N)` 检索。
+- **关联域名的写操作锁序**：租户内 `PATCH`、`POST /restore`、`BulkAction(restore|enable)` 按 **`domains FOR SHARE -> links FOR UPDATE`** 核验域名有效；运维 `Unban` 按 **`tenants FOR SHARE -> domains FOR SHARE -> links FOR UPDATE`** 同步拒绝已软删组织与失效域名。
 
 ---
 
@@ -75,10 +75,13 @@
 
 ### 绑定、异步核验与下线
 
-- **准入与配额**：`domains` 受 `ori_tenant` RLS 隔离，按小写主机名建部分唯一索引 `uq_domains_active_host (host) WHERE deleted_at IS NULL`（软删即释放域名供重绑）。单组织最多绑定 `10` 个活跃域名（`tenant.DefaultEntitlements().MaxDomains`）；禁止绑定平台保留域名（`DOMAIN_RESERVED`）、IP 与泛域名；仅开放给 `owner`/`admin` 浏览器会话（`PermDomainsWrite`，排除在 API Key 权限外）。
-- **DNS TXT 异步核验（`domain.verify`）**：创建域名生成 `ori-verify=...` 令牌并同事务经 `domainjob.VerifyHook()` 入队核验任务；`POST /api/v1/domains/{id}/verify` 支持手动重触发（重置为 `pending`）。`worker` 以 `5s` 超时查询 `_ori-verify.<host>` TXT 记录：
-  - 匹配成功：置为 `verified`、调 `SetDomainVerified(..., true)` 写域缓存，并经 `events.PublishBestEffort` 推送 SSE `domain.verified`；
-  - 重试耗尽失败：写脱敏 `last_error`（抹除内网 DNS 解析器 `IP:port`）并置为 `failed`；若状态由 `verified -> failed`，同步清理该域名下活跃短码缓存并推送 `domain.verify_failed`。
+- **准入、防抢注与配额**：`domains` 受 `ori_tenant` RLS 隔离，通过双部分唯一索引隔离跨租户抢注：
+  - `uq_domains_verified_host (host) WHERE status = 'verified' AND deleted_at IS NULL`：全局只允许一个租户持有已验证域名，未验证记录不会阻断合法域名持有人通过 DNS TXT 验证接管；
+  - `uq_domains_tenant_active_host (tenant_id, host) WHERE deleted_at IS NULL`：同一租户不可重复添加同一域名，软删即释放。
+  - 域名上限收窄至 `241` 字节（预留 `_ori-verify.` DNS 前缀）；单组织最多 `10` 个活跃域名（`tenant.DefaultEntitlements().MaxDomains`），禁止平台保留域、IP 与泛域名，仅开放给 `owner`/`admin` 浏览器会话。
+- **DNS TXT 异步核验（`domain.verify`）**：创建域名生成 `ori-verify=...` 令牌并同事务入队核验；`POST /api/v1/domains/{id}/verify` 刷新 `updated_at` 并以 `dedup_key = NULL` 入队（避免被在途/退避旧任务静默吞掉）。`worker` 以 `5s` 超时查 `_ori-verify.<host>` TXT：
+  - 匹配成功：核验无跨租户已验证冲突后置 `verified`（遇 `uq_domains_verified_host` 冲突则优雅转 `failed` 且不驱逐他租户缓存），写域缓存并推送 SSE `domain.verified`；
+  - 重试耗尽失败：按 `updated_at` 条件回写脱敏 `last_error` 并置 `failed`（旧退避任务不得覆盖更新后的验证态）；仅 `verified -> failed` 转换时失效关联短链缓存并推送 `domain.verify_failed`。
 - **删除与级联进回收站**：域名下存在活跃短链时，普通 `DELETE /api/v1/domains/{id}` 返回 `409 DOMAIN_IN_USE`；传 `?force=true` 则同事务软删域名并将受影响短链统一移入 30 天回收站，提交后调 `linkcache.InvalidateDomain` 驱逐域缓存与关联短链缓存。
 
 ### 实现与防坑约束

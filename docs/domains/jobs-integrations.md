@@ -49,8 +49,9 @@
   - **GSB v4**：配置 `RISK_GSB_API_KEY` 时启用（日志与 Span 剥离 `?key=`）；遇上游 `429`/`5xx` 时 fail-open 继续走后续层级并标记 `Uncacheable`。
 - **L2 防 SSRF 安全抓取与结构信号提取**：
   - 复用 `internal/platform/safehttp`：**禁止先查 DNS 再二次拨号**，单次解析全部 IP 拦截私网/回环/云元数据/NAT64/6to4/Teredo 及 `outbound.allowed_ports` 之外的端口后直连已验 IP，跨域名重定向补做 `HostLimiter` 限速（正式编译无旁路开关，测试放行隔离于 `//go:build devtest`）。
-  - 跳过二进制流，流式剥离 `<script>`/`<style>` 提取 `<title>`、`<meta description>`、最多 `4 KiB` 可见净文本、表单与密码框特征（`has_form`/`has_password_input` 等），并将 3xx 最终落地 URL、`<meta refresh>`、显式脚本跳转与跨域 `<form action>`（各去重上限 5 条）送回 L0/L1 二次复核。仅含脚本无可见正文与结构信号的空白壳标为 `script_only` 且 `Uncacheable=true`（不误封、不缓存）。
-- **L3 可选 LLM 语义研判**：内置版本化策略提示词（`prompts/risk_policy.txt`），经 `<untrusted_page_data>` 标签转义防提示词注入后调用 OpenAI 兼容接口；支持 `ban` / `shadow` 模式与每分钟预算限流（默认 `60/min`，预算耗尽在进入外呼前直接 `job.Defer` 排队，不消耗重试次数也不盲目放行）；遇厂商内容审核拦截（`outcome=filtered`）不重试、不写缓存，`ban` 模式下直接以 `reason=other` 封禁，`shadow` 模式仅记告警放行。
+  - 跳过二进制流，用类型化标签栈全量扫描页面（无 4 KiB 提前截断绕过，正确提取 `<svg><script>`/`<svg><foreignObject>`、`<button|input formaction>` 与多 `<meta refresh>`，忽略孤立闭合标签）；将 3xx 全部中间跳与落地 URL、meta/脚本跳转及跨域表单送回 L0/L1（含 Feeds 与 GSB）复核。
+  - 仅含脚本无可见正文与结构信号的空白壳标为 `script_only` 且 `Uncacheable=true`（不误封、不缓存）；风控封禁 SSE `link.risk_scan.banned` 附带 `domain_id` 与 `domain_host` 供前端按域精准更新缓存。
+- **L3 可选 LLM 语义研判**：内置版本化策略提示词（`prompts/risk_policy.txt`），经 `<untrusted_page_data>` 标签转义防提示词注入后调用 OpenAI 兼容接口；支持 `ban` / `shadow` 模式与每分钟预算限流（默认 `60/min`，耗尽直接 `job.Defer`）。内容审核识别仅匹配结构化错误码/过滤短语，防止普通 400/403 误判封禁。
 
 ### 防误封约束与明确“不做什么”
 
@@ -64,7 +65,7 @@
 - **Webhook 订阅与出站投递（`webhook`）**：
   - **权限与密文存储**：受 `WEBHOOK_SECRET_KEY` 保护，仅 `owner`/`admin` 会话可管理，每租户上限 `5` 个订阅（创建锁 `tenants` 行）。签名密钥 `whsec_<64hex>` 经 AES-256-GCM 绑定 `ori:webhook-secret:v1:tenant:<id>` AAD 加密入库（明文仅创建/轮换当次返回）；修改已启用订阅的 `url` 时同事务清零 `consecutive_failures`。
   - **二次查库与禁跟重定向**：`jobs.payload` 不冗余 URL 与密文，投递前二次查库取最新配置，附带 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包，并**强制 `DisableRedirects: true` 禁跟 3xx**。
-  - **退避重试与自动熔断**：`2xx` 清零失败计数；`408`/`429`（遵循 `Retry-After` 钳位）/`5xx`/超时按订阅退避重试（默认最多 `6` 次）。`3xx`/其余 `4xx`/SSRF 拦截/密钥解密失败立即记终态 `failed`，连续终态失败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 审计（`webhook.ping` 单次测试不计入熔断，明细默认保留 `7d`）。
+  - **退避重试、熔断与验签**：`2xx` 仅在 `enabled = TRUE` 时清零失败计数；`408`/`429`（遵循 `Retry-After` 钳位）/`5xx`/非标准状态码（`<100` 或 `>599`，不写 `http_status`）/超时退避重试（默认 `6` 次）；`3xx`/其余 `4xx`/SSRF/解密失败立即记终态 `failed`，连败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 审计。`VerifySignature` 采用无溢出区间比对，`WithExcludedTenantExternalIDs` 跳过演示租户出站扇出。
 - **异步邀请邮件（`invitejob` + `platform/mailer`）**：`mailer` 保持零第三方与零业务依赖（支持 `starttls`/`smtps`/`none`、防 `\r\n` 头注入并消除 `SetDeadline` 与 `ctx` 竞态）；SMTP `5xx` 永久失败直接进 `dead`，`4xx`/网络超时退避重试。
 - **跨副本实时通知（Notify-then-Fetch）**：风控研判、域名验证、Webhook 投递/熔断及批量导入推进/完成提交后，统一经 `events.PublishBestEffort`（`1s` 超时，`REDIS_URL` 为空走 Noop，失败仅记 `Warn`）向 `tenant:<id>:events` 发布轻量通知驱动前端回查，载荷严禁携带密钥、原始 CSV 或响应正文。
 
@@ -74,8 +75,8 @@
 
 - **同事务必选与物理防篡改（fail-closed）**：全部 32 类租户写操作在同事务写入 `audit_logs`（批量导入完成后追加摘要审计），`requireAuditMeta` 发现缺失有效操作主体直接返回 `audit.ErrMissingMeta` 拒绝提交；严禁写入任何凭证明文或哈希；数据库对 `ori_tenant` 角色仅授予 `audit_logs` 的 `SELECT, INSERT` 权限（无 `UPDATE`/`DELETE`）。
 - **月分区裁剪、受控 JSONB 检索与流式导出**：
-  - 按 `created_at` 月分区（默认保留 `180d`），采用 `<created_at_unix_nano>:<id>` 复合游标按 `(created_at DESC, id DESC)` 翻页（默认窗口 `30d`、上限 `366d`，SQL 显式绑定 `a.created_at <= $upper` 触发分区裁剪）。
-  - 支持按 `action`、`actor_kind`、`actor_id`（左连补全邮箱/密钥名）、`target_type`+`target_id`、`request_id`、时间区间及 9 键白名单 JSONB `@>` 过滤。
+  - 按 `created_at` 月分区（默认保留 `180d`），采用 `<created_at_unix_nano>:<id>` 复合游标翻页（默认窗口 `30d`、上限 `366d`；列表未传 `to`/`cursor` 时锚定 `now + 1m` 并显式绑定 `a.created_at <= $upper` 裁剪未来及默认分区）。
+  - 支持按 `action`、`actor_kind`、`actor_id`、`target_type`+`target_id`、`request_id`（附带 `a.request_id <> ''` 确保 PG 通用计划命中部分索引）、时间区间及 9 键白名单 JSONB `@>` 过滤。
   - **RLS 下的 GIN 探针与导出续翻约束**：因 PG 17 RLS 下 `@>` 非 `LEAKPROOF` 无法直推 `jsonb_path_ops` GIN 索引，检索经窄只读 `SECURITY DEFINER` 函数 `ori_search_audit_log_ids` 取最多 `1000` 条候选键；`GET /api/v1/audit-logs/export` 经 [internal/platform/csvx/](../../internal/platform/csvx) 流式导出，并在已导出满 `1000` 行后置 `SkipSearchProbe: true` 跳过千行探针直接按游标翻完剩余数据。
 
 ---

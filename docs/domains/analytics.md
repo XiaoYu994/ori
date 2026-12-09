@@ -61,7 +61,7 @@ GET /r/{code} 或 <verified-custom-host>/{slug} (未断连) -> click.NewClick (B
   - **4 张日表**（`link_clicks_daily`、`link_dimension_daily`、`link_visitors_daily` 及开 RLS 的 `tenant_dimension_daily`）：按 UTC `day` 分区，默认保留 `worker.retention.stats_days = 90` 天。
   - **1 张小时表**（`link_clicks_hourly`）：仅记 UTC 整点汇总（不拆维度与访客，避免 24 倍存储膨胀），默认保留 `worker.retention.hourly_stats_days = 30` 天。
 - **分区维护与删链清理约束**：
-  - `EnsureStatsPartitions` 提前预建未来 2 个月分区，超期整月分区直接 `DROP TABLE`（DDL 事务强制 `SET LOCAL lock_timeout = '3s'`，**严禁删除 `*_default` 分区**）。
+  - `EnsureStatsPartitions` 与过期整月清理统一经白名单 `SECURITY DEFINER` 助手 `ori_ensure_monthly_partition` / `ori_drop_monthly_partition` 执行（支持非表属主 `ori_app` 角色运行），预建未来 2 个月分区，DDL 设 `lock_timeout = '3s'` 且**严禁触碰 `*_default` 分区**。
   - `link.purge_stats` 异步清理由彻底删链残留的统计行时，必须依据各表**完整主键元组**带 `LIMIT` 分批删除（禁止使用跨分区不唯一的 `ctid`）；其中 `link_clicks_daily` 留到最后清理，确保分批删除 `link_dimension_daily` 时能在同事务内按 `(tenant_id, day, dimension, value)` 升序锁原子扣减并清零 `tenant_dimension_daily`。
 
 ---
@@ -70,20 +70,20 @@ GET /r/{code} 或 <verified-custom-host>/{slug} (未断连) -> click.NewClick (B
 
 ### 单链统计与组织宏观看板
 
-- **单链统计（`GET /api/v1/links/{code}/stats`）**：在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内查询；支持 `granularity=day`（最大跨度 90 天）与 `granularity=hour`（最大跨度 168 小时，小时模式下维度与 UV 按覆盖的 UTC 自然日返回）。每日 UV 直读 `link_clicks_daily.unique_visitors`（零 `link_visitors_daily` 扫描），6 维分布经单条 `ROW_NUMBER() OVER (PARTITION BY dimension ...)` 窗口 SQL 单遍扫描产出。
+- **单链统计（`GET /api/v1/links/{code}/stats`）**：遵循 `FEATURE_ANALYTICS` 开关（关闭时 `Store.Stats` 直接返回 `ErrAnalyticsDisabled`），在 `REPEATABLE READ` + `ori_tenant` RLS 只读事务内查询；支持 `granularity=day`（最大 90 天）与 `granularity=hour`（最大 168 小时）。每日 UV 直读 `link_clicks_daily.unique_visitors`，6 维分布经单条窗口 SQL 单遍产出。
 - **组织宏观看板（`GET /api/v1/analytics/overview?days=7|30|90`）**：
-  - **缓存与合并回源**：外层经 `analytics.NewCachedOverviewReader` 包装，按 `ori:analytics:overview:v1:<tenant_id>:<days>:<utc_day>` 缓存 `30s`（编入 UTC 自然日防跨零点脏读，Redis 故障 fail-open），无 Redis 模式仍保留进程内 `singleflight` 合并并发查询。
-  - **单 PG 回源查询**：在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL（配额与 4 态分布、命中覆盖索引的 `generate_series` 补零趋势 + 环比 + `MA7` 均线、直查 `tenant_dimension_daily` 的 `GROUPING SETS + FILTER` 零 Join 汇总、Top 10 热门短链 + 标签回填、按标签/未打标汇总）。口径上 `Summary`/`Daily`/`Dimensions` 包含保留期内已进回收站短链的历史真实流量，`TopLinks`/`Tags` 仅面向当前未软删短链。
+  - **缓存与合并回源**：外层经 `analytics.NewCachedOverviewReader` 按 `ori:analytics:overview:v1:<tenant_id>:<days>:<utc_day>` 缓存 `30s`（Redis 故障 fail-open），无 Redis 模式仍保留进程内 `singleflight` 合并并发查询。
+  - **单 PG 回源查询**：在单一 `REPEATABLE READ` + RLS 事务内执行 5 条 SQL；`TopLinks` 携带 `domain_id` 与 `domain_host` 支撑前端自定义域名展示与消歧跳转。口径上 `Summary`/`Daily`/`Dimensions` 包含已进回收站短链的历史流量，`TopLinks`/`Tags` 仅面向未软删短链。
 
 ### 可选 Kafka + ClickHouse OLAP 扩展管线（[ADR 0012](../adr/0012-optional-kafka-clickhouse-olap-pipeline.md)）
 
 单 PG 架构稳健覆盖中小规模流量，但在单租户 90 天达百万级 `link_clicks_daily` 行 / 500 万级访客行时会触及外排超时拐点（详见 [1 亿行容量实测](../postmortems/2026-12-04-capacity-ceiling-and-clickhouse-100m-olap-benchmark.md)）。配置 `KAFKA_BROKERS` 与 `CLICKHOUSE_URL` 后可零改代码切换至混合 OLAP 管线（未配置时 100% 沿用单 PG）：
 
-- **写链路（`redirector`）**：检测到 `KAFKA_BROKERS` 时切换为 `clickkafka.Producer`（按 `link_id` 分区发 Kafka，不再回写 PG `links.clicks` 消除 `0%` HOT 写放大）。
+- **写链路（`redirector`）**：检测到 `KAFKA_BROKERS` 时切换为 `clickkafka.Producer`（按 `link_id` 分区发 Kafka，禁用幂等写无限阻塞并配置有界 `RecordDeliveryTimeout`，确保 broker 故障时尊重 `ctx` 超时）。
 - **消费、DDL 独占归属与清理（`console worker`）**：
   - 须同时配置 `KAFKA_BROKERS` 与 `CLICKHOUSE_URL`（仅配其一启动期 fail-fast 退出），并**独占执行 `olap.EnsureSchema`** 应用自定义保留期 TTL；
   - 禁用自动提交，按 `OLAP_BATCH_SIZE` / `OLAP_FLUSH_INTERVAL` 攒批写入 `ori_clicks` 驱动物化视图（写盘成功即清缓冲，提交位点瞬态失败仅重试提交不重复写库，畸形消息经 `logx.Throttler` 节流）；`link.purge_stats` 异步触发 ClickHouse 轻量删除与聚合清理。
-- **混合事实源只读查询（`console serve`）**：检测到 `CLICKHOUSE_URL` 时以只读 `olap.Reader` 接入（**严禁在 `serve` 执行 `EnsureSchema` DDL**，防止默认 TTL 覆盖 `worker` 配置）；租户 RLS 校验、配额与短链/标签元数据走 PG 只读事务，重型趋势、`uniqCombined` UV、6 维与 TopLinks 聚合查 ClickHouse（**严禁跨 ClickHouse RPC 持有 PG 事务连接**）。
+- **混合事实源只读查询（`console serve`）**：检测到 `CLICKHOUSE_URL` 时以只读 `olap.Reader` 接入（**严禁在 `serve` 执行 `EnsureSchema` DDL**）；租户 RLS 校验、配额与短链/标签/域名元数据走 PG 只读事务（`allClickedIDs` 按 `1000` 条分批查询避免参数膨胀），重型聚合查 ClickHouse（**严禁跨 ClickHouse RPC 持有 PG 事务连接**）。
 
 ---
 
