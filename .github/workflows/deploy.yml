@@ -8,9 +8,9 @@ on:
         required: true
         type: string
       use_mirror:
-        description: "Prefer China mirror registry when MIRROR_IMAGE is configured (false forces GHCR -> SSH fallback)"
+        description: "Prefer China mirror registry (default false: direct 4-stream chunked GHCR -> SSH delivery)"
         required: false
-        default: true
+        default: false
         type: boolean
       skip_smoke:
         description: "Skip post-deploy HTTPS smoke checks"
@@ -24,9 +24,9 @@ on:
         required: true
         type: string
       use_mirror:
-        description: "Prefer China mirror registry (uncheck to deliver directly from GHCR via SSH)"
+        description: "Pull from China mirror registry instead of 4-stream GHCR -> SSH delivery"
         required: false
-        default: true
+        default: false
         type: boolean
       skip_smoke:
         description: "Skip post-deploy HTTPS smoke checks"
@@ -110,6 +110,8 @@ jobs:
             echo "  Port ${port}"
             echo "  IdentityFile ~/.ssh/deploy_key"
             echo "  IdentitiesOnly yes"
+            echo "  BatchMode yes"
+            echo "  ConnectTimeout 15"
             echo "  ServerAliveInterval 15"
             echo "  ServerAliveCountMax 4"
             if [ -n "${DEPLOY_SSH_KNOWN_HOSTS}" ]; then
@@ -161,7 +163,8 @@ jobs:
             exit 0
           fi
 
-          # Zero-mirror / fallback delivery: pull linux/amd64 on runner (fast US/EU bandwidth) and stream gzipped tarball over SSH.
+          # Direct delivery: pull linux/amd64 on US runner (~10s), split gzip tarball into 4 MiB chunks,
+          # upload via 4 parallel independent SSH TCP streams with per-chunk SHA-256 verification and retry.
           REPO_LOWER="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
           SRC_IMAGE="ghcr.io/${REPO_LOWER}:${TAG}"
           if ! docker pull --platform linux/amd64 "${SRC_IMAGE}"; then
@@ -178,18 +181,63 @@ jobs:
           LOCAL_IMAGE="ori:${TAG}"
           docker tag "${SRC_IMAGE}" "${LOCAL_IMAGE}"
 
-          for attempt in 1 2; do
-            echo "Streaming ${LOCAL_IMAGE} over SSH (attempt ${attempt}/2) ..."
-            if timeout --kill-after=30s 6m bash -o pipefail -c \
-              'docker save "$1" | gzip | ssh -F ~/.ssh/deploy_config ori-target "gunzip | docker load"' _ "${LOCAL_IMAGE}"; then
-              break
-            fi
-            if [ "${attempt}" -eq 2 ]; then
-              echo "Failed to stream ${LOCAL_IMAGE} over SSH after 2 attempts" >&2
-              exit 1
-            fi
-            sleep 5
-          done
+          WORK_DIR="$(mktemp -d)"
+          REMOTE_DIR="/tmp/ori-deliver-${TAG}-$$"
+          cleanup_delivery() {
+            rm -rf "${WORK_DIR}"
+            ssh -F ~/.ssh/deploy_config ori-target "rm -rf $(printf '%q' "${REMOTE_DIR}")" >/dev/null 2>&1 || true
+          }
+          trap cleanup_delivery EXIT
+
+          t_pack="$(date +%s)"
+          docker save "${LOCAL_IMAGE}" | gzip -6 > "${WORK_DIR}/image.tar.gz"
+          total_bytes="$(stat -c '%s' "${WORK_DIR}/image.tar.gz")"
+          split -b 4m -d -a 3 "${WORK_DIR}/image.tar.gz" "${WORK_DIR}/part."
+          rm -f "${WORK_DIR}/image.tar.gz"
+          (cd "${WORK_DIR}" && sha256sum part.* > checksums.sha256)
+          chunk_count="$(wc -l < "${WORK_DIR}/checksums.sha256" | tr -d ' ')"
+          echo "Packed ${LOCAL_IMAGE}: $((total_bytes / 1024)) KiB in $(( $(date +%s) - t_pack ))s (${chunk_count} x <=4MiB chunks)"
+
+          ssh -F ~/.ssh/deploy_config ori-target "rm -rf $(printf '%q' "${REMOTE_DIR}") && mkdir -p $(printf '%q' "${REMOTE_DIR}")"
+
+          t_xfer="$(date +%s)"
+          export WORK_DIR REMOTE_DIR
+          find "${WORK_DIR}" -maxdepth 1 -type f -name 'part.*' | sort | xargs -P 4 -I {} bash -euo pipefail -c '
+            chunk_path="$1"
+            name="$(basename "${chunk_path}")"
+            size_bytes="$(stat -c "%s" "${chunk_path}")"
+            expected_sha="$(awk -v n="${name}" "\$2 == n { print \$1 }" "${WORK_DIR}/checksums.sha256")"
+            q_tmp="$(printf "%q" "${REMOTE_DIR}/${name}.tmp")"
+            q_dst="$(printf "%q" "${REMOTE_DIR}/${name}")"
+            q_sha="$(printf "%q" "${expected_sha}")"
+
+            for attempt in 1 2 3; do
+              t0="$(date +%s)"
+              if timeout --kill-after=20s 4m ssh -F ~/.ssh/deploy_config ori-target \
+                "cat > ${q_tmp} && printf \"%s  %s\\n\" ${q_sha} ${q_tmp} | sha256sum -c - >/dev/null && mv -f ${q_tmp} ${q_dst}" \
+                < "${chunk_path}"; then
+                elapsed="$(( $(date +%s) - t0 ))"
+                [ "${elapsed}" -gt 0 ] || elapsed=1
+                kibs="$(( size_bytes / 1024 / elapsed ))"
+                echo "[${name}] ok ($((size_bytes / 1024)) KiB in ${elapsed}s, ~${kibs} KiB/s, attempt ${attempt})"
+                exit 0
+              fi
+              echo "::warning::[${name}] upload attempt ${attempt}/3 failed"
+              sleep $((attempt * 3))
+            done
+            echo "Failed to upload ${name} after 3 attempts" >&2
+            exit 1
+          ' _ {}
+
+          xfer_elapsed="$(( $(date +%s) - t_xfer ))"
+          [ "${xfer_elapsed}" -gt 0 ] || xfer_elapsed=1
+          echo "All ${chunk_count} chunks uploaded in ${xfer_elapsed}s (aggregate ~$((total_bytes / 1024 / xfer_elapsed)) KiB/s); verifying and loading image ..."
+
+          q_dir="$(printf '%q' "${REMOTE_DIR}")"
+          q_img="$(printf '%q' "${LOCAL_IMAGE}")"
+          ssh -F ~/.ssh/deploy_config ori-target \
+            "bash -euo pipefail -c 'cd \"\$1\" && cat > checksums.sha256 && sha256sum -c checksums.sha256 >/dev/null && cat part.* | gunzip | docker load && docker image inspect \"\$2\" >/dev/null' _ ${q_dir} ${q_img}" \
+            < "${WORK_DIR}/checksums.sha256"
 
           echo "target_image=${LOCAL_IMAGE}" >> "$GITHUB_OUTPUT"
           echo "pull_flag=" >> "$GITHUB_OUTPUT"

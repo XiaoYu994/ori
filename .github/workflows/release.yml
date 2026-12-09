@@ -93,16 +93,16 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-  # 将国内镜像仓库同步独立为单架构（linux/amd64）job：
-  # 1) 避免跨境慢速链路拖死主构建与 GHCR provenance 签名；
-  # 2) 仅同步生产所需单架构减少一半跨国上传流量，输出标准单架构 manifest 兼容国内个人版仓库；
-  # 3) 跨境拥塞超时时输出 synced=false 并发出告警，不阻断发版，由 deploy-prod 自动回退 GHCR -> SSH 直传。
+  # 将国内镜像仓库同步独立为并行旁路 job（linux/amd64 单架构）：
+  # 1) 与 deploy-prod 并行执行，发版不再干等国内镜像仓库跨境推包；
+  # 2) 仅同步生产所需单架构并输出标准单架构 manifest 兼容国内个人版仓库，供人工拉取或灾备留底；
+  # 3) 跨境拥塞超时时仅输出告警，不阻断也不打红发版流水线。
   sync-mirror:
     name: sync-mirror
     needs: docker-release
     if: github.event_name == 'push' && needs.docker-release.outputs.has_mirror == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 25
     outputs:
       synced: ${{ steps.sync.outputs.synced }}
     permissions:
@@ -135,14 +135,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          fail_to_fallback() {
-            echo "::warning::$1; deploy-prod will fall back to direct GHCR -> SSH delivery."
+          warn_mirror_skipped() {
+            echo "::warning::$1 (non-blocking; deploy-prod delivers directly from GHCR)."
             echo "synced=false" >> "$GITHUB_OUTPUT"
             exit 0
           }
 
           if [ "${MIRROR_LOGIN_OUTCOME}" = "failure" ]; then
-            fail_to_fallback "China Mirror Registry login failed"
+            warn_mirror_skipped "China Mirror Registry login failed"
           fi
 
           retry_cmd() {
@@ -183,25 +183,24 @@ jobs:
               fi
             fi
             if [ "${attempt}" -eq 3 ]; then
-              fail_to_fallback "Failed to resolve linux/amd64 manifest digest from ${PRIMARY_IMAGE}@${DIGEST}"
+              warn_mirror_skipped "Failed to resolve linux/amd64 manifest digest from ${PRIMARY_IMAGE}@${DIGEST}"
             fi
             sleep $((attempt * 5))
           done
 
           SRC_IMAGE="${PRIMARY_IMAGE}@${AMD64_DIGEST}"
           if ! retry_cmd 3 3m docker pull "${SRC_IMAGE}"; then
-            fail_to_fallback "Failed to pull ${SRC_IMAGE} from GHCR"
+            warn_mirror_skipped "Failed to pull ${SRC_IMAGE} from GHCR"
           fi
           SRC_ID="$(docker image inspect --format '{{.Id}}' "${SRC_IMAGE}")"
 
-          # 先推部署实际引用的主版本 tag：拆分后的多层可并发上传并在重试时跳过已落盘层。
+          # 单次给足 10m 让 15 MiB 级单层在跨国低速链路上跑完，避免半途掐断重来。
           PRIMARY_DST="${MIRROR_IMAGE}:${TAG}"
           docker tag "${SRC_ID}" "${PRIMARY_DST}"
-          if ! retry_cmd 2 5m docker push "${PRIMARY_DST}"; then
-            fail_to_fallback "Timed out or failed pushing ${PRIMARY_DST} to China Mirror Registry"
+          if ! retry_cmd 2 10m docker push "${PRIMARY_DST}"; then
+            warn_mirror_skipped "Timed out or failed pushing ${PRIMARY_DST} to China Mirror Registry"
           fi
 
-          # 主版本 tag 落盘后立即标记 synced=true；后续别名 tag 仅传清单，失败或超时只告警不回退部署。
           echo "synced=true" >> "$GITHUB_OUTPUT"
 
           ALIAS_TAGS=()
@@ -223,16 +222,12 @@ jobs:
 
   deploy-prod:
     name: deploy-prod
-    needs: [docker-release, sync-mirror]
+    needs: docker-release
     if: >-
-      always() &&
-      !cancelled() &&
       github.event_name == 'push' &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.docker-release.result == 'success' &&
-      needs.sync-mirror.result != 'cancelled'
+      startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/deploy.yml
     with:
       image_tag: ${{ needs.docker-release.outputs.tag }}
-      use_mirror: ${{ needs.sync-mirror.outputs.synced == 'true' }}
+      use_mirror: false
     secrets: inherit

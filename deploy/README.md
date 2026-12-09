@@ -223,10 +223,12 @@
 
 项目已通过 [.github/workflows/release.yml](../.github/workflows/release.yml)、[.github/workflows/deploy.yml](../.github/workflows/deploy.yml) 与 [scripts/deploy-prod.sh](../scripts/deploy-prod.sh) 接入标准化不可变镜像自动发布（服务器无需安装 Jenkins 或 Go/Node 环境）：
 
-1. **自动发版流程**：推送语义化标签（如 `git push origin main v1.0.2`）→ `docker-release` 构建多架构不可变镜像并推送 GHCR 与签发 provenance → 可选 `sync-mirror` 将 `linux/amd64` 单架构拆分后的镜像层并发同步至国内加速仓库（若跨境拥塞超时则输出告警并由下游自动回退 GHCR → SSH 直传，不阻断发版）→ `deploy-prod` 在目标机先独立执行 `migrate up`（失败即止，不动在跑业务容器）→ 原子更新 `.env.prod` 中 `ORI_IMAGE` → `--no-deps` 仅重建 `redirector`/`console`/`worker` 并等待 `/readyz` 就绪 → 自动冒烟验证 HTTPS `/api/v1/capabilities`、`/` 与 `/metrics` `404` 隔离；**任意一步失败自动回滚到上一版本镜像并打印健康检查诊断输出**。
+1. **自动发版流程**：推送语义化标签（如 `git push origin main v1.0.2`）→ `docker-release` 构建多架构不可变镜像并推送 GHCR 与签发 provenance → 并行触发两条下游：
+   - **`deploy-prod`（主路径，不等待国内镜像）**：海外 Runner 从 GHCR 拉取 `linux/amd64` 镜像，经 `gzip` 切为 4 MiB 分块并开 **4 路独立 SSH 并发传包**（单块独立 SHA-256 校验与重试，规避跨太平洋单 TCP 拥塞）→ 目标机校验合并 `docker load` → 先独立执行 `migrate up`（失败即止，不动在跑业务容器）→ 原子更新 `.env.prod` 中 `ORI_IMAGE` → `--no-deps` 仅重建 `redirector`/`console`/`worker` 并等待 `/readyz` 就绪 → 自动冒烟验证 HTTPS `/api/v1/capabilities`、`/` 与 `/metrics` `404` 隔离；**任意一步失败自动回滚到上一版本镜像并打印健康检查诊断输出**。
+   - **`sync-mirror`（可选旁路）**：并行将 `linux/amd64` 单架构镜像同步至国内加速仓库留底（失败仅发告警，不阻塞也不打红发版）。
    > 注意：`scripts/deploy-prod.sh` 只替换 `.env.prod` 中的 `ORI_IMAGE`，不会覆盖服务器手工维护的 `docker-compose.prod.yml`、`Caddyfile` 与 `config.prod.yaml`。若版本包含编排探活或配置变更（如从 `wget` 切到 `console healthcheck`），需先同步服务器对应文件再触发自动部署。
-2. **手动发布或回滚**：在 GitHub Actions 运行 **Deploy Production**（`workflow_dispatch`），填入目标版本号（例如回滚到 `v1.0.1` 或 `1.0.1`）即可触发同一套迁移/切流/冒烟流水线；如国内镜像仓库缺失该版本或网络拥塞，取消勾选 `use_mirror` 即可直接从 GHCR 经 SSH 传包部署。
+2. **手动发布或回滚**：在 GitHub Actions 运行 **Deploy Production**（`workflow_dispatch`），填入目标版本号（例如回滚到 `v1.0.1` 或 `1.0.1`）即可触发同一套迁移/切流/冒烟流水线；默认走 4 路分块 GHCR → SSH 直传（如需改从国内镜像仓库拉取，勾选 `use_mirror` 即可）。
 3. **GitHub 密钥配置**：
    - **`production` Environment secrets**（部署密钥）：`DEPLOY_HOST`（服务器 IP）、`DEPLOY_USER`（如 `ubuntu`）、`DEPLOY_SSH_KEY`（专用部署私钥）；可选 `DEPLOY_PORT`（默认 `22`）、`DEPLOY_DIR`（默认 `/opt/ori/deploy/prod`）、`DEPLOY_SSH_KNOWN_HOSTS`（推荐填 `ssh-keyscan` 公钥以严格校验主机指纹）。
-   - **Repository secrets**（可选国内加速仓库；因 `sync-mirror` 推送与 `deploy-prod` 拉取共用，须配在仓库级 Secrets）：`MIRROR_REGISTRY`、`MIRROR_IMAGE`、`MIRROR_USERNAME`、`MIRROR_PASSWORD`；未配置或 `sync-mirror` 同步失败时，由 `deploy-prod` 在海外拉取 `linux/amd64` 镜像并经 `gzip` + SSH 管道直传服务器；同步成功时，服务器侧直接从国内仓库秒级 `docker pull`。
+   - **Repository secrets**（可选国内镜像旁路同步；须配在仓库级 Secrets）：`MIRROR_REGISTRY`、`MIRROR_IMAGE`、`MIRROR_USERNAME`、`MIRROR_PASSWORD`；配置后由并行 `sync-mirror` 备份至国内仓库，未配置或同步超时均不影响 `deploy-prod`。
 4. **回滚数据库兼容提醒**：数据库迁移请严格遵循 **Expand & Contract（先扩后缩）**——新增字段先允许为空或设默认值、先发新版本再清理旧列/旧枚举，确保回滚到前一版本镜像时旧代码仍可兼容当前库表结构。
