@@ -787,19 +787,28 @@ ANALYZE webhook_deliveries;
 			lockUpdPlan := explainTxQuery(t, ctx, tx, lockUpdQ, lockUpdArgs...)
 			assertTenantCodeIndex("lockLinkForTenantUpdate("+tc.name+")", lockUpdPlan, tc.allowDomainActive)
 
-			lockLifeQ, lockLifeArgs, err := buildLockLinkForTenantQuery(lockLinkForTenantLifecycleBaseSQL, "rl000004", targetTenant, tc.domainID, true)
+			lockLifeQ, lockLifeArgs, err := buildLockLinkForTenantQuery(lockActiveLinkForTenantLifecycleBaseSQL, "rl000004", targetTenant, tc.domainID, true)
 			if err != nil {
 				return err
 			}
 			lockLifePlan := explainTxQuery(t, ctx, tx, lockLifeQ, lockLifeArgs...)
-			assertTenantCodeIndex("lockLinkForTenantLifecycle("+tc.name+")", lockLifePlan, false)
+			assertTenantCodeIndex("lockActiveLinkForTenantLifecycle("+tc.name+")", lockLifePlan, tc.allowDomainActive)
 
-			bulkQ, bulkArgs, err := buildLockLinksForBulkQuery(targetTenant, []string{"rl000004", "rl000005"}, tc.domainID)
+			lockTrashQ, lockTrashArgs, err := buildLockLinkForTenantQuery(lockTrashedLinkForTenantLifecycleBaseSQL, "rl000004", targetTenant, tc.domainID, true)
+			if err != nil {
+				return err
+			}
+			lockTrashPlan := explainTxQuery(t, ctx, tx, lockTrashQ, lockTrashArgs...)
+			if (!strings.Contains(lockTrashPlan, "idx_links_tenant_code") && !strings.Contains(lockTrashPlan, "idx_links_tenant_deleted")) || strings.Contains(lockTrashPlan, "Seq Scan on links") {
+				t.Errorf("lockTrashedLinkForTenantLifecycle(%s) missed idx_links_tenant_code/idx_links_tenant_deleted under RLS:\n%s", tc.name, lockTrashPlan)
+			}
+
+			bulkQ, bulkArgs, err := buildLockLinksForBulkQuery(targetTenant, []string{"rl000004", "rl000005"}, tc.domainID, false)
 			if err != nil {
 				return err
 			}
 			bulkPlan := explainTxQuery(t, ctx, tx, bulkQ, bulkArgs...)
-			assertTenantCodeIndex("BulkAction("+tc.name+")", bulkPlan, false)
+			assertTenantCodeIndex("BulkAction(active/"+tc.name+")", bulkPlan, tc.allowDomainActive)
 		}
 		return nil
 	}); err != nil {
@@ -807,9 +816,9 @@ ANALYZE webhook_deliveries;
 	}
 
 	if err := store.withTx(ctx, nil, func(tx *sql.Tx) error {
-		domainHostPlan := explainTxQuery(t, ctx, tx, lockActiveDomainByHostForShareSQL, "go-1.example.com")
-		if !strings.Contains(domainHostPlan, "uq_domains_active_host") || strings.Contains(domainHostPlan, "Seq Scan on domains") {
-			t.Errorf("lockActiveDomainByHostForShareSQL missed uq_domains_active_host:\n%s", domainHostPlan)
+		domainHostPlan := explainTxQuery(t, ctx, tx, lockVerifiedDomainByHostForShareSQL, "go-1.example.com")
+		if !strings.Contains(domainHostPlan, "uq_domains_verified_host") || strings.Contains(domainHostPlan, "Seq Scan on domains") {
+			t.Errorf("lockVerifiedDomainByHostForShareSQL missed uq_domains_verified_host:\n%s", domainHostPlan)
 		}
 		lockDefPlan := explainTxQuery(t, ctx, tx, lockDefaultLinkForUpdateSQL, "rl000004")
 		if !strings.Contains(lockDefPlan, "uq_links_domain_code") || strings.Contains(lockDefPlan, "Seq Scan on links") {

@@ -193,7 +193,7 @@ func TestSQLInvariantsDeadlocksIndexesAndSoftDelete(t *testing.T) {
 		if err != nil || !strings.Contains(lockQ, tc.wantExpr) || strings.Contains(lockQ, "COALESCE(l.domain_id, 0)") {
 			t.Errorf("buildLockLinkForTenantQuery(%s) = (%s, %v), want %s without COALESCE", tc.name, lockQ, err, tc.wantExpr)
 		}
-		bulkQ, _, err := buildLockLinksForBulkQuery(7, []string{"promo"}, tc.domainID)
+		bulkQ, _, err := buildLockLinksForBulkQuery(7, []string{"promo"}, tc.domainID, false)
 		if err != nil || !strings.Contains(bulkQ, tc.wantExpr) || strings.Contains(bulkQ, "COALESCE(l.domain_id, 0)") {
 			t.Errorf("buildLockLinksForBulkQuery(%s) = (%s, %v), want %s without COALESCE", tc.name, bulkQ, err, tc.wantExpr)
 		}
@@ -249,11 +249,11 @@ func TestRestoreUpdateBulkUnbanLockOrderAndRejectInactiveDomains(t *testing.T) {
 			sdb := &scriptedDB{
 				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
 					switch {
-					case strings.HasPrefix(query, peekLinkForTenantLifecycleBaseSQL):
+					case strings.HasPrefix(query, peekTrashedLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id"}, [][]driver.Value{{int64(99), domID}}), nil
 					case query == lockDomainForTenantShareSQL:
 						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{"go.acme.com", tc.status, tc.deleted}}), nil
-					case strings.HasPrefix(query, lockLinkForTenantLifecycleBaseSQL):
+					case strings.HasPrefix(query, lockTrashedLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id", "host", "url", "banned", "deleted"}, [][]driver.Value{{int64(99), domID, "", "https://a.example", false, true}}), nil
 					default:
 						t.Fatalf("unexpected query after domain rejection: %s", query)
@@ -299,7 +299,7 @@ func TestRestoreUpdateBulkUnbanLockOrderAndRejectInactiveDomains(t *testing.T) {
 				sdb := &scriptedDB{
 					onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
 						switch {
-						case query == peekBulkLinkDomainIDsSQL:
+						case query == peekActiveBulkLinkDomainIDsSQL || query == peekTrashedBulkLinkDomainIDsSQL:
 							return newScriptedRows([]string{"domain_id"}, [][]driver.Value{{domID}}), nil
 						case query == lockTenantDomainsForShareSQL:
 							return newScriptedRows([]string{"id", "host", "status", "deleted"}, [][]driver.Value{{domID, "go.acme.com", tc.status, tc.deleted}}), nil
@@ -330,11 +330,10 @@ func TestRestoreUpdateBulkUnbanLockOrderAndRejectInactiveDomains(t *testing.T) {
 			sdb := &scriptedDB{
 				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
 					switch query {
-					case lockActiveDomainByHostForShareSQL:
-						if tc.deleted {
-							return newScriptedRows([]string{"id", "status"}, nil), nil
-						}
-						return newScriptedRows([]string{"id", "status"}, [][]driver.Value{{domID, tc.status}}), nil
+					case peekVerifiedDomainByHostSQL:
+						return newScriptedRows([]string{"id", "tenant_id"}, nil), nil
+					case existsActiveDomainByHostSQL:
+						return newScriptedRows([]string{"exists"}, [][]driver.Value{{!tc.deleted}}), nil
 					default:
 						t.Fatalf("unexpected query after Unban domain rejection: %s", query)
 						return nil, errors.New("unexpected")
@@ -372,11 +371,11 @@ func TestDeleteAndPermanentDeleteCacheTargetSemantics(t *testing.T) {
 			sdb := &scriptedDB{
 				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
 					switch {
-					case strings.HasPrefix(query, peekLinkForTenantLifecycleBaseSQL):
+					case strings.HasPrefix(query, peekActiveLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id"}, [][]driver.Value{{int64(7), tc.linkDomainID}}), nil
 					case query == lockDomainForTenantShareSQL:
 						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{tc.domainHost, "verified", tc.domainDeleted}}), nil
-					case strings.HasPrefix(query, lockLinkForTenantLifecycleBaseSQL):
+					case strings.HasPrefix(query, lockActiveLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id", "host", "url", "banned", "deleted"}, [][]driver.Value{{int64(7), tc.linkDomainID, tc.wantHost, "https://a.example", false, false}}), nil
 					case query == softDeleteLinkRowSQL:
 						return newScriptedRows([]string{"deleted_at"}, [][]driver.Value{{now}}), nil
@@ -402,11 +401,11 @@ func TestDeleteAndPermanentDeleteCacheTargetSemantics(t *testing.T) {
 			sdb := &scriptedDB{
 				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
 					switch {
-					case strings.HasPrefix(query, peekLinkForTenantLifecycleBaseSQL):
+					case strings.HasPrefix(query, peekTrashedLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id"}, [][]driver.Value{{int64(7), tc.linkDomainID}}), nil
 					case query == lockDomainForTenantShareSQL:
 						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{tc.domainHost, "verified", tc.domainDeleted}}), nil
-					case strings.HasPrefix(query, lockLinkForTenantLifecycleBaseSQL):
+					case strings.HasPrefix(query, lockTrashedLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id", "host", "url", "banned", "deleted"}, [][]driver.Value{{int64(7), tc.linkDomainID, tc.wantHost, "https://a.example", false, true}}), nil
 					case query == permanentDeleteLinkRowSQL:
 						return newScriptedRows([]string{"now"}, [][]driver.Value{{now}}), nil

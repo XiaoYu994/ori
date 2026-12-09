@@ -111,11 +111,12 @@ func TenantDeleteHook(cache LinkCacheInvalidator) pgtx.TxHook {
 		}
 		if cache != nil && (len(affectedTargets) > 0 || len(affectedDomains) > 0) {
 			e.OnAfterCommit(func(postCtx context.Context) {
-				if len(affectedTargets) > 0 {
-					cache.InvalidateTargets(postCtx, affectedTargets)
-				}
+				// 先关闭域名验证门禁并广播 L1 失效，再批量将短链覆写为负缓存，避免在途流量回填已解散域名的正缓存。
 				for _, host := range affectedDomains {
 					cache.InvalidateDomain(postCtx, host, nil)
+				}
+				if len(affectedTargets) > 0 {
+					cache.InvalidateTargets(postCtx, affectedTargets)
 				}
 			})
 		}

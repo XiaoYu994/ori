@@ -34,6 +34,16 @@ func TestNormalizeHost(t *testing.T) {
 		{name: "leading hyphen in label", raw: "-go.acme.com", wantErr: true},
 		{name: "trailing hyphen in label", raw: "go-.acme.com", wantErr: true},
 		{name: "label over 63 bytes", raw: strings.Repeat("a", 64) + ".com", wantErr: true},
+		{
+			name: "max verifiable host 241 bytes passes",
+			raw:  strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + "." + strings.Repeat("d", 54) + ".com",
+			want: strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + "." + strings.Repeat("d", 54) + ".com",
+		},
+		{
+			name:    "host over 241 bytes rejected so _ori-verify prefix stays within 253 bytes",
+			raw:     strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + "." + strings.Repeat("d", 55) + ".com",
+			wantErr: true,
+		},
 		{name: "non ascii", raw: "短链.example.com", wantErr: true},
 	}
 	for _, tt := range tests {

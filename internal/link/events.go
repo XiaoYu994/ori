@@ -92,9 +92,11 @@ func (UnbannedEvent) TxEventName() string { return "link.unbanned" }
 
 // DomainVerifyRequestedEvent 在创建自定义域名或用户点击重新验证时触发（事务内事件）。
 type DomainVerifyRequestedEvent struct {
-	TenantID int64
-	DomainID int64
-	Host     string
+	TenantID    int64
+	DomainID    int64
+	Host        string
+	RequestedAt time.Time
+	Manual      bool
 }
 
 // TxEventName 返回领域事件标识。

@@ -803,21 +803,12 @@ func (r *Reader) InvalidateDomain(ctx context.Context, host string, activeCodes 
 /*
 SetDomainVerified 在域名验证态变更或删除后以无条件 SET 写入权威值（"1"/"0"）并广播 L1 失效：
 用 SET 而非 DEL 保证 Redis 键存在，在途读到旧库快照的 IsVerifiedDomain 回源 SetNX 无法反手回盖；
-当 verified=false 且传入 activeCodes 时，先批量将受影响短链覆写为负缓存。
+当 verified=false 且传入 activeCodes 时，先关闭域名验证门禁并广播 L1 失效，再批量将受影响短链覆写为负缓存，
+防止在批量清理期间有在途请求继续命中旧的 domain:verified="1" 并回填短链正缓存。
 */
 func (r *Reader) SetDomainVerified(ctx context.Context, host string, verified bool, activeCodes []string) {
 	if host == "" {
 		return
-	}
-	if !verified && len(activeCodes) > 0 {
-		targets := make([]link.CacheTarget, 0, len(activeCodes))
-		for _, code := range activeCodes {
-			if code == "" {
-				continue
-			}
-			targets = append(targets, link.CacheTarget{Host: host, Code: code})
-		}
-		r.InvalidateTargets(ctx, targets)
 	}
 	rawVal := "0"
 	ttl := domainNegativeTTL
@@ -838,6 +829,16 @@ func (r *Reader) SetDomainVerified(ctx context.Context, host string, verified bo
 	}
 	if r.l1 != nil {
 		r.l1.invalidateDomain(host, invReasonLocalWrite)
+	}
+	if !verified && len(activeCodes) > 0 {
+		targets := make([]link.CacheTarget, 0, len(activeCodes))
+		for _, code := range activeCodes {
+			if code == "" {
+				continue
+			}
+			targets = append(targets, link.CacheTarget{Host: host, Code: code})
+		}
+		r.InvalidateTargets(ctx, targets)
 	}
 }
 

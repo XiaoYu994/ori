@@ -39,9 +39,13 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 		t.Fatalf("verifyEvents after CreateDomain = %+v", verifyEvents)
 	}
 
-	// 同域名活跃冲突，他租户也不能重复注册。
-	if _, err := store.CreateDomain(ctx, tenantB, "go.acme.com", nil, 5); !errors.Is(err, link.ErrDomainConflict) {
-		t.Fatalf("CreateDomain conflict error = %v, want ErrDomainConflict", err)
+	// 同租户重复登记同域名返回 ErrDomainConflict；他租户允许并发创建 pending 记录防止未验证域名抢注与跨租户探测。
+	if _, err := store.CreateDomain(ctx, tenantA, "go.acme.com", nil, 5); !errors.Is(err, link.ErrDomainConflict) {
+		t.Fatalf("same-tenant CreateDomain conflict error = %v, want ErrDomainConflict", err)
+	}
+	tenantBPending, err := store.CreateDomain(ctx, tenantB, "go.acme.com", nil, 5)
+	if err != nil || tenantBPending.Status != link.DomainStatusPending {
+		t.Fatalf("cross-tenant CreateDomain while tenantA pending = (%+v, %v), want pending domain", tenantBPending, err)
 	}
 
 	// 上限控制：maxDomains=2。
@@ -77,8 +81,8 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 	if requeued.Status != link.DomainStatusPending || requeued.LastError != "" {
 		t.Fatalf("requeued = %+v, want pending and cleared LastError", requeued)
 	}
-	if len(verifyEvents) != 3 { // Create(go) + Create(go2) + RequestDomainVerify(go)
-		t.Fatalf("verifyEvents count = %d, want 3", len(verifyEvents))
+	if len(verifyEvents) != 4 { // Create(A:go) + Create(B:go) + Create(A:go2) + RequestDomainVerify(A:go)
+		t.Fatalf("verifyEvents count = %d, want 4", len(verifyEvents))
 	}
 
 	verifiedDom, err := store.UpdateDomainVerification(context.Background(), dom.ID, true, "")
@@ -90,6 +94,14 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 	}
 	if ok, err := store.IsVerifiedDomain(ctx, "go.acme.com"); err != nil || !ok {
 		t.Fatalf("IsVerifiedDomain = (%v, %v), want (true, nil)", ok, err)
+	}
+	// tenantA 已通过 DNS 验证占定 go.acme.com 后，tenantB 的并发 pending 记录尝试转 verified 必须干净转 failed 而非破坏唯一约束。
+	conflictedB, err := store.UpdateDomainVerification(context.Background(), tenantBPending.ID, true, "")
+	if err != nil {
+		t.Fatalf("UpdateDomainVerification(tenantB conflict): %v", err)
+	}
+	if conflictedB.Status != link.DomainStatusFailed || !strings.Contains(conflictedB.LastError, "another organization") {
+		t.Fatalf("conflictedB = %+v, want failed with another organization error", conflictedB)
 	}
 
 	// 3. 域名绑定短链后测试 DeleteDomain(force=false/true)，含封禁链互斥保护与主域名名额释放。
@@ -132,10 +144,10 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 		t.Fatalf("GetByHostCode after DeleteDomain = %v, want ErrNotFound", err)
 	}
 
-	// 软删释放主机名占坑：他租户可重新注册 go.acme.com。
-	rebound, err := store.CreateDomain(ctx, tenantB, "go.acme.com", nil, 5)
-	if err != nil || rebound.TenantID != tenantB {
-		t.Fatalf("rebind go.acme.com on tenantB = (%+v, %v)", rebound, err)
+	// 软删释放已验证主机名占坑：他租户已有 pending 记录此时可通过 DNS 验证接管 go.acme.com。
+	rebound, err := store.UpdateDomainVerification(context.Background(), tenantBPending.ID, true, "")
+	if err != nil || rebound.TenantID != tenantB || rebound.Status != link.DomainStatusVerified {
+		t.Fatalf("rebind go.acme.com on tenantB = (%+v, %v), want verified", rebound, err)
 	}
 
 	// 审计日志检查。
@@ -352,5 +364,93 @@ func TestStoreDomainCacheSecurityAndReverifyFailure(t *testing.T) {
 	}
 	if cacheable || target.Host != "" {
 		t.Fatalf("PermanentDeleteWithCacheTarget on deleted domain = (%+v, cacheable=%v), want (Host:\"\", false)", target, cacheable)
+	}
+}
+
+func TestStoreCrossDomainActiveVsTrashedDisambiguationAndUnbanDeletedTenant(t *testing.T) {
+	store, tenantID := newTestStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	dom, err := store.CreateDomain(ctx, tenantID, "go.disambig.example", nil, 10)
+	if err != nil {
+		t.Fatalf("CreateDomain: %v", err)
+	}
+	if _, err := store.UpdateDomainVerification(ctx, dom.ID, true, ""); err != nil {
+		t.Fatalf("verify domain: %v", err)
+	}
+
+	// 同租户在默认域与自定义域建同名短码；将默认域软删入回收站后，未传 domain_id 对活跃/回收站操作不应互报 ErrAmbiguousCode。
+	defLink := &link.Link{Code: "shared-slug", URL: "https://default.example/1", TenantID: tenantID}
+	cusLink := &link.Link{DomainID: &dom.ID, Code: "shared-slug", URL: "https://custom.example/1", TenantID: tenantID}
+	if err := store.Create(ctx, defLink); err != nil {
+		t.Fatalf("Create default: %v", err)
+	}
+	if err := store.Create(ctx, cusLink); err != nil {
+		t.Fatalf("Create custom: %v", err)
+	}
+	defScope := int64(0)
+	if _, err := store.Delete(ctx, tenantID, "shared-slug", &defScope); err != nil {
+		t.Fatalf("Delete default: %v", err)
+	}
+
+	// 仅剩自定义域活跃：BulkAction(disable) 与 Delete(nil) 不应被默认域回收站记录干扰。
+	bulkDisable, err := store.BulkAction(ctx, tenantID, link.BulkActionRequest{
+		Action: link.BulkActionDisable,
+		Codes:  []string{"shared-slug"},
+	})
+	if err != nil || len(bulkDisable.Succeeded) != 1 || bulkDisable.Succeeded[0].ID != cusLink.ID {
+		t.Fatalf("BulkAction(disable) with trashed sibling = (%+v, %v), want custom link succeeded", bulkDisable, err)
+	}
+	// 仅剩默认域在回收站：Restore(nil) 不应被自定义域活跃记录干扰。
+	restored, err := store.Restore(ctx, tenantID, "shared-slug", nil)
+	if err != nil || restored.ID != defLink.ID {
+		t.Fatalf("Restore(nil) with active sibling = (%+v, %v), want default link restored", restored, err)
+	}
+	// 再次软删自定义域，然后用 Delete(nil) 软删默认域与 PermanentDelete(nil) 永久清理仅存的一条回收站记录。
+	if _, err := store.Delete(ctx, tenantID, "shared-slug", &dom.ID); err != nil {
+		t.Fatalf("Delete custom: %v", err)
+	}
+	if _, err := store.PermanentDelete(ctx, tenantID, "shared-slug", nil); err != nil {
+		t.Fatalf("PermanentDelete(nil) with active sibling: %v", err)
+	}
+	if _, err := store.Delete(ctx, tenantID, "shared-slug", nil); err != nil {
+		t.Fatalf("Delete(nil) remaining active link: %v", err)
+	}
+
+	// 验证 RequestDomainVerify 推进 updated_at 并使旧的并发失败校验无法覆写新状态。
+	pendingDom, err := store.CreateDomain(ctx, tenantID, "race.disambig.example", nil, 10)
+	if err != nil {
+		t.Fatalf("CreateDomain race: %v", err)
+	}
+	staleUpdatedAt := pendingDom.UpdatedAt
+	requeued, err := store.RequestDomainVerify(ctx, tenantID, pendingDom.ID)
+	if err != nil {
+		t.Fatalf("RequestDomainVerify: %v", err)
+	}
+	if !requeued.UpdatedAt.After(staleUpdatedAt) {
+		// 若在同一微秒内执行，至少验证手动触发后再次更新不会被旧时间戳覆盖。
+		if _, err := store.db.ExecContext(ctx, `UPDATE domains SET updated_at = updated_at + interval '1 second' WHERE id = $1`, pendingDom.ID); err != nil {
+			t.Fatalf("bump updated_at: %v", err)
+		}
+	}
+	gotDom, _, applied, err := store.UpdateDomainVerificationIfUnchanged(ctx, pendingDom.ID, staleUpdatedAt, false, "stale dns timeout")
+	if err != nil || applied || gotDom.Status != link.DomainStatusPending {
+		t.Fatalf("UpdateDomainVerificationIfUnchanged stale = (dom=%+v applied=%v err=%v), want applied=false status=pending", gotDom, applied, err)
+	}
+
+	// 验证已软删（解散）租户下的封禁短链禁止 Unban，防止重新回填正缓存恢复跳转。
+	dissolvedTenant := insertTenant(t, store, "dissolved-org")
+	dissolvedLink := &link.Link{Code: "dissolved-1", URL: "https://dissolved.example/1", TenantID: dissolvedTenant}
+	if err := store.Create(ctx, dissolvedLink); err != nil {
+		t.Fatalf("Create dissolved link: %v", err)
+	}
+	if _, err := store.Ban(ctx, "", dissolvedLink.Code, link.BanReasonPhishing, link.BanSourceOperator); err != nil {
+		t.Fatalf("Ban dissolved link: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE tenants SET deleted_at = now() WHERE id = $1`, dissolvedTenant); err != nil {
+		t.Fatalf("soft delete tenant: %v", err)
+	}
+	if _, err := store.Unban(ctx, "", dissolvedLink.Code); !errors.Is(err, link.ErrNotFound) {
+		t.Fatalf("Unban on soft-deleted tenant = %v, want ErrNotFound", err)
 	}
 }

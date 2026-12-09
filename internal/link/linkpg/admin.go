@@ -126,22 +126,61 @@ WHERE l.code = $1 AND l.tenant_id = $2 AND l.deleted_at IS NULL`
 SELECT ` + updAdminLinkColumns + `
 FROM upd l` + creatorJoin + domainJoin
 
-	peekLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id
+	peekActiveLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id
 FROM links l
-WHERE l.code = $1 AND l.tenant_id = $2`
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.deleted_at IS NULL`
 
-	lockLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id, COALESCE(dm.host, ''), l.url, (l.banned_at IS NOT NULL), (l.deleted_at IS NOT NULL)
+	lockActiveLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id, COALESCE(dm.host, ''), l.url, (l.banned_at IS NOT NULL), (l.deleted_at IS NOT NULL)
 FROM links l` + domainJoin + `
-WHERE l.code = $1 AND l.tenant_id = $2`
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.deleted_at IS NULL`
+
+	peekTrashedLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id
+FROM links l
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.deleted_at IS NOT NULL`
+
+	lockTrashedLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id, COALESCE(dm.host, ''), l.url, (l.banned_at IS NOT NULL), (l.deleted_at IS NOT NULL)
+FROM links l` + domainJoin + `
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.deleted_at IS NOT NULL`
+
+	peekBannedLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id
+FROM links l
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.banned_at IS NOT NULL`
+
+	lockBannedLinkForTenantLifecycleBaseSQL = `SELECT l.id, l.domain_id, COALESCE(dm.host, ''), l.url, (l.banned_at IS NOT NULL), (l.deleted_at IS NOT NULL)
+FROM links l` + domainJoin + `
+WHERE l.code = $1 AND l.tenant_id = $2 AND l.banned_at IS NOT NULL`
 
 	lockDomainForTenantShareSQL = `SELECT host, status, (deleted_at IS NOT NULL)
 FROM domains
 WHERE id = $1 AND tenant_id = $2
 FOR SHARE`
 
-	lockActiveDomainByHostForShareSQL = `SELECT id, status
+	peekVerifiedDomainByHostSQL = `SELECT id, tenant_id
+FROM domains
+WHERE host = $1 AND status = 'verified' AND deleted_at IS NULL`
+
+	lockVerifiedDomainByHostForShareSQL = peekVerifiedDomainByHostSQL + `
+FOR SHARE`
+
+	existsActiveDomainByHostSQL = `SELECT EXISTS (
+    SELECT 1
+    FROM domains
+    WHERE host = $1 AND deleted_at IS NULL
+)`
+
+	lockActiveDomainsByHostForShareSQL = `SELECT id, tenant_id, status
 FROM domains
 WHERE host = $1 AND deleted_at IS NULL
+ORDER BY id ASC
+FOR SHARE`
+
+	peekDefaultLinkTenantIDSQL = `SELECT tenant_id
+FROM links
+WHERE COALESCE(domain_id, 0) = 0 AND code = $1`
+
+	lockTenantActiveForShareSQL = `SELECT (deleted_at IS NOT NULL)
+FROM tenants
+WHERE id = $1
 FOR SHARE`
 
 	peekLinkDomainIDByIDSQL = `SELECT domain_id
@@ -976,6 +1015,26 @@ func lockLinkWithDomainForTenantOpTx(
 	return cur, domState, nil
 }
 
+// lockTrashedOrBannedLinkWithDomainForTenantOpTx 优先定位回收站短链，避免同短码的活跃他域链接触发误报 ErrAmbiguousCode；
+// 若无匹配回收站记录再回查已封禁记录，保持对封禁短链执行恢复/永久删除仍返回 link.ErrBanned 的契约。
+func lockTrashedOrBannedLinkWithDomainForTenantOpTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	code string,
+	tenantID int64,
+	domainID *int64,
+) (lockedTenantLink, lockedDomainState, error) {
+	cur, domState, err := lockLinkWithDomainForTenantOpTx(
+		ctx, tx, peekTrashedLinkForTenantLifecycleBaseSQL, lockTrashedLinkForTenantLifecycleBaseSQL, false, code, tenantID, domainID,
+	)
+	if !errors.Is(err, link.ErrNotFound) {
+		return cur, domState, err
+	}
+	return lockLinkWithDomainForTenantOpTx(
+		ctx, tx, peekBannedLinkForTenantLifecycleBaseSQL, lockBannedLinkForTenantLifecycleBaseSQL, false, code, tenantID, domainID,
+	)
+}
+
 func lockLinkForTenantOpTx(ctx context.Context, tx *sql.Tx, baseSQL string, withVersion bool, code string, tenantID int64, domainID *int64) (lockedTenantLink, error) {
 	if domainID != nil && *domainID < 0 {
 		return lockedTenantLink{}, link.ErrNotFound
@@ -1210,7 +1269,7 @@ func (s *Store) DeleteWithCacheTarget(ctx context.Context, tenantID int64, code 
 		cacheable bool
 	)
 	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
-		cur, domState, err := lockLinkWithDomainForTenantOpTx(ctx, tx, peekLinkForTenantLifecycleBaseSQL, lockLinkForTenantLifecycleBaseSQL, false, code, tenantID, domainID)
+		cur, domState, err := lockLinkWithDomainForTenantOpTx(ctx, tx, peekActiveLinkForTenantLifecycleBaseSQL, lockActiveLinkForTenantLifecycleBaseSQL, false, code, tenantID, domainID)
 		if err != nil {
 			if errors.Is(err, link.ErrNotFound) || errors.Is(err, link.ErrAmbiguousCode) {
 				return err
@@ -1287,7 +1346,7 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string, domain
 	}
 	var got *link.AdminLink
 	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
-		cur, domState, err := lockLinkWithDomainForTenantOpTx(ctx, tx, peekLinkForTenantLifecycleBaseSQL, lockLinkForTenantLifecycleBaseSQL, false, code, tenantID, domainID)
+		cur, domState, err := lockTrashedOrBannedLinkWithDomainForTenantOpTx(ctx, tx, code, tenantID, domainID)
 		if err != nil {
 			if errors.Is(err, link.ErrNotFound) || errors.Is(err, link.ErrAmbiguousCode) {
 				return err
@@ -1382,7 +1441,7 @@ func (s *Store) PermanentDeleteWithCacheTarget(ctx context.Context, tenantID int
 		cacheable bool
 	)
 	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
-		cur, domState, err := lockLinkWithDomainForTenantOpTx(ctx, tx, peekLinkForTenantLifecycleBaseSQL, lockLinkForTenantLifecycleBaseSQL, false, code, tenantID, domainID)
+		cur, domState, err := lockTrashedOrBannedLinkWithDomainForTenantOpTx(ctx, tx, code, tenantID, domainID)
 		if err != nil {
 			if errors.Is(err, link.ErrNotFound) || errors.Is(err, link.ErrAmbiguousCode) {
 				return err
@@ -1572,6 +1631,37 @@ func scanCleanupPurgedEvents(ctx context.Context, tx *sql.Tx, retention time.Dur
 
 func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, requireVerified bool) (*link.Link, error) {
 	if host == "" {
+		if requireVerified {
+			var tenantID int64
+			if err := tx.QueryRowContext(ctx, peekDefaultLinkTenantIDSQL, code).Scan(&tenantID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, link.ErrNotFound
+				}
+				return nil, err
+			}
+			// 按 tenants FOR SHARE -> links FOR UPDATE 锁序校验所属租户未软删，防止解封已解散组织短链并回写正缓存。
+			var tenantDeleted bool
+			if err := tx.QueryRowContext(ctx, lockTenantActiveForShareSQL, tenantID).Scan(&tenantDeleted); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, link.ErrNotFound
+				}
+				return nil, err
+			}
+			if tenantDeleted {
+				return nil, link.ErrNotFound
+			}
+			got, err := scanLink(tx.QueryRowContext(ctx, lockDefaultLinkForUpdateSQL, code))
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, link.ErrNotFound
+			}
+			if err != nil {
+				return nil, err
+			}
+			if got.TenantID != tenantID {
+				return nil, link.ErrNotFound
+			}
+			return got, nil
+		}
 		got, err := scanLink(tx.QueryRowContext(ctx, lockDefaultLinkForUpdateSQL, code))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, link.ErrNotFound
@@ -1582,28 +1672,120 @@ func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, re
 	if normHost == "" {
 		return nil, link.ErrNotFound
 	}
-	// 先按 domains FOR SHARE -> links FOR UPDATE 锁序锁定活跃域名，避免与 DeleteDomain / 校验写事务产生 AB-BA 死锁。
-	var (
-		domainID int64
-		status   string
-	)
-	if err := tx.QueryRowContext(ctx, lockActiveDomainByHostForShareSQL, normHost).Scan(&domainID, &status); err != nil {
+
+	type hostDomainCandidate struct {
+		id       int64
+		tenantID int64
+		status   link.DomainStatus
+	}
+
+	if requireVerified {
+		var (
+			verifiedID int64
+			tenantID   int64
+		)
+		err := tx.QueryRowContext(ctx, peekVerifiedDomainByHostSQL, normHost).Scan(&verifiedID, &tenantID)
 		if errors.Is(err, sql.ErrNoRows) {
-			if requireVerified {
-				return nil, link.ErrDomainNotFound
+			var anyActive bool
+			if exErr := tx.QueryRowContext(ctx, existsActiveDomainByHostSQL, normHost).Scan(&anyActive); exErr != nil {
+				return nil, exErr
 			}
+			if anyActive {
+				return nil, link.ErrDomainNotVerified
+			}
+			return nil, link.ErrDomainNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		// 严格对齐 tenants FOR SHARE -> domains FOR SHARE -> links FOR UPDATE 锁序，与 DeleteOrg/DeleteDomain 防死锁。
+		var tenantDeleted bool
+		if err := tx.QueryRowContext(ctx, lockTenantActiveForShareSQL, tenantID).Scan(&tenantDeleted); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, link.ErrNotFound
+			}
+			return nil, err
+		}
+		if tenantDeleted {
 			return nil, link.ErrNotFound
 		}
+		var (
+			lockedHost    string
+			lockedStatus  string
+			lockedDeleted bool
+		)
+		if err := tx.QueryRowContext(ctx, lockDomainByIDForShareSQL, verifiedID).Scan(&lockedHost, &lockedStatus, &lockedDeleted); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, link.ErrDomainNotFound
+			}
+			return nil, err
+		}
+		if lockedDeleted {
+			return nil, link.ErrDomainNotFound
+		}
+		if link.DomainStatus(lockedStatus) != link.DomainStatusVerified {
+			return nil, link.ErrDomainNotVerified
+		}
+		got, err := scanLink(tx.QueryRowContext(ctx, lockCustomLinkForUpdateSQL, verifiedID, code))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, link.ErrNotFound
+		}
+		return got, err
+	}
+
+	// Ban 路径优先沿 uq_domains_verified_host 精确锁定唯一已验证域名，未命中时再兜底检查复检失败的同 host 候选。
+	var (
+		verifiedID       int64
+		verifiedTenantID int64
+	)
+	verErr := tx.QueryRowContext(ctx, lockVerifiedDomainByHostForShareSQL, normHost).Scan(&verifiedID, &verifiedTenantID)
+	if verErr == nil {
+		got, err := scanLink(tx.QueryRowContext(ctx, lockCustomLinkForUpdateSQL, verifiedID, code))
+		if err == nil {
+			return got, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	} else if !errors.Is(verErr, sql.ErrNoRows) {
+		return nil, verErr
+	}
+
+	rows, err := tx.QueryContext(ctx, lockActiveDomainsByHostForShareSQL, normHost)
+	if err != nil {
 		return nil, err
 	}
-	if requireVerified && link.DomainStatus(status) != link.DomainStatusVerified {
-		return nil, link.ErrDomainNotVerified
+	defer func() { _ = rows.Close() }()
+	var candidates []hostDomainCandidate
+	for rows.Next() {
+		var (
+			c      hostDomainCandidate
+			status string
+		)
+		if scanErr := rows.Scan(&c.id, &c.tenantID, &status); scanErr != nil {
+			return nil, scanErr
+		}
+		c.status = link.DomainStatus(status)
+		candidates = append(candidates, c)
 	}
-	got, err := scanLink(tx.QueryRowContext(ctx, lockCustomLinkForUpdateSQL, domainID, code))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, link.ErrNotFound
+	if closeErr := rows.Close(); closeErr != nil {
+		return nil, closeErr
 	}
-	return got, err
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, c := range candidates {
+		if c.id == verifiedID {
+			continue
+		}
+		got, err := scanLink(tx.QueryRowContext(ctx, lockCustomLinkForUpdateSQL, c.id, code))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		return got, err
+	}
+	return nil, link.ErrNotFound
 }
 
 func lockLinkByIDWithDomainTx(ctx context.Context, tx *sql.Tx, linkID int64) (*link.Link, error) {

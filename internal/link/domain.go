@@ -13,10 +13,12 @@ import (
 )
 
 const (
-	// MaxDomainHostBytes 遵循 DNS 全域名最大长度上限。
-	MaxDomainHostBytes = 253
+	// MaxRequestHostBytes 遵循 DNS 全域名最大长度上限（用于解析入站 HTTP Host 头）。
+	MaxRequestHostBytes = 253
 	// VerifyTXTParentPrefix 是所有权校验 DNS TXT 记录的固定子域前缀。
 	VerifyTXTParentPrefix = "_ori-verify."
+	// MaxDomainHostBytes 限制可注册自定义域名最大字节数，确保拼接 _ori-verify.<host> 后仍不超过 253 字节 DNS 上限。
+	MaxDomainHostBytes = MaxRequestHostBytes - len(VerifyTXTParentPrefix)
 	// VerifyTokenPrefix 是 DNS TXT 记录值前缀。
 	VerifyTokenPrefix = "ori-verify="
 )
@@ -225,7 +227,7 @@ func NormalizeRequestHost(raw string) string {
 		return ""
 	}
 	// 快路径：已是规范小写纯主机名（不含端口、大写、空白、首尾点/连字符、相邻 .-/-. 或超过 63 字节的标签）直接返回零分配切片。
-	if n <= MaxDomainHostBytes && raw[0] != '.' && raw[n-1] != '.' && raw[0] != '-' && raw[n-1] != '-' {
+	if n <= MaxRequestHostBytes && raw[0] != '.' && raw[n-1] != '.' && raw[0] != '-' && raw[n-1] != '-' {
 		fastOK := true
 		prevDot := false
 		prevHyphen := false
@@ -308,7 +310,7 @@ func NormalizeRequestHost(raw string) string {
 	}
 
 	s = strings.ToLower(strings.TrimSuffix(s, "."))
-	if s == "" || len(s) > MaxDomainHostBytes {
+	if s == "" || len(s) > MaxRequestHostBytes {
 		return ""
 	}
 	if addr, err := netip.ParseAddr(s); err == nil {

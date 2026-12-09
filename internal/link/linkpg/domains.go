@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"ori/internal/audit"
@@ -48,12 +49,21 @@ FROM domains d
 WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL
 FOR UPDATE`
 
-	resetFailedDomainPendingSQL = `UPDATE domains d
-SET status = 'pending',
-    last_error = '',
+	touchDomainForVerifySQL = `UPDATE domains d
+SET status = CASE WHEN d.status = 'failed' THEN 'pending' ELSE d.status END,
+    last_error = CASE WHEN d.status = 'failed' THEN '' ELSE d.last_error END,
     updated_at = now()
 WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL
 RETURNING ` + domainColumns
+
+	hasOtherVerifiedDomainHostSQL = `SELECT EXISTS (
+    SELECT 1
+    FROM domains
+    WHERE host = $1
+      AND status = 'verified'
+      AND deleted_at IS NULL
+      AND id <> $2
+)`
 
 	getDomainByIDForWorkerSQL = `SELECT ` + domainColumns + `
 FROM domains d
@@ -106,7 +116,10 @@ SET deleted_at = now(),
 WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`
 )
 
-const maxDomainLastErrorBytes = 512
+const (
+	maxDomainLastErrorBytes            = 512
+	domainAlreadyVerifiedByOtherErrMsg = "domain is already verified by another organization"
+)
 
 func scanDomain(scanner rowScanner, withActiveCount bool) (*link.Domain, error) {
 	var (
@@ -289,7 +302,7 @@ func (s *Store) CreateDomain(ctx context.Context, tenantID int64, host string, c
 
 		d, insErr := scanDomain(tx.QueryRowContext(ctx, insertDomainSQL, tenantID, normHost, verifyToken, createdByCol), false)
 		if insErr != nil {
-			if isUniqueConstraintViolation(insErr, "uq_domains_active_host") {
+			if isUniqueConstraintViolation(insErr, "uq_domains_tenant_active_host") {
 				return link.ErrDomainConflict
 			}
 			return fmt.Errorf("create domain: insert: %w", insErr)
@@ -302,9 +315,11 @@ func (s *Store) CreateDomain(ctx context.Context, tenantID int64, host string, c
 			return fmt.Errorf("create domain: %w", err)
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.DomainVerifyRequestedEvent{
-			TenantID: tenantID,
-			DomainID: d.ID,
-			Host:     d.Host,
+			TenantID:    tenantID,
+			DomainID:    d.ID,
+			Host:        d.Host,
+			RequestedAt: d.UpdatedAt,
+			Manual:      false,
 		}); err != nil {
 			return fmt.Errorf("create domain: %w", err)
 		}
@@ -328,18 +343,15 @@ func (s *Store) RequestDomainVerify(ctx context.Context, tenantID, domainID int6
 
 	var got *link.Domain
 	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
-		d, err := scanDomain(tx.QueryRowContext(ctx, lockDomainForVerifySQL, domainID, tenantID), false)
-		if errors.Is(err, sql.ErrNoRows) {
+		if _, err := scanDomain(tx.QueryRowContext(ctx, lockDomainForVerifySQL, domainID, tenantID), false); errors.Is(err, sql.ErrNoRows) {
 			return link.ErrDomainNotFound
-		}
-		if err != nil {
+		} else if err != nil {
 			return fmt.Errorf("request domain verify: lock: %w", err)
 		}
-		if d.Status == link.DomainStatusFailed {
-			d, err = scanDomain(tx.QueryRowContext(ctx, resetFailedDomainPendingSQL, domainID, tenantID), false)
-			if err != nil {
-				return fmt.Errorf("request domain verify: reset failed status: %w", err)
-			}
+		// 无论当前处于 failed/pending/verified，均推进 updated_at 使旧的在途校验失败结果无法覆写本次人工重检请求。
+		d, err := scanDomain(tx.QueryRowContext(ctx, touchDomainForVerifySQL, domainID, tenantID), false)
+		if err != nil {
+			return fmt.Errorf("request domain verify: touch domain: %w", err)
 		}
 		var activeCount int64
 		if err := tx.QueryRowContext(ctx, countDomainActiveLinksSQL, tenantID, domainID).Scan(&activeCount); err != nil {
@@ -354,9 +366,11 @@ func (s *Store) RequestDomainVerify(ctx context.Context, tenantID, domainID int6
 			return fmt.Errorf("request domain verify: %w", err)
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.DomainVerifyRequestedEvent{
-			TenantID: tenantID,
-			DomainID: d.ID,
-			Host:     d.Host,
+			TenantID:    tenantID,
+			DomainID:    d.ID,
+			Host:        d.Host,
+			RequestedAt: d.UpdatedAt,
+			Manual:      true,
 		}); err != nil {
 			return fmt.Errorf("request domain verify: %w", err)
 		}
@@ -379,10 +393,24 @@ func (s *Store) UpdateDomainVerification(ctx context.Context, domainID int64, ve
 UpdateDomainVerificationWithCodes 在同一事务内写入域名验证结果与审计日志；
 若先前已验证的域名复检失败转为 failed，则在持有 domains FOR UPDATE 锁期间一并返回该域名下活跃短码列表，
 供 domain.verify worker 立即清理 L2/L1 短链正缓存，避免残留 5 分钟陈旧跳转窗口。
+若验证通过但同一 host 已被其他组织先行验证（命中 uq_domains_verified_host），自动转为 failed 并记录冲突原因。
 */
 func (s *Store) UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error) {
+	dom, codes, _, err := s.updateDomainVerificationInternal(ctx, domainID, nil, verified, errMsg)
+	return dom, codes, err
+}
+
+/*
+UpdateDomainVerificationIfUnchanged 在失败写回前按预期 updated_at 做乐观并发保护：
+若在途 DNS 查询期间用户已手动重新触发验证或另一任务已成功验证，直接返回 applied=false，防止陈旧失败覆盖新状态。
+*/
+func (s *Store) UpdateDomainVerificationIfUnchanged(ctx context.Context, domainID int64, expectedUpdatedAt time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error) {
+	return s.updateDomainVerificationInternal(ctx, domainID, &expectedUpdatedAt, verified, errMsg)
+}
+
+func (s *Store) updateDomainVerificationInternal(ctx context.Context, domainID int64, expectedUpdatedAt *time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error) {
 	if domainID <= 0 {
-		return nil, nil, link.ErrDomainNotFound
+		return nil, nil, false, link.ErrDomainNotFound
 	}
 	nextStatus := link.DomainStatusFailed
 	storedErr := truncateUTF8Bytes(errMsg, maxDomainLastErrorBytes)
@@ -395,6 +423,7 @@ func (s *Store) UpdateDomainVerificationWithCodes(ctx context.Context, domainID 
 	var (
 		got         *link.Domain
 		activeCodes []string
+		applied     bool
 	)
 	err := s.withTx(auditCtx, nil, func(tx *sql.Tx) error {
 		prev, err := scanDomain(tx.QueryRowContext(auditCtx, lockDomainByIDForWorkerSQL, domainID), false)
@@ -404,14 +433,57 @@ func (s *Store) UpdateDomainVerificationWithCodes(ctx context.Context, domainID 
 			}
 			return fmt.Errorf("update domain verification: lock: %w", err)
 		}
-		updated, err := scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, domainID, string(nextStatus), verified, storedErr), false)
+		if !verified && expectedUpdatedAt != nil && !expectedUpdatedAt.IsZero() && !prev.UpdatedAt.Equal(expectedUpdatedAt.UTC()) {
+			got = prev
+			applied = false
+			return nil
+		}
+
+		effectiveVerified := verified
+		effectiveStatus := nextStatus
+		effectiveErr := storedErr
+
+		if effectiveVerified {
+			var otherVerified bool
+			if err := tx.QueryRowContext(auditCtx, hasOtherVerifiedDomainHostSQL, prev.Host, prev.ID).Scan(&otherVerified); err != nil {
+				return fmt.Errorf("update domain verification: check host conflict: %w", err)
+			}
+			if otherVerified {
+				effectiveVerified = false
+				effectiveStatus = link.DomainStatusFailed
+				effectiveErr = domainAlreadyVerifiedByOtherErrMsg
+			}
+		}
+
+		var updated *link.Domain
+		if effectiveVerified {
+			if _, spErr := tx.ExecContext(auditCtx, `SAVEPOINT sp_domain_verify_promote`); spErr != nil {
+				return fmt.Errorf("update domain verification: savepoint: %w", spErr)
+			}
+			updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, domainID, string(effectiveStatus), effectiveVerified, effectiveErr), false)
+			if err != nil && isUniqueConstraintViolation(err, "uq_domains_verified_host") {
+				if _, rbErr := tx.ExecContext(auditCtx, `ROLLBACK TO SAVEPOINT sp_domain_verify_promote`); rbErr != nil {
+					return fmt.Errorf("update domain verification: rollback savepoint: %w", rbErr)
+				}
+				effectiveVerified = false
+				effectiveStatus = link.DomainStatusFailed
+				effectiveErr = domainAlreadyVerifiedByOtherErrMsg
+				updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, domainID, string(effectiveStatus), false, effectiveErr), false)
+			} else if err == nil {
+				if _, relErr := tx.ExecContext(auditCtx, `RELEASE SAVEPOINT sp_domain_verify_promote`); relErr != nil {
+					return fmt.Errorf("update domain verification: release savepoint: %w", relErr)
+				}
+			}
+		} else {
+			updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, domainID, string(effectiveStatus), false, effectiveErr), false)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return link.ErrDomainNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("update domain verification: update: %w", err)
 		}
-		if !verified && (prev.Status == link.DomainStatusVerified || prev.VerifiedAt != nil) {
+		if !effectiveVerified && (prev.Status == link.DomainStatusVerified || prev.VerifiedAt != nil) {
 			codes, qErr := pgdb.QueryAll(auditCtx, tx, scanTextColumn, listDomainActiveCodesSQL, updated.TenantID, updated.ID)
 			if qErr != nil {
 				return fmt.Errorf("update domain verification: list active codes: %w", qErr)
@@ -422,19 +494,20 @@ func (s *Store) UpdateDomainVerificationWithCodes(ctx context.Context, domainID 
 			"host":   updated.Host,
 			"status": string(updated.Status),
 		}
-		if storedErr != "" {
-			meta["error"] = storedErr
+		if effectiveErr != "" {
+			meta["error"] = effectiveErr
 		}
 		if err := insertAuditLogTx(auditCtx, tx, updated.TenantID, 0, audit.ActionDomainVerify, audit.TargetDomain, strconv.FormatInt(updated.ID, 10), meta); err != nil {
 			return fmt.Errorf("update domain verification: %w", err)
 		}
 		got = updated
+		applied = true
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return got, activeCodes, nil
+	return got, activeCodes, applied, nil
 }
 
 /*

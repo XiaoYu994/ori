@@ -14,11 +14,20 @@ import (
 )
 
 const (
-	peekBulkLinkDomainIDsSQL = `SELECT DISTINCT l.domain_id
+	peekActiveBulkLinkDomainIDsSQL = `SELECT DISTINCT l.domain_id
 FROM links l
 WHERE l.tenant_id = $1
   AND l.code = ANY($2::text[])
   AND l.domain_id IS NOT NULL
+  AND l.deleted_at IS NULL
+ORDER BY l.domain_id ASC`
+
+	peekTrashedBulkLinkDomainIDsSQL = `SELECT DISTINCT l.domain_id
+FROM links l
+WHERE l.tenant_id = $1
+  AND l.code = ANY($2::text[])
+  AND l.domain_id IS NOT NULL
+  AND (l.deleted_at IS NOT NULL OR l.banned_at IS NOT NULL)
 ORDER BY l.domain_id ASC`
 
 	lockTenantDomainsForShareSQL = `SELECT id, host, status, (deleted_at IS NOT NULL)
@@ -108,12 +117,13 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 	}
 
 	err = s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+		trashed := isTrashedBulkAction(req.Action)
 		// 严格按 domains (id ASC) FOR SHARE -> links (id ASC) FOR UPDATE 锁序加锁，与 Create / DeleteDomain 对齐防 AB-BA 死锁。
-		lockedDomains, domErr := lockDomainsForBulkTx(ctx, tx, tenantID, codes, req.DomainID)
+		lockedDomains, domErr := lockDomainsForBulkTx(ctx, tx, tenantID, codes, req.DomainID, trashed)
 		if domErr != nil {
 			return domErr
 		}
-		lockedByCode, ambiguousCodes, lockedIDs, lockErr := lockLinksForBulkTx(ctx, tx, tenantID, codes, req.DomainID)
+		lockedByCode, ambiguousCodes, lockedIDs, lockErr := lockLinksForBulkTx(ctx, tx, tenantID, codes, req.DomainID, trashed)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -219,7 +229,7 @@ func scanInt64Column(scanner rowScanner) (int64, error) {
 	return v, nil
 }
 
-func lockDomainsForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64) (map[int64]lockedDomainState, error) {
+func lockDomainsForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64, trashed bool) (map[int64]lockedDomainState, error) {
 	var domainIDs []int64
 	switch {
 	case domainID != nil && *domainID == 0:
@@ -227,7 +237,11 @@ func lockDomainsForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes
 	case domainID != nil && *domainID > 0:
 		domainIDs = []int64{*domainID}
 	default:
-		ids, err := pgdb.QueryAll(ctx, tx, scanInt64Column, peekBulkLinkDomainIDsSQL, tenantID, codes)
+		peekSQL := peekActiveBulkLinkDomainIDsSQL
+		if trashed {
+			peekSQL = peekTrashedBulkLinkDomainIDsSQL
+		}
+		ids, err := pgdb.QueryAll(ctx, tx, scanInt64Column, peekSQL, tenantID, codes)
 		if err != nil {
 			return nil, fmt.Errorf("bulk link action: peek domains: %w", err)
 		}
@@ -266,9 +280,14 @@ func lockDomainsForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes
 	return locked, nil
 }
 
-func buildLockLinksForBulkQuery(tenantID int64, codes []string, domainID *int64) (string, []any, error) {
+func buildLockLinksForBulkQuery(tenantID int64, codes []string, domainID *int64, trashed bool) (string, []any, error) {
 	var b strings.Builder
 	b.WriteString(lockLinksByCodesForBulkBaseSQL)
+	if trashed {
+		b.WriteString(" AND (l.deleted_at IS NOT NULL OR l.banned_at IS NOT NULL)")
+	} else {
+		b.WriteString(" AND l.deleted_at IS NULL")
+	}
 	args := []any{tenantID, codes}
 	if err := appendDomainIDFilter(&b, &args, domainID); err != nil {
 		return "", nil, fmt.Errorf("bulk link action: %w", err)
@@ -277,8 +296,8 @@ func buildLockLinksForBulkQuery(tenantID int64, codes []string, domainID *int64)
 	return b.String(), args, nil
 }
 
-func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64) (map[string]link.Link, map[string]struct{}, []int64, error) {
-	query, args, err := buildLockLinksForBulkQuery(tenantID, codes, domainID)
+func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes []string, domainID *int64, trashed bool) (map[string]link.Link, map[string]struct{}, []int64, error) {
+	query, args, err := buildLockLinksForBulkQuery(tenantID, codes, domainID, trashed)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -289,31 +308,69 @@ func lockLinksForBulkTx(ctx context.Context, tx *sql.Tx, tenantID int64, codes [
 	}
 	defer func() { _ = rows.Close() }()
 
-	byCode := make(map[string]link.Link, len(codes))
-	var ambiguous map[string]struct{}
+	primaryByCode := make(map[string]link.Link, len(codes))
+	var primaryAmbiguous map[string]struct{}
+	var bannedFallback map[string]link.Link
+	var bannedAmbiguous map[string]struct{}
+
+	recordMatch := func(target map[string]link.Link, amb *map[string]struct{}, item link.Link) {
+		if domainID == nil {
+			if _, dup := (*amb)[item.Code]; dup {
+				return
+			}
+			if _, exists := target[item.Code]; exists {
+				if *amb == nil {
+					*amb = make(map[string]struct{})
+				}
+				(*amb)[item.Code] = struct{}{}
+				delete(target, item.Code)
+				return
+			}
+		}
+		target[item.Code] = item
+	}
+
 	for rows.Next() {
 		l, scanErr := scanLink(rows)
 		if scanErr != nil {
 			return nil, nil, nil, fmt.Errorf("bulk link action: scan link: %w", scanErr)
 		}
-		if domainID == nil {
-			if _, dup := ambiguous[l.Code]; dup {
-				continue
+		if trashed && l.DeletedAt == nil {
+			if bannedFallback == nil {
+				bannedFallback = make(map[string]link.Link)
 			}
-			if _, exists := byCode[l.Code]; exists {
-				if ambiguous == nil {
-					ambiguous = make(map[string]struct{})
-				}
-				ambiguous[l.Code] = struct{}{}
-				delete(byCode, l.Code)
-				continue
-			}
+			recordMatch(bannedFallback, &bannedAmbiguous, *l)
+			continue
 		}
-		byCode[l.Code] = *l
+		recordMatch(primaryByCode, &primaryAmbiguous, *l)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, nil, fmt.Errorf("bulk link action: iterate locked links: %w", err)
 	}
+
+	byCode := primaryByCode
+	ambiguous := primaryAmbiguous
+	if trashed {
+		for code, l := range bannedFallback {
+			if _, hasTrashed := byCode[code]; hasTrashed {
+				continue
+			}
+			if _, isAmb := ambiguous[code]; isAmb {
+				continue
+			}
+			byCode[code] = l
+		}
+		for code := range bannedAmbiguous {
+			if _, hasTrashed := byCode[code]; hasTrashed {
+				continue
+			}
+			if ambiguous == nil {
+				ambiguous = make(map[string]struct{})
+			}
+			ambiguous[code] = struct{}{}
+		}
+	}
+
 	ids := make([]int64, 0, len(byCode))
 	for _, code := range codes {
 		if l, ok := byCode[code]; ok {

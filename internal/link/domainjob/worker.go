@@ -39,6 +39,10 @@ type domainVerifyAffectedCodesStore interface {
 	UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error)
 }
 
+type domainVerifyGuardedStore interface {
+	UpdateDomainVerificationIfUnchanged(ctx context.Context, domainID int64, expectedUpdatedAt time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error)
+}
+
 type domainVerifiedCacheSetter interface {
 	SetDomainVerified(ctx context.Context, host string, verified bool, activeCodes []string)
 }
@@ -92,6 +96,11 @@ func NewHandler(opts Options) job.Handler {
 		}
 		logx.AddJobAttrs(ctx, slog.String("domain_host", dom.Host))
 
+		// 旧的退避重试任务若在更新的人工验证已通过之后才唤醒，直接跳过，避免重复查询 DNS。
+		if !p.RequestedAt.IsZero() && dom.Status == link.DomainStatusVerified && dom.VerifiedAt != nil && dom.VerifiedAt.After(p.RequestedAt) {
+			return job.Skip("domain already verified by a newer check")
+		}
+
 		txtHost := link.VerifyTXTRecordHost(dom.Host)
 		dnsCtx, cancel := context.WithTimeout(ctx, dnsTimeout)
 		records, lookupErr := resolver.LookupTXT(dnsCtx, txtHost)
@@ -104,6 +113,16 @@ func NewHandler(opts Options) job.Handler {
 					return job.Skip("domain deleted during verify")
 				}
 				return updErr
+			}
+			// 若同一 host 已被其他组织抢先完成验证，落库已自动转为 failed；切勿清掉其他已验证组织的域名缓存。
+			if updated.Status != link.DomainStatusVerified {
+				publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerifyFailed, "domain verification failed: "+updated.Host, map[string]any{
+					"host":   updated.Host,
+					"status": string(updated.Status),
+					"error":  updated.LastError,
+				})
+				logger.WarnContext(ctx, "domain verification conflicted with another verified organization", "domain_id", updated.ID, "domain_host", updated.Host, "reason", updated.LastError)
+				return nil
 			}
 			if opts.Cache != nil {
 				if setter, ok := opts.Cache.(domainVerifiedCacheSetter); ok {
@@ -133,9 +152,12 @@ func NewHandler(opts Options) job.Handler {
 		var (
 			updated     *link.Domain
 			activeCodes []string
+			applied     = true
 			updErr      error
 		)
-		if codeStore, ok := opts.Store.(domainVerifyAffectedCodesStore); ok {
+		if guardedStore, ok := opts.Store.(domainVerifyGuardedStore); ok {
+			updated, activeCodes, applied, updErr = guardedStore.UpdateDomainVerificationIfUnchanged(ctx, dom.ID, dom.UpdatedAt, false, reason)
+		} else if codeStore, ok := opts.Store.(domainVerifyAffectedCodesStore); ok {
 			updated, activeCodes, updErr = codeStore.UpdateDomainVerificationWithCodes(ctx, dom.ID, false, reason)
 		} else {
 			updated, updErr = opts.Store.UpdateDomainVerification(ctx, dom.ID, false, reason)
@@ -145,6 +167,9 @@ func NewHandler(opts Options) job.Handler {
 				return job.Skip("domain deleted during verify")
 			}
 			return updErr
+		}
+		if !applied {
+			return job.Skip("domain verification superseded by newer state")
 		}
 		if opts.Cache != nil {
 			opts.Cache.InvalidateDomain(ctx, updated.Host, activeCodes)

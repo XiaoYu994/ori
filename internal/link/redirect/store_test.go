@@ -307,11 +307,11 @@ FROM generate_series(1, 6000) AS g`,
 		t.Errorf("getDefaultLinkSQL missed uq_links_domain_code:\n%s", defPlan)
 	}
 	domPlan := explain(getDomainLinkSQL, "go-2.redir.example.com", "rd000002")
-	if !strings.Contains(domPlan, "uq_links_domain_code") || strings.Contains(domPlan, "Seq Scan on links") || !strings.Contains(domPlan, "uq_domains_active_host") {
-		t.Errorf("getDomainLinkSQL missed uq_links_domain_code or uq_domains_active_host:\n%s", domPlan)
+	if !strings.Contains(domPlan, "uq_links_domain_code") || strings.Contains(domPlan, "Seq Scan on links") || !strings.Contains(domPlan, "uq_domains_verified_host") {
+		t.Errorf("getDomainLinkSQL missed uq_links_domain_code or uq_domains_verified_host:\n%s", domPlan)
 	}
 	verPlan := explain(isVerifiedDomainSQL, "go-2.redir.example.com")
-	if !strings.Contains(verPlan, "uq_domains_active_host") || strings.Contains(verPlan, "Seq Scan on domains") {
-		t.Errorf("isVerifiedDomainSQL missed uq_domains_active_host:\n%s", verPlan)
+	if !strings.Contains(verPlan, "uq_domains_verified_host") || strings.Contains(verPlan, "Seq Scan on domains") {
+		t.Errorf("isVerifiedDomainSQL missed uq_domains_verified_host:\n%s", verPlan)
 	}
 }

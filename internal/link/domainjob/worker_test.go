@@ -15,14 +15,19 @@ import (
 )
 
 type fakeDomainStore struct {
-	dom              *link.Domain
-	getErr           error
-	updateCalls      int
-	updateCodesCalls int
-	activeCodes      []string
-	lastID           int64
-	lastOK           bool
-	lastErrMsg       string
+	dom                 *link.Domain
+	getErr              error
+	updateCalls         int
+	updateCodesCalls    int
+	updateGuardedCalls  int
+	guardedApplied      *bool
+	overrideStatusOnOK  link.DomainStatus
+	overrideLastErrOnOK string
+	activeCodes         []string
+	lastID              int64
+	lastOK              bool
+	lastErrMsg          string
+	lastExpectedUpdated time.Time
 }
 
 func (f *fakeDomainStore) GetDomainForVerify(context.Context, int64) (*link.Domain, error) {
@@ -46,8 +51,13 @@ func (f *fakeDomainStore) UpdateDomainVerification(_ context.Context, domainID i
 	}
 	cp := *f.dom
 	if verified {
-		cp.Status = link.DomainStatusVerified
-		cp.LastError = ""
+		if f.overrideStatusOnOK != "" {
+			cp.Status = f.overrideStatusOnOK
+			cp.LastError = f.overrideLastErrOnOK
+		} else {
+			cp.Status = link.DomainStatusVerified
+			cp.LastError = ""
+		}
 	} else {
 		cp.Status = link.DomainStatusFailed
 		cp.LastError = errMsg
@@ -62,6 +72,20 @@ func (f *fakeDomainStore) UpdateDomainVerificationWithCodes(ctx context.Context,
 		return nil, nil, err
 	}
 	return dom, f.activeCodes, nil
+}
+
+func (f *fakeDomainStore) UpdateDomainVerificationIfUnchanged(ctx context.Context, domainID int64, expectedUpdatedAt time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error) {
+	f.updateGuardedCalls++
+	f.lastExpectedUpdated = expectedUpdatedAt
+	if f.guardedApplied != nil && !*f.guardedApplied {
+		cp := *f.dom
+		return &cp, nil, false, nil
+	}
+	dom, codes, err := f.UpdateDomainVerificationWithCodes(ctx, domainID, verified, errMsg)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return dom, codes, true, nil
 }
 
 type fakeTXTResolver struct {
@@ -321,5 +345,90 @@ func TestPublishDomainEventUsesBestEffortWhenParentCtxCanceled(t *testing.T) {
 	publishDomainEvent(ctx, nil, pub, &link.Domain{ID: 7, TenantID: 3, Host: "go.acme.com"}, events.EventDomainVerified, "verified", map[string]any{"host": "go.acme.com"})
 	if len(pub.events) != 1 || pub.lastCtxErr != nil {
 		t.Fatalf("PublishBestEffort should decouple canceled parent ctx: events=%d ctxErr=%v", len(pub.events), pub.lastCtxErr)
+	}
+}
+
+func TestDomainVerifyHandlerHostConflictDoesNotInvalidateOtherOrgCache(t *testing.T) {
+	store := &fakeDomainStore{
+		dom: &link.Domain{
+			ID:                21,
+			TenantID:          5,
+			Host:              "go.acme.com",
+			Status:            link.DomainStatusPending,
+			VerificationToken: "ori-verify=tok21",
+		},
+		overrideStatusOnOK:  link.DomainStatusFailed,
+		overrideLastErrOnOK: "domain is already verified by another organization",
+	}
+	resolver := &fakeTXTResolver{fn: func(context.Context, string) ([]string, error) {
+		return []string{"ori-verify=tok21"}, nil
+	}}
+	cache := &fakeDomainCache{}
+	pub := &recordingPublisher{}
+
+	h := NewHandler(Options{Store: store, Resolver: resolver, Cache: cache, Events: pub})
+	if err := h(context.Background(), makeVerifyJob(21, 1, 5)); err != nil {
+		t.Fatalf("handler err = %v", err)
+	}
+	// 严禁清掉或覆盖其他已验证组织的缓存！
+	if cache.calls != 0 {
+		t.Fatalf("cache.calls = %d, want 0 on cross-tenant verified conflict", cache.calls)
+	}
+	if len(pub.events) != 1 || pub.events[0].Type != events.EventDomainVerifyFailed {
+		t.Fatalf("events = %+v, want single domain.verify_failed", pub.events)
+	}
+}
+
+func TestDomainVerifyHandlerSkipsSupersededFailureAndStaleBackoffJob(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+
+	// 1. 末次失败写回时发现行已被人工重检更新（applied=false），必须 job.Skip 且零缓存/零 SSE 副作用。
+	appliedFalse := false
+	store := &fakeDomainStore{
+		dom: &link.Domain{
+			ID:                22,
+			TenantID:          5,
+			Host:              "race.acme.com",
+			Status:            link.DomainStatusPending,
+			VerificationToken: "ori-verify=tok22",
+			UpdatedAt:         t0,
+		},
+		guardedApplied: &appliedFalse,
+	}
+	resolver := &fakeTXTResolver{fn: func(context.Context, string) ([]string, error) {
+		return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+	}}
+	cache := &fakeDomainCache{}
+	pub := &recordingPublisher{}
+
+	h := NewHandler(Options{Store: store, Resolver: resolver, Cache: cache, Events: pub})
+	if err := h(context.Background(), makeVerifyJob(22, 5, 5)); !job.IsSkipped(err) {
+		t.Fatalf("superseded failure err = %v, want job.Skip", err)
+	}
+	if cache.calls != 0 || len(pub.events) != 0 {
+		t.Fatalf("superseded failure had side effects: cache=%d events=%d", cache.calls, len(pub.events))
+	}
+
+	// 2. 旧的退避重试任务唤醒时，若域名已由更新的人工校验验证通过，应直接跳过且零 DNS 查询。
+	resolver2 := &fakeTXTResolver{}
+	store2 := &fakeDomainStore{
+		dom: &link.Domain{
+			ID:                23,
+			TenantID:          5,
+			Host:              "fast.acme.com",
+			Status:            link.DomainStatusVerified,
+			VerificationToken: "ori-verify=tok23",
+			VerifiedAt:        &t1,
+		},
+	}
+	payload, _ := json.Marshal(VerifyPayload{DomainID: 23, Host: "fast.acme.com", RequestedAt: t0})
+	j := job.Job{ID: 33, Kind: job.KindDomainVerify, Payload: payload, Attempts: 2, MaxAttempts: 5}
+	h2 := NewHandler(Options{Store: store2, Resolver: resolver2})
+	if err := h2(context.Background(), j); !job.IsSkipped(err) {
+		t.Fatalf("stale backoff job err = %v, want job.Skip", err)
+	}
+	if resolver2.calls != 0 || store2.updateCalls != 0 {
+		t.Fatalf("stale backoff job had side effects: resolver=%d updates=%d", resolver2.calls, store2.updateCalls)
 	}
 }
