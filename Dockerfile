@@ -48,9 +48,12 @@ LABEL org.opencontainers.image.source="https://github.com/XiaoYu994/ori"
 
 ENV PATH="/usr/local/bin"
 
+# 按变更频率与体积拆层：前端与证书稳定复用，三个 Go 二进制独立成层便于并发推送与重试断点跳过。
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=build /out/redirector /out/console /out/migrate /usr/local/bin/
 COPY --from=web-build /src/web/dist /srv/web
+COPY --from=build /out/migrate /usr/local/bin/migrate
+COPY --from=build /out/redirector /usr/local/bin/redirector
+COPY --from=build /out/console /usr/local/bin/console
 WORKDIR /app
 USER 65532:65532
 EXPOSE 8080 8081

@@ -7,6 +7,11 @@ on:
         description: "Image tag to deploy (e.g. v1.0.2)"
         required: true
         type: string
+      use_mirror:
+        description: "Prefer China mirror registry when MIRROR_IMAGE is configured (false forces GHCR -> SSH fallback)"
+        required: false
+        default: true
+        type: boolean
       skip_smoke:
         description: "Skip post-deploy HTTPS smoke checks"
         required: false
@@ -18,6 +23,11 @@ on:
         description: "Image tag to deploy or roll back to (e.g. v1.0.1 or 1.0.1)"
         required: true
         type: string
+      use_mirror:
+        description: "Prefer China mirror registry (uncheck to deliver directly from GHCR via SSH)"
+        required: false
+        default: true
+        type: boolean
       skip_smoke:
         description: "Skip post-deploy HTTPS smoke checks"
         required: false
@@ -32,7 +42,7 @@ jobs:
   deploy:
     name: deploy
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: production
     permissions:
       contents: read
@@ -45,6 +55,7 @@ jobs:
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          PREFER_MIRROR: ${{ inputs.use_mirror }}
           MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
           MIRROR_REGISTRY: ${{ secrets.MIRROR_REGISTRY }}
           MIRROR_USERNAME: ${{ secrets.MIRROR_USERNAME }}
@@ -56,10 +67,10 @@ jobs:
             exit 0
           fi
           echo "enabled=true" >> "$GITHUB_OUTPUT"
-          if [ -n "${MIRROR_IMAGE}" ]; then
-            echo "has_mirror=true" >> "$GITHUB_OUTPUT"
+          if [ "${PREFER_MIRROR}" = "true" ] && [ -n "${MIRROR_IMAGE}" ]; then
+            echo "use_mirror=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_mirror=false" >> "$GITHUB_OUTPUT"
+            echo "use_mirror=false" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "${MIRROR_REGISTRY}" ] && [ -n "${MIRROR_USERNAME}" ] && [ -n "${MIRROR_PASSWORD}" ]; then
             echo "has_mirror_auth=true" >> "$GITHUB_OUTPUT"
@@ -113,7 +124,7 @@ jobs:
           chmod 600 ~/.ssh/deploy_config
 
       - name: Log in to GHCR (fallback delivery)
-        if: steps.check.outputs.enabled == 'true' && steps.check.outputs.has_mirror != 'true'
+        if: steps.check.outputs.enabled == 'true' && steps.check.outputs.use_mirror != 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -125,20 +136,22 @@ jobs:
         if: steps.check.outputs.enabled == 'true'
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
-          HAS_MIRROR: ${{ steps.check.outputs.has_mirror }}
+          USE_MIRROR: ${{ steps.check.outputs.use_mirror }}
           HAS_MIRROR_AUTH: ${{ steps.check.outputs.has_mirror_auth }}
           MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
           MIRROR_REGISTRY: ${{ secrets.MIRROR_REGISTRY }}
           MIRROR_USERNAME: ${{ secrets.MIRROR_USERNAME }}
           MIRROR_PASSWORD: ${{ secrets.MIRROR_PASSWORD }}
         run: |
+          set -euo pipefail
+
           TAG="${IMAGE_TAG#refs/tags/}"
           if ! printf '%s' "$TAG" | grep -Eq '^[A-Za-z0-9._-]+$'; then
             echo "Invalid image_tag: ${IMAGE_TAG}" >&2
             exit 1
           fi
 
-          if [ "${HAS_MIRROR}" = "true" ]; then
+          if [ "${USE_MIRROR}" = "true" ]; then
             if [ "${HAS_MIRROR_AUTH}" = "true" ]; then
               printf '%s' "${MIRROR_PASSWORD}" | ssh -F ~/.ssh/deploy_config ori-target \
                 "docker login --username $(printf '%q' "${MIRROR_USERNAME}") --password-stdin $(printf '%q' "${MIRROR_REGISTRY}")"
@@ -148,7 +161,7 @@ jobs:
             exit 0
           fi
 
-          # Zero-mirror fallback: pull linux/amd64 on runner (fast US/EU bandwidth) and stream gzipped tarball over SSH.
+          # Zero-mirror / fallback delivery: pull linux/amd64 on runner (fast US/EU bandwidth) and stream gzipped tarball over SSH.
           REPO_LOWER="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
           SRC_IMAGE="ghcr.io/${REPO_LOWER}:${TAG}"
           if ! docker pull --platform linux/amd64 "${SRC_IMAGE}"; then
@@ -164,7 +177,19 @@ jobs:
 
           LOCAL_IMAGE="ori:${TAG}"
           docker tag "${SRC_IMAGE}" "${LOCAL_IMAGE}"
-          docker save "${LOCAL_IMAGE}" | gzip -1 | ssh -F ~/.ssh/deploy_config ori-target 'gunzip | docker load'
+
+          for attempt in 1 2; do
+            echo "Streaming ${LOCAL_IMAGE} over SSH (attempt ${attempt}/2) ..."
+            if timeout --kill-after=30s 6m bash -o pipefail -c \
+              'docker save "$1" | gzip | ssh -F ~/.ssh/deploy_config ori-target "gunzip | docker load"' _ "${LOCAL_IMAGE}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 2 ]; then
+              echo "Failed to stream ${LOCAL_IMAGE} over SSH after 2 attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
 
           echo "target_image=${LOCAL_IMAGE}" >> "$GITHUB_OUTPUT"
           echo "pull_flag=" >> "$GITHUB_OUTPUT"

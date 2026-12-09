@@ -96,13 +96,15 @@ jobs:
   # 将国内镜像仓库同步独立为单架构（linux/amd64）job：
   # 1) 避免跨境慢速链路拖死主构建与 GHCR provenance 签名；
   # 2) 仅同步生产所需单架构减少一半跨国上传流量，输出标准单架构 manifest 兼容国内个人版仓库；
-  # 3) 跨境网络抖动失败时可直接 Re-run failed jobs，无需重编译。
+  # 3) 跨境拥塞超时时输出 synced=false 并发出告警，不阻断发版，由 deploy-prod 自动回退 GHCR -> SSH 直传。
   sync-mirror:
     name: sync-mirror
     needs: docker-release
     if: github.event_name == 'push' && needs.docker-release.outputs.has_mirror == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 18
+    outputs:
+      synced: ${{ steps.sync.outputs.synced }}
     permissions:
       contents: read
       packages: read
@@ -114,20 +116,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Log in to China Mirror Registry (optional)
+        id: mirror_login
         if: needs.docker-release.outputs.has_mirror_auth == 'true'
+        continue-on-error: true
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ secrets.MIRROR_REGISTRY }}
           username: ${{ secrets.MIRROR_USERNAME }}
           password: ${{ secrets.MIRROR_PASSWORD }}
       - name: Sync linux/amd64 image to China Mirror Registry
+        id: sync
         env:
           PRIMARY_IMAGE: ${{ needs.docker-release.outputs.primary_image }}
           DIGEST: ${{ needs.docker-release.outputs.digest }}
           TAG: ${{ needs.docker-release.outputs.tag }}
           MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
+          MIRROR_LOGIN_OUTCOME: ${{ steps.mirror_login.outcome }}
         run: |
           set -euo pipefail
+
+          fail_to_fallback() {
+            echo "::warning::$1; deploy-prod will fall back to direct GHCR -> SSH delivery."
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if [ "${MIRROR_LOGIN_OUTCOME}" = "failure" ]; then
+            fail_to_fallback "China Mirror Registry login failed"
+          fi
 
           retry_cmd() {
             local max_attempts="$1"
@@ -167,29 +183,42 @@ jobs:
               fi
             fi
             if [ "${attempt}" -eq 3 ]; then
-              echo "Failed to resolve linux/amd64 manifest digest from ${PRIMARY_IMAGE}@${DIGEST}" >&2
-              exit 1
+              fail_to_fallback "Failed to resolve linux/amd64 manifest digest from ${PRIMARY_IMAGE}@${DIGEST}"
             fi
             sleep $((attempt * 5))
           done
 
           SRC_IMAGE="${PRIMARY_IMAGE}@${AMD64_DIGEST}"
-          retry_cmd 3 3m docker pull "${SRC_IMAGE}"
+          if ! retry_cmd 3 3m docker pull "${SRC_IMAGE}"; then
+            fail_to_fallback "Failed to pull ${SRC_IMAGE} from GHCR"
+          fi
           SRC_ID="$(docker image inspect --format '{{.Id}}' "${SRC_IMAGE}")"
 
-          TAGS=("${TAG}")
+          # 先推部署实际引用的主版本 tag：拆分后的多层可并发上传并在重试时跳过已落盘层。
+          PRIMARY_DST="${MIRROR_IMAGE}:${TAG}"
+          docker tag "${SRC_ID}" "${PRIMARY_DST}"
+          if ! retry_cmd 2 5m docker push "${PRIMARY_DST}"; then
+            fail_to_fallback "Timed out or failed pushing ${PRIMARY_DST} to China Mirror Registry"
+          fi
+
+          # 主版本 tag 落盘后立即标记 synced=true；后续别名 tag 仅传清单，失败或超时只告警不回退部署。
+          echo "synced=true" >> "$GITHUB_OUTPUT"
+
+          ALIAS_TAGS=()
           if [ "${TAG#v}" != "${TAG}" ]; then
-            TAGS+=("${TAG#v}")
+            ALIAS_TAGS+=("${TAG#v}")
           fi
           # 仅正式语义化版本更新 latest，避免预发布 tag（如 v1.3.0-rc.1）覆盖 latest。
           if [[ "${TAG}" != *-* ]]; then
-            TAGS+=("latest")
+            ALIAS_TAGS+=("latest")
           fi
 
-          for t in "${TAGS[@]}"; do
+          for t in "${ALIAS_TAGS[@]}"; do
             DST="${MIRROR_IMAGE}:${t}"
             docker tag "${SRC_ID}" "${DST}"
-            retry_cmd 3 8m docker push "${DST}"
+            if ! retry_cmd 2 1m docker push "${DST}"; then
+              echo "::warning::Failed to push mirror alias tag ${DST} (primary ${PRIMARY_DST} already synced)."
+            fi
           done
 
   deploy-prod:
@@ -197,11 +226,13 @@ jobs:
     needs: [docker-release, sync-mirror]
     if: >-
       always() &&
+      !cancelled() &&
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/tags/v') &&
       needs.docker-release.result == 'success' &&
-      (needs.sync-mirror.result == 'success' || needs.sync-mirror.result == 'skipped')
+      needs.sync-mirror.result != 'cancelled'
     uses: ./.github/workflows/deploy.yml
     with:
       image_tag: ${{ needs.docker-release.outputs.tag }}
+      use_mirror: ${{ needs.sync-mirror.outputs.synced == 'true' }}
     secrets: inherit
