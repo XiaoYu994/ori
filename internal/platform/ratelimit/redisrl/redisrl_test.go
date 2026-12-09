@@ -93,6 +93,15 @@ func uniquePrefix(t *testing.T) string {
 	return fmt.Sprintf("ori:test:rl:%s:%d:", safeName, time.Now().UnixNano())
 }
 
+func TestEmbeddedGCRAScript(t *testing.T) {
+	if strings.TrimSpace(gcraScriptSource) == "" {
+		t.Fatal("embedded gcra.lua must not be empty")
+	}
+	if len(gcraScript.Hash()) != 40 {
+		t.Fatalf("gcraScript.Hash() = %q (len=%d), want 40-char sha1", gcraScript.Hash(), len(gcraScript.Hash()))
+	}
+}
+
 func TestNilAndTypedNilUsesLocalMode(t *testing.T) {
 	var nilLimiter *Limiter[string]
 	if retry, ok := nilLimiter.Allow(context.Background(), "a", 1, 1); !ok || retry != 0 {

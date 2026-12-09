@@ -12,6 +12,7 @@ package redisrl
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"reflect"
 	"time"
@@ -70,67 +71,11 @@ type Limiter[K comparable] struct {
 	onObserve func(AllowResult, time.Duration, error)
 }
 
-// gcraScript 使用 Redis TIME 与 epoch 偏移实现原子 GCRA（虚拟调度理论到达时间 TAT）：
-// 1. 以 1700000000 秒作为 epoch 偏移，保证微秒值处于约 1e14 量级，落在 Lua 5.1 53-bit double 精确整数区间内；
-// 2. 使用 string.format('%.0f', new_tat) 防止 Lua tostring 输出科学计数法丢失低位微秒；
-// 3. 键值为 "<rps>:<burst>|<tat_us>"，参数变更或坏数据时立即按满桶重新起步；
-// 4. NTP 时钟回跳时将 tat 夹逼至 now_us + burst_offset，防止等待时间异常膨胀；
-// 5. 超限拒收时不写 Redis，放行时按回满时长 + 1s 设置 PX 自动清理冷键。
-var gcraScript = redis.NewScript(`
-local rps = tonumber(ARGV[1])
-local burst = tonumber(ARGV[2])
-if not rps or rps <= 0 then
-	return {1, 0}
-end
-if not burst or burst <= 0 then
-	burst = rps
-end
+//go:embed gcra.lua
+var gcraScriptSource string
 
-local t = redis.call('TIME')
-local now_us = (tonumber(t[1]) - 1700000000) * 1000000 + tonumber(t[2])
-
-local emission = 1000000.0 / rps
-local burst_offset = burst * emission
-local cfg = tostring(rps) .. ':' .. tostring(burst)
-
-local tat = now_us
-local raw = redis.call('GET', KEYS[1])
-if raw then
-	local sep = string.find(raw, '|', 1, true)
-	if sep then
-		local stored_cfg = string.sub(raw, 1, sep - 1)
-		local stored_tat = tonumber(string.sub(raw, sep + 1))
-		if stored_cfg == cfg and stored_tat then
-			tat = stored_tat
-			if tat > now_us + burst_offset then
-				tat = now_us + burst_offset
-			end
-		end
-	end
-end
-
-local base = tat
-if now_us > base then
-	base = now_us
-end
-local new_tat = base + emission
-local allow_at = new_tat - burst_offset
-
-if now_us < allow_at then
-	local wait_us = math.ceil(allow_at - now_us)
-	if wait_us < 1 then
-		wait_us = 1
-	end
-	return {0, wait_us}
-end
-
-local ttl_ms = math.ceil((new_tat - now_us) / 1000.0) + 1000
-if ttl_ms < 1000 then
-	ttl_ms = 1000
-end
-redis.call('SET', KEYS[1], cfg .. '|' .. string.format('%.0f', new_tat), 'PX', ttl_ms)
-return {1, 0}
-`)
+// gcraScript 通过 go:embed 内嵌同包 gcra.lua，实现基于 Redis TIME 的原子 GCRA 分布式限流（详见 gcra.lua 头部契约）。
+var gcraScript = redis.NewScript(gcraScriptSource)
 
 // New 构造按 Key 隔离的分布式/本地自适应限流器。rdb 为 nil 时退化为纯本地模式。
 func New[K comparable](rdb Scripter, opts Options[K]) *Limiter[K] {
