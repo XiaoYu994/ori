@@ -84,6 +84,7 @@ func (s *spyPolicySessionStore) RevokeSession(context.Context, string) error { r
 type spyPolicyOrgStore struct {
 	createCalls atomic.Int32
 	updateCalls atomic.Int32
+	leaveCalls  atomic.Int32
 }
 
 func (s *spyPolicyOrgStore) CreateOrgForUser(context.Context, int64, string, int) (identity.CreatedOrg, error) {
@@ -94,13 +95,34 @@ func (s *spyPolicyOrgStore) UpdateOrgName(context.Context, identity.UpdateOrgPar
 	s.updateCalls.Add(1)
 	return identity.CreatedOrg{}, nil
 }
-func (s *spyPolicyOrgStore) LeaveOrg(context.Context, int64, int64) error { return nil }
+func (s *spyPolicyOrgStore) LeaveOrg(context.Context, int64, int64) error {
+	s.leaveCalls.Add(1)
+	return nil
+}
 func (s *spyPolicyOrgStore) DeleteOrg(context.Context, identity.DeleteOrgParams) error {
+	return nil
+}
+
+type spyPolicyMemberStore struct {
+	updateCalls atomic.Int32
+	removeCalls atomic.Int32
+}
+
+func (s *spyPolicyMemberStore) ListMembers(context.Context, int64) ([]identity.Member, error) {
+	return nil, nil
+}
+func (s *spyPolicyMemberStore) UpdateMemberRole(context.Context, identity.UpdateMemberRoleParams) (identity.Member, error) {
+	s.updateCalls.Add(1)
+	return identity.Member{}, nil
+}
+func (s *spyPolicyMemberStore) RemoveMember(context.Context, identity.RemoveMemberParams) error {
+	s.removeCalls.Add(1)
 	return nil
 }
 
 type spyPolicyInvStore struct {
 	createCalls atomic.Int32
+	acceptCalls atomic.Int32
 }
 
 func (s *spyPolicyInvStore) ListInvitations(context.Context, int64) ([]identity.Invitation, error) {
@@ -117,6 +139,7 @@ func (s *spyPolicyInvStore) PreviewInvitation(context.Context, string, int64) (i
 	return identity.InvitationPreview{}, identity.ErrInvitationInvalid
 }
 func (s *spyPolicyInvStore) AcceptInvitation(context.Context, identity.AcceptInvitationParams) (identity.AcceptedInvitation, error) {
+	s.acceptCalls.Add(1)
 	return identity.AcceptedInvitation{}, identity.ErrInvitationInvalid
 }
 
@@ -171,6 +194,7 @@ func TestInviteOnlyAndDemoSandboxIdentityGuards(t *testing.T) {
 		},
 	}
 	orgStore := &spyPolicyOrgStore{}
+	memberStore := &spyPolicyMemberStore{}
 	invStore := &spyPolicyInvStore{}
 	accStore := &spyPolicyAccountStore{}
 
@@ -192,6 +216,7 @@ func TestInviteOnlyAndDemoSandboxIdentityGuards(t *testing.T) {
 		DemoSandbox:      sandbox,
 		Modules: []console.Module{
 			identityapi.NewOrgsModule(sessions, orgStore, identityapi.WithOrgSelfCreateDisabled(true), identityapi.WithOrgDemoSandbox(sandbox)),
+			identityapi.NewMembersModule(memberStore, identityapi.WithMembersDemoSandbox(sandbox)),
 			identityapi.NewInvitationsModule(sessions, invStore, identityapi.WithInvitationDemoSandbox(sandbox)),
 			identityapi.NewAccountModule(sessions, accStore, identityapi.WithAccountDemoSandbox(sandbox)),
 		},
@@ -272,6 +297,44 @@ func TestInviteOnlyAndDemoSandboxIdentityGuards(t *testing.T) {
 	handler.ServeHTTP(renameRec, renameReq)
 	if renameRec.Code != http.StatusForbidden || !bytes.Contains(renameRec.Body.Bytes(), []byte(console.CodeDemoSandboxRestricted)) || orgStore.updateCalls.Load() != 0 {
 		t.Fatalf("demo rename org = %d %s (calls=%d), want 403 and 0 calls", renameRec.Code, renameRec.Body.String(), orgStore.updateCalls.Load())
+	}
+
+	// 4c. Demo 组织禁止成员改角色、移出成员与退出组织；Demo 账号禁止接受真实组织邀请。
+	roleReq := httptest.NewRequest(http.MethodPatch, "/api/v1/members/2", strings.NewReader(`{"role":"viewer"}`))
+	roleReq.Header.Set("Content-Type", "application/json")
+	roleReq.Header.Set("X-Org-ID", "2")
+	roleReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: demoSess})
+	roleRec := httptest.NewRecorder()
+	handler.ServeHTTP(roleRec, roleReq)
+	if roleRec.Code != http.StatusForbidden || !bytes.Contains(roleRec.Body.Bytes(), []byte(console.CodeDemoSandboxRestricted)) || memberStore.updateCalls.Load() != 0 {
+		t.Fatalf("demo update member role = %d %s (calls=%d), want 403 and 0 calls", roleRec.Code, roleRec.Body.String(), memberStore.updateCalls.Load())
+	}
+
+	rmReq := httptest.NewRequest(http.MethodDelete, "/api/v1/members/2", nil)
+	rmReq.Header.Set("X-Org-ID", "2")
+	rmReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: demoSess})
+	rmRec := httptest.NewRecorder()
+	handler.ServeHTTP(rmRec, rmReq)
+	if rmRec.Code != http.StatusForbidden || !bytes.Contains(rmRec.Body.Bytes(), []byte(console.CodeDemoSandboxRestricted)) || memberStore.removeCalls.Load() != 0 {
+		t.Fatalf("demo remove member = %d %s (calls=%d), want 403 and 0 calls", rmRec.Code, rmRec.Body.String(), memberStore.removeCalls.Load())
+	}
+
+	leaveReq := httptest.NewRequest(http.MethodPost, "/api/v1/org/leave", nil)
+	leaveReq.Header.Set("X-Org-ID", "2")
+	leaveReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: demoSess})
+	leaveRec := httptest.NewRecorder()
+	handler.ServeHTTP(leaveRec, leaveReq)
+	if leaveRec.Code != http.StatusForbidden || !bytes.Contains(leaveRec.Body.Bytes(), []byte(console.CodeDemoSandboxRestricted)) || orgStore.leaveCalls.Load() != 0 {
+		t.Fatalf("demo leave org = %d %s (calls=%d), want 403 and 0 calls", leaveRec.Code, leaveRec.Body.String(), orgStore.leaveCalls.Load())
+	}
+
+	acceptReq := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/accept", strings.NewReader(`{"token":"orii_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`))
+	acceptReq.Header.Set("Content-Type", "application/json")
+	acceptReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: demoSess})
+	acceptRec := httptest.NewRecorder()
+	handler.ServeHTTP(acceptRec, acceptReq)
+	if acceptRec.Code != http.StatusForbidden || !bytes.Contains(acceptRec.Body.Bytes(), []byte(console.CodeDemoSandboxRestricted)) || invStore.acceptCalls.Load() != 0 {
+		t.Fatalf("demo accept invitation = %d %s (calls=%d), want 403 and 0 calls", acceptRec.Code, acceptRec.Body.String(), invStore.acceptCalls.Load())
 	}
 
 	// 5. Demo 组织禁止发起成员邀请。

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"ori/internal/analytics"
+	"ori/internal/demo"
 	"ori/internal/identity/identitypg"
 	"ori/internal/identity/invitejob"
 	"ori/internal/link/domainjob"
@@ -22,10 +23,11 @@ StoreFeatures 汇总 console serve、console worker 与运维 CLI 共用的存�
 还是 CLI（link ban/unban、member invite）写库，挂载的事务钩子完全一致。
 */
 type StoreFeatures struct {
-	Analytics bool // features.analytics / FEATURE_ANALYTICS
-	RiskScan  bool // features.risk_scan / FEATURE_RISK_SCAN
-	Webhooks  bool // WEBHOOK_SECRET_KEY 非空
-	Email     bool // smtp.host 非空
+	Analytics        bool // features.analytics / FEATURE_ANALYTICS
+	RiskScan         bool // features.risk_scan / FEATURE_RISK_SCAN
+	Webhooks         bool // WEBHOOK_SECRET_KEY 非空
+	SkipDemoWebhooks bool // DEMO_MODE / DEMO_RESET_INTERVAL 启用时跳过内置演示组织的 Webhook 扇出
+	Email            bool // smtp.host 非空
 }
 
 type featureStatus struct {
@@ -116,7 +118,11 @@ func newConfiguredPostgresStore(db *sql.DB, f StoreFeatures) *linkpg.Store {
 		hooks = append(hooks, risk.ScanHook())
 	}
 	if f.Webhooks {
-		hooks = append(hooks, webhook.FanoutHook())
+		var whOpts []webhook.FanoutOption
+		if f.SkipDemoWebhooks {
+			whOpts = append(whOpts, webhook.WithExcludedTenantExternalIDs(demo.TeamOrgExternalID, demo.PersonalOrgExternalID))
+		}
+		hooks = append(hooks, webhook.FanoutHook(whOpts...))
 	}
 	if f.Analytics {
 		hooks = append(hooks, analytics.PurgeHook())

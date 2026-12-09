@@ -86,6 +86,25 @@ WHERE w.tenant_id = $8
   AND w.enabled = TRUE
   AND $3::text = ANY(w.events)`
 
+	enqueueWebhookEventExcludingTenantsSQL = `INSERT INTO jobs (kind, tenant_id, payload, max_attempts, traceparent)
+SELECT $1,
+       w.tenant_id,
+       jsonb_build_object(
+           'webhook_id', w.id,
+           'event_id', $2::text,
+           'event', $3::text,
+           'occurred_at', $4::timestamptz,
+           'data', $5::jsonb
+       ),
+       $6,
+       $7
+FROM webhooks w
+JOIN tenants t ON t.id = w.tenant_id AND t.deleted_at IS NULL
+WHERE w.tenant_id = $8
+  AND w.enabled = TRUE
+  AND $3::text = ANY(w.events)
+  AND NOT (COALESCE(t.external_id, '') = ANY($9::text[]))`
+
 	deliveryColumns = `id, tenant_id, webhook_id, job_id, delivery_id, event, attempt, status,
        http_status, duration_ms, error_message, response_snippet, created_at`
 
@@ -111,11 +130,11 @@ WHERE id = $1`
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 
-	// 条件清零仅在 consecutive_failures > 0 时更新，无二级索引，触发 PostgreSQL HOT Update。
+	// 条件清零仅在订阅仍处于启用态且 consecutive_failures > 0 时更新，无二级索引，触发 PostgreSQL HOT Update。
 	resetWebhookFailuresSQL = `UPDATE webhooks
 SET consecutive_failures = 0,
     updated_at = now()
-WHERE id = $1 AND tenant_id = $2 AND consecutive_failures > 0`
+WHERE id = $1 AND tenant_id = $2 AND enabled = TRUE AND consecutive_failures > 0`
 
 	lockWebhookForDeliveryRecordSQL = `SELECT enabled, consecutive_failures
 FROM webhooks
@@ -522,6 +541,7 @@ func enqueueWebhookEventTx(
 	event EventType,
 	occurredAt time.Time,
 	data any,
+	excludedExternalIDs []string,
 ) error {
 	eventID, err := newWebhookEventID()
 	if err != nil {
@@ -530,6 +550,15 @@ func enqueueWebhookEventTx(
 	dataJSON, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("enqueue webhook %s: marshal data: %w", event, err)
+	}
+	if len(excludedExternalIDs) > 0 {
+		if _, err := tx.ExecContext(ctx, enqueueWebhookEventExcludingTenantsSQL,
+			job.KindWebhookDeliver, eventID, string(event), occurredAt.UTC(), string(dataJSON),
+			DefaultMaxAttempts, pgtx.TraceparentFromContext(ctx), tenantID, excludedExternalIDs,
+		); err != nil {
+			return fmt.Errorf("enqueue webhook %s: %w", event, err)
+		}
+		return nil
 	}
 	if _, err := tx.ExecContext(ctx, enqueueWebhookEventSQL,
 		job.KindWebhookDeliver, eventID, string(event), occurredAt.UTC(), string(dataJSON),

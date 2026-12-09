@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -261,5 +262,75 @@ func TestFetchTitleEnforcesMaxRedirectsAndTimeout(t *testing.T) {
 
 	if _, err := f.FetchTitle(context.Background(), srv.URL+"/slow"); err == nil {
 		t.Fatal("expected timeout error")
+	}
+}
+
+func TestFetchTitleChecksRedirectPolicyAndHostRateLimit(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<title>Secret</title>")
+	}))
+	defer target.Close()
+
+	hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/secret", http.StatusFound)
+	}))
+	defer hop.Close()
+
+	// 1. 3xx 跳转命中自定义策略校验拒绝时，绝不能向目标站发起二次请求。
+	sentinel := errors.New("redirect target blocked")
+	f := NewFetcher(Options{
+		AllowedHostPorts: []string{hop.Listener.Addr().String(), target.Listener.Addr().String()},
+	})
+	_, err := f.FetchTitleWithCheck(context.Background(), hop.URL+"/start", func(u *url.URL) error {
+		if u.Host == target.Listener.Addr().String() {
+			return sentinel
+		}
+		return nil
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("FetchTitleWithCheck err = %v, want %v", err, sentinel)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("targetHits = %d, want 0 after blocked redirect", targetHits.Load())
+	}
+
+	// 2. 跨主机 3xx 重定向也必须经过目标主机 HostLimiter，防止通过中转域名绕过目标站限流。
+	var stubTargetHits atomic.Int32
+	stubClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "allowed.example" {
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Header:     http.Header{"Location": {"https://victim.example/page"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    req,
+				}, nil
+			}
+			stubTargetHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/html"}},
+				Body:       io.NopCloser(strings.NewReader("<title>Victim</title>")),
+				Request:    req,
+			}, nil
+		}),
+	}
+	limiter := safehttp.NewHostLimiter(1)
+	// 先耗尽 victim.example 的令牌。
+	if _, ok := limiter.Allow("victim.example"); !ok {
+		t.Fatal("expected initial victim.example token")
+	}
+	fLimited := NewFetcher(Options{
+		HTTPClient:  stubClient,
+		HostLimiter: limiter,
+	})
+	if _, err := fLimited.FetchTitle(context.Background(), "https://allowed.example/bounce"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("redirect to rate-limited host err = %v, want ErrRateLimited", err)
+	}
+	if stubTargetHits.Load() != 0 {
+		t.Fatalf("stubTargetHits = %d, want 0 when redirect host is rate limited", stubTargetHits.Load())
 	}
 }

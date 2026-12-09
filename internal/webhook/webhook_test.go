@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -811,4 +812,33 @@ func (s *cancelingDeliveryStore) RecordWebhookDelivery(ctx context.Context, p Re
 		s.onRecord()
 	}
 	return s.fakeDeliveryStore.RecordWebhookDelivery(ctx, p)
+}
+
+func TestClassifyOutcomeNonStandardHTTPStatusAndVerifySignatureOverflow(t *testing.T) {
+	for _, code := range []int{0, 99, 600, 999} {
+		resp := &http.Response{
+			StatusCode: code,
+			Body:       io.NopCloser(strings.NewReader("weird")),
+			Header:     http.Header{},
+		}
+		out := classifyOutcome(resp, nil)
+		if out.succeeded || out.permanent || out.httpStatus != nil {
+			t.Fatalf("classifyOutcome(%d) = %+v, want retryable failure with nil httpStatus", code, out)
+		}
+		if !strings.Contains(out.errMsg, "non-standard HTTP status") {
+			t.Fatalf("classifyOutcome(%d) errMsg = %q, want non-standard HTTP status", code, out.errMsg)
+		}
+	}
+
+	// 极端 int64 时间戳（含可触发 time.Duration MinInt64 溢出的大未来值）必须返回 ErrSignatureExpired，绝不绕过。
+	const secret = "whsec_test_overflow"
+	payload := []byte(`{"event":"link.created"}`)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, extremeTS := range []string{"9223372036854775807", "99999999999999", "-9223372036854775808"} {
+		sig := hex.EncodeToString(computeHMAC(secret, extremeTS, payload))
+		hdr := "t=" + extremeTS + ",v1=" + sig
+		if err := VerifySignature(secret, hdr, payload, now, 5*time.Minute); !errors.Is(err, ErrSignatureExpired) {
+			t.Fatalf("VerifySignature(t=%s) = %v, want ErrSignatureExpired", extremeTS, err)
+		}
+	}
 }

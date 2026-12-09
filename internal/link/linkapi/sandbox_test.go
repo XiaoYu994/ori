@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,11 +62,28 @@ func (s *spySandboxLinkStore) BulkAction(context.Context, int64, link.BulkAction
 }
 
 type spySandboxTitleFetcher struct {
-	calls atomic.Int32
+	calls           atomic.Int32
+	redirectToURL   string
+	fetchedRedirect atomic.Int32
 }
 
 func (f *spySandboxTitleFetcher) FetchTitle(context.Context, string) (string, error) {
 	f.calls.Add(1)
+	return "Go Documentation", nil
+}
+
+func (f *spySandboxTitleFetcher) FetchTitleWithCheck(_ context.Context, rawURL string, checkURL func(*url.URL) error) (string, error) {
+	f.calls.Add(1)
+	if checkURL != nil && f.redirectToURL != "" {
+		u, err := url.Parse(f.redirectToURL)
+		if err != nil {
+			return "", err
+		}
+		if err := checkURL(u); err != nil {
+			return "", err
+		}
+		f.fetchedRedirect.Add(1)
+	}
 	return "Go Documentation", nil
 }
 
@@ -208,6 +226,14 @@ func TestDemoSandboxGuardsLinksAndDomains(t *testing.T) {
 	if rec.Code != http.StatusForbidden || fetcher.calls.Load() != 0 {
 		t.Fatalf("demo blocked fetch-title = %d (calls=%d), want 403 and 0 calls", rec.Code, fetcher.calls.Load())
 	}
+
+	// Demo 组织 fetch-title 即使首跳在白名单域名上，3xx 重定向跳出白名单时也必须阻断且不访问目标站。
+	fetcher.redirectToURL = "https://evil-phish.xyz/secret"
+	rec = doJSON(http.MethodPost, "/api/v1/links/fetch-title", demoKey, map[string]any{"url": "https://go.dev/redirect"})
+	if rec.Code != http.StatusForbidden || !bytes.Contains(rec.Body.Bytes(), []byte(console.CodeDemoSandboxRestricted)) || fetcher.fetchedRedirect.Load() != 0 {
+		t.Fatalf("demo redirect fetch-title = %d %s (redirectHits=%d), want 403 and 0 redirect hits", rec.Code, rec.Body.String(), fetcher.fetchedRedirect.Load())
+	}
+	fetcher.redirectToURL = ""
 
 	// 非 Demo 生产组织不受沙盒域名白名单约束。
 	rec = doJSON(http.MethodPost, "/api/v1/links", prodKey, map[string]any{"url": "https://any-real-site.example/"})

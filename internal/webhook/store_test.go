@@ -353,6 +353,49 @@ func TestFanoutHookDispatchesLinkLifecycleEvents(t *testing.T) {
 	}
 }
 
+func TestFanoutHookSkipsExcludedTenantExternalIDs(t *testing.T) {
+	store, tenantID := newTestWebhookStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	var demoTenantID int64
+	if err := store.db.QueryRowContext(ctx, `INSERT INTO tenants (name, external_id) VALUES ('demo-org', 'demo:team') RETURNING id`).Scan(&demoTenantID); err != nil {
+		t.Fatalf("insert demo tenant: %v", err)
+	}
+	seedTestWebhook(t, store, tenantID, "https://hooks.example.com/prod", EventLinkCreated)
+	seedTestWebhook(t, store, demoTenantID, "https://hooks.example.com/demo", EventLinkCreated)
+
+	hook := FanoutHook(WithExcludedTenantExternalIDs("demo:team"))
+	now := time.Now().UTC()
+
+	// 演示组织短链事件绝不入队 webhook.deliver，避免向 showcase 示例域名发起真实出站投递。
+	if err := pgtx.WithTenantTx(ctx, store.db, demoTenantID, nil, func(tx *sql.Tx) error {
+		return hook(ctx, tx, link.CreatedEvent{Link: link.Link{ID: 1, TenantID: demoTenantID, Code: "Demo1234", URL: "https://go.dev/", CreatedAt: now}})
+	}); err != nil {
+		t.Fatalf("dispatch demo CreatedEvent: %v", err)
+	}
+	var demoJobs int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE kind = $1 AND tenant_id = $2`, job.KindWebhookDeliver, demoTenantID).Scan(&demoJobs); err != nil {
+		t.Fatalf("count demo jobs: %v", err)
+	}
+	if demoJobs != 0 {
+		t.Fatalf("demo webhook jobs = %d, want 0", demoJobs)
+	}
+
+	// 普通组织仍正常扇出。
+	if err := pgtx.WithTenantTx(ctx, store.db, tenantID, nil, func(tx *sql.Tx) error {
+		return hook(ctx, tx, link.CreatedEvent{Link: link.Link{ID: 2, TenantID: tenantID, Code: "Prod1234", URL: "https://example.com/", CreatedAt: now}})
+	}); err != nil {
+		t.Fatalf("dispatch prod CreatedEvent: %v", err)
+	}
+	var prodJobs int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM jobs WHERE kind = $1 AND tenant_id = $2`, job.KindWebhookDeliver, tenantID).Scan(&prodJobs); err != nil {
+		t.Fatalf("count prod jobs: %v", err)
+	}
+	if prodJobs != 1 {
+		t.Fatalf("prod webhook jobs = %d, want 1", prodJobs)
+	}
+}
+
 func TestRecordWebhookDeliveryCircuitBreakerAndCleanup(t *testing.T) {
 	store, tenantID := newTestWebhookStore(t)
 	ctx := testAuditCtx(context.Background())

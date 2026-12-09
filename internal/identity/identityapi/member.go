@@ -28,14 +28,16 @@ memberHandler 独立承接组织成员列表、改角色与移出成员（不往
 只持有日志和 MemberStore，不接触短链存储或 OIDC 客户端。
 */
 type memberHandler struct {
-	logger  *slog.Logger
-	members MemberStore
+	logger      *slog.Logger
+	members     MemberStore
+	demoSandbox *console.DemoSandboxPolicy
 }
 
-func newMemberHandler(logger *slog.Logger, members MemberStore) *memberHandler {
+func newMemberHandler(logger *slog.Logger, members MemberStore, demoSandbox *console.DemoSandboxPolicy) *memberHandler {
 	return &memberHandler{
-		logger:  logger,
-		members: members,
+		logger:      logger,
+		members:     members,
+		demoSandbox: demoSandbox,
 	}
 }
 
@@ -104,6 +106,10 @@ func (h *memberHandler) handleUpdateRole(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "member roles cannot be changed in demo organizations")
+		return
+	}
 
 	targetUserID, ok := console.ParsePositiveInt64(r.PathValue("user_id"))
 	if !ok {
@@ -167,6 +173,10 @@ func (h *memberHandler) handleRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	if !identity.CanManageMembers(p.Role) {
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusForbidden, console.CodeForbidden, "forbidden")
+		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "members cannot be removed from demo organizations")
 		return
 	}
 

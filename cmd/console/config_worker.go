@@ -167,10 +167,11 @@ type WorkerConfig struct {
 // StoreFeatures 推导后台任务进程写路径（如风控 BanIfURL）需要挂载的事务钩子特性集。
 func (cfg WorkerConfig) StoreFeatures() StoreFeatures {
 	return StoreFeatures{
-		Analytics: cfg.Features.Analytics,
-		RiskScan:  cfg.Features.RiskScan,
-		Webhooks:  cfg.WebhookSecretKey != "",
-		Email:     cfg.SMTP.Enabled(),
+		Analytics:        cfg.Features.Analytics,
+		RiskScan:         cfg.Features.RiskScan,
+		Webhooks:         cfg.WebhookSecretKey != "",
+		SkipDemoWebhooks: cfg.DemoResetInterval > 0,
+		Email:            cfg.SMTP.Enabled(),
 	}
 }
 
@@ -573,7 +574,7 @@ func validateWorker(cfg WorkerConfig) error {
 	if cfg.RiskFetchTimeout <= 0 {
 		return errors.New("worker.risk.fetch_timeout must be positive")
 	}
-	if cfg.RiskFetchTimeout >= cfg.JobTimeout {
+	if cfg.Features.RiskScan && cfg.RiskFetchTimeout >= cfg.JobTimeout {
 		return errors.New("worker.risk.fetch_timeout must be less than worker.job_timeout")
 	}
 	if cfg.RiskHostRateLimit < 0 {
@@ -596,7 +597,7 @@ func validateWorker(cfg WorkerConfig) error {
 	if cfg.WebhookTimeout <= 0 {
 		return errors.New("worker.webhook.timeout must be positive")
 	}
-	if cfg.WebhookTimeout >= cfg.JobTimeout {
+	if cfg.WebhookSecretKey != "" && cfg.WebhookTimeout >= cfg.JobTimeout {
 		return errors.New("worker.webhook.timeout must be less than worker.job_timeout")
 	}
 	if cfg.WebhookHostRateLimit < 0 {
@@ -619,7 +620,7 @@ func validateWorker(cfg WorkerConfig) error {
 	if err := cfg.SMTP.Validate(); err != nil {
 		return err
 	}
-	if cfg.SMTP.Timeout >= cfg.JobTimeout {
+	if cfg.SMTP.Enabled() && cfg.SMTP.Timeout >= cfg.JobTimeout {
 		return errors.New("smtp.timeout must be less than worker.job_timeout")
 	}
 	if cfg.DemoResetInterval < 0 {

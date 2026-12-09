@@ -73,12 +73,10 @@ func VerifySignature(secret, header string, payload []byte, now time.Time, toler
 		return ErrInvalidSignature
 	}
 	if tolerance > 0 {
-		diff := now.Sub(time.Unix(tsUnix, 0))
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff > tolerance {
-			return fmt.Errorf("%w: age %s exceeds %s", ErrSignatureExpired, diff, tolerance)
+		// 使用 time.Time 区间比较而非 now.Sub(ts) 取绝对值，避免极端时间戳触发 int64 MinInt64 取反溢出绕过校验。
+		ts := time.Unix(tsUnix, 0)
+		if ts.Before(now.Add(-tolerance)) || ts.After(now.Add(tolerance)) {
+			return fmt.Errorf("%w: timestamp outside %s tolerance window", ErrSignatureExpired, tolerance)
 		}
 	}
 	expected := computeHMAC(secret, tsStr, payload)

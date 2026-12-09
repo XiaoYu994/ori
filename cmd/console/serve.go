@@ -300,7 +300,7 @@ func runServe(cliOpts serveCLIOptions) error {
 		modules = append(modules,
 			identityapi.NewAccountModule(identityStore, identityStore, identityapi.WithAccountDemoSandbox(demoSandbox)),
 			identityapi.NewOrgsModule(identityStore, identityStore, orgOpts...),
-			identityapi.NewMembersModule(identityStore),
+			identityapi.NewMembersModule(identityStore, identityapi.WithMembersDemoSandbox(demoSandbox)),
 			identityapi.NewInvitationsModule(identityStore, identityStore, identityapi.WithInvitationDemoSandbox(demoSandbox)),
 			identityapi.NewAPIKeysModule(identityStore),
 			auditapi.NewModule(auditStore),

@@ -233,13 +233,27 @@ func (s *Store) CreateSessionForIdentity(ctx context.Context, id identity.Extern
 func (s *Store) createSessionForIdentityTx(ctx context.Context, id identity.ExternalIdentity, token string, hash []byte, ttl time.Duration) (identity.IssuedSession, error) {
 	var out identity.IssuedSession
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
-		user, err := upsertExternalUserTx(ctx, tx, id, s.inviteOnly)
+		user, isNewUser, err := upsertExternalUserTx(ctx, tx, id, s.inviteOnly)
 		if err != nil {
 			return err
 		}
+		var emailRedeemed int
 		if id.EmailVerified && id.Email != "" {
-			if err := redeemInvitationsTx(ctx, tx, user.ID, id.Email); err != nil {
+			emailRedeemed, err = redeemInvitationsTx(ctx, tx, user.ID, id.Email)
+			if err != nil {
 				return err
+			}
+		}
+		// invite_only 新用户必须在同一事务内锁定并消耗至少一条有效邀请，防止一次性直兑令牌被反复注册账号或并发抢注。
+		if s.inviteOnly && isNewUser && emailRedeemed == 0 {
+			tokenRedeemed, err := redeemRegistrationInviteTokenTx(
+				ctx, tx, user.ID, id.Email, id.EmailVerified, identity.RegistrationInviteTokenFrom(ctx),
+			)
+			if err != nil {
+				return err
+			}
+			if !tokenRedeemed {
+				return identity.ErrRegistrationClosed
 			}
 		}
 
@@ -274,7 +288,7 @@ func (s *Store) createSessionForIdentityTx(ctx context.Context, id identity.Exte
 	return out, nil
 }
 
-func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity, inviteOnly bool) (identity.User, error) {
+func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalIdentity, inviteOnly bool) (identity.User, bool, error) {
 	var existingUserID int64
 	findErr := tx.QueryRowContext(ctx, findIdentityUserIDSQL, id.Issuer, id.Subject).Scan(&existingUserID)
 	switch {
@@ -282,19 +296,20 @@ func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalI
 		// 严格对齐全局 users -> user_identities 锁偏序，避免与解绑/绑定的 AB-BA 行锁死锁。
 		if err := lockUserRowTx(ctx, tx, existingUserID, "create session for identity"); err != nil {
 			if errors.Is(err, identity.ErrUserNotFound) {
-				return identity.User{}, errIdentityConflict
+				return identity.User{}, false, errIdentityConflict
 			}
-			return identity.User{}, err
+			return identity.User{}, false, err
 		}
 		var userID int64
 		err := tx.QueryRowContext(ctx, updateUserIdentitySQL, id.Email, id.EmailVerified, id.Issuer, id.Subject, existingUserID).Scan(&userID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return identity.User{}, errIdentityConflict
+			return identity.User{}, false, errIdentityConflict
 		}
 		if err != nil {
-			return identity.User{}, fmt.Errorf("create session for identity: upsert identity: %w", err)
+			return identity.User{}, false, fmt.Errorf("create session for identity: upsert identity: %w", err)
 		}
-		return updateUserProfileTx(ctx, tx, userID, id)
+		user, err := updateUserProfileTx(ctx, tx, userID, id)
+		return user, false, err
 
 	case errors.Is(findErr, sql.ErrNoRows):
 		if id.LinkByVerifiedEmail {
@@ -304,28 +319,31 @@ func upsertExternalUserTx(ctx context.Context, tx *sql.Tx, id identity.ExternalI
 			case vErr == nil:
 				if err := lockUserRowTx(ctx, tx, verifiedUserID, "create session for identity"); err != nil {
 					if errors.Is(err, identity.ErrUserNotFound) {
-						return identity.User{}, errIdentityConflict
+						return identity.User{}, false, errIdentityConflict
 					}
-					return identity.User{}, err
+					return identity.User{}, false, err
 				}
 				var stillVerified int
 				checkErr := tx.QueryRowContext(ctx, hasVerifiedEmailForUserSQL, verifiedUserID, id.Email).Scan(&stillVerified)
 				switch {
 				case checkErr == nil:
-					return linkExternalIdentityTx(ctx, tx, verifiedUserID, id)
+					user, err := linkExternalIdentityTx(ctx, tx, verifiedUserID, id)
+					return user, false, err
 				case errors.Is(checkErr, sql.ErrNoRows):
-					return insertExternalUserWithPolicyTx(ctx, tx, id, inviteOnly)
+					user, err := insertExternalUserWithPolicyTx(ctx, tx, id, inviteOnly)
+					return user, err == nil, err
 				default:
-					return identity.User{}, fmt.Errorf("create session for identity: verify locked user email: %w", checkErr)
+					return identity.User{}, false, fmt.Errorf("create session for identity: verify locked user email: %w", checkErr)
 				}
 			case !errors.Is(vErr, sql.ErrNoRows):
-				return identity.User{}, fmt.Errorf("create session for identity: find verified user: %w", vErr)
+				return identity.User{}, false, fmt.Errorf("create session for identity: find verified user: %w", vErr)
 			}
 		}
-		return insertExternalUserWithPolicyTx(ctx, tx, id, inviteOnly)
+		user, err := insertExternalUserWithPolicyTx(ctx, tx, id, inviteOnly)
+		return user, err == nil, err
 
 	default:
-		return identity.User{}, fmt.Errorf("create session for identity: find identity: %w", findErr)
+		return identity.User{}, false, fmt.Errorf("create session for identity: find identity: %w", findErr)
 	}
 }
 
@@ -503,38 +521,109 @@ func lockRedeemableInvitationsTx(ctx context.Context, tx *sql.Tx, email string) 
 	return invitations, nil
 }
 
-func redeemInvitationsTx(ctx context.Context, tx *sql.Tx, userID int64, email string) error {
+func redeemInvitationsTx(ctx context.Context, tx *sql.Tx, userID int64, email string) (int, error) {
 	_, _, reqID, err := requireAuditMetaOrUser(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("create session for identity: %w", err)
+		return 0, fmt.Errorf("create session for identity: %w", err)
 	}
 
 	invitations, err := lockRedeemableInvitationsTx(ctx, tx, email)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(invitations) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	// 登录回调入参时未知 userID（常为 SystemMeta）；兑现审计绑定已落库的真实用户与原 request_id。
 	redeemAuditCtx := audit.WithMeta(ctx, audit.UserMeta(userID, reqID))
 	for _, inv := range invitations {
 		if _, err := tx.ExecContext(ctx, markInvitationAcceptedSQL, userID, inv.id); err != nil {
-			return fmt.Errorf("create session for identity: accept invitation: %w", err)
+			return 0, fmt.Errorf("create session for identity: accept invitation: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, insertRedeemedMembershipSQL, userID, inv.tenantID, inv.role); err != nil {
-			return fmt.Errorf("create session for identity: insert membership: %w", err)
+			return 0, fmt.Errorf("create session for identity: insert membership: %w", err)
 		}
 		if err := insertAuditLogTx(
 			redeemAuditCtx, tx, inv.tenantID, userID,
 			audit.ActionInvitationRedeem, audit.TargetInvitation, strconv.FormatInt(inv.id, 10),
 			map[string]any{"email": inv.email, "role": inv.role, "method": "email_login"},
 		); err != nil {
-			return fmt.Errorf("create session for identity: %w", err)
+			return 0, fmt.Errorf("create session for identity: %w", err)
 		}
 	}
-	return nil
+	return len(invitations), nil
+}
+
+/*
+redeemRegistrationInviteTokenTx 在 invite_only 首次注册事务内按 users -> invitations 锁序锁定并原子消耗直兑邀请令牌：
+  - 仅允许未撤销、未取代、未过期且未兑现的邀请（若绑定邮箱则要求本次登录已验证同邮箱）；
+  - 消耗后立即授予组织成员身份并写邀请兑现审计，后续访问 /invitations/accept 走同用户幂等预览/确认分支。
+*/
+func redeemRegistrationInviteTokenTx(ctx context.Context, tx *sql.Tx, userID int64, email string, emailVerified bool, inviteToken string) (bool, error) {
+	if !identity.InvitationToken.Valid(inviteToken) {
+		return false, nil
+	}
+	_, _, reqID, err := requireAuditMetaOrUser(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("create session for identity: %w", err)
+	}
+
+	var (
+		invID        int64
+		tenantID     int64
+		orgName      string
+		invEmail     sql.NullString
+		roleStr      string
+		acceptedAt   sql.NullTime
+		acceptedBy   sql.NullInt64
+		revokedAt    sql.NullTime
+		supersededAt sql.NullTime
+		expired      bool
+	)
+	err = tx.QueryRowContext(ctx, lockInvitationByTokenHashSQL, identity.HashToken(inviteToken)).Scan(
+		&invID, &tenantID, &orgName, &invEmail, &roleStr,
+		&acceptedAt, &acceptedBy, &revokedAt, &supersededAt, &expired,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("create session for identity: lock registration invite: %w", err)
+	}
+	if acceptedAt.Valid || revokedAt.Valid || supersededAt.Valid || expired {
+		return false, nil
+	}
+	if invEmail.Valid && invEmail.String != "" && (!emailVerified || email != invEmail.String) {
+		return false, nil
+	}
+	invRole := identity.Role(roleStr)
+	if !invRole.Valid() {
+		return false, fmt.Errorf("create session for identity: invalid invitation role %q", roleStr)
+	}
+
+	if _, err := tx.ExecContext(ctx, markInvitationAcceptedSQL, userID, invID); err != nil {
+		return false, fmt.Errorf("create session for identity: accept registration invite: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, insertRedeemedMembershipSQL, userID, tenantID, string(invRole)); err != nil {
+		return false, fmt.Errorf("create session for identity: insert registration membership: %w", err)
+	}
+	redeemAuditCtx := audit.WithMeta(ctx, audit.UserMeta(userID, reqID))
+	auditMeta := map[string]any{
+		"role":   string(invRole),
+		"method": "invite_signup",
+	}
+	if invEmail.Valid && invEmail.String != "" {
+		auditMeta["email"] = invEmail.String
+	}
+	if err := insertAuditLogTx(
+		redeemAuditCtx, tx, tenantID, userID,
+		audit.ActionInvitationRedeem, audit.TargetInvitation, strconv.FormatInt(invID, 10),
+		auditMeta,
+	); err != nil {
+		return false, fmt.Errorf("create session for identity: %w", err)
+	}
+	return true, nil
 }
 
 /*

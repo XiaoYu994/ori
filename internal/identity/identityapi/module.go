@@ -73,15 +73,32 @@ func (m *orgsModule) RegisterRoutes(r console.RouteRegistrar) {
 }
 
 type membersModule struct {
-	members MemberStore
+	members     MemberStore
+	demoSandbox *console.DemoSandboxPolicy
+}
+
+// MembersOption 配置组织成员管理模块的可选安全策略。
+type MembersOption func(*membersModule)
+
+// WithMembersDemoSandbox 注入演示沙盒策略，禁止在演示组织内修改成员角色或移出成员。
+func WithMembersDemoSandbox(policy *console.DemoSandboxPolicy) MembersOption {
+	return func(m *membersModule) {
+		m.demoSandbox = policy
+	}
 }
 
 // NewMembersModule 构造组织成员管理模块（/api/v1/members*）。
-func NewMembersModule(members MemberStore) console.Module {
+func NewMembersModule(members MemberStore, opts ...MembersOption) console.Module {
 	if members == nil {
 		return nil
 	}
-	return &membersModule{members: members}
+	m := &membersModule{members: members}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
 }
 
 func (m *membersModule) Name() string { return console.ModuleMembers }
@@ -91,7 +108,7 @@ func (m *membersModule) ErrorCodes() []string { return MemberErrorCodes() }
 func (m *membersModule) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
 
 func (m *membersModule) RegisterRoutes(r console.RouteRegistrar) {
-	h := newMemberHandler(r.Logger, m.members)
+	h := newMemberHandler(r.Logger, m.members, m.demoSandbox)
 	r.Mux.Handle("GET "+console.APIV1Prefix+"/members", r.UserConsole(identity.PermMembersRead, h.handleList))
 	r.Mux.Handle("PATCH "+console.APIV1Prefix+"/members/{user_id}", r.UserConsole(identity.PermMembersWrite, h.handleUpdateRole))
 	r.Mux.Handle("DELETE "+console.APIV1Prefix+"/members/{user_id}", r.UserConsole(identity.PermMembersWrite, h.handleRemove))

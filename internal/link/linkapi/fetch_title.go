@@ -1,14 +1,23 @@
 package linkapi
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 
 	"ori/internal/console"
 	"ori/internal/link"
 	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 )
+
+type redirectCheckingTitleFetcher interface {
+	FetchTitleWithCheck(ctx context.Context, rawURL string, checkURL func(*url.URL) error) (string, error)
+}
+
+var errDemoSandboxRedirectBlocked = errors.New("demo sandbox blocked redirect target")
 
 type fetchTitleRequest struct {
 	URL string `json:"url"`
@@ -53,18 +62,40 @@ func (h *linkHandler) handleFetchTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logx.AddAttrs(r.Context(), slog.String("dest_host", logx.URLHost(validURL)))
-	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) && !h.demoSandbox.AllowsTargetURL(validURL) {
+	isDemoOrg := h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID)
+	if isDemoOrg && !h.demoSandbox.AllowsTargetURL(validURL) {
 		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo sandbox only allows target URLs on allowlisted showcase domains")
 		return
 	}
 
 	title := ""
 	if h.titleFetcher != nil {
-		fetched, fetchErr := h.titleFetcher.FetchTitle(r.Context(), validURL)
+		var (
+			fetched  string
+			fetchErr error
+		)
+		if isDemoOrg {
+			if rcFetcher, ok := h.titleFetcher.(redirectCheckingTitleFetcher); ok {
+				fetched, fetchErr = rcFetcher.FetchTitleWithCheck(r.Context(), validURL, func(u *url.URL) error {
+					if u == nil || !h.demoSandbox.AllowsTargetURL(u.String()) {
+						return errDemoSandboxRedirectBlocked
+					}
+					return nil
+				})
+			} else {
+				fetched, fetchErr = h.titleFetcher.FetchTitle(r.Context(), validURL)
+			}
+		} else {
+			fetched, fetchErr = h.titleFetcher.FetchTitle(r.Context(), validURL)
+		}
 		if httpx.IsClientGone(h.logger, r) {
 			return
 		}
 		if fetchErr != nil {
+			if errors.Is(fetchErr, errDemoSandboxRedirectBlocked) {
+				console.WriteDemoSandboxRestricted(h.logger, w, r, "demo sandbox only allows target URLs on allowlisted showcase domains")
+				return
+			}
 			if h.logger != nil {
 				h.logger.DebugContext(r.Context(), "fetch link title failed", "dest_host", logx.URLHost(validURL), "err", fetchErr)
 			}

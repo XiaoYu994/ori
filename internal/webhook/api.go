@@ -458,6 +458,10 @@ func (h *apiHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "webhooks cannot be deleted in demo organizations")
+		return
+	}
 
 	webhookID, ok := console.ParsePositiveInt64(r.PathValue("id"))
 	if !ok {
@@ -479,6 +483,10 @@ func (h *apiHandler) handleRotateSecret(w http.ResponseWriter, r *http.Request) 
 	logx.SetAction(r.Context(), "webhook.rotate_secret")
 	p, ok := console.PrincipalOrInternalError(h.logger, w, r)
 	if !ok {
+		return
+	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "webhook secrets cannot be rotated in demo organizations")
 		return
 	}
 

@@ -156,6 +156,10 @@ func (h *orgHandler) handleLeave(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoOrg(p.Tenant.ExternalID) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo accounts cannot leave demo organizations")
+		return
+	}
 	logx.SetResource(r.Context(), "user", strconv.FormatInt(p.ActorID, 10))
 
 	if err := h.orgs.LeaveOrg(r.Context(), p.Tenant.ID, p.ActorID); err != nil {

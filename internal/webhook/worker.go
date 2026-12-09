@@ -453,6 +453,16 @@ func classifyOutcome(resp *http.Response, reqErr error) deliveryOutcome {
 		snippet = "(read response body failed)"
 	}
 	code := resp.StatusCode
+	if code < 100 || code > 599 {
+		err := fmt.Errorf("webhook endpoint returned non-standard HTTP status %d", code)
+		return deliveryOutcome{
+			permanent:  false,
+			httpStatus: nil,
+			snippet:    snippet,
+			errMsg:     err.Error(),
+			err:        err,
+		}
+	}
 	statusPtr := &code
 
 	if code >= 200 && code < 300 {

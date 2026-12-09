@@ -56,10 +56,11 @@ type ConsoleConfig struct {
 // StoreFeatures 推导管理进程写路径需要挂载的事务钩子特性集。
 func (cfg ConsoleConfig) StoreFeatures() StoreFeatures {
 	return StoreFeatures{
-		Analytics: cfg.Features.Analytics,
-		RiskScan:  cfg.Features.RiskScan,
-		Webhooks:  cfg.WebhookSecretKey != "",
-		Email:     cfg.EmailEnabled,
+		Analytics:        cfg.Features.Analytics,
+		RiskScan:         cfg.Features.RiskScan,
+		Webhooks:         cfg.WebhookSecretKey != "",
+		SkipDemoWebhooks: cfg.Demo.Enabled,
+		Email:            cfg.EmailEnabled,
 	}
 }
 

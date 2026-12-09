@@ -59,6 +59,7 @@ type Fetcher struct {
 	limiter      *safehttp.HostLimiter
 	urlOpts      safehttp.URLValidationOptions
 	timeout      time.Duration
+	maxRedirects int
 	maxBodyBytes int64
 	maxTitleByte int
 }
@@ -112,6 +113,7 @@ func NewFetcher(opts Options) *Fetcher {
 			AllowedHostPorts: opts.AllowedHostPorts,
 		},
 		timeout:      timeout,
+		maxRedirects: maxRedirects,
 		maxBodyBytes: maxBodyBytes,
 		maxTitleByte: maxTitleBytes,
 	}
@@ -123,6 +125,14 @@ FetchTitle 抓取目标网页标题，优先级为 og:title > twitter:title > <t
 非 HTML 响应或非 2xx 状态返回空标题与 nil error，不阻塞调用方。
 */
 func (f *Fetcher) FetchTitle(ctx context.Context, rawURL string) (string, error) {
+	return f.FetchTitleWithCheck(ctx, rawURL, nil)
+}
+
+/*
+FetchTitleWithCheck 抓取目标网页标题，并在首次请求及每一次 3xx 重定向跳转前执行可选的 URL 校验（如演示沙盒白名单）
+与按主机粒度的进程内限流，防止允许域名通过 3xx 跳板访问受限域名或绕过目标主机限流。
+*/
+func (f *Fetcher) FetchTitleWithCheck(ctx context.Context, rawURL string, checkURL func(*url.URL) error) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -135,7 +145,15 @@ func (f *Fetcher) FetchTitle(ctx context.Context, rawURL string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	if checkURL != nil {
+		if err := checkURL(parsed); err != nil {
+			return "", err
+		}
+	}
 
+	seenHosts := map[string]struct{}{
+		strings.ToLower(parsed.Hostname()): {},
+	}
 	if f.limiter != nil {
 		if _, allowed := f.limiter.Allow(parsed.Hostname()); !allowed {
 			return "", ErrRateLimited
@@ -156,7 +174,35 @@ func (f *Fetcher) FetchTitle(ctx context.Context, rawURL string) (string, error)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
 	req.Header.Set("User-Agent", "Ori-LinkPreview/1.0")
 
-	resp, err := f.client.Do(req)
+	// 浅拷贝 http.Client 复用连接池与安全 Transport，按次包裹 CheckRedirect 以逐跳校验自定义策略与主机限流。
+	client := *f.client
+	baseCheckRedirect := f.client.CheckRedirect
+	client.CheckRedirect = func(redirectReq *http.Request, via []*http.Request) error {
+		if baseCheckRedirect != nil {
+			if err := baseCheckRedirect(redirectReq, via); err != nil {
+				return err
+			}
+		} else if len(via) >= f.maxRedirects {
+			return fmt.Errorf("webmeta: stopped after %d redirects", f.maxRedirects)
+		}
+		if checkURL != nil {
+			if err := checkURL(redirectReq.URL); err != nil {
+				return err
+			}
+		}
+		if f.limiter != nil {
+			host := strings.ToLower(redirectReq.URL.Hostname())
+			if _, seen := seenHosts[host]; !seen {
+				if _, allowed := f.limiter.Allow(host); !allowed {
+					return ErrRateLimited
+				}
+				seenHosts[host] = struct{}{}
+			}
+		}
+		return nil
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("webmeta: fetch %s: %w", parsed.Hostname(), err)
 	}

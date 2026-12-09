@@ -538,6 +538,8 @@ func TestWebhookDemoSandboxGuard(t *testing.T) {
 	}{
 		{method: http.MethodPost, path: "/api/v1/webhooks", body: `{"url":"https://attacker.example/hook","events":["link.created"]}`},
 		{method: http.MethodPatch, path: "/api/v1/webhooks/1", body: `{"url":"https://attacker.example/hook"}`},
+		{method: http.MethodDelete, path: "/api/v1/webhooks/1", body: ``},
+		{method: http.MethodPost, path: "/api/v1/webhooks/1/rotate-secret", body: ``},
 		{method: http.MethodPost, path: "/api/v1/webhooks/1/test", body: ``},
 	} {
 		rec := httptest.NewRecorder()
@@ -549,7 +551,7 @@ func TestWebhookDemoSandboxGuard(t *testing.T) {
 			t.Fatalf("%s %s = %d %s, want 403 %s", tc.method, tc.path, rec.Code, rec.Body.String(), console.CodeDemoSandboxRestricted)
 		}
 	}
-	if whStore.gotCreate != nil || whStore.updateCalls != 0 {
-		t.Fatalf("side effects after sandbox block: create=%+v updateCalls=%d", whStore.gotCreate, whStore.updateCalls)
+	if whStore.calls != 0 || whStore.gotCreate != nil || whStore.updateCalls != 0 {
+		t.Fatalf("side effects after sandbox block: calls=%d create=%+v updateCalls=%d", whStore.calls, whStore.gotCreate, whStore.updateCalls)
 	}
 }

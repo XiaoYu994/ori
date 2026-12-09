@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"ori/internal/link"
@@ -92,8 +93,32 @@ type linkUnbannedWebhookData struct {
 	UnbannedAt     time.Time      `json:"unbanned_at"`
 }
 
+type fanoutConfig struct {
+	excludedExternalIDs []string
+}
+
+// FanoutOption 配置 Webhook 事务内事件扇出钩子的可选策略。
+type FanoutOption func(*fanoutConfig)
+
+// WithExcludedTenantExternalIDs 排除指定 external_id 的租户（如公开演示组织），避免其示例订阅触发真实出站投递。
+func WithExcludedTenantExternalIDs(ids ...string) FanoutOption {
+	return func(c *fanoutConfig) {
+		for _, id := range ids {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				c.excludedExternalIDs = append(c.excludedExternalIDs, trimmed)
+			}
+		}
+	}
+}
+
 // FanoutHook 返回租户 Webhook 事务内事件扇出钩子：覆盖短链 6 类生命周期事件。
-func FanoutHook() pgtx.TxHook {
+func FanoutHook(opts ...FanoutOption) pgtx.TxHook {
+	var cfg fanoutConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	return func(ctx context.Context, tx *sql.Tx, ev pgtx.TxEvent) error {
 		switch e := ev.(type) {
 		case link.CreatedEvent:
@@ -105,7 +130,7 @@ func FanoutHook() pgtx.TxHook {
 				ExpiresAt: e.Link.ExpiresAt,
 				TagIDs:    e.Link.TagIDs,
 				CreatedAt: e.Link.CreatedAt,
-			})
+			}, cfg.excludedExternalIDs)
 		case link.UpdatedEvent:
 			return enqueueWebhookEventTx(ctx, tx, e.Link.TenantID, EventLinkUpdated, e.UpdatedAt, linkUpdatedWebhookData{
 				LinkID:        e.Link.ID,
@@ -117,14 +142,14 @@ func FanoutHook() pgtx.TxHook {
 				TagIDs:        e.Link.TagIDs,
 				ChangedFields: e.ChangedFields,
 				UpdatedAt:     e.UpdatedAt,
-			})
+			}, cfg.excludedExternalIDs)
 		case link.DeletedEvent:
 			return enqueueWebhookEventTx(ctx, tx, e.TenantID, EventLinkDeleted, e.DeletedAt, linkDeletedWebhookData{
 				LinkID:    e.LinkID,
 				Code:      e.Code,
 				URL:       e.URL,
 				DeletedAt: e.DeletedAt,
-			})
+			}, cfg.excludedExternalIDs)
 		case link.RestoredEvent:
 			return enqueueWebhookEventTx(ctx, tx, e.Link.TenantID, EventLinkRestored, e.RestoredAt, linkRestoredWebhookData{
 				LinkID:     e.Link.ID,
@@ -135,7 +160,7 @@ func FanoutHook() pgtx.TxHook {
 				DisabledAt: e.Link.DisabledAt,
 				TagIDs:     e.Link.TagIDs,
 				RestoredAt: e.RestoredAt,
-			})
+			}, cfg.excludedExternalIDs)
 		case link.BannedEvent:
 			if !e.NewlyBanned || e.Link.Ban == nil {
 				return nil
@@ -147,7 +172,7 @@ func FanoutHook() pgtx.TxHook {
 				BannedAt:  e.Link.Ban.At,
 				BanReason: e.Link.Ban.Reason,
 				BanSource: e.Link.Ban.Source,
-			})
+			}, cfg.excludedExternalIDs)
 		case link.UnbannedEvent:
 			if !e.WasBanned {
 				return nil
@@ -161,7 +186,7 @@ func FanoutHook() pgtx.TxHook {
 				PreviousReason: e.PreviousReason,
 				PreviousSource: e.PreviousSource,
 				UnbannedAt:     e.UnbannedAt,
-			})
+			}, cfg.excludedExternalIDs)
 		default:
 			// 批量导入事件（link.BulkCreatedEvent）有意不做逐行 Webhook 扇出，
 			// 防止一次导入数千条短链冲击租户回调端点并触发连续失败自动熔断。

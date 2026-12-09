@@ -313,6 +313,10 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if h.demoSandbox.IsDemoUser(info.User.Email) {
+		console.WriteDemoSandboxRestricted(h.logger, w, r, "demo accounts cannot accept organization invitations")
+		return
+	}
 
 	body, ok := console.ReadSmallRequestBody(h.logger, w, r)
 	if !ok {

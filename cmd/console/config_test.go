@@ -754,8 +754,9 @@ smtp:
 			wantErr: "WEBHOOK_SECRET_KEY",
 		},
 		{
-			name:    "webhook timeout must be less than job timeout",
+			name:    "webhook timeout must be less than job timeout when enabled",
 			yaml:    "worker:\n  job_timeout: 20s\n  webhook:\n    timeout: 20s\n",
+			env:     map[string]string{"WEBHOOK_SECRET_KEY": strings.Repeat("ab", 32)},
 			wantErr: "worker.webhook.timeout must be less than worker.job_timeout",
 		},
 		{
@@ -1374,6 +1375,20 @@ func TestLoadWorkerOLAPHalfOpenRejected(t *testing.T) {
 			t.Fatalf("expected both Kafka and ClickHouse enabled, got %+v", got.OLAP)
 		}
 	})
+}
+
+func TestLoadWorkerDisabledFeatureTimeoutsDoNotBlockShortJobTimeout(t *testing.T) {
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"FEATURE_RISK_SCAN": "false",
+	})
+	cfgPath := writeTempYAML(t, "worker:\n  job_timeout: 10s\n  lease_duration: 30s\n")
+	cfg, err := loadWorkerConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("loadWorkerConfig with disabled risk/webhook/smtp and 10s job_timeout failed: %v", err)
+	}
+	if cfg.JobTimeout != 10*time.Second {
+		t.Fatalf("JobTimeout = %s, want 10s", cfg.JobTimeout)
+	}
 }
 
 func applyEnv(t *testing.T, base, override map[string]string) {
