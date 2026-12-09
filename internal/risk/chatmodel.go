@@ -241,17 +241,69 @@ func (m *OpenAICompatModel) Complete(ctx context.Context, req ChatRequest) (Chat
 	}, nil
 }
 
+type llmErrorEnvelope struct {
+	Code    string `json:"code"`
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	Error   *struct {
+		Code    string `json:"code"`
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 func isContentFilterHTTPResponse(status int, body []byte) bool {
 	if status != http.StatusBadRequest && status != http.StatusForbidden {
 		return false
 	}
+
+	var env llmErrorEnvelope
+	if err := json.Unmarshal(body, &env); err == nil {
+		codes := []string{env.Code, env.Type}
+		messages := []string{env.Message}
+		if env.Error != nil {
+			codes = append(codes, env.Error.Code, env.Error.Type)
+			messages = append(messages, env.Error.Message)
+		}
+		for _, raw := range codes {
+			switch strings.ToLower(strings.TrimSpace(raw)) {
+			case "content_filter",
+				"content_policy_violation",
+				"data_inspection_failed",
+				"datainspectionfailed",
+				"input_data_inspection_failed",
+				"output_data_inspection_failed",
+				"prohibited_content",
+				"safety_block",
+				"moderation_blocked":
+				return true
+			}
+		}
+		for _, raw := range messages {
+			lower := strings.ToLower(raw)
+			for _, phrase := range []string{
+				"content_filter",
+				"data_inspection_failed",
+				"prohibited_content",
+				"content management policy",
+				"content policy violation",
+				"violates our usage policies",
+				"inappropriate content",
+			} {
+				if strings.Contains(lower, phrase) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
 	lower := strings.ToLower(string(body))
 	for _, marker := range []string{
 		"content_filter",
+		"content_policy_violation",
 		"data_inspection_failed",
 		"prohibited_content",
-		"safety",
-		"moderation",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

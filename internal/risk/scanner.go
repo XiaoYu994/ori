@@ -377,7 +377,23 @@ func (s *RuleScanner) FetchAndInspect(ctx context.Context, u *url.URL, trimmed s
 	}
 	req.Header.Set("User-Agent", "ori-risk-scanner/1.0")
 
-	resp, err := s.client.Do(req)
+	// 按次浅拷贝 client 并采集全部 3xx 中间跳 URL，供上层 L1 威胁情报库与 GSB 复核多跳跳转链。
+	var redirectURLs []string
+	callClient := *s.client
+	baseCheckRedirect := s.client.CheckRedirect
+	callClient.CheckRedirect = func(redirectReq *http.Request, via []*http.Request) error {
+		if baseCheckRedirect != nil {
+			if err := baseCheckRedirect(redirectReq, via); err != nil {
+				return err
+			}
+		}
+		if redirectReq != nil && redirectReq.URL != nil {
+			redirectURLs = append(redirectURLs, redirectReq.URL.String())
+		}
+		return nil
+	}
+
+	resp, err := callClient.Do(req)
 	if blocked, ok := errors.AsType[blockedRedirectError](err); ok {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
@@ -403,13 +419,13 @@ func (s *RuleScanner) FetchAndInspect(ctx context.Context, u *url.URL, trimmed s
 		// 纵深兜底：若自定义 RoundTripper 未经过 CheckRedirect 即改写了最终请求 URL，仍在状态码判断前复核。
 		if finalURL != trimmed {
 			if v, matched := s.matchURLWithKind(finalU, urlMatchRedirect); matched {
-				return v, PageContent{FinalURL: finalURL}, nil
+				return v, PageContent{FinalURL: finalURL, RedirectURLs: redirectURLs}, nil
 			}
 		}
 	}
 
 	if resp.StatusCode >= 500 {
-		return Verdict{}, PageContent{FinalURL: finalURL}, fmt.Errorf("target returned server error %d", resp.StatusCode)
+		return Verdict{}, PageContent{FinalURL: finalURL, RedirectURLs: redirectURLs}, fmt.Errorf("target returned server error %d", resp.StatusCode)
 	}
 	if resp.StatusCode >= 400 {
 		// 4xx 可能是目标站识别扫描器后做 cloaking，本次不误封，但也不写入"安全"缓存。
@@ -418,14 +434,15 @@ func (s *RuleScanner) FetchAndInspect(ctx context.Context, u *url.URL, trimmed s
 			Uncacheable: true,
 			Stage:       StageFetch,
 			Outcome:     OutcomeHTTP4xx,
-		}, PageContent{FinalURL: finalURL}, nil
+		}, PageContent{FinalURL: finalURL, RedirectURLs: redirectURLs}, nil
 	}
 
 	page, err := ExtractPageContent(resp.Header.Get("Content-Type"), resp.Body, s.maxBodyBytes, s.maxTextBytes)
 	if err != nil {
-		return Verdict{}, PageContent{FinalURL: finalURL}, fmt.Errorf("read target body: %w", err)
+		return Verdict{}, PageContent{FinalURL: finalURL, RedirectURLs: redirectURLs}, fmt.Errorf("read target body: %w", err)
 	}
 	page.FinalURL = finalURL
+	page.RedirectURLs = redirectURLs
 	if page.SkippedBody {
 		return Verdict{
 			Unsafe:  false,

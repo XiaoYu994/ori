@@ -99,20 +99,25 @@ WHERE l.tenant_id = $1
         AND lt.link_id = l.id
   )`
 
-	pgOverviewActiveLinksMetaSQL = `SELECT id,
-       code,
-       url,
-       title,
-       expires_at,
-       disabled_at,
-       banned_at,
-       COALESCE(ban_reason, '') AS ban_reason,
-       clicks,
-       last_clicked_at
-FROM links
-WHERE tenant_id = $1
-  AND deleted_at IS NULL
-  AND id = ANY($2::bigint[])`
+	pgOverviewActiveLinksMetaSQL = `SELECT l.id,
+       l.code,
+       l.domain_id,
+       COALESCE(dm.host, '') AS domain_host,
+       l.url,
+       l.title,
+       l.expires_at,
+       l.disabled_at,
+       l.banned_at,
+       COALESCE(l.ban_reason, '') AS ban_reason,
+       l.clicks,
+       l.last_clicked_at
+FROM links l
+LEFT JOIN domains dm
+  ON dm.id = l.domain_id
+ AND dm.deleted_at IS NULL
+WHERE l.tenant_id = $1
+  AND l.deleted_at IS NULL
+  AND l.id = ANY($2::bigint[])`
 
 	pgOverviewTopLinkTagsSQL = `SELECT lt.link_id, t.id, t.name, t.color
 FROM link_tags lt
@@ -1118,6 +1123,7 @@ func (r *Reader) enrichOverviewLinksPG(
 			items, err := pgdb.QueryAll(ctx, tx, func(s pgdb.RowScanner) (analytics.OrgOverviewTopLink, error) {
 				var (
 					item          analytics.OrgOverviewTopLink
+					domainCol     sql.NullInt64
 					expiresAt     sql.NullTime
 					disabledAt    sql.NullTime
 					bannedAt      sql.NullTime
@@ -1127,6 +1133,8 @@ func (r *Reader) enrichOverviewLinksPG(
 				if err := s.Scan(
 					&item.ID,
 					&item.Code,
+					&domainCol,
+					&item.DomainHost,
 					&item.URL,
 					&item.Title,
 					&expiresAt,
@@ -1137,6 +1145,10 @@ func (r *Reader) enrichOverviewLinksPG(
 					&lastClickedAt,
 				); err != nil {
 					return analytics.OrgOverviewTopLink{}, err
+				}
+				if domainCol.Valid {
+					did := domainCol.Int64
+					item.DomainID = &did
 				}
 				var stateProbe link.Link
 				stateProbe.ExpiresAt = pgdb.NullTimeUTC(expiresAt)
@@ -1190,16 +1202,21 @@ func (r *Reader) enrichOverviewLinksPG(
 			}
 		}
 
-		var err error
-		activeLinkTags, err = pgdb.QueryAll(ctx, tx, func(s pgdb.RowScanner) (linkTagPair, error) {
-			var p linkTagPair
-			if err := s.Scan(&p.linkID, &p.tagID); err != nil {
-				return linkTagPair{}, err
+		// 分块回查 PG 活跃短链的标签归属，避免大租户数十万有点击短链触发单次超大数组绑定与单查询尖峰。
+		const activeLinkTagsChunk = 1000
+		for start := 0; start < len(allClickedIDs); start += activeLinkTagsChunk {
+			end := min(start+activeLinkTagsChunk, len(allClickedIDs))
+			batch, err := pgdb.QueryAll(ctx, tx, func(s pgdb.RowScanner) (linkTagPair, error) {
+				var p linkTagPair
+				if err := s.Scan(&p.linkID, &p.tagID); err != nil {
+					return linkTagPair{}, err
+				}
+				return p, nil
+			}, pgOverviewActiveLinkTagsSQL, tenantID, allClickedIDs[start:end])
+			if err != nil {
+				return fmt.Errorf("olap org overview active link tags: %w", err)
 			}
-			return p, nil
-		}, pgOverviewActiveLinkTagsSQL, tenantID, allClickedIDs)
-		if err != nil {
-			return fmt.Errorf("olap org overview active link tags: %w", err)
+			activeLinkTags = append(activeLinkTags, batch...)
 		}
 		return nil
 	})

@@ -185,6 +185,8 @@ type OrgOverviewTopLink struct {
 	Rank              int
 	ID                int64
 	Code              string
+	DomainID          *int64
+	DomainHost        string
 	URL               string
 	Title             string
 	Status            link.Status

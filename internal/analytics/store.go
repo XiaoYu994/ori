@@ -174,6 +174,9 @@ Stats 读取一条链接的日/小时趋势、Bot 计数、维度分布和每日
 链接按 code + tenant_id 查，过期链接可以看，已删除或其他租户的链接返回 link.ErrNotFound。
 */
 func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts StatsOptions) (*Stats, error) {
+	if !s.enabled {
+		return nil, fmt.Errorf("link stats: %w", link.ErrAnalyticsDisabled)
+	}
 	if tenantID <= 0 || (opts.DomainID != nil && *opts.DomainID < 0) {
 		return nil, link.ErrNotFound
 	}

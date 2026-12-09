@@ -3939,6 +3939,9 @@ export interface components {
     OrgOverviewTopLink: {
       rank: number;
       code: string;
+      /** Format: int64 */
+      domain_id?: number;
+      domain_host?: string;
       url: string;
       title?: string;
       status: components['schemas']['LinkStatus'];

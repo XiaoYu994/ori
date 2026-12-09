@@ -327,6 +327,12 @@ func parseAuditListOptions(r *http.Request, tenantID int64, now time.Time) (audi
 	}
 	opts.Limit = pageLimit + 1
 	opts.Cursor = cursor
+	// 未显式传 to 且未使用复合游标翻页时，附加 now+1m 上界裁剪未来预建月分区与 audit_logs_default，
+	// 同时预留 1 分钟容忍应用与数据库之间的轻微时钟漂移，避免刚落库事件不可见。
+	if opts.To == nil && opts.Cursor == nil && opts.From != nil && !opts.From.After(now.UTC()) {
+		defaultTo := now.UTC().Add(time.Minute)
+		opts.To = &defaultTo
+	}
 	return opts, nil
 }
 

@@ -1201,6 +1201,11 @@ components:
           type: integer
         code:
           type: string
+        domain_id:
+          type: integer
+          format: int64
+        domain_host:
+          type: string
         url:
           type: string
         title:

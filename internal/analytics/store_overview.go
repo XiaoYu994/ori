@@ -166,6 +166,8 @@ ranked AS (
     SELECT ROW_NUMBER() OVER (ORDER BY p.clicks DESC, l.id DESC)::int AS rank,
            l.id,
            l.code,
+           l.domain_id,
+           COALESCE(dm.host, '') AS domain_host,
            l.url,
            l.title,
            l.expires_at,
@@ -183,11 +185,16 @@ ranked AS (
       ON l.id = p.link_id
      AND l.tenant_id = $2
      AND l.deleted_at IS NULL
+    LEFT JOIN domains dm
+      ON dm.id = l.domain_id
+     AND dm.deleted_at IS NULL
     WHERE p.clicks > 0
 )
 SELECT rank,
        id,
        code,
+       domain_id,
+       domain_host,
        url,
        title,
        expires_at,
@@ -536,6 +543,7 @@ func readOverviewTopLinksTx(
 	items, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (OrgOverviewTopLink, error) {
 		var (
 			item          OrgOverviewTopLink
+			domainCol     sql.NullInt64
 			expiresAt     sql.NullTime
 			disabledAt    sql.NullTime
 			bannedAt      sql.NullTime
@@ -546,6 +554,8 @@ func readOverviewTopLinksTx(
 			&item.Rank,
 			&item.ID,
 			&item.Code,
+			&domainCol,
+			&item.DomainHost,
 			&item.URL,
 			&item.Title,
 			&expiresAt,
@@ -560,6 +570,10 @@ func readOverviewTopLinksTx(
 			&lastClickedAt,
 		); err != nil {
 			return OrgOverviewTopLink{}, err
+		}
+		if domainCol.Valid {
+			did := domainCol.Int64
+			item.DomainID = &did
 		}
 		var stateProbe link.Link
 		stateProbe.ExpiresAt = pgdb.NullTimeUTC(expiresAt)

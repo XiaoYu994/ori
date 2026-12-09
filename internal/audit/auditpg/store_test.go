@@ -261,19 +261,43 @@ func TestAuditPartitionQueriesExplainAnalyze(t *testing.T) {
 		t.Errorf("audit target query missed index or failed partition pruning:\n%s", auditTargetPlan)
 	}
 
-	auditReqPlan := explainQuery(t, ctx, store.db,
-		`EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
-         SELECT id, action FROM audit_logs
-         WHERE tenant_id = $1
-           AND created_at >= $2
-           AND created_at < $3
-           AND request_id = 'req-explain'
-         ORDER BY created_at DESC, id DESC
-         LIMIT 20`,
-		tenantID, curMonth, curEnd)
-	t.Logf("audit_logs request_id lookup plan:\n%s", auditReqPlan)
+	// 用 buildListAuditLogsQuery 真实 SQL + 绑定参数 + force_generic_plan 验证部分索引 idx_audit_logs_tenant_request_id 在通用计划下不退化。
+	reqQuery, reqArgs := buildListAuditLogsQuery(audit.ListOptions{
+		TenantID:  tenantID,
+		From:      &curMonth,
+		To:        &curEnd,
+		RequestID: "req-explain",
+		Limit:     20,
+	}, &curEnd, nil, nil, nil, false)
+	var auditReqPlan string
+	if err := pgtx.WithTx(ctx, store.db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SET LOCAL plan_cache_mode = force_generic_plan`); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) `+reqQuery, reqArgs...)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		var lines []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				return err
+			}
+			lines = append(lines, line)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		auditReqPlan = strings.Join(lines, "\n")
+		return nil
+	}); err != nil {
+		t.Fatalf("explain generic request_id query: %v", err)
+	}
+	t.Logf("audit_logs request_id generic plan:\n%s", auditReqPlan)
 	if !strings.Contains(auditReqPlan, "request_id_created_at_id_idx") || strings.Contains(auditReqPlan, "audit_logs_"+prev2Suffix) {
-		t.Errorf("audit request_id query missed partial index or failed partition pruning:\n%s", auditReqPlan)
+		t.Errorf("audit request_id generic query missed partial index or failed partition pruning:\n%s", auditReqPlan)
 	}
 }
 

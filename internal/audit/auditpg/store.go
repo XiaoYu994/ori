@@ -251,8 +251,9 @@ func buildListAuditLogsQuery(
 		fmt.Fprintf(&b, "\n  AND a.target_id = $%d", len(args))
 	}
 	if opts.RequestID != "" {
+		// 显式携带部分索引谓词 a.request_id <> ''，确保 PostgreSQL 在复用 generic prepared plan 时仍命中 idx_audit_logs_tenant_request_id。
 		args = append(args, opts.RequestID)
-		fmt.Fprintf(&b, "\n  AND a.request_id = $%d", len(args))
+		fmt.Fprintf(&b, "\n  AND a.request_id <> '' AND a.request_id = $%d", len(args))
 	}
 	if len(metaJSON) > 0 {
 		args = append(args, string(metaJSON))

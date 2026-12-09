@@ -294,17 +294,27 @@ func NewHandler(opts HandlerOptions) job.Handler {
 				tenantID = *j.TenantID
 			}
 			if tenantID > 0 {
+				var domainID int64
+				data := map[string]any{
+					"code":       p.Code,
+					"domain_id":  domainID,
+					"ban_reason": string(verdict.Reason),
+					"source":     string(link.BanSourceRisk),
+				}
+				if banned != nil && banned.DomainID != nil {
+					domainID = *banned.DomainID
+					data["domain_id"] = domainID
+					if banned.DomainHost != "" {
+						data["domain_host"] = banned.DomainHost
+					}
+				}
 				events.PublishBestEffort(ctx, opts.Events, logger, events.Event{
 					Type:         events.EventLinkRiskBanned,
 					TenantID:     tenantID,
 					ResourceType: events.ResourceLink,
 					ResourceID:   p.Code,
 					Summary:      fmt.Sprintf("短链 %s 因 %s 被风控封禁", p.Code, verdict.Reason),
-					Data: map[string]any{
-						"code":       p.Code,
-						"ban_reason": string(verdict.Reason),
-						"source":     string(link.BanSourceRisk),
-					},
+					Data:         data,
 				})
 			}
 			return nil

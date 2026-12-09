@@ -338,6 +338,60 @@ func TestOrgOverviewAnalyticsDisabled(t *testing.T) {
 	if _, err := store.OrgOverview(ctx, tenantID, OrgOverviewOptions{Days: 7}); !errors.Is(err, link.ErrAnalyticsDisabled) {
 		t.Fatalf("OrgOverview with analytics disabled err = %v, want ErrAnalyticsDisabled", err)
 	}
+	if _, err := store.Stats(ctx, tenantID, "anycode1", StatsOptions{
+		From: time.Now().UTC().AddDate(0, 0, -6),
+		To:   time.Now().UTC(),
+	}); !errors.Is(err, link.ErrAnalyticsDisabled) {
+		t.Fatalf("Stats with analytics disabled err = %v, want ErrAnalyticsDisabled", err)
+	}
+}
+
+func TestOrgOverviewTopLinksIncludesCustomDomainMetadata(t *testing.T) {
+	store, tenantID := newTestAnalyticsStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+
+	var domainID int64
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO domains (tenant_id, host, status, verification_token) VALUES ($1, 'go.brand.example', 'verified', 'ori-verify=0123456789abcdef') RETURNING id`,
+		tenantID,
+	).Scan(&domainID); err != nil {
+		t.Fatalf("insert custom domain: %v", err)
+	}
+	var customLinkID, defaultLinkID int64
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO links (tenant_id, domain_id, code, url, clicks) VALUES ($1, $2, 'same-slug', 'https://brand.example/a', 10) RETURNING id`,
+		tenantID, domainID,
+	).Scan(&customLinkID); err != nil {
+		t.Fatalf("insert custom link: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx,
+		`INSERT INTO links (tenant_id, code, url, clicks) VALUES ($1, 'same-slug', 'https://default.example/a', 4) RETURNING id`,
+		tenantID,
+	).Scan(&defaultLinkID); err != nil {
+		t.Fatalf("insert default link: %v", err)
+	}
+	day := link.DayKey(now)
+	if _, err := store.db.ExecContext(ctx,
+		`INSERT INTO link_clicks_daily (link_id, tenant_id, day, clicks, bot_clicks, unique_visitors) VALUES ($1, $3, $4, 10, 0, 5), ($2, $3, $4, 4, 0, 2)`,
+		customLinkID, defaultLinkID, tenantID, day,
+	); err != nil {
+		t.Fatalf("insert daily clicks: %v", err)
+	}
+
+	got, err := store.OrgOverview(ctx, tenantID, OrgOverviewOptions{Days: 7, Now: now})
+	if err != nil {
+		t.Fatalf("OrgOverview: %v", err)
+	}
+	if len(got.TopLinks) != 2 {
+		t.Fatalf("len(TopLinks) = %d, want 2", len(got.TopLinks))
+	}
+	if got.TopLinks[0].DomainID == nil || *got.TopLinks[0].DomainID != domainID || got.TopLinks[0].DomainHost != "go.brand.example" {
+		t.Fatalf("TopLinks[0] custom domain = (id=%v host=%q), want (%d, go.brand.example)", got.TopLinks[0].DomainID, got.TopLinks[0].DomainHost, domainID)
+	}
+	if got.TopLinks[1].DomainID != nil || got.TopLinks[1].DomainHost != "" {
+		t.Fatalf("TopLinks[1] default domain = (id=%v host=%q), want (nil, \"\")", got.TopLinks[1].DomainID, got.TopLinks[1].DomainHost)
+	}
 }
 
 func TestOrgOverviewInvalidArgsAndMissingTenant(t *testing.T) {

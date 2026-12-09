@@ -373,6 +373,8 @@ type OrgOverviewDimensions struct {
 type OrgOverviewTopLink struct {
 	Rank              int       `json:"rank"`
 	Code              string    `json:"code"`
+	DomainID          *int64    `json:"domain_id,omitempty"`
+	DomainHost        string    `json:"domain_host,omitempty"`
 	URL               string    `json:"url"`
 	Title             string    `json:"title,omitempty"`
 	Status            string    `json:"status"`

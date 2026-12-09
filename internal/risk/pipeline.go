@@ -111,16 +111,26 @@ func (p *Pipeline) Scan(ctx context.Context, targetURL string) (Verdict, error) 
 		return fv, nil
 	}
 
-	// 若目标站发生了 3xx 重定向或 HTML 内嵌 meta refresh / 跨域 form action，统一在 L1 批量复核（先零 I/O 情报库，再 GSB）。
+	// 若目标站发生了 3xx 重定向（含多跳中间地址）或 HTML 内嵌 meta refresh / 跨域 form action，统一在 L1 批量复核（先零 I/O 情报库，再 GSB）。
 	if p.feeds != nil || p.gsb != nil {
+		seenPost := map[string]struct{}{trimmed: {}}
 		var postTargets []string
-		if page.FinalURL != "" && page.FinalURL != trimmed {
-			postTargets = append(postTargets, page.FinalURL)
-		}
-		for _, target := range page.EmbeddedTargets() {
-			if target != trimmed {
-				postTargets = append(postTargets, target)
+		addPostTarget := func(target string) {
+			if target == "" {
+				return
 			}
+			if _, dup := seenPost[target]; dup {
+				return
+			}
+			seenPost[target] = struct{}{}
+			postTargets = append(postTargets, target)
+		}
+		for _, hop := range page.RedirectURLs {
+			addPostTarget(hop)
+		}
+		addPostTarget(page.FinalURL)
+		for _, target := range page.EmbeddedTargets() {
+			addPostTarget(target)
 		}
 		if len(postTargets) > 0 {
 			if p.feeds != nil {

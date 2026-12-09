@@ -5,7 +5,6 @@ import (
 	"io"
 	"mime"
 	"net/url"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,6 +19,8 @@ const (
 
 	maxTitleBytes             = 256
 	maxDescBytes              = 512
+	maxRawMetaRefreshes       = 8
+	maxExtractedMetaRefreshes = 5
 	maxRawFormActions         = 32
 	maxExtractedFormActions   = 5
 	maxRawScriptTargets       = 16
@@ -34,11 +35,13 @@ const (
 // PageContent 保存从目标页面抽取并净化的最小文本上下文与结构化表单/跳转信号，不包含原始 HTML 标签与脚本噪音。
 type PageContent struct {
 	FinalURL         string
+	RedirectURLs     []string
 	ContentType      string
 	Title            string
 	Description      string
 	Text             string
 	MetaRefresh      string
+	MetaRefreshes    []string
 	FormActions      []string
 	ScriptTargets    []string
 	InputHints       []string
@@ -53,6 +56,7 @@ type PageContent struct {
 func (p PageContent) HasSignals() bool {
 	return p.CombinedText() != "" ||
 		p.MetaRefresh != "" ||
+		len(p.MetaRefreshes) > 0 ||
 		len(p.ScriptTargets) > 0 ||
 		len(p.FormActions) > 0 ||
 		p.HasPasswordInput ||
@@ -62,7 +66,7 @@ func (p PageContent) HasSignals() bool {
 
 // EmbeddedTargets 返回页面中提取出的去重外链目标（MetaRefresh 优先，其后依次为 ScriptTargets 与 FormActions）。
 func (p PageContent) EmbeddedTargets() []string {
-	total := len(p.ScriptTargets) + len(p.FormActions)
+	total := len(p.MetaRefreshes) + len(p.ScriptTargets) + len(p.FormActions)
 	if p.MetaRefresh != "" {
 		total++
 	}
@@ -82,6 +86,9 @@ func (p PageContent) EmbeddedTargets() []string {
 		targets = append(targets, target)
 	}
 	add(p.MetaRefresh)
+	for _, refresh := range p.MetaRefreshes {
+		add(refresh)
+	}
 	for _, target := range p.ScriptTargets {
 		add(target)
 	}
@@ -143,14 +150,15 @@ func ExtractPageContent(contentType string, r io.Reader, maxRawBytes, maxTextByt
 
 	z := html.NewTokenizer(io.LimitReader(r, maxRawBytes))
 	var (
-		skipDepth         int
+		skipStack         []skipFrame
 		inTitle           bool
 		inScript          bool
 		scriptScanned     int
 		titleBuf          strings.Builder
 		descBuf           strings.Builder
 		textBuf           strings.Builder
-		metaRefresh       string
+		metaRefreshes     []string
+		seenMetaRefreshes map[string]struct{}
 		formActions       []string
 		seenFormActions   map[string]struct{}
 		scriptTargets     []string
@@ -164,11 +172,27 @@ func ExtractPageContent(contentType string, r io.Reader, maxRawBytes, maxTextByt
 		hasScript         bool
 	)
 
+	addFormAction := func(action string) {
+		if action == "" || len(formActions) >= maxRawFormActions {
+			return
+		}
+		if seenFormActions == nil {
+			seenFormActions = make(map[string]struct{})
+		}
+		if _, dup := seenFormActions[action]; !dup {
+			seenFormActions[action] = struct{}{}
+			formActions = append(formActions, action)
+		}
+	}
+
 	buildPage := func() PageContent {
 		page.Title = titleBuf.String()
 		page.Description = descBuf.String()
 		page.Text = textBuf.String()
-		page.MetaRefresh = metaRefresh
+		if len(metaRefreshes) > 0 {
+			page.MetaRefresh = metaRefreshes[0]
+			page.MetaRefreshes = metaRefreshes
+		}
 		page.FormActions = formActions
 		page.ScriptTargets = scriptTargets
 		page.InputHints = inputHints
@@ -190,7 +214,10 @@ func ExtractPageContent(contentType string, r io.Reader, maxRawBytes, maxTextByt
 
 		case html.StartTagToken, html.SelfClosingTagToken:
 			tok := z.Token()
-			if skipDepth == 0 {
+			active := len(skipStack) == 0 || skipStack[len(skipStack)-1] == frameForeignObject
+			inSVGDirect := len(skipStack) > 0 && skipStack[len(skipStack)-1] == frameSVG
+
+			if active {
 				switch tok.DataAtom {
 				case atom.Meta:
 					if descBuf.Len() == 0 {
@@ -198,24 +225,33 @@ func ExtractPageContent(contentType string, r io.Reader, maxRawBytes, maxTextByt
 							appendNormalizedText(&descBuf, desc, maxDescBytes)
 						}
 					}
-					if metaRefresh == "" {
-						metaRefresh = extractMetaRefreshURL(tok.Attr)
+					if len(metaRefreshes) < maxRawMetaRefreshes {
+						if refresh := extractMetaRefreshURL(tok.Attr); refresh != "" {
+							if seenMetaRefreshes == nil {
+								seenMetaRefreshes = make(map[string]struct{})
+							}
+							if _, dup := seenMetaRefreshes[refresh]; !dup {
+								seenMetaRefreshes[refresh] = struct{}{}
+								metaRefreshes = append(metaRefreshes, refresh)
+							}
+						}
 					}
 					continue
 				case atom.Form:
 					hasForm = true
-					if len(formActions) < maxRawFormActions {
-						if action := extractFormActionURL(tok.Attr); action != "" {
-							if seenFormActions == nil {
-								seenFormActions = make(map[string]struct{})
-							}
-							if _, dup := seenFormActions[action]; !dup {
-								seenFormActions[action] = struct{}{}
-								formActions = append(formActions, action)
-							}
-						}
+					addFormAction(extractAttrURL(tok.Attr, "action"))
+				case atom.Button:
+					if action := extractAttrURL(tok.Attr, "formaction"); action != "" {
+						hasForm = true
+						addFormAction(action)
 					}
 				case atom.Input, atom.Textarea:
+					if tok.DataAtom == atom.Input {
+						if action := extractAttrURL(tok.Attr, "formaction"); action != "" {
+							hasForm = true
+							addFormAction(action)
+						}
+					}
 					hint, isPassword := extractInputHint(tok.DataAtom, tok.Attr)
 					if isPassword {
 						hasPasswordInput = true
@@ -244,27 +280,49 @@ func ExtractPageContent(contentType string, r io.Reader, maxRawBytes, maxTextByt
 				case atom.Script:
 					hasScript = true
 				}
+			} else if inSVGDirect && tok.DataAtom == atom.Script {
+				// 浏览器会执行 <svg> 内的 <script>，即使处于 SVG 跳过帧也必须采集脚本重定向与 hasScript 信号。
+				hasScript = true
 			}
+
 			if tt == html.StartTagToken {
-				if isSkippedAtom(tok.DataAtom) {
-					if skipDepth == 0 && tok.DataAtom == atom.Script {
-						inScript = true
-					}
-					skipDepth++
+				if inSVGDirect && strings.EqualFold(tok.Data, "foreignobject") {
+					skipStack = append(skipStack, frameForeignObject)
 					continue
 				}
-				if tok.DataAtom == atom.Title && skipDepth == 0 {
+				if frame, ok := skipFrameForAtom(tok.DataAtom); ok {
+					// 仅当当前未在不可执行容器（style/noscript/template/iframe）内时，进入 script 才开启脚本跳转提取。
+					if frame == frameScript && (active || inSVGDirect) {
+						inScript = true
+					}
+					skipStack = append(skipStack, frame)
+					continue
+				}
+				if tok.DataAtom == atom.Title && active {
 					inTitle = true
 				}
 			}
 
 		case html.EndTagToken:
 			tok := z.Token()
-			if isSkippedAtom(tok.DataAtom) && skipDepth > 0 {
-				if skipDepth == 1 && tok.DataAtom == atom.Script {
-					inScript = false
+			var closeFrame skipFrame
+			var hasClose bool
+			if strings.EqualFold(tok.Data, "foreignobject") {
+				closeFrame = frameForeignObject
+				hasClose = true
+			} else if f, ok := skipFrameForAtom(tok.DataAtom); ok {
+				closeFrame = f
+				hasClose = true
+			}
+			if hasClose && len(skipStack) > 0 {
+				// 仅按标签类型匹配弹出栈帧，忽略孤立或错配的闭合标签（如 </style>），防止嵌套计数错乱逃逸。
+				for i := len(skipStack) - 1; i >= 0; i-- {
+					if skipStack[i] == closeFrame {
+						skipStack = skipStack[:i]
+						break
+					}
 				}
-				skipDepth--
+				inScript = len(skipStack) > 0 && skipStack[len(skipStack)-1] == frameScript
 				continue
 			}
 			if tok.DataAtom == atom.Title {
@@ -272,8 +330,8 @@ func ExtractPageContent(contentType string, r io.Reader, maxRawBytes, maxTextByt
 			}
 
 		case html.TextToken:
-			if skipDepth > 0 {
-				if inScript && scriptScanned < maxScriptScanBytes && len(scriptTargets) < maxRawScriptTargets {
+			if inScript {
+				if scriptScanned < maxScriptScanBytes && len(scriptTargets) < maxRawScriptTargets {
 					data := z.Token().Data
 					if remain := maxScriptScanBytes - scriptScanned; len(data) > remain {
 						data = data[:remain]
@@ -291,14 +349,17 @@ func ExtractPageContent(contentType string, r io.Reader, maxRawBytes, maxTextByt
 				}
 				continue
 			}
+			if len(skipStack) > 0 && skipStack[len(skipStack)-1] != frameForeignObject {
+				continue
+			}
 			data := z.Token().Data
 			if inTitle {
 				appendNormalizedText(&titleBuf, data, maxTitleBytes)
 				continue
 			}
-			appendNormalizedText(&textBuf, data, int(maxTextBytes))
-			if textBuf.Len() >= int(maxTextBytes) {
-				return buildPage(), nil
+			// 净文本达到 maxTextBytes 后只停止继续追加 textBuf，仍须扫完 maxRawBytes 以防前置填充文本屏蔽文末的钓鱼表单/跳转脚本。
+			if textBuf.Len() < int(maxTextBytes) {
+				appendNormalizedText(&textBuf, data, int(maxTextBytes))
 			}
 		}
 	}
@@ -330,15 +391,36 @@ func classifyContentType(contentType string) (isText, isHTML bool) {
 	}
 }
 
-func isSkippedAtom(a atom.Atom) bool {
-	return slices.Contains([]atom.Atom{
-		atom.Script,
-		atom.Style,
-		atom.Noscript,
-		atom.Template,
-		atom.Iframe,
-		atom.Svg,
-	}, a)
+type skipFrame uint8
+
+const (
+	frameNone skipFrame = iota
+	frameScript
+	frameStyle
+	frameNoscript
+	frameTemplate
+	frameIframe
+	frameSVG
+	frameForeignObject
+)
+
+func skipFrameForAtom(a atom.Atom) (skipFrame, bool) {
+	switch a {
+	case atom.Script:
+		return frameScript, true
+	case atom.Style:
+		return frameStyle, true
+	case atom.Noscript:
+		return frameNoscript, true
+	case atom.Template:
+		return frameTemplate, true
+	case atom.Iframe:
+		return frameIframe, true
+	case atom.Svg:
+		return frameSVG, true
+	default:
+		return frameNone, false
+	}
 }
 
 func extractMetaDescription(attrs []html.Attribute) string {
@@ -390,6 +472,14 @@ func extractMetaRefreshURL(attrs []html.Attribute) string {
 		_, rest, found = strings.Cut(content, ",")
 	}
 	if !found {
+		// WHATWG 允许以空白分隔秒数与目标 URL（例如 "0 url=https://evil.test"）。
+		fields := strings.Fields(content)
+		if len(fields) >= 2 {
+			rest = strings.Join(fields[1:], " ")
+			found = true
+		}
+	}
+	if !found {
 		return ""
 	}
 	rest = strings.TrimSpace(rest)
@@ -411,9 +501,9 @@ func extractMetaRefreshURL(attrs []html.Attribute) string {
 	return sanitizeExtractedRawURL(rest)
 }
 
-func extractFormActionURL(attrs []html.Attribute) string {
+func extractAttrURL(attrs []html.Attribute, attrName string) string {
 	for _, attr := range attrs {
-		if strings.EqualFold(strings.TrimSpace(attr.Key), "action") {
+		if strings.EqualFold(strings.TrimSpace(attr.Key), attrName) {
 			return sanitizeExtractedRawURL(attr.Val)
 		}
 	}
@@ -663,11 +753,32 @@ func resolvePageTargets(page *PageContent, base *url.URL) {
 		}
 	}
 
-	if page.MetaRefresh != "" {
-		if resolved, _, ok := resolveHTTPTarget(base, page.MetaRefresh); ok && resolved != baseSelf {
-			page.MetaRefresh = resolved
-		} else {
-			page.MetaRefresh = ""
+	rawRefreshes := page.MetaRefreshes
+	if len(rawRefreshes) == 0 && page.MetaRefresh != "" {
+		rawRefreshes = []string{page.MetaRefresh}
+	}
+	page.MetaRefresh = ""
+	page.MetaRefreshes = nil
+	if len(rawRefreshes) > 0 {
+		seen := make(map[string]struct{}, len(rawRefreshes))
+		resolvedList := make([]string, 0, min(len(rawRefreshes), maxExtractedMetaRefreshes))
+		for _, raw := range rawRefreshes {
+			resolved, _, ok := resolveHTTPTarget(base, raw)
+			if !ok || resolved == baseSelf {
+				continue
+			}
+			if _, dup := seen[resolved]; dup {
+				continue
+			}
+			seen[resolved] = struct{}{}
+			resolvedList = append(resolvedList, resolved)
+			if len(resolvedList) >= maxExtractedMetaRefreshes {
+				break
+			}
+		}
+		if len(resolvedList) > 0 {
+			page.MetaRefresh = resolvedList[0]
+			page.MetaRefreshes = resolvedList
 		}
 	}
 

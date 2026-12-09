@@ -214,8 +214,9 @@ func TestAuditLogsHandlerPermissionsValidationAndPagination(t *testing.T) {
 	if resp.Items[0].ActorEmail != "alice@example.com" || resp.Items[0].ActorName != "Alice" || resp.Items[0].RequestID != "req-12" {
 		t.Fatalf("first item = %+v", resp.Items[0])
 	}
-	if auditStore.lastOpts.From == nil || !auditStore.lastOpts.From.Equal(fixedNow.UTC().Add(-audit.DefaultListWindow)) || auditStore.lastOpts.To != nil {
-		t.Fatalf("default time window = (%v, %v), want from=%v to=nil", auditStore.lastOpts.From, auditStore.lastOpts.To, fixedNow.UTC().Add(-audit.DefaultListWindow))
+	if auditStore.lastOpts.From == nil || !auditStore.lastOpts.From.Equal(fixedNow.UTC().Add(-audit.DefaultListWindow)) ||
+		auditStore.lastOpts.To == nil || !auditStore.lastOpts.To.Equal(fixedNow.UTC().Add(time.Minute)) {
+		t.Fatalf("default time window = (%v, %v), want from=%v to=%v", auditStore.lastOpts.From, auditStore.lastOpts.To, fixedNow.UTC().Add(-audit.DefaultListWindow), fixedNow.UTC().Add(time.Minute))
 	}
 
 	// admin + action + target_type + target_id + request_id + meta_key/meta_value + 复合 cursor + to 锚定 30 天窗。
