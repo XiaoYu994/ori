@@ -66,6 +66,14 @@ function readStringField(
   return typeof val === 'string' && val ? val : undefined;
 }
 
+function readNumberField(
+  data: Record<string, unknown> | undefined,
+  key: string,
+): number | undefined {
+  const val = data?.[key];
+  return typeof val === 'number' && Number.isSafeInteger(val) && val >= 0 ? val : undefined;
+}
+
 function patchBannedLinkCaches(
   queryClient: ReturnType<typeof useQueryClient>,
   orgId: number,
@@ -73,7 +81,13 @@ function patchBannedLinkCaches(
 ): void {
   const code = readStringField(ev.data, 'code') ?? ev.resource_id;
   if (!code) return;
+  const domainId = readNumberField(ev.data, 'domain_id');
   const banReason = readStringField(ev.data, 'ban_reason') as AdminLink['ban_reason'] | undefined;
+
+  const matchesTarget = (item: AdminLink): boolean => {
+    if (item.code !== code) return false;
+    return domainId === undefined || (item.domain_id ?? 0) === domainId;
+  };
 
   const patchLink = (item: AdminLink): AdminLink => ({
     ...item,
@@ -90,13 +104,14 @@ function patchBannedLinkCaches(
         ...old,
         pages: old.pages.map((page) => ({
           ...page,
-          items: page.items.map((item) => (item.code === code ? patchLink(item) : item)),
+          items: page.items.map((item) => (matchesTarget(item) ? patchLink(item) : item)),
         })),
       };
     },
   );
-  queryClient.setQueryData<AdminLink>(linkKeys.detail(orgId, code), (old) =>
-    old ? patchLink(old) : old,
+  // 同时命中未带 domain_id（5 元组）与带显式 domain_id（6 元组）详情缓存，按域精确补丁避免误伤他域同短码。
+  queryClient.setQueriesData<AdminLink>({ queryKey: linkKeys.detail(orgId, code) }, (old) =>
+    old && matchesTarget(old) ? patchLink(old) : old,
   );
 }
 

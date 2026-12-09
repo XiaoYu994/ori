@@ -20,6 +20,7 @@ interface TopLinksCardProps {
   hideBots: boolean;
   totalClicks?: number;
   publicBaseUrl?: string;
+  domainsEnabled?: boolean;
 }
 
 const RANK_BAR_CLASS = [
@@ -38,6 +39,7 @@ export function TopLinksCard({
   hideBots,
   totalClicks,
   publicBaseUrl,
+  domainsEnabled = false,
 }: TopLinksCardProps) {
   const [expanded, setExpanded] = useState(false);
   const location = useLocation();
@@ -72,6 +74,14 @@ export function TopLinksCard({
   const shareDenominator = Math.max(totalClicks ?? 0, rowsSum, 1);
   const maxRowClicks = Math.max(...visibleRows.map((r) => r.clicks), 1);
 
+  const duplicateCodeSet = new Set<string>();
+  const codeCounts = new Map<string, number>();
+  for (const item of items) {
+    const next = (codeCounts.get(item.code) ?? 0) + 1;
+    codeCounts.set(item.code, next);
+    if (next > 1) duplicateCodeSet.add(item.code);
+  }
+
   return (
     <div className="space-y-3">
       <ul className="space-y-1">
@@ -80,11 +90,21 @@ export function TopLinksCard({
           const sharePct = Math.round((clicks / shareDenominator) * 100);
           const barPct = Math.max(6, Math.round((clicks / maxRowClicks) * 100));
           const barClass = RANK_BAR_CLASS[idx] ?? 'bg-ink/25';
+          const targetDomainId =
+            item.domain_id !== undefined
+              ? item.domain_id
+              : domainsEnabled || duplicateCodeSet.has(item.code)
+                ? 0
+                : undefined;
 
           return (
-            <li key={`${item.rank}-${item.code}`}>
+            <li key={`${item.rank}-${item.domain_id ?? 0}-${item.code}`}>
               <Link
-                to={routes.linkStats(orgId, item.code)}
+                to={routes.linkStats(
+                  orgId,
+                  item.code,
+                  targetDomainId !== undefined ? { domainId: targetDomainId } : undefined,
+                )}
                 state={fromState}
                 className="group block rounded-xl px-2 py-2 transition-colors hover:bg-paper-warm/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink"
               >
@@ -110,6 +130,7 @@ export function TopLinksCard({
                         <ShortLinkLabel
                           code={item.code}
                           publicBaseUrl={publicBaseUrl}
+                          domainHost={item.domain_host}
                           className="text-xs group-hover:underline"
                         />
                         <ArrowUpRight className="size-3 text-ink-secondary opacity-0 transition-opacity group-hover:opacity-100" />

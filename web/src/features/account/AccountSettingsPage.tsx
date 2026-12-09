@@ -225,9 +225,10 @@ export function AccountSettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const meQuery = useMe();
+  const userId = meQuery.data?.user.id;
   const capabilitiesQuery = useCapabilities();
-  const identitiesQuery = useAccountIdentities();
-  const sessionsQuery = useAccountSessions();
+  const identitiesQuery = useAccountIdentities(userId);
+  const sessionsQuery = useAccountSessions(userId);
 
   const logout = useLogout();
   const startOAuthLink = useStartOAuthLink();

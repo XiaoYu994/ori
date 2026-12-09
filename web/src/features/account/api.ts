@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { authKeys } from '@/features/auth/api';
 import { APIError, apiRequest, notifyUnauthorized } from '@/lib/api-client';
+import { broadcastAuthSessionChanged } from '@/lib/auth-broadcast';
 import { ENDPOINTS } from '@/lib/endpoints';
 
 export interface AccountUserProfile {
@@ -57,8 +58,16 @@ export interface RevokeOtherSessionsResponse {
 }
 
 export const accountKeys = {
-  identities: ['account', 'identities'] as const,
-  sessions: ['account', 'sessions'] as const,
+  identitiesRoot: ['account', 'identities'] as const,
+  identities: (userId?: number) =>
+    userId !== undefined
+      ? (['account', 'identities', userId] as const)
+      : (['account', 'identities'] as const),
+  sessionsRoot: ['account', 'sessions'] as const,
+  sessions: (userId?: number) =>
+    userId !== undefined
+      ? (['account', 'sessions', userId] as const)
+      : (['account', 'sessions'] as const),
 };
 
 // 将外部浏览器整页跳转收口为可替换对象，方便单测验证 OAuth 授权地址跳转。
@@ -68,21 +77,23 @@ export const externalNavigation = {
   },
 };
 
-export function useAccountIdentities() {
+export function useAccountIdentities(userId?: number) {
   return useQuery({
-    queryKey: accountKeys.identities,
+    queryKey: accountKeys.identities(userId),
     queryFn: ({ signal }) =>
       apiRequest<AccountIdentitiesResponse>(ENDPOINTS.account.identities, { signal }),
     select: (res) => res.items,
+    enabled: userId !== undefined,
   });
 }
 
-export function useAccountSessions() {
+export function useAccountSessions(userId?: number) {
   return useQuery({
-    queryKey: accountKeys.sessions,
+    queryKey: accountKeys.sessions(userId),
     queryFn: ({ signal }) =>
       apiRequest<AccountSessionsResponse>(ENDPOINTS.account.sessions, { signal }),
     select: (res) => res.items,
+    enabled: userId !== undefined,
   });
 }
 
@@ -131,7 +142,7 @@ export function useBindEmailOTP() {
     mutationFn: ({ url, email, code }: { url: string; email: string; code: string }) =>
       bindOTPRequest<BindIdentityResponse>(url, { email, code }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: accountKeys.identities });
+      void queryClient.invalidateQueries({ queryKey: accountKeys.identitiesRoot });
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
     },
   });
@@ -143,7 +154,7 @@ export function useBindPhoneOTP() {
     mutationFn: ({ url, phone, code }: { url: string; phone: string; code: string }) =>
       bindOTPRequest<BindIdentityResponse>(url, { phone, code }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: accountKeys.identities });
+      void queryClient.invalidateQueries({ queryKey: accountKeys.identitiesRoot });
       void queryClient.invalidateQueries({ queryKey: authKeys.me });
     },
   });
@@ -157,7 +168,9 @@ export function useUnlinkIdentity() {
         method: 'DELETE',
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: accountKeys.identities });
+      void queryClient.invalidateQueries({ queryKey: accountKeys.identitiesRoot });
+      void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      broadcastAuthSessionChanged();
     },
   });
 }
@@ -170,7 +183,7 @@ export function useRevokeSession() {
         method: 'DELETE',
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: accountKeys.sessions });
+      void queryClient.invalidateQueries({ queryKey: accountKeys.sessionsRoot });
     },
   });
 }
@@ -183,7 +196,7 @@ export function useRevokeOtherSessions() {
         method: 'DELETE',
       }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: accountKeys.sessions });
+      void queryClient.invalidateQueries({ queryKey: accountKeys.sessionsRoot });
     },
   });
 }

@@ -491,6 +491,7 @@ export function OverviewPage() {
                           hideBots={hideBots}
                           totalClicks={displayedClicks}
                           publicBaseUrl={publicBaseUrl}
+                          domainsEnabled={Boolean(capabilitiesQuery.data?.features.domains)}
                         />
                       </CardContent>
                     </Card>

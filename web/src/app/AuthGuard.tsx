@@ -9,7 +9,13 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { RateLimitBanner } from '@/components/RateLimitBanner';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { authKeys, isMeUnauthenticatedError, useLogout, useMe } from '@/features/auth/api';
+import {
+  authKeys,
+  clearAuthenticatedQueries,
+  isMeUnauthenticatedError,
+  useLogout,
+  useMe,
+} from '@/features/auth/api';
 import { getErrorMessage, setUnauthorizedHandler } from '@/lib/api-client';
 import { subscribeAuthLogout, subscribeAuthSessionChanged } from '@/lib/auth-broadcast';
 import { getLastOrgId, setLastOrgId } from '@/lib/last-org';
@@ -80,10 +86,21 @@ export function RootRedirect() {
   return <Navigate to={routes.orgLinks(target.id)} replace />;
 }
 
-function useUserSessionEffects(returnTo: string) {
+function useUserSessionEffects(returnTo: string, userId?: number) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const handling401Ref = useRef(false);
+  const prevUserIdRef = useRef<number | undefined>(undefined);
+
+  // 跨标签页静默切换账号后（例如演示角色切换或他页重新登录），立即清除旧账号的全部业务缓存并重置最近组织。
+  useEffect(() => {
+    if (userId === undefined) return;
+    if (prevUserIdRef.current !== undefined && prevUserIdRef.current !== userId) {
+      setLastOrgId(null);
+      clearAuthenticatedQueries(queryClient, { preserveMe: true });
+    }
+    prevUserIdRef.current = userId;
+  }, [queryClient, userId]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -128,7 +145,7 @@ export function UserRouteGuard() {
   const meQuery = useMe();
   const logout = useLogout();
 
-  useUserSessionEffects(returnTo);
+  useUserSessionEffects(returnTo, meQuery.data?.user.id);
 
   if (meQuery.isPending) return <FullPageLoading />;
 
@@ -153,7 +170,14 @@ export function UserRouteGuard() {
     const lastId = getLastOrgId();
     const preferredOrg = organizations.find((o) => o.id === lastId) ?? organizations[0];
     if (preferredOrg) {
-      return <UserConsoleLayout user={user} org={preferredOrg} organizations={organizations} />;
+      return (
+        <UserConsoleLayout
+          key={user.id}
+          user={user}
+          org={preferredOrg}
+          organizations={organizations}
+        />
+      );
     }
   }
 
@@ -197,8 +221,8 @@ export function UserRouteGuard() {
         className="mx-auto max-w-3xl px-4 py-8 outline-none sm:px-8"
       >
         <RateLimitBanner className="mb-4" />
-        <ErrorBoundary variant="section" resetKey={location.pathname}>
-          <Outlet />
+        <ErrorBoundary variant="section" resetKey={`${user.id}:${location.pathname}`}>
+          <Outlet key={user.id} />
         </ErrorBoundary>
       </main>
     </div>
@@ -226,7 +250,7 @@ export function OrgRouteGuard() {
     }
   }, [activeOrg]);
 
-  useUserSessionEffects(returnTo);
+  useUserSessionEffects(returnTo, meQuery.data?.user.id);
 
   if (meQuery.isPending) return <FullPageLoading />;
 
@@ -258,7 +282,7 @@ export function OrgRouteGuard() {
 
   return (
     <OrgContext.Provider value={{ user, org: activeOrg, organizations }}>
-      <ConsoleLayout />
+      <ConsoleLayout key={user.id} />
     </OrgContext.Provider>
   );
 }

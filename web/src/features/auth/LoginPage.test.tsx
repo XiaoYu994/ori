@@ -13,23 +13,31 @@ describe('sanitizeReturnTo', () => {
     expect(sanitizeReturnTo('/orgs/1/links?sort=clicks')).toBe('/orgs/1/links?sort=clicks');
     expect(sanitizeReturnTo('/onboarding')).toBe('/onboarding');
     expect(sanitizeReturnTo('/')).toBe('/');
+    expect(sanitizeReturnTo('/orgs/1/%E4%B8%AD')).toBe('/orgs/1/%E4%B8%AD');
     const exact256 = '/' + 'a'.repeat(255);
     expect(sanitizeReturnTo(exact256)).toBe(exact256);
   });
 
-  it('rejects open redirects, traversal, login self-loops, hash traps, and over-256-byte paths', () => {
+  it('rejects open redirects, traversal, login self-loops, hash traps, percent bypasses, and over-256-byte paths', () => {
     expect(sanitizeReturnTo(null)).toBe('/');
     expect(sanitizeReturnTo('https://evil.example')).toBe('/');
     expect(sanitizeReturnTo('//evil.example')).toBe('/');
     expect(sanitizeReturnTo('/\\evil.example')).toBe('/');
     expect(sanitizeReturnTo('/orgs\n/1')).toBe('/');
+    expect(sanitizeReturnTo('/orgs/1#frag')).toBe('/');
     expect(sanitizeReturnTo('/x/../api/v1/me')).toBe('/');
     expect(sanitizeReturnTo('/x/../r/AbC123xy')).toBe('/');
     expect(sanitizeReturnTo('/api/v1/auth/logout')).toBe('/');
+    expect(sanitizeReturnTo('/API/v1/me')).toBe('/');
     expect(sanitizeReturnTo('/api#foo')).toBe('/');
     expect(sanitizeReturnTo('/r/AbC123xy')).toBe('/');
+    expect(sanitizeReturnTo('/R/AbC123xy')).toBe('/');
+    expect(sanitizeReturnTo('/%72/AbC123xy')).toBe('/');
+    expect(sanitizeReturnTo('/%2e%2e/api/v1/me')).toBe('/');
+    expect(sanitizeReturnTo('/%2f/evil.example')).toBe('/');
     expect(sanitizeReturnTo('/r#bar')).toBe('/');
     expect(sanitizeReturnTo('/login')).toBe('/');
+    expect(sanitizeReturnTo('/Login?next=1')).toBe('/');
     expect(sanitizeReturnTo('/login?return_to=/orgs/1')).toBe('/');
     expect(sanitizeReturnTo('/x/../login')).toBe('/');
     expect(sanitizeReturnTo('/' + 'a'.repeat(256))).toBe('/');

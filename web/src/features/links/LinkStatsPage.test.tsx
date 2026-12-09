@@ -771,4 +771,34 @@ describe('LinkStatsPage', () => {
       expect(patchUrls).toEqual(['/api/v1/links/promo?domain_id=0']);
     });
   });
+
+  it('does not fetch stats when detail lookup fails with 409 ambiguous code', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+        });
+      }
+      if (url === '/api/v1/links/promo') {
+        return jsonResponse(
+          { code: 'LINK_CODE_AMBIGUOUS', message: 'ambiguous code across domains' },
+          409,
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderStatsPage(1, 'promo');
+
+    expect(await screen.findByText(/加载短链详情失败/)).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some(([input]) => String(input).includes('/stats'))).toBe(false);
+  });
 });

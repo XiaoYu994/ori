@@ -445,7 +445,7 @@ describe('OverviewPage', () => {
     expect(screen.getByText('业务标签7')).toBeInTheDocument();
   });
 
-  it('renders cross-domain top links sharing the same code without duplicate React key warnings', async () => {
+  it('renders cross-domain top links with custom domain host and disambiguated domain_id hrefs', async () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const base = makeSampleOverview(7);
     const data: OrgOverview = {
@@ -454,6 +454,8 @@ describe('OverviewPage', () => {
         {
           rank: 1,
           code: 'promo',
+          domain_id: 42,
+          domain_host: 'go.acme.com',
           url: 'https://acme.example/custom-promo',
           title: '自定义域活动页',
           status: 'active',
@@ -487,7 +489,14 @@ describe('OverviewPage', () => {
       if (url === '/api/v1/capabilities') {
         return jsonResponse({
           auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
-          features: { analytics: true, webhooks: false, risk_scan: false, email: false },
+          features: {
+            analytics: true,
+            webhooks: false,
+            risk_scan: false,
+            email: false,
+            domains: true,
+          },
+          public_base_url: 'https://s.example.com',
         });
       }
       if (url.startsWith('/api/v1/analytics/overview')) {
@@ -500,6 +509,14 @@ describe('OverviewPage', () => {
 
     expect(await screen.findByText(/自定义域活动页/)).toBeInTheDocument();
     expect(screen.getByText(/默认域活动页/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /go\.acme\.com\/promo/ })).toHaveAttribute(
+      'href',
+      '/orgs/1/links/promo?domain_id=42',
+    );
+    expect(screen.getByRole('link', { name: /s\.example\.com\/r\/promo/ })).toHaveAttribute(
+      'href',
+      '/orgs/1/links/promo?domain_id=0',
+    );
     expect(
       consoleErrorSpy.mock.calls.some((args) =>
         args.some((arg) => typeof arg === 'string' && arg.includes('same key')),

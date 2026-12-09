@@ -143,7 +143,11 @@ export function LinkStatsPage() {
     code,
     range,
     range === 'custom' ? customWindow : undefined,
-    analyticsEnabled && !detailNotFound && activeTab === 'stats' && !customRangeError,
+    analyticsEnabled &&
+      Boolean(link) &&
+      !detailFailed &&
+      activeTab === 'stats' &&
+      !customRangeError,
     domainId,
   );
   const updateLink = useUpdateLink(org.id);

@@ -50,7 +50,7 @@ import {
   type AdminLink,
   fetchLinkDetail,
   linkCompositeKey,
-  linkKeys,
+  syncLinkDetailCaches,
   type TagColor,
   type UpdateLinkInput,
   useCreateLink,
@@ -562,7 +562,7 @@ function LinkFormInner({
     try {
       const targetDomainId = resolveEditDomainId(baseLink);
       const latest = await fetchLinkDetail(orgId, baseLink.code, undefined, targetDomainId);
-      queryClient.setQueryData(linkKeys.detail(orgId, baseLink.code, targetDomainId), latest);
+      syncLinkDetailCaches(queryClient, orgId, latest, targetDomainId);
       setBaseLink(latest);
       reset({
         url: latest.url,
@@ -591,7 +591,7 @@ function LinkFormInner({
         ? baseLink
         : await fetchLinkDetail(orgId, baseLink.code, undefined, targetDomainId);
       const latestDomainId = resolveEditDomainId(latest);
-      queryClient.setQueryData(linkKeys.detail(orgId, latest.code, latestDomainId), latest);
+      syncLinkDetailCaches(queryClient, orgId, latest, latestDomainId);
       setBaseLink(latest);
       const built = buildValidatedEditPayload(conflictDraft, latest, setError, setExpiresAtError);
       if (!built.ok) {

@@ -646,8 +646,21 @@ export function useCreateLink(orgId: number) {
 
 interface LinkMutationSnapshot {
   lists: Array<[QueryKey, InfiniteLinksData | undefined]>;
-  detailKey: QueryKey;
-  detail: AdminLink | undefined;
+  details: Array<[QueryKey, AdminLink | undefined]>;
+}
+
+// 同步更新未带 domain_id（5 元组）与带显式 domain_id（6 元组）的单链详情缓存，避免编辑/拉新后视图读到旧版本。
+export function syncLinkDetailCaches(
+  queryClient: ReturnType<typeof useQueryClient>,
+  orgId: number,
+  link: AdminLink,
+  domainId?: number,
+): void {
+  const resolvedDomainId = link.domain_id ?? domainId;
+  queryClient.setQueryData(linkKeys.detail(orgId, link.code, resolvedDomainId), link);
+  queryClient.setQueriesData<AdminLink>({ queryKey: linkKeys.detail(orgId, link.code) }, (old) =>
+    old && sameLinkTarget(old, link.code, resolvedDomainId) ? link : old,
+  );
 }
 
 async function snapshotLinkCaches(
@@ -655,17 +668,17 @@ async function snapshotLinkCaches(
   orgId: number,
   code: string,
   scope?: 'active' | 'trashed',
-  domainId?: number,
 ): Promise<LinkMutationSnapshot> {
   await queryClient.cancelQueries({ queryKey: linkKeys.listRoot(orgId, scope) });
-  const detailKey = linkKeys.detail(orgId, code, domainId);
-  await queryClient.cancelQueries({ queryKey: detailKey });
+  const detailPrefix = linkKeys.detail(orgId, code);
+  await queryClient.cancelQueries({ queryKey: detailPrefix });
   return {
     lists: queryClient.getQueriesData<InfiniteLinksData>({
       queryKey: linkKeys.listRoot(orgId, scope),
     }),
-    detailKey,
-    detail: queryClient.getQueryData<AdminLink>(detailKey),
+    details: queryClient.getQueriesData<AdminLink>({
+      queryKey: detailPrefix,
+    }),
   };
 }
 
@@ -677,7 +690,9 @@ function rollbackLinkCaches(
   for (const [key, data] of snapshot.lists) {
     queryClient.setQueryData(key, data);
   }
-  queryClient.setQueryData(snapshot.detailKey, snapshot.detail);
+  for (const [key, data] of snapshot.details) {
+    queryClient.setQueryData(key, data);
+  }
 }
 
 function mapInfiniteListItems(
@@ -738,14 +753,14 @@ export function useUpdateLink(orgId: number) {
         body: payload,
       }),
     onMutate: async ({ code, domainId, payload }) => {
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active', domainId);
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active');
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
         items.map((item) =>
           sameLinkTarget(item, code, domainId) ? applyOptimisticUpdate(item, payload) : item,
         ),
       );
-      queryClient.setQueryData<AdminLink>(snapshot.detailKey, (old) =>
-        old ? applyOptimisticUpdate(old, payload) : old,
+      queryClient.setQueriesData<AdminLink>({ queryKey: linkKeys.detail(orgId, code) }, (old) =>
+        old && sameLinkTarget(old, code, domainId) ? applyOptimisticUpdate(old, payload) : old,
       );
       return snapshot;
     },
@@ -754,9 +769,10 @@ export function useUpdateLink(orgId: number) {
     },
     onSuccess: (updated, { code, domainId }) => {
       if (updated) {
-        queryClient.setQueryData(linkKeys.detail(orgId, code, domainId), updated);
+        const resolvedDomainId = updated.domain_id ?? domainId;
+        syncLinkDetailCaches(queryClient, orgId, updated, resolvedDomainId);
         mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
-          items.map((item) => (sameLinkTarget(item, code, domainId) ? updated : item)),
+          items.map((item) => (sameLinkTarget(item, code, resolvedDomainId) ? updated : item)),
         );
       }
     },
@@ -892,7 +908,7 @@ export function useDeleteLink(orgId: number) {
     },
     onMutate: async (input) => {
       const { code, domainId } = normalizeLinkRef(input);
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active', domainId);
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'active');
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'active'), (items) =>
         items.filter((item) => !sameLinkTarget(item, code, domainId)),
       );
@@ -916,7 +932,7 @@ export function useRestoreLink(orgId: number) {
     },
     onMutate: async (input) => {
       const { code, domainId } = normalizeLinkRef(input);
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed', domainId);
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed');
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'trashed'), (items) =>
         items.filter((item) => !sameLinkTarget(item, code, domainId)),
       );
@@ -940,7 +956,7 @@ export function usePermanentDeleteLink(orgId: number) {
     },
     onMutate: async (input) => {
       const { code, domainId } = normalizeLinkRef(input);
-      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed', domainId);
+      const snapshot = await snapshotLinkCaches(queryClient, orgId, code, 'trashed');
       mapInfiniteListItems(queryClient, linkKeys.listRoot(orgId, 'trashed'), (items) =>
         items.filter((item) => !sameLinkTarget(item, code, domainId)),
       );

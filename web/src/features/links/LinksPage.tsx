@@ -603,7 +603,15 @@ export function LinksPage() {
                 <Button
                   size="sm"
                   variant="highlight"
-                  onClick={() => void navigate(routes.linkStats(org.id, query.trimmedSearch))}
+                  onClick={() =>
+                    void navigate(
+                      routes.linkStats(
+                        org.id,
+                        query.trimmedSearch,
+                        query.domainId !== undefined ? { domainId: query.domainId } : undefined,
+                      ),
+                    )
+                  }
                 >
                   直接查询短码 /r/{query.trimmedSearch}
                   <ArrowRight className="size-3.5" />

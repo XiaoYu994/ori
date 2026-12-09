@@ -308,4 +308,71 @@ describe('AuthGuard', () => {
       expect(meCalls).toBeGreaterThanOrEqual(2);
     });
   });
+
+  it('evicts previous user account and org caches while preserving capabilities when user ID switches', async () => {
+    let currentUser = { id: 7, email: 'alice@example.com', name: 'Alice' };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.auth.me) {
+        return jsonResponse({
+          user: currentUser,
+          expires_at: '2026-12-01T00:00:00Z',
+          organizations: [
+            { id: 3, name: 'Demo Org', role: 'owner', link_usage: 5, link_quota: 1000 },
+          ],
+        });
+      }
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse({
+          auth_methods: [{ id: 'oidc', kind: 'redirect', login_url: '/api/v1/auth/oidc/login' }],
+          features: { analytics: true, webhooks: true, risk_scan: true, email: false },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData(['capabilities'], {
+      auth_methods: [],
+      features: { analytics: true, webhooks: true, risk_scan: true, email: false },
+    });
+    queryClient.setQueryData(['account', 'identities', 7], { items: [{ id: 10 }] });
+    queryClient.setQueryData(['orgs', 3, 'links', 'list', 'active'], { pages: [], pageParams: [] });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <MemoryRouter initialEntries={['/orgs/3/links']}>
+            <Routes>
+              <Route path={ROUTE_PATTERNS.orgRoot} element={<OrgRouteGuard />}>
+                <Route path="links" element={<div data-testid="org-links-page">links</div>} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId('org-links-page')).toBeInTheDocument();
+    expect(queryClient.getQueryData(['account', 'identities', 7])).toBeDefined();
+    expect(queryClient.getQueryData(['orgs', 3, 'links', 'list', 'active'])).toBeDefined();
+
+    currentUser = { id: 8, email: 'bob@example.com', name: 'Bob' };
+    fireEvent(
+      window,
+      new StorageEvent('storage', {
+        key: 'ori:auth-session-ts',
+        newValue: String(Date.now()),
+      }),
+    );
+
+    await waitFor(() => {
+      expect(queryClient.getQueryData(['account', 'identities', 7])).toBeUndefined();
+      expect(queryClient.getQueryData(['orgs', 3, 'links', 'list', 'active'])).toBeUndefined();
+    });
+    expect(queryClient.getQueryData(['capabilities'])).toBeDefined();
+    expect(queryClient.getQueryData<{ user: { id: number } }>(['auth', 'me'])?.user.id).toBe(8);
+  });
 });

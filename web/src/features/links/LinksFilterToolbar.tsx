@@ -400,9 +400,16 @@ export function LinksFilterToolbar({
             variant="outline"
             className="h-7 px-2.5 text-xs"
             onClick={() =>
-              void navigate(routes.linkStats(orgId, trimmedSearch), {
-                state: { from: `${routes.orgLinks(orgId)}?${searchParamsString}` },
-              })
+              void navigate(
+                routes.linkStats(
+                  orgId,
+                  trimmedSearch,
+                  domainId !== undefined ? { domainId } : undefined,
+                ),
+                {
+                  state: { from: `${routes.orgLinks(orgId)}?${searchParamsString}` },
+                },
+              )
             }
           >
             直达 /r/{trimmedSearch}

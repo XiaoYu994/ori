@@ -122,6 +122,100 @@ describe('useOrgEvents', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: overviewKeys.all(4) });
   });
 
+  it('patches only the matching domain on link.risk_scan.banned when same code exists across domains', async () => {
+    const queryClient = new QueryClient();
+    const listKey = linkKeys.list(4, 'id', '', '');
+    const defaultDetail5 = linkKeys.detail(4, 'promo');
+    const defaultDetail6 = linkKeys.detail(4, 'promo', 0);
+    const customDetail6 = linkKeys.detail(4, 'promo', 42);
+
+    queryClient.setQueryData(listKey, {
+      pages: [
+        {
+          items: [
+            {
+              code: 'promo',
+              url: 'https://default.example',
+              status: 'active',
+              created_at: '2026-11-28T00:00:00Z',
+            },
+            {
+              code: 'promo',
+              domain_id: 42,
+              domain_host: 'go.acme.com',
+              url: 'https://evil.example',
+              status: 'active',
+              created_at: '2026-11-28T00:00:00Z',
+            },
+          ],
+        } satisfies ListLinksResponse,
+      ],
+      pageParams: [undefined],
+    });
+    queryClient.setQueryData(defaultDetail5, {
+      code: 'promo',
+      url: 'https://default.example',
+      status: 'active',
+      created_at: '2026-11-28T00:00:00Z',
+    });
+    queryClient.setQueryData(defaultDetail6, {
+      code: 'promo',
+      url: 'https://default.example',
+      status: 'active',
+      created_at: '2026-11-28T00:00:00Z',
+    });
+    queryClient.setQueryData(customDetail6, {
+      code: 'promo',
+      domain_id: 42,
+      domain_host: 'go.acme.com',
+      url: 'https://evil.example',
+      status: 'active',
+      created_at: '2026-11-28T00:00:00Z',
+    });
+
+    const warnToastSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '');
+    const evt = {
+      id: '100-domain',
+      type: 'link.risk_scan.banned',
+      resource_type: 'link',
+      resource_id: 'promo',
+      summary: '短链 go.acme.com/promo 因 malware 被风控封禁',
+      occurred_at: '2026-11-28T12:00:00Z',
+      data: {
+        code: 'promo',
+        domain_id: 42,
+        domain_host: 'go.acme.com',
+        ban_reason: 'malware',
+        source: 'risk',
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      streamFromEvents([
+        `id: 100-domain\nevent: link.risk_scan.banned\ndata: ${JSON.stringify(evt)}\n\n`,
+      ]),
+    );
+
+    renderHook(() => useOrgEvents(4, true), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(warnToastSpy).toHaveBeenCalledWith(evt.summary);
+    });
+
+    expect(queryClient.getQueryData<{ status: string }>(customDetail6)?.status).toBe('banned');
+    expect(queryClient.getQueryData<{ status: string }>(defaultDetail6)?.status).toBe('active');
+    expect(queryClient.getQueryData<{ status: string }>(defaultDetail5)?.status).toBe('active');
+
+    const updatedList = queryClient.getQueryData<{ pages: Array<ListLinksResponse> }>(listKey);
+    expect(updatedList?.pages[0]?.items[0]?.status).toBe('active');
+    expect(updatedList?.pages[0]?.items[1]?.status).toBe('banned');
+    expect(updatedList?.pages[0]?.items[1]?.ban_reason).toBe('malware');
+  });
+
   it('invalidates webhooks and audit caches on webhook.auto_disabled and resyncs on resync frame', async () => {
     const queryClient = new QueryClient();
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');

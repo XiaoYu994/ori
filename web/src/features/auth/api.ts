@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { APIError, apiRequest } from '@/lib/api-client';
 import { broadcastAuthLogout, broadcastAuthSessionChanged } from '@/lib/auth-broadcast';
 import { ENDPOINTS } from '@/lib/endpoints';
@@ -88,6 +88,23 @@ export const authKeys = {
   capabilities: ['capabilities'] as const,
   me: ['auth', 'me'] as const,
 };
+
+// 清除所有与当前登录账号/组织绑定的查询缓存，仅保留公开的 capabilities（可选保留刚刷新的 auth/me）。
+export function clearAuthenticatedQueries(
+  queryClient: QueryClient,
+  opts?: { preserveMe?: boolean },
+): void {
+  queryClient.removeQueries({
+    predicate: (query) => {
+      const [root, sub] = query.queryKey;
+      if (root === authKeys.capabilities[0]) return false;
+      if (opts?.preserveMe && root === authKeys.me[0] && sub === authKeys.me[1]) {
+        return false;
+      }
+      return true;
+    },
+  });
+}
 
 export function fetchCapabilities(signal?: AbortSignal): Promise<Capabilities> {
   return apiRequest<Capabilities>(ENDPOINTS.capabilities, {
@@ -224,9 +241,13 @@ function useVerifyOTPMutation<TVars extends { url: string }>(
         body: buildBody(vars),
         skipAuthRedirect: true,
       }),
-    onSuccess: () => {
-      // 清掉登录页缓存的 401 状态，让目标页守卫用新 ori_session 拉取最新会话，避免双重跳转竞态。
-      queryClient.removeQueries({ queryKey: authKeys.me });
+    onSuccess: (data) => {
+      const prevUserId = queryClient.getQueryData<MeResponse>(authKeys.me)?.user.id;
+      if (prevUserId !== undefined && prevUserId !== data.user.id) {
+        setLastOrgId(null);
+      }
+      // 彻底清除旧账号的会话、个人凭据与组织缓存，避免同浏览器切换账号时串显旧数据。
+      clearAuthenticatedQueries(queryClient);
       broadcastAuthSessionChanged();
     },
   });
@@ -304,7 +325,8 @@ export function useDemoLogin() {
         skipAuthRedirect: true,
       }),
     onSuccess: () => {
-      queryClient.removeQueries({ queryKey: authKeys.me });
+      setLastOrgId(null);
+      clearAuthenticatedQueries(queryClient);
       broadcastAuthSessionChanged();
     },
   });
