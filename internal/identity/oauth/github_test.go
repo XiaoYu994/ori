@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"ori/internal/identity"
 	"ori/internal/identity/fakegithub"
@@ -284,5 +286,114 @@ func TestGitHubConfigRedactsSecret(t *testing.T) {
 	combined := buf.String() + "\n" + fmt.Sprintf("%+v", cfg)
 	if strings.Contains(combined, "github-secret-value") {
 		t.Fatalf("GitHubConfig leaked client secret: %s", combined)
+	}
+}
+
+func TestGitHubProviderFetchesUserAndEmailsConcurrently(t *testing.T) {
+	userArrived := make(chan struct{})
+	emailsArrived := make(chan struct{})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"gho_concurrent_token","token_type":"bearer","scope":"read:user,user:email"}`))
+	})
+	mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
+		close(userArrived)
+		select {
+		case <-emailsArrived:
+		case <-time.After(2 * time.Second):
+			http.Error(w, "emails request did not run concurrently", http.StatusGatewayTimeout)
+			return
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":9527,"login":"concurrent-user","name":"Concurrent User"}`))
+	})
+	mux.HandleFunc("GET /user/emails", func(w http.ResponseWriter, r *http.Request) {
+		close(emailsArrived)
+		select {
+		case <-userArrived:
+		case <-time.After(2 * time.Second):
+			http.Error(w, "user request did not run concurrently", http.StatusGatewayTimeout)
+			return
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"email":"concurrent@example.com","primary":true,"verified":true}]`))
+	})
+
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	p, err := oauth.NewGitHubProvider(oauth.GitHubConfig{
+		ClientID:     "gh-client",
+		ClientSecret: "gh-secret",
+		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/github/callback",
+		AuthURL:      ts.URL + "/login/oauth/authorize",
+		TokenURL:     ts.URL + "/login/oauth/access_token",
+		APIBaseURL:   ts.URL,
+		HTTPClient:   ts.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewGitHubProvider: %v", err)
+	}
+
+	got, err := p.Exchange(context.Background(), "code-123", "verifier-123", "")
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if got.Subject != "9527" || got.Email != "concurrent@example.com" || !got.EmailVerified {
+		t.Fatalf("identity = %+v, want subject=9527 verified concurrent@example.com", got)
+	}
+}
+
+func TestGitHubProviderTimeoutPreservesStageWithoutLeakingSecrets(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"gho_super_secret_token","token_type":"bearer","scope":"read:user,user:email"}`))
+	})
+	mux.HandleFunc("GET /user", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":42,"login":"octocat","name":"Octocat"}`))
+	})
+	mux.HandleFunc("GET /user/emails", func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	// 模拟外层请求 ctx 充裕，但 http.Client.Timeout 提前触发的场景。
+	client := ts.Client()
+	client.Timeout = 40 * time.Millisecond
+
+	p, err := oauth.NewGitHubProvider(oauth.GitHubConfig{
+		ClientID:     "gh-client",
+		ClientSecret: "gh-super-secret-client",
+		RedirectURL:  "http://127.0.0.1:8081/api/v1/auth/github/callback",
+		AuthURL:      ts.URL + "/login/oauth/authorize",
+		TokenURL:     ts.URL + "/login/oauth/access_token",
+		APIBaseURL:   ts.URL,
+		HTTPClient:   client,
+	})
+	if err != nil {
+		t.Fatalf("NewGitHubProvider: %v", err)
+	}
+
+	_, err = p.Exchange(context.Background(), "code-secret", "verifier-secret", "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if !strings.Contains(err.Error(), "github api /user/emails") {
+		t.Errorf("err = %q, want stage \"github api /user/emails\"", err.Error())
+	}
+	for _, secret := range []string{"gh-super-secret-client", "gho_super_secret_token", "code-secret", "verifier-secret"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("err leaked %q: %s", secret, err.Error())
+		}
 	}
 }

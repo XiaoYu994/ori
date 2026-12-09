@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"golang.org/x/oauth2"
+	"golang.org/x/sync/errgroup"
 
 	"ori/internal/identity"
 	"ori/internal/platform/logx"
@@ -114,7 +115,7 @@ func NewGitHubProvider(cfg GitHubConfig) (*GitHubProvider, error) {
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultProviderHTTPTimeout}
+		httpClient = defaultProviderHTTPClient()
 	}
 
 	return &GitHubProvider{
@@ -185,21 +186,27 @@ func (p *GitHubProvider) Exchange(ctx context.Context, code, codeVerifier, _ str
 		return identity.ExternalIdentity{}, fmt.Errorf("%w: empty access token", identity.ErrProviderUnavailable)
 	}
 
-	var user githubUserResponse
-	if err := p.getJSON(ctx, token.AccessToken, p.apiBaseURL+"/user", &user); err != nil {
+	/*
+		并行查询 /user 与 /user/emails：两者都只依赖 access_token 且彼此独立，复用同一 HTTP/2 连接可省去一次跨境 RTT。
+		必须单独查询 /user/emails：/user 返回的 email 对隐藏私密邮箱的用户为空且不包含 verified 标记；
+		邀请兑现只能认已经 verified 的 primary 邮箱，不能用未核实邮箱冒领组织成员资格。
+	*/
+	var (
+		user   githubUserResponse
+		emails []githubEmailResponse
+	)
+	g, gCtx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return p.getJSON(gCtx, token.AccessToken, "/user", &user)
+	})
+	g.Go(func() error {
+		return p.getJSON(gCtx, token.AccessToken, "/user/emails", &emails)
+	})
+	if err := g.Wait(); err != nil {
 		return identity.ExternalIdentity{}, err
 	}
 	if user.ID <= 0 {
 		return identity.ExternalIdentity{}, fmt.Errorf("%w: invalid github user id %d", identity.ErrAuthFailed, user.ID)
-	}
-
-	/*
-		必须单独查询 /user/emails：/user 返回的 email 对隐藏私密邮箱的用户为空，且不包含 verified 标记；
-		邀请兑现只能认已经 verified 的 primary 邮箱，不能用未核实邮箱冒领组织成员资格。
-	*/
-	var emails []githubEmailResponse
-	if err := p.getJSON(ctx, token.AccessToken, p.apiBaseURL+"/user/emails", &emails); err != nil {
-		return identity.ExternalIdentity{}, err
 	}
 
 	email, verified := pickGitHubEmail(emails)
@@ -235,10 +242,11 @@ func pickGitHubEmail(emails []githubEmailResponse) (string, bool) {
 	return "", false
 }
 
-func (p *GitHubProvider) getJSON(ctx context.Context, accessToken, endpoint string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func (p *GitHubProvider) getJSON(ctx context.Context, accessToken, path string, dst any) error {
+	op := "github api " + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.apiBaseURL+path, nil)
 	if err != nil {
-		return fmt.Errorf("github api request: %w", err)
+		return fmt.Errorf("%s: %w", op, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -247,10 +255,10 @@ func (p *GitHubProvider) getJSON(ctx context.Context, accessToken, endpoint stri
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("github api request: %w", ctx.Err())
+		if wrapped, ok := wrapProviderContextError(op, ctx, err); ok {
+			return wrapped
 		}
-		return fmt.Errorf("%w: %w", identity.ErrProviderUnavailable, err)
+		return fmt.Errorf("%w: %s: %w", identity.ErrProviderUnavailable, op, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -258,24 +266,24 @@ func (p *GitHubProvider) getJSON(ctx context.Context, accessToken, endpoint stri
 	}()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%w: github api status %d", identity.ErrAuthFailed, resp.StatusCode)
+		return fmt.Errorf("%w: %s status %d", identity.ErrAuthFailed, op, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: github api status %d", identity.ErrProviderUnavailable, resp.StatusCode)
+		return fmt.Errorf("%w: %s status %d", identity.ErrProviderUnavailable, op, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
 	if err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("read github response: %w", ctx.Err())
+		if wrapped, ok := wrapProviderContextError("read "+op, ctx, err); ok {
+			return wrapped
 		}
-		return fmt.Errorf("%w: read github response: %w", identity.ErrProviderUnavailable, err)
+		return fmt.Errorf("%w: read %s: %w", identity.ErrProviderUnavailable, op, err)
 	}
 	if len(body) > maxGitHubResponseBytes {
-		return fmt.Errorf("%w: github response exceeds %d bytes", identity.ErrProviderUnavailable, maxGitHubResponseBytes)
+		return fmt.Errorf("%w: %s response exceeds %d bytes", identity.ErrProviderUnavailable, op, maxGitHubResponseBytes)
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return fmt.Errorf("%w: decode github response: %w", identity.ErrProviderUnavailable, err)
+		return fmt.Errorf("%w: decode %s response: %w", identity.ErrProviderUnavailable, op, err)
 	}
 	return nil
 }
@@ -288,8 +296,8 @@ bad_verification_code / access_denied 等用户/一次性码错误归为 ErrAuth
 incorrect_client_credentials / redirect_uri_mismatch / 5xx / 网络故障归为 ErrProviderUnavailable（502）。
 */
 func classifyGitHubExchangeError(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("exchange github code: %w", ctx.Err())
+	if wrapped, ok := wrapProviderContextError("exchange github code", ctx, err); ok {
+		return wrapped
 	}
 	if retrieveErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok && retrieveErr.Response != nil &&
 		(retrieveErr.Response.StatusCode == http.StatusOK || retrieveErr.Response.StatusCode == http.StatusBadRequest) {

@@ -286,3 +286,90 @@ func TestGitHubAuthFlows(t *testing.T) {
 		}
 	})
 }
+
+type deadlineSpyOAuthClient struct {
+	spyOAuthClient
+	onExchange func(ctx context.Context)
+}
+
+func (c *deadlineSpyOAuthClient) Exchange(ctx context.Context, code, codeVerifier, expectedNonce string) (identity.ExternalIdentity, error) {
+	if c.onExchange != nil {
+		c.onExchange(ctx)
+	}
+	return c.spyOAuthClient.Exchange(ctx, code, codeVerifier, expectedNonce)
+}
+
+func TestGitHubCallbackUsesIndependentRouteTimeout(t *testing.T) {
+	tests := []struct {
+		name           string
+		requestTimeout time.Duration
+		wantMin        time.Duration
+		wantMax        time.Duration
+	}{
+		{
+			name:           "global 5s request_timeout does not clip callback below oauthCallbackTimeout",
+			requestTimeout: 5 * time.Second,
+			wantMin:        oauthCallbackTimeout - time.Second,
+			wantMax:        oauthCallbackTimeout + time.Second,
+		},
+		{
+			name:           "larger global request_timeout is preserved",
+			requestTimeout: 25 * time.Second,
+			wantMin:        24 * time.Second,
+			wantMax:        26 * time.Second,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var observedRemaining time.Duration
+			client := &deadlineSpyOAuthClient{
+				spyOAuthClient: spyOAuthClient{
+					authURL: "https://github.com/login/oauth/authorize",
+					exchangeID: identity.ExternalIdentity{
+						Issuer:        identity.GitHubIssuer,
+						Subject:       "42",
+						Email:         "octo@example.com",
+						EmailVerified: true,
+						Name:          "Octo",
+					},
+				},
+				onExchange: func(ctx context.Context) {
+					dl, ok := ctx.Deadline()
+					if !ok {
+						t.Error("callback context missing deadline")
+					}
+					observedRemaining = time.Until(dl)
+				},
+			}
+			method := mustOAuthMethod(t, "github", client)
+			srv := console.New(selfServiceLogger(), tc.requestTimeout, newTestRegistry(), console.Options{
+				Sessions:    &stubSessionStore{},
+				AuthMethods: []console.AuthMethod{method},
+			})
+			handler := srv.Routes()
+
+			loginRec := httptest.NewRecorder()
+			handler.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, githubLoginPath, nil))
+			if loginRec.Code != http.StatusFound {
+				t.Fatalf("GET login = %d, want 302", loginRec.Code)
+			}
+			flowCookie := findCookie(loginRec.Result().Cookies(), githubFlowCookieName)
+			loc, err := url.Parse(loginRec.Header().Get("Location"))
+			if err != nil {
+				t.Fatalf("parse login Location: %v", err)
+			}
+
+			cbReq := httptest.NewRequest(http.MethodGet, githubCallbackPath+"?code=abc&state="+url.QueryEscape(loc.Query().Get("state")), nil)
+			cbReq.AddCookie(flowCookie)
+			cbRec := httptest.NewRecorder()
+			handler.ServeHTTP(cbRec, cbReq)
+			if cbRec.Code != http.StatusOK {
+				t.Fatalf("GET callback = %d, want 200, body = %s", cbRec.Code, cbRec.Body.String())
+			}
+			if observedRemaining < tc.wantMin || observedRemaining > tc.wantMax {
+				t.Fatalf("callback remaining deadline = %s, want within [%s, %s]", observedRemaining, tc.wantMin, tc.wantMax)
+			}
+		})
+	}
+}

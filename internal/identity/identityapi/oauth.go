@@ -25,6 +25,9 @@ import (
 const (
 	flowCookieTTL      = 10 * time.Minute
 	maxFlowCookieBytes = 1536
+	// oauthCallbackTimeout 为 OAuth/OIDC 回调提供独立超时预算，避免全局 5s request_timeout
+	// 提前截断包含令牌兑换、用户信息/JWKS 拉取与会话入库的跨网往返。
+	oauthCallbackTimeout = 15 * time.Second
 )
 
 /*
@@ -125,6 +128,13 @@ func (m *OAuthAuthMethod) ErrorCodes() []string { return OAuthErrorCodes() }
 
 // ErrorMapper 返回身份域共享错误映射器。
 func (m *OAuthAuthMethod) ErrorMapper() *console.ErrorMapper { return sharedErrorMapper }
+
+// RouteTimeouts 为回调路由声明独立超时预算，覆盖登录回调与已登录身份绑定回调。
+func (m *OAuthAuthMethod) RouteTimeouts() map[string]time.Duration {
+	return map[string]time.Duration{
+		"GET " + m.callbackPath: oauthCallbackTimeout,
+	}
+}
 
 // RegisterRoutes 在 /api/v1/auth/{id}/login·callback（及绑定启用时的 /link）挂载处理器。
 func (m *OAuthAuthMethod) RegisterRoutes(tk console.AuthToolkit) {

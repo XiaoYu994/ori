@@ -2,8 +2,11 @@ package httpx
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -227,4 +230,121 @@ func TestBusinessHandlerObservesUnmountedOpsPaths(t *testing.T) {
 	if spans := exp.GetSpans(); len(spans) != 0 {
 		t.Errorf("OpsHandler produced %d spans, want 0", len(spans))
 	}
+}
+
+func TestRouteTimeoutsOverrideDefaultDeadlineAndWriteTimeout(t *testing.T) {
+	t.Run("custom route timeout overrides requestTimeout without affecting normal or stream routes", func(t *testing.T) {
+		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), 30*time.Millisecond, newTestRegistry())
+		srv.SetStreamRoutes("GET /events")
+		srv.SetRouteTimeouts(map[string]time.Duration{
+			"GET /callback": 180 * time.Millisecond,
+			"GET /events":   50 * time.Millisecond, // 流式路由保持无全局短超时
+		})
+
+		var (
+			callbackRemaining time.Duration
+			normalRemaining   time.Duration
+			streamHasDeadline bool
+		)
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
+				dl, ok := r.Context().Deadline()
+				if !ok {
+					t.Error("callback route missing deadline")
+				}
+				callbackRemaining = time.Until(dl)
+				time.Sleep(50 * time.Millisecond)
+				if r.Context().Err() != nil {
+					t.Errorf("callback context canceled early: %v", r.Context().Err())
+				}
+				w.WriteHeader(http.StatusOK)
+			})
+			mux.HandleFunc("GET /normal", func(w http.ResponseWriter, r *http.Request) {
+				dl, ok := r.Context().Deadline()
+				if !ok {
+					t.Error("normal route missing deadline")
+				}
+				normalRemaining = time.Until(dl)
+				w.WriteHeader(http.StatusOK)
+			})
+			mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+				_, streamHasDeadline = r.Context().Deadline()
+				w.WriteHeader(http.StatusOK)
+			})
+		})
+
+		for _, path := range []string{"/callback", "/normal", "/events"} {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want 200", path, rec.Code)
+			}
+		}
+
+		if callbackRemaining < 100*time.Millisecond {
+			t.Errorf("callback remaining deadline = %s, want >= 100ms", callbackRemaining)
+		}
+		if normalRemaining > 50*time.Millisecond {
+			t.Errorf("normal remaining deadline = %s, want <= 50ms", normalRemaining)
+		}
+		if streamHasDeadline {
+			t.Error("stream route unexpectedly received a deadline")
+		}
+	})
+
+	t.Run("longer route timeout extends per-request http.Server WriteDeadline", func(t *testing.T) {
+		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), 30*time.Millisecond, newTestRegistry())
+		srv.SetRouteTimeouts(map[string]time.Duration{
+			"GET /callback": 250 * time.Millisecond,
+		})
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
+				// 睡眠时长超过 http.Server.WriteTimeout(60ms)，验证 SetWriteDeadline 生效。
+				select {
+				case <-time.After(110 * time.Millisecond):
+				case <-r.Context().Done():
+					t.Errorf("callback context ended early: %v", r.Context().Err())
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("extended"))
+			})
+		})
+
+		ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		httpSrv := &http.Server{
+			Handler:      handler,
+			WriteTimeout: 60 * time.Millisecond,
+		}
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- httpSrv.Serve(ln)
+		}()
+		t.Cleanup(func() {
+			_ = httpSrv.Close()
+			if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+				t.Errorf("httpSrv.Serve: %v", err)
+			}
+		})
+
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+ln.Addr().String()+"/callback", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("GET /callback failed (WriteTimeout likely cut connection): %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK || string(body) != "extended" {
+			t.Fatalf("response = %d %q, want 200 \"extended\"", resp.StatusCode, string(body))
+		}
+	})
 }

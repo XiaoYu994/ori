@@ -53,6 +53,7 @@ type Server struct {
 	registry       *prometheus.Registry
 	metrics        *httpMetrics
 	streamRoutes   map[string]struct{}
+	routeTimeouts  map[string]time.Duration
 	/*
 		ready 是 /readyz 要问的检查项，readyWired 记录 SetReadiness 有没有调用过。
 		两者分开：没接线要返回 503，接了线但一项都不查是合法的（redirector 就是这样）。
@@ -127,6 +128,35 @@ func (s *Server) isStreamRoute(route string) bool {
 	}
 	_, ok := s.streamRoutes[route]
 	return ok
+}
+
+/*
+SetRouteTimeouts 为特定路由模式注册独立请求处理时限（格式与 http.ServeMux 模式一致，
+如 "GET /api/v1/auth/github/callback"），仅对非流式路由生效。应在调用 Handler 前配置。
+*/
+func (s *Server) SetRouteTimeouts(timeouts map[string]time.Duration) {
+	if len(timeouts) == 0 {
+		s.routeTimeouts = nil
+		return
+	}
+	cloned := make(map[string]time.Duration, len(timeouts))
+	for pattern, d := range timeouts {
+		if pattern != "" && d > 0 {
+			cloned[pattern] = d
+		}
+	}
+	if len(cloned) == 0 {
+		s.routeTimeouts = nil
+		return
+	}
+	s.routeTimeouts = cloned
+}
+
+func (s *Server) routeTimeout(route string) time.Duration {
+	if route == "" || len(s.routeTimeouts) == 0 {
+		return 0
+	}
+	return s.routeTimeouts[route]
 }
 
 // Logger 返回已经包好上下文提取器的日志器；带请求 context 的日志会自动写上关联字段。
@@ -223,6 +253,11 @@ func (s *Server) observe(mux *http.ServeMux, opsMounted bool) middleware {
 					trustedProxy: fromTrusted,
 					streamRoute:  stream,
 				})
+			}
+			if !stream {
+				if rt := s.routeTimeout(route); rt > 0 {
+					ctx = withRouteTimeout(ctx, rt)
+				}
 			}
 
 			var span trace.Span

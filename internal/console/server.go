@@ -180,8 +180,11 @@ func newServer(d serverDeps) *Server {
 	}
 
 	modules, moduleSet := indexModules(d.modules)
-	var streamRoutes []string
-	var errorMappers []*ErrorMapper
+	var (
+		streamRoutes  []string
+		routeTimeouts map[string]time.Duration
+		errorMappers  []*ErrorMapper
+	)
 	seenMappers := make(map[*ErrorMapper]struct{})
 	addMapper := func(m *ErrorMapper) {
 		if m == nil {
@@ -193,9 +196,27 @@ func newServer(d serverDeps) *Server {
 		seenMappers[m] = struct{}{}
 		errorMappers = append(errorMappers, m)
 	}
+	addRouteTimeouts := func(timeouts map[string]time.Duration) {
+		for pattern, timeout := range timeouts {
+			// 路由级超时只用于给外部网络往返提供最小保障：不超过全局 request_timeout 时直接沿用全局超时，
+			// 既不压低运维放宽的全局时限，也避免无意义的额外 context 包装。
+			if pattern == "" || timeout <= d.requestTimeout {
+				continue
+			}
+			if routeTimeouts == nil {
+				routeTimeouts = make(map[string]time.Duration, len(timeouts))
+			}
+			if cur, exists := routeTimeouts[pattern]; !exists || timeout > cur {
+				routeTimeouts[pattern] = timeout
+			}
+		}
+	}
 	for _, m := range modules {
 		if sr, ok := m.(StreamRouteProvider); ok {
 			streamRoutes = append(streamRoutes, sr.StreamRoutes()...)
+		}
+		if tp, ok := m.(RouteTimeoutProvider); ok {
+			addRouteTimeouts(tp.RouteTimeouts())
 		}
 		if ep, ok := m.(ErrorMapperProvider); ok {
 			addMapper(ep.ErrorMapper())
@@ -203,6 +224,9 @@ func newServer(d serverDeps) *Server {
 	}
 	if auth != nil {
 		for _, m := range auth.methods {
+			if tp, ok := m.(RouteTimeoutProvider); ok {
+				addRouteTimeouts(tp.RouteTimeouts())
+			}
 			if ep, ok := m.(ErrorMapperProvider); ok {
 				addMapper(ep.ErrorMapper())
 			}
@@ -210,6 +234,9 @@ func newServer(d serverDeps) *Server {
 	}
 	if len(streamRoutes) > 0 {
 		base.SetStreamRoutes(streamRoutes...)
+	}
+	if len(routeTimeouts) > 0 {
+		base.SetRouteTimeouts(routeTimeouts)
 	}
 
 	var web http.Handler

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"ori/internal/identity"
 	"ori/internal/platform/httpx"
@@ -124,6 +125,12 @@ type ErrorMapperProvider interface {
 // StreamRouteProvider 允许长连接模块声明需要豁免全局短超时的路由模式（如 "GET /api/v1/events"）。
 type StreamRouteProvider interface {
 	StreamRoutes() []string
+}
+
+// RouteTimeoutProvider 允许业务模块或登录插件为涉及外部网络往返的特定路由声明最小请求超时
+// （例如 OAuth/OIDC 回调需串联公网 IdP 请求，不宜被全局短 request_timeout 截断）。
+type RouteTimeoutProvider interface {
+	RouteTimeouts() map[string]time.Duration
 }
 
 func indexModules(modules []Module) ([]Module, map[string]struct{}) {

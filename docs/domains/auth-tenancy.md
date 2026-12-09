@@ -73,6 +73,7 @@
   - **频控与防刷**：库内存随机盐 + 含 `channel` 隔离的 `HMAC-SHA256` 摘要；发码前用 `pg_advisory_xact_lock` 串行化同目标，校验 `60s` 冷却与每小时 `5` 次上限（超限返 `429` + `Retry-After`）。
   - **事务外同步发信与超时处置**：若明确未发出且客户端未断连，物理删除挑战释放额度；若客户端断连或发信超时（送达状态未知），仅标记 `invalidated_at` 阻断核验、**保留冷却与小时额度计数防刷**并返回 `504 REQUEST_TIMEOUT`。
   - **核验与清理**：核验时 `FOR UPDATE` 锁唯一活跃挑战并用 `hmac.Equal` 常量时间比对，连续错试 `5` 次立即作废；后台 `otp.cleanup` 定期清理超过 `24h` 的挑战记录。
+- **OAuth 回调超时与建连容错**：`OAuthAuthMethod` 通过 `console.RouteTimeoutProvider` 为 `/api/v1/auth/{id}/callback` 声明至少 `15s` 独立超时预算并同步放宽 `WriteDeadline`，避免被全局 `5s` `request_timeout` 截断；默认 OAuth HTTP 客户端仅在 TCP 建连阶段（未发 HTTP 字节、对一次性授权码幂等）执行 `2.5s × 3` 换连接重试，GitHub 换取令牌后并行查询 `/user` 与 `/user/emails`。
 - **OAuth 重定向与 Cookie 防护**：`ValidateReturnTo` 拒绝 `#`/`%23` 并先按 `?` 截断再 `path.Clean`，防止绕过 `/r/`·`/api/` 禁跳列表；流程临时 Cookie 要求严格唯一（`len == 1`），上游 IdP 不可达统一脱敏返回 `ErrProviderUnavailable`。
 
 ---

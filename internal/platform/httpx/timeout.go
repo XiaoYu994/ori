@@ -26,8 +26,23 @@ func timeout(d time.Duration) middleware {
 	}
 }
 
+type routeTimeoutContextKey struct{}
+
+func withRouteTimeout(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, routeTimeoutContextKey{}, d)
+}
+
+func routeTimeoutFrom(ctx context.Context) (time.Duration, bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	d, ok := ctx.Value(routeTimeoutContextKey{}).(time.Duration)
+	return d, ok && d > 0
+}
+
 // timeoutExceptStream 对普通路由强制执行 requestTimeout；对已标记为长连接流式路由的请求透传，
-// 由流式 handler 自行控制鉴权短超时与长连接生命周期。
+// 由流式 handler 自行控制鉴权短超时与长连接生命周期；对声明了独立路由超时的路由（如 OAuth 回调）
+// 按路由级时限施加 context 超时，并在超出默认时限时同步放宽底层连接 WriteDeadline。
 func timeoutExceptStream(d time.Duration) middleware {
 	shortTimeout := timeout(d)
 	return func(next http.Handler) http.Handler {
@@ -35,6 +50,17 @@ func timeoutExceptStream(d time.Duration) middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isStreamRouteCtx(r.Context()) {
 				next.ServeHTTP(w, r)
+				return
+			}
+			if rt, ok := routeTimeoutFrom(r.Context()); ok {
+				if rt > d {
+					// http.Server.WriteTimeout 在 serve.go 中固定设为 RequestTimeout + readWriteMargin；
+					// 单路由超时更长时必须同步抬高本次请求的写截止时间，否则连接会在 handler 超时或写出响应前被切断。
+					_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(rt + readWriteMargin))
+				}
+				ctx, cancel := context.WithTimeout(r.Context(), rt)
+				defer cancel()
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 			wrapped.ServeHTTP(w, r)

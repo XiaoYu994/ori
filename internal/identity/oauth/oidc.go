@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -20,8 +19,6 @@ import (
 	"ori/internal/identity"
 	"ori/internal/platform/logx"
 )
-
-const defaultProviderHTTPTimeout = 10 * time.Second
 
 // OIDCConfig 是构造 OIDCProvider 所需的参数。
 type OIDCConfig struct {
@@ -80,7 +77,7 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultProviderHTTPTimeout}
+		httpClient = defaultProviderHTTPClient()
 	}
 
 	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, httpClient), cfg.Issuer)
@@ -230,8 +227,8 @@ classifyExchangeError 把令牌端点的失败分成两类：
 400 的 server_error、temporarily_unavailable，以及 401 invalid_client、5xx、网络故障归为 ErrProviderUnavailable（502）。
 */
 func classifyExchangeError(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("exchange authorization code: %w", ctx.Err())
+	if wrapped, ok := wrapProviderContextError("exchange authorization code", ctx, err); ok {
+		return wrapped
 	}
 	if retrieveErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok && retrieveErr.Response != nil && retrieveErr.Response.StatusCode == http.StatusBadRequest {
 		switch retrieveErr.ErrorCode {
@@ -250,8 +247,8 @@ go-oidc 没有给 JWKS 拉取失败单独的哨兵错误，远程失败的包装
 （v3.21 的 RemoteKeySet.verify）。签名、iss、aud、exp 不带这段文本，仍算认证失败。
 */
 func classifyVerifyError(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
-		return fmt.Errorf("verify id token: %w", ctx.Err())
+	if wrapped, ok := wrapProviderContextError("verify id token", ctx, err); ok {
+		return wrapped
 	}
 	if strings.Contains(err.Error(), "fetching keys") {
 		return fmt.Errorf("%w: verify id token: %w", identity.ErrProviderUnavailable, err)
