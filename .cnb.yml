@@ -43,10 +43,7 @@ v*:
                 | docker login -u "${MIRROR_USERNAME}" --password-stdin "${MIRROR_REGISTRY}"
             fi
 
-            docker buildx inspect ori-builder >/dev/null 2>&1 \
-              || docker buildx create --name ori-builder --driver docker-container --use
-            docker buildx use ori-builder
-
+            # 直接使用 CNB services.docker 内置默认构建器（非特权 DinD 禁止嵌套 docker-container 挂载 sysfs）；
             # 显式附加 image-manifest=true,oci-mediatypes=true 适配 CNB 制品库缓存清单格式；
             # 使用单架构 --load 产出标准 Docker schema 2 镜像，确保兼容腾讯云 TCR 个人版。
             docker buildx build \
