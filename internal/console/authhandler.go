@@ -99,8 +99,7 @@ func (h *authHandler) registerRoutes(mux *http.ServeMux, wrap func(http.Handler)
 				if httpx.IsClientGone(h.logger, r) {
 					return
 				}
-				h.logger.ErrorContext(r.Context(), "auth request without session manager")
-				httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+				WriteMappedError(h.logger, w, r, "auth request", errors.New("session manager is nil"))
 			}))
 		}
 	}
@@ -198,8 +197,7 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 		return
 	}
 	if h.sessions == nil {
-		h.logger.ErrorContext(r.Context(), "issue session", "err", errors.New("session creator is nil"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(h.logger, w, r, "issue session", errors.New("session creator is nil"))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -215,7 +213,7 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 	}
 	issued, err := h.sessions.CreateSessionForIdentity(auditCtx, id, h.sessionTTL)
 	if err != nil {
-		if errors.Is(err, identity.ErrRegistrationClosed) && opts.ProviderID != "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		if errors.Is(err, identity.ErrRegistrationClosed) && opts.ProviderID != "" && AcceptsHTML(r) {
 			http.Redirect(w, r, loginRegistrationClosedURL(opts.ProviderID, returnTo), http.StatusFound)
 			return
 		}
@@ -269,8 +267,7 @@ func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	logx.SetAction(r.Context(), "auth.logout")
 	if h.sessions == nil {
-		h.logger.ErrorContext(r.Context(), "logout", "err", errors.New("session manager is nil"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(h.logger, w, r, "logout", errors.New("session manager is nil"))
 		return
 	}
 

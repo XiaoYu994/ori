@@ -606,5 +606,139 @@ func TestAccountSecurityLogSingleRequestID(t *testing.T) {
 	}
 }
 
+func TestOAuthLinkCallbackClientGoneAndActorLog(t *testing.T) {
+	aliceToken, _, _ := identity.SessionToken.Generate()
+
+	var buf bytes.Buffer
+	logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo, Service: "console"})
+
+	var cancelDuringSession context.CancelFunc
+	var cancelDuringBind context.CancelFunc
+
+	sessions := &stubSessionStore{
+		infoFn: func(_ context.Context, token string) (identity.SessionInfo, error) {
+			if cancelDuringSession != nil {
+				cancelDuringSession()
+				return identity.SessionInfo{}, context.Canceled
+			}
+			if token == aliceToken {
+				return identity.SessionInfo{SessionID: 11, User: identity.User{ID: 10, Name: "Alice"}, ExpiresAt: time.Now().Add(time.Hour)}, nil
+			}
+			return identity.SessionInfo{}, identity.ErrUnauthenticated
+		},
+	}
+	oauthClient := &spyOAuthClient{
+		exchangeID: identity.ExternalIdentity{
+			Issuer:        identity.GitHubIssuer,
+			Subject:       "gh-actor",
+			Email:         "alice@example.com",
+			EmailVerified: true,
+		},
+	}
+	oauthMethod := mustOAuthMethod(t, "github", oauthClient)
+	binder := &stubIdentityBinder{}
+	h := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer:     identity.NewMapAuthorizer(),
+		Sessions:       sessions,
+		IdentityBinder: binder,
+		AuthMethods:    []console.AuthMethod{oauthMethod},
+	}).Routes()
+
+	startLink := func() (*http.Cookie, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/github/link", nil)
+		req.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: aliceToken})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /auth/github/link = %d %s", rec.Code, rec.Body.String())
+		}
+		var out startOAuthLinkResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode link resp: %v", err)
+		}
+		u, err := url.Parse(out.AuthorizeURL)
+		if err != nil {
+			t.Fatalf("parse authorize_url: %v", err)
+		}
+		flowCookie := findCookie(rec.Result().Cookies(), githubFlowCookieName)
+		if flowCookie == nil {
+			t.Fatal("missing github flow cookie")
+		}
+		return flowCookie, u.Query().Get("state")
+	}
+
+	// 1. 成功绑定后外层 "request" 访问日志应包含 actor="user:10"。
+	flow1, state1 := startLink()
+	buf.Reset()
+	okReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/github/callback?code=c1&state="+url.QueryEscape(state1), nil)
+	okReq.AddCookie(flow1)
+	okReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: aliceToken})
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusFound || !strings.Contains(okRec.Header().Get("Location"), "bind_status=success") {
+		t.Fatalf("ok callback = %d loc=%q", okRec.Code, okRec.Header().Get("Location"))
+	}
+	var foundAccessActor bool
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode log: %v (%s)", err, line)
+		}
+		if entry["msg"] == "request" && entry["action"] == "auth.oauth_link_callback" {
+			if entry["actor"] != "user:10" {
+				t.Fatalf("link callback access log actor = %v, want user:10 (%+v)", entry["actor"], entry)
+			}
+			foundAccessActor = true
+		}
+	}
+	if !foundAccessActor {
+		t.Fatalf("missing auth.oauth_link_callback access log in:\n%s", buf.String())
+	}
+
+	// 2. GetSessionInfo 期间客户端断开不得打 ERROR 也不得写 302 重定向。
+	flow2, state2 := startLink()
+	buf.Reset()
+	ctxSess, cancelSess := context.WithCancel(context.Background())
+	cancelDuringSession = cancelSess
+	sessCancelReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/github/callback?code=c2&state="+url.QueryEscape(state2), nil).WithContext(ctxSess)
+	sessCancelReq.AddCookie(flow2)
+	sessCancelReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: aliceToken})
+	sessCancelRec := httptest.NewRecorder()
+	h.ServeHTTP(sessCancelRec, sessCancelReq)
+	cancelDuringSession = nil
+	if sessCancelRec.Header().Get("Location") != "" {
+		t.Fatalf("canceled GetSessionInfo unexpectedly redirected to %q", sessCancelRec.Header().Get("Location"))
+	}
+	if strings.Contains(buf.String(), `"level":"ERROR"`) {
+		t.Fatalf("canceled GetSessionInfo emitted ERROR log:\n%s", buf.String())
+	}
+
+	// 3. BindIdentityToUser 期间客户端断开不得打 ERROR 也不得写 302 重定向。
+	flow3, state3 := startLink()
+	buf.Reset()
+	ctxBind, cancelBind := context.WithCancel(context.Background())
+	cancelDuringBind = cancelBind
+	binder.fn = func(context.Context, int64, identity.ExternalIdentity) (identity.BindIdentityResult, error) {
+		cancelDuringBind()
+		return identity.BindIdentityResult{}, context.Canceled
+	}
+	bindCancelReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/github/callback?code=c3&state="+url.QueryEscape(state3), nil).WithContext(ctxBind)
+	bindCancelReq.AddCookie(flow3)
+	bindCancelReq.AddCookie(&http.Cookie{Name: console.SessionCookieName, Value: aliceToken})
+	bindCancelRec := httptest.NewRecorder()
+	h.ServeHTTP(bindCancelRec, bindCancelReq)
+	binder.fn = nil
+	if bindCancelRec.Header().Get("Location") != "" {
+		t.Fatalf("canceled BindIdentityToUser unexpectedly redirected to %q", bindCancelRec.Header().Get("Location"))
+	}
+	if strings.Contains(buf.String(), `"level":"ERROR"`) {
+		t.Fatalf("canceled BindIdentityToUser emitted ERROR log:\n%s", buf.String())
+	}
+}
+
 var _ = sms.ErrProviderUnavailable
 var _ = mailer.Message{}

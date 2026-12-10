@@ -237,8 +237,7 @@ func (h *invitationHandler) handlePreview(w http.ResponseWriter, r *http.Request
 	}
 	logx.SetAction(r.Context(), "invitation.preview")
 	if h.invitations == nil {
-		h.logger.ErrorContext(r.Context(), "preview invitation", "err", errors.New("invitation store is not configured"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+		console.WriteMappedError(h.logger, w, r, "preview invitation", errors.New("invitation store is not configured"))
 		return
 	}
 
@@ -305,8 +304,7 @@ func (h *invitationHandler) handleAccept(w http.ResponseWriter, r *http.Request)
 	}
 	logx.SetAction(r.Context(), "invitation.accept")
 	if h.invitations == nil {
-		h.logger.ErrorContext(r.Context(), "accept invitation", "err", errors.New("invitation store is not configured"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+		console.WriteMappedError(h.logger, w, r, "accept invitation", errors.New("invitation store is not configured"))
 		return
 	}
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)

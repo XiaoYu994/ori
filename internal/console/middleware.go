@@ -27,8 +27,7 @@ func sessionInfoFrom(ctx context.Context) (identity.SessionInfo, bool) {
 func SessionInfoOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (identity.SessionInfo, bool) {
 	info, ok := sessionInfoFrom(r.Context())
 	if !ok {
-		logger.ErrorContext(r.Context(), "missing session info in request context")
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(logger, w, r, "resolve session info", errors.New("missing session info in request context"))
 		return identity.SessionInfo{}, false
 	}
 	return info, true
@@ -103,8 +102,7 @@ func RequireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 			}
 			w.Header().Set("Cache-Control", "no-store")
 			if sessions == nil {
-				logger.ErrorContext(r.Context(), "authenticate session", "err", errors.New("session manager is nil"))
-				httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+				WriteMappedError(logger, w, r, "authenticate session", errors.New("session manager is nil"))
 				return
 			}
 

@@ -187,7 +187,7 @@ func MapError(err error) (*httpx.APIError, bool) {
 	case errors.Is(err, identity.ErrOrgDeleteConfirmMismatch):
 		return console.InvalidFieldError(console.CodeInvalidRequest, identity.ErrOrgDeleteConfirmMismatch.Error(), "confirm_name"), true
 	case errors.Is(err, identity.ErrOrgProtected):
-		return httpx.NewAPIError(http.StatusForbidden, console.CodeForbidden, "内置演示组织不可解散，如需体验解散功能请先新建一个测试组织"), true
+		return httpx.NewAPIError(http.StatusForbidden, console.CodeDemoSandboxRestricted, identity.ErrOrgProtected.Error()), true
 	case errors.Is(err, identity.ErrMemberNotFound):
 		return httpx.NewAPIError(http.StatusNotFound, CodeMemberNotFound, identity.ErrMemberNotFound.Error()), true
 	case errors.Is(err, identity.ErrMemberForbidden):

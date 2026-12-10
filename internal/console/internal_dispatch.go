@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"path"
 	"strings"
 
 	"ori/internal/identity"
+	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 )
 
@@ -31,11 +33,13 @@ internalAPITransport 在同一 console 进程内把已通过外层 APIKeyOnly �
 */
 type internalAPITransport struct {
 	target http.Handler
+	logger *slog.Logger
 }
 
 func (s *Server) newInternalAPITransport(mux *http.ServeMux) http.RoundTripper {
 	return &internalAPITransport{
 		target: s.wrapErrorMappers(mux),
+		logger: s.logger,
 	}
 }
 
@@ -60,8 +64,9 @@ func (t *internalAPITransport) RoundTrip(req *http.Request) (*http.Response, err
 		return nil, errors.New("internal api dispatch: missing authenticated api key principal")
 	}
 
-	// 为内部子请求挂接独立 RequestEvent，避免子路由的 SetAction/SetErrorCode 覆写外层 /api/v1/mcp 访问日志。
-	subCtx, _ := logx.WithRequestEvent(req.Context())
+	// 为内部子请求挂接独立 RequestEvent，避免子路由的 SetAction/SetErrorCode 覆写外层 /api/v1/mcp 访问日志；
+	// 子路由不经过 httpx observe 中间件，因此 5xx 时必须从 subEv 补打一条结构化错误日志以免吞掉根因。
+	subCtx, subEv := logx.WithRequestEvent(req.Context())
 	subCtx = withInternalAPIKeyDispatch(subCtx)
 	subReq := req.Clone(subCtx)
 	subReq.RequestURI = ""
@@ -74,6 +79,16 @@ func (t *internalAPITransport) RoundTrip(req *http.Request) (*http.Response, err
 		status: http.StatusOK,
 	}
 	t.target.ServeHTTP(rw, subReq)
+
+	if rw.status >= http.StatusInternalServerError {
+		logger := t.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		if !httpx.IsClientGone(logger, req) {
+			logInternalDispatchError(logger, req, cleanPath, rw.status, subEv.Snapshot())
+		}
+	}
 
 	bodyBytes := rw.body.Bytes()
 	return &http.Response{
@@ -116,3 +131,47 @@ func (w *inMemoryResponseWriter) Write(p []byte) (int, error) {
 }
 
 func (w *inMemoryResponseWriter) Flush() {}
+
+func logInternalDispatchError(logger *slog.Logger, req *http.Request, cleanPath string, status int, snap logx.RequestEventSnapshot) {
+	level := slog.LevelError
+	if snap.PanicLogged {
+		level = slog.LevelWarn
+	}
+	attrs := make([]slog.Attr, 0, 8+len(snap.Attrs))
+	attrs = append(attrs,
+		slog.String("method", req.Method),
+		slog.String("path", cleanPath),
+		slog.Int("status", status),
+	)
+	if snap.Action != "" {
+		attrs = append(attrs, slog.String("action", snap.Action))
+	}
+	if snap.Resource != "" {
+		attrs = append(attrs, slog.String("resource", snap.Resource))
+	}
+	if snap.Op != "" {
+		attrs = append(attrs, slog.String("op", snap.Op))
+	}
+	if snap.ErrorCode != "" {
+		attrs = append(attrs, slog.String("err_code", snap.ErrorCode))
+	}
+	if snap.ErrorCause != nil {
+		attrs = append(attrs, slog.Any("err", snap.ErrorCause))
+	}
+	for _, attr := range snap.Attrs {
+		if !isReservedInternalDispatchLogKey(attr.Key) {
+			attrs = append(attrs, attr)
+		}
+	}
+	logger.LogAttrs(req.Context(), level, "internal api dispatch failed", attrs...)
+}
+
+func isReservedInternalDispatchLogKey(key string) bool {
+	switch key {
+	case "", "method", "path", "status", "action", "resource", "op", "err_code", "err",
+		"tenant_id", "actor", "request_id", "client_request_id", "trace_id", "span_id", "trace_sampled":
+		return true
+	default:
+		return false
+	}
+}

@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -90,8 +91,7 @@ func (s *Server) consoleRoute(perm identity.Perm, h http.HandlerFunc) http.Handl
 		if isInternalAPIKeyDispatch(r.Context()) {
 			p, ok := principalFrom(r.Context())
 			if !ok || !identity.ValidAPIKeyPrincipal(p) {
-				s.logger.ErrorContext(r.Context(), "invalid principal in internal api dispatch")
-				httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+				WriteMappedError(s.logger, w, r, "internal api dispatch", errors.New("invalid principal in internal api dispatch"))
 				return
 			}
 			protected.ServeHTTP(w, r)

@@ -818,7 +818,7 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 		t.Fatalf("owner DELETE /api/v1/org = %d body=%s", delOK.Code, delOK.Body.String())
 	}
 
-	// 6. 受保护演示组织返回 403 FORBIDDEN，并透传 ProtectedExternalIDs。
+	// 6. 受保护演示组织返回 403 DEMO_SANDBOX_RESTRICTED，并透传 ProtectedExternalIDs。
 	var seenProtected []string
 	protectedH := console.New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), console.Options{
 		Authorizer: identity.NewMapAuthorizer(),
@@ -835,7 +835,9 @@ func TestOrgLifecycleHandlers(t *testing.T) {
 	protReq.AddCookie(sessionCookie)
 	protRec := httptest.NewRecorder()
 	protectedH.ServeHTTP(protRec, protReq)
-	if protRec.Code != http.StatusForbidden || !strings.Contains(protRec.Body.String(), console.CodeForbidden) {
+	if protRec.Code != http.StatusForbidden ||
+		!strings.Contains(protRec.Body.String(), console.CodeDemoSandboxRestricted) ||
+		!strings.Contains(protRec.Body.String(), identity.ErrOrgProtected.Error()) {
 		t.Fatalf("protected DELETE /api/v1/org = %d body=%s", protRec.Code, protRec.Body.String())
 	}
 	if len(seenProtected) != 2 || seenProtected[0] != "demo:team" || seenProtected[1] != "demo:personal" {

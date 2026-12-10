@@ -2,6 +2,7 @@ package sse
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,6 +27,7 @@ import (
 	"ori/internal/identity"
 	"ori/internal/platform/events"
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 	"ori/internal/tenant"
 )
 
@@ -679,54 +682,142 @@ func TestEventsHeartbeatLifetimeSlowConsumerAndWriteTimeout(t *testing.T) {
 	})
 
 	t.Run("write deadline timeout disconnects slow writer", func(t *testing.T) {
-		broker := events.NewMemoryBroker()
-		defer func() { _ = broker.Close() }()
+		synctest.Test(t, func(t *testing.T) {
+			broker := events.NewMemoryBroker()
+			defer func() { _ = broker.Close() }()
 
-		reg := sseTestRegistry()
-		mod := NewConsoleModule(broker, Options{
-			HeartbeatInterval: 5 * time.Second,
-			MaxLifetime:       5 * time.Second,
-			WriteTimeout:      50 * time.Millisecond,
-			Registry:          reg,
+			reg := sseTestRegistry()
+			mod := NewConsoleModule(broker, Options{
+				HeartbeatInterval: 5 * time.Second,
+				MaxLifetime:       5 * time.Second,
+				WriteTimeout:      50 * time.Millisecond,
+				Registry:          reg,
+			})
+			srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), time.Second, reg, console.Options{
+				Keys:       sseAllowKey{},
+				Authorizer: identity.NewMapAuthorizer(),
+				Modules:    []console.Module{mod},
+			})
+
+			w := newBlockingSSEWriter()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
+			sseAuthorize(req)
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				srv.Routes().ServeHTTP(w, req)
+			}()
+
+			<-w.wroteCh
+			w.blockNextWrite.Store(true)
+
+			if err := broker.Publish(context.Background(), events.Event{
+				Type:         events.EventLinkRiskPassed,
+				TenantID:     1,
+				ResourceType: events.ResourceLink,
+				ResourceID:   "sloww",
+				Summary:      "ok",
+			}); err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+
+			synctest.Wait()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("handler did not disconnect slow-write consumer")
+			}
+			if got := collectSSECounter(t, reg, "ori_sse_connections_total", "result", "closed_write_timeout"); got != 1 {
+				t.Fatalf("closed_write_timeout = %v, want 1", got)
+			}
 		})
-		srv := console.New(slog.New(slog.NewTextHandler(io.Discard, nil)), time.Second, reg, console.Options{
+	})
+
+	t.Run("subscribe failure emits single canonical ERROR log and 429 records retry_after", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo, Service: "console"})
+		reg := sseTestRegistry()
+		mod := NewConsoleModule(failingEventSub{err: errors.New("redis pubsub down")}, Options{Registry: reg})
+		srv := console.New(logger, time.Second, reg, console.Options{
 			Keys:       sseAllowKey{},
 			Authorizer: identity.NewMapAuthorizer(),
 			Modules:    []console.Module{mod},
 		})
 
-		w := newBlockingSSEWriter()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
 		sseAuthorize(req)
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (%s)", rec.Code, rec.Body.String())
+		}
+		lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+		if len(lines) != 1 {
+			t.Fatalf("subscribe failure log lines = %d, want 1 (no double logging):\n%s", len(lines), buf.String())
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(lines[0], &entry); err != nil {
+			t.Fatalf("decode log: %v", err)
+		}
+		if entry["level"] != "ERROR" || entry["msg"] != "request" ||
+			entry["op"] != "subscribe tenant events" ||
+			entry["err_code"] != console.CodeServiceOverloaded ||
+			entry["err"] != "redis pubsub down" {
+			t.Fatalf("unexpected subscribe failure canonical log: %+v", entry)
+		}
 
-		done := make(chan struct{})
+		// 429 并发连接超限时宽访问日志须写入 retry_after。
+		buf.Reset()
+		sub := newTestControlledSub()
+		regLimit := sseTestRegistry()
+		modLimit := NewConsoleModule(sub, Options{MaxConnsPerSubject: 1, Registry: regLimit})
+		srvLimit := console.New(logger, time.Second, regLimit, console.Options{
+			Keys:       sseAllowKey{},
+			Authorizer: identity.NewMapAuthorizer(),
+			Modules:    []console.Module{modLimit},
+		})
+		w1 := newBlockingSSEWriter()
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		req1 := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil).WithContext(ctx1)
+		sseAuthorize(req1)
+		done1 := make(chan struct{})
 		go func() {
-			defer close(done)
-			srv.Routes().ServeHTTP(w, req)
+			defer close(done1)
+			srvLimit.Routes().ServeHTTP(w1, req1)
 		}()
+		<-w1.wroteCh
 
-		<-w.wroteCh
-		w.blockNextWrite.Store(true)
+		req2 := httptest.NewRequest(http.MethodGet, "/api/v1/events", nil)
+		sseAuthorize(req2)
+		rec2 := httptest.NewRecorder()
+		srvLimit.Routes().ServeHTTP(rec2, req2)
+		cancel1()
+		<-done1
 
-		if err := broker.Publish(context.Background(), events.Event{
-			Type:         events.EventLinkRiskPassed,
-			TenantID:     1,
-			ResourceType: events.ResourceLink,
-			ResourceID:   "sloww",
-			Summary:      "ok",
-		}); err != nil {
-			t.Fatalf("Publish: %v", err)
+		if rec2.Code != http.StatusTooManyRequests {
+			t.Fatalf("second stream status = %d, want 429", rec2.Code)
 		}
-
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Fatal("handler did not disconnect slow-write consumer")
+		var found429 bool
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var e map[string]any
+			if err := json.Unmarshal(line, &e); err != nil {
+				t.Fatalf("decode log: %v", err)
+			}
+			if status, _ := e["status"].(float64); int(status) == http.StatusTooManyRequests {
+				found429 = true
+				if ra, _ := e["retry_after"].(float64); int(ra) != sseRetryAfterSeconds {
+					t.Fatalf("429 access log retry_after = %v, want %d (%+v)", e["retry_after"], sseRetryAfterSeconds, e)
+				}
+			}
 		}
-		if got := collectSSECounter(t, reg, "ori_sse_connections_total", "result", "closed_write_timeout"); got != 1 {
-			t.Fatalf("closed_write_timeout = %v, want 1", got)
+		if !found429 {
+			t.Fatalf("missing 429 access log:\n%s", buf.String())
 		}
 	})
 }
@@ -921,6 +1012,14 @@ func (w *blockingSSEWriter) Write(p []byte) (int, error) {
 }
 
 func (w *blockingSSEWriter) Flush() {}
+
+type failingEventSub struct {
+	err error
+}
+
+func (s failingEventSub) Subscribe(context.Context, int64) (events.Subscription, error) {
+	return nil, s.err
+}
 
 type controlledSub struct {
 	ch     chan events.Event

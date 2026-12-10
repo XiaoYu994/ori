@@ -446,3 +446,75 @@ func TestIssueSessionMapsDomainErrorsViaWriteMappedError(t *testing.T) {
 		})
 	}
 }
+
+func TestAcceptsHTMLAndRegistrationClosedNegotiation(t *testing.T) {
+	tests := []struct {
+		accepts []string
+		want    bool
+	}{
+		{[]string{"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}, true},
+		{[]string{"TEXT/HTML; q=0.5"}, true},
+		{[]string{"application/json"}, false},
+		{nil, false},
+		{[]string{"text/html;q=0"}, false},
+		{[]string{"application/json, text/html;q=0"}, false},
+		{[]string{"application/json, text/html; q=0.0"}, false},
+		{[]string{"text/html;q=0, text/html;q=0.8"}, true},
+		{[]string{"application/json", "text/html;q=0.9"}, true},
+		{[]string{"application/json", "text/html;q=0"}, false},
+		{[]string{"text/html;q=0", "text/html;q=0.5"}, true},
+	}
+	for _, tc := range tests {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback", nil)
+		for _, v := range tc.accepts {
+			req.Header.Add("Accept", v)
+		}
+		if got := AcceptsHTML(req); got != tc.want {
+			t.Errorf("AcceptsHTML(%q) = %v, want %v", tc.accepts, got, tc.want)
+		}
+	}
+
+	// IssueSession 在注册关闭且 Accept 含 text/html;q=0 时必须返回 403 JSON 而非 302 重定向。
+	sessions := &stubSessionStore{err: identity.ErrRegistrationClosed}
+	srv := New(selfServiceLogger(), 2*time.Second, prometheus.NewRegistry(), Options{
+		Authorizer: identity.NewMapAuthorizer(),
+		Sessions:   sessions,
+		AuthMethods: []AuthMethod{&stubRedirectIssueMethod{
+			providerID: "oidc",
+		}},
+	})
+	h := srv.Routes()
+
+	qZeroReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/redirect-probe/callback", nil)
+	qZeroReq.Header.Set("Accept", "application/json, text/html;q=0")
+	qZeroRec := httptest.NewRecorder()
+	h.ServeHTTP(qZeroRec, qZeroReq)
+	if qZeroRec.Code != http.StatusForbidden || !strings.Contains(qZeroRec.Body.String(), `"code":"`+CodeRegistrationClosed+`"`) {
+		t.Fatalf("q=0 registration closed = %d body=%s, want 403 REGISTRATION_CLOSED", qZeroRec.Code, qZeroRec.Body.String())
+	}
+
+	htmlReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/redirect-probe/callback", nil)
+	htmlReq.Header.Set("Accept", "text/html,application/xhtml+xml")
+	htmlRec := httptest.NewRecorder()
+	h.ServeHTTP(htmlRec, htmlReq)
+	if htmlRec.Code != http.StatusFound || !strings.Contains(htmlRec.Header().Get("Location"), "auth_error=registration_closed") {
+		t.Fatalf("text/html registration closed = %d loc=%q, want 302 registration_closed", htmlRec.Code, htmlRec.Header().Get("Location"))
+	}
+}
+
+type stubRedirectIssueMethod struct {
+	providerID string
+}
+
+func (m *stubRedirectIssueMethod) Descriptor() AuthMethodDescriptor {
+	return AuthMethodDescriptor{ID: "redirect-probe", Kind: AuthFlowRedirect}
+}
+func (m *stubRedirectIssueMethod) SecureCookies() bool { return false }
+func (m *stubRedirectIssueMethod) RegisterRoutes(tk AuthToolkit) {
+	tk.Mux.Handle("GET /api/v1/auth/redirect-probe/callback", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tk.Issuer.IssueSession(w, r, identity.ExternalIdentity{
+			Issuer:  "https://issuer.example",
+			Subject: "sub-1",
+		}, IssueSessionOptions{ProviderID: m.providerID})
+	}))
+}

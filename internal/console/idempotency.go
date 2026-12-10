@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -120,10 +122,7 @@ func idempotencyScopeID(logger *slog.Logger, w http.ResponseWriter, r *http.Requ
 		}
 		return info.User.ID, true
 	default:
-		if logger != nil {
-			logger.ErrorContext(r.Context(), "unsupported idempotency scope", "scope", scope)
-		}
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(logger, w, r, "unsupported idempotency scope", fmt.Errorf("unsupported idempotency scope %q", scope), "scope", scope)
 		return 0, false
 	}
 }
@@ -212,10 +211,7 @@ func requireIdempotencyWithLimit(
 			return
 		case IdempotencyOutcomeCompleted:
 			if beginRes.Response == nil {
-				if logger != nil {
-					logger.ErrorContext(r.Context(), "completed idempotency record missing response snapshot")
-				}
-				httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+				WriteMappedError(logger, w, r, "replay idempotency response", errors.New("completed idempotency record missing response snapshot"))
 				return
 			}
 			for _, name := range idempotencyReplayHeaderWhitelist {
@@ -234,10 +230,7 @@ func requireIdempotencyWithLimit(
 			return
 		case IdempotencyOutcomeAcquired:
 		default:
-			if logger != nil {
-				logger.ErrorContext(r.Context(), "unexpected idempotency outcome", "outcome", beginRes.Outcome)
-			}
-			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+			WriteMappedError(logger, w, r, "begin idempotency", fmt.Errorf("unexpected idempotency outcome %q", beginRes.Outcome), "outcome", beginRes.Outcome)
 			return
 		}
 

@@ -501,24 +501,19 @@ type redeemableInvitation struct {
 }
 
 func lockRedeemableInvitationsTx(ctx context.Context, tx *sql.Tx, email string) ([]redeemableInvitation, error) {
-	rows, err := tx.QueryContext(ctx, lockRedeemableInvitationsSQL, email)
+	invitations, err := pgdb.QueryAll(ctx, tx, scanRedeemableInvitation, lockRedeemableInvitationsSQL, email)
 	if err != nil {
 		return nil, fmt.Errorf("create session for identity: lock invitations: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-
-	var invitations []redeemableInvitation
-	for rows.Next() {
-		var inv redeemableInvitation
-		if err := rows.Scan(&inv.id, &inv.tenantID, &inv.email, &inv.role); err != nil {
-			return nil, fmt.Errorf("create session for identity: scan invitation: %w", err)
-		}
-		invitations = append(invitations, inv)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("create session for identity: iterate invitations: %w", err)
-	}
 	return invitations, nil
+}
+
+func scanRedeemableInvitation(scanner rowScanner) (redeemableInvitation, error) {
+	var inv redeemableInvitation
+	if err := scanner.Scan(&inv.id, &inv.tenantID, &inv.email, &inv.role); err != nil {
+		return redeemableInvitation{}, err
+	}
+	return inv, nil
 }
 
 func redeemInvitationsTx(ctx context.Context, tx *sql.Tx, userID int64, email string) (int, error) {
@@ -774,23 +769,6 @@ func (s *Store) RevokeSession(ctx context.Context, token string) error {
 		return fmt.Errorf("revoke session: %w", err)
 	}
 	return nil
-}
-
-// CleanupExpiredSessions 分批删除过期或吊销时间早于 retention 的服务端会话，总计不超过 limit 行。
-func (s *Store) CleanupExpiredSessions(ctx context.Context, retention time.Duration, limit int) (int64, error) {
-	deleted, err := s.CleanupExpiredSessionsByExpiry(ctx, retention, limit)
-	if err != nil {
-		return 0, err
-	}
-	remaining := int64(limit) - deleted
-	if remaining <= 0 {
-		return deleted, nil
-	}
-	revokedDeleted, err := s.CleanupRevokedSessions(ctx, retention, int(remaining))
-	if err != nil {
-		return 0, err
-	}
-	return deleted + revokedDeleted, nil
 }
 
 // CleanupExpiredSessionsByExpiry 仅沿 idx_sessions_expires_at 分批删除早于 retention 的已过期会话。

@@ -99,12 +99,19 @@ WriteMappedError 按固定四步把领域或协议错误收口到统一 {code, m
 4. 仍未命中则交由 httpx.HandleStoreError 处理 503 过载与 500 兜底。
 */
 func WriteMappedError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, op string, err error, attrs ...any) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if httpx.IsClientGone(logger, r) {
 		return
 	}
 	ctx := r.Context()
 	if apiErr, ok := errors.AsType[*httpx.APIError](err); ok {
-		writeMappedAPIError(logger, ctx, w, op, apiErr, apiErr, attrs...)
+		logErr := error(apiErr)
+		if apiErr.Cause != nil {
+			logErr = apiErr.Cause
+		}
+		writeMappedAPIError(logger, ctx, w, op, apiErr, logErr, attrs...)
 		return
 	}
 	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
@@ -120,6 +127,9 @@ func WriteMappedError(logger *slog.Logger, w http.ResponseWriter, r *http.Reques
 }
 
 func writeMappedAPIError(logger *slog.Logger, ctx context.Context, w http.ResponseWriter, op string, apiErr *httpx.APIError, logErr error, attrs ...any) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if apiErr.Status >= http.StatusInternalServerError {
 		if logx.RequestEventFrom(ctx) != nil {
 			logx.SetOp(ctx, op)

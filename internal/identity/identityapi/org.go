@@ -68,8 +68,7 @@ func (h *orgHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	logx.SetAction(r.Context(), "org.create")
 	if h.orgs == nil {
-		h.logger.ErrorContext(r.Context(), "create org", "err", errors.New("org store is not configured"))
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+		console.WriteMappedError(h.logger, w, r, "create org", errors.New("org store is not configured"))
 		return
 	}
 	info, ok := console.SessionInfoOrInternalError(h.logger, w, r)

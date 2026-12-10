@@ -55,6 +55,12 @@ func TestMapErrorAndFieldDetails(t *testing.T) {
 			wantField:  "email",
 		},
 		{
+			name:       "protected demo org maps to DEMO_SANDBOX_RESTRICTED with English sentinel message",
+			err:        identity.ErrOrgProtected,
+			wantStatus: http.StatusForbidden,
+			wantCode:   console.CodeDemoSandboxRestricted,
+		},
+		{
 			name:       "wrapped provider unavailable hides internal upstream error details",
 			err:        fmt.Errorf("%w: dial tcp 10.0.0.9:443: upstream secret-endpoint refused", identity.ErrProviderUnavailable),
 			wantStatus: http.StatusBadGateway,
@@ -76,6 +82,9 @@ func TestMapErrorAndFieldDetails(t *testing.T) {
 			}
 			if tt.wantCode == CodeProviderUnavailable && mapped.Message != identity.ErrProviderUnavailable.Error() {
 				t.Errorf("message = %q, want %q without upstream details", mapped.Message, identity.ErrProviderUnavailable.Error())
+			}
+			if tt.wantCode == console.CodeDemoSandboxRestricted && mapped.Message != identity.ErrOrgProtected.Error() {
+				t.Errorf("message = %q, want %q", mapped.Message, identity.ErrOrgProtected.Error())
 			}
 			gotField, _ := mapped.Details["field"].(string)
 			if gotField != tt.wantField {

@@ -33,6 +33,7 @@ const (
 	defaultSSEMaxConnsPerSubject = 5
 
 	sseRetryMillis        = 3000
+	sseRetryAfterSeconds  = 5
 	sseRetryAfterHeader   = "5"
 	sseResyncEventType    = "resync"
 	sseResyncFramePayload = "event: resync\ndata: {\"reason\":\"reconnect\"}\n\n"
@@ -222,6 +223,7 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	release, allowed := h.tracker.acquire(subjectKey)
 	if !allowed {
 		h.metrics.connectionsTotal.WithLabelValues("rejected_limit").Inc()
+		logx.SetRateLimited(r.Context(), sseRetryAfterSeconds)
 		w.Header().Set("Retry-After", sseRetryAfterHeader)
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusTooManyRequests, console.CodeRateLimitExceeded, "too many concurrent event streams")
 		return
@@ -236,9 +238,9 @@ func (h *eventsHandler) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.metrics.connectionsTotal.WithLabelValues("rejected_broker").Inc()
-		h.logger.WarnContext(r.Context(), "subscribe tenant events failed", "err", err)
 		w.Header().Set("Retry-After", sseRetryAfterHeader)
-		httpx.WriteError(h.logger, r.Context(), w, http.StatusServiceUnavailable, console.CodeServiceOverloaded, "event stream temporarily unavailable")
+		console.WriteMappedError(h.logger, w, r, "subscribe tenant events",
+			httpx.NewAPIError(http.StatusServiceUnavailable, console.CodeServiceOverloaded, "event stream temporarily unavailable").WithCause(err))
 		return
 	}
 	defer sub.Close()

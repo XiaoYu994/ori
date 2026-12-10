@@ -64,8 +64,7 @@ PrincipalOrInternalError 取出鉴权中间件写进 context 的执行主体。
 func PrincipalOrInternalError(logger *slog.Logger, w http.ResponseWriter, r *http.Request) (identity.Principal, bool) {
 	p, ok := principalFrom(r.Context())
 	if !ok {
-		logger.ErrorContext(r.Context(), "missing principal in request context")
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(logger, w, r, "resolve principal", errors.New("missing principal in request context"))
 		return identity.Principal{}, false
 	}
 	return p, true
@@ -111,8 +110,7 @@ func (s *Server) authenticateAPIKeyOnly(next http.Handler) http.Handler {
 
 func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	if s.keys == nil {
-		s.logger.ErrorContext(r.Context(), "authenticate api key", "err", errors.New("api key authenticator is nil"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(s.logger, w, r, "authenticate api key", errors.New("api key authenticator is nil"))
 		return
 	}
 
@@ -131,8 +129,7 @@ func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, next
 		return
 	}
 	if !identity.ValidAPIKeyPrincipal(p) {
-		s.logger.ErrorContext(r.Context(), "authenticate api key", "err", errors.New("invalid api key principal"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(s.logger, w, r, "authenticate api key", errors.New("invalid api key principal"))
 		return
 	}
 	next.ServeHTTP(w, r.WithContext(withAuthenticatedContext(r.Context(), p)))
@@ -146,8 +143,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 	w.Header().Set("Cache-Control", "no-store")
 
 	if s.keys == nil && s.sessions == nil {
-		s.logger.ErrorContext(r.Context(), "authenticate request", "err", errors.New("no authenticator configured"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(s.logger, w, r, "authenticate request", errors.New("no authenticator configured"))
 		return
 	}
 	// 没配会话存储时只剩 API Key。401 仍广告 Bearer，方便只使用密钥的客户端。
@@ -196,8 +192,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		return
 	}
 	if !identity.ValidUserPrincipal(p) {
-		s.logger.ErrorContext(r.Context(), "authenticate session", "err", errors.New("invalid user principal"))
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+		WriteMappedError(s.logger, w, r, "authenticate session", errors.New("invalid user principal"))
 		return
 	}
 	next.ServeHTTP(w, r.WithContext(withAuthenticatedContext(r.Context(), p)))
@@ -271,8 +266,7 @@ func (s *Server) requirePerm(perm identity.Perm, next http.Handler) http.Handler
 			return
 		}
 		if s.authz == nil {
-			s.logger.ErrorContext(r.Context(), "authorize request", "err", errors.New("authorizer is nil"))
-			httpx.WriteError(s.logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+			WriteMappedError(s.logger, w, r, "authorize request", errors.New("authorizer is nil"))
 			return
 		}
 		p, ok := PrincipalOrInternalError(s.logger, w, r)

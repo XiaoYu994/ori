@@ -414,25 +414,6 @@ func (s *Store) RevokeAPIKey(ctx context.Context, keyID int64) error {
 	})
 }
 
-/*
-RevokeAPIKeyForTenant 按 (keyID, tenantID) 强制租户隔离地吊销一把密钥。
-跨租户或不存在一律返回 ErrAPIKeyNotFound，不暴露其他租户密钥是否存在；已吊销返回 ErrAPIKeyRevoked。
-*/
-func (s *Store) RevokeAPIKeyForTenant(ctx context.Context, tenantID, keyID int64) error {
-	if tenantID <= 0 || keyID <= 0 {
-		return ErrAPIKeyNotFound
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if _, _, _, err := requireAuditMeta(ctx); err != nil {
-		return fmt.Errorf("revoke api key: %w", err)
-	}
-	return s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
-		return revokeAPIKeyTx(ctx, tx, keyID, tenantID)
-	})
-}
-
 func revokeAPIKeyTx(ctx context.Context, tx *sql.Tx, keyID, tenantID int64) error {
 	var (
 		keyTenantID    int64

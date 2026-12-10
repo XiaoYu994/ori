@@ -237,8 +237,7 @@ func verifyOTPChallengeAndBind(
 		return
 	}
 	if binder == nil {
-		logger.ErrorContext(r.Context(), "bind "+string(channel)+" identity", "err", errors.New("identity binder is nil"))
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+		console.WriteMappedError(logger, w, r, "bind "+string(channel)+" identity", errors.New("identity binder is nil"))
 		return
 	}
 	if err := store.VerifyOTPChallenge(r.Context(), channel, target, code); err != nil {

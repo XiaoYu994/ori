@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -180,8 +179,7 @@ func (s *Server) handleRateLimitContextDone(w http.ResponseWriter, r *http.Reque
 		return true
 	}
 	if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
-		s.logger.WarnContext(r.Context(), "request timed out during rate limit", "path", r.URL.Path)
-		httpx.WriteError(s.logger, r.Context(), w, http.StatusGatewayTimeout, CodeRequestTimeout, "request timed out")
+		WriteMappedError(s.logger, w, r, "rate limit", r.Context().Err())
 		return true
 	}
 	return false
@@ -236,7 +234,7 @@ func (s *Server) ipRateLimit(next http.Handler) http.Handler {
 
 func (s *Server) writeRateLimited(w http.ResponseWriter, r *http.Request, counter prometheus.Counter, retryAfter time.Duration) {
 	counter.Inc()
-	seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
+	seconds := RetryAfterSeconds(retryAfter)
 	logx.SetRateLimited(r.Context(), seconds)
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	httpx.WriteError(s.logger, r.Context(), w, http.StatusTooManyRequests, CodeRateLimitExceeded, "rate limit exceeded")

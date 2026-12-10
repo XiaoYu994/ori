@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -238,8 +237,7 @@ func (m *OAuthAuthMethod) issueFlowCookieAndAuthURL(w http.ResponseWriter, r *ht
 	if m.client.RequiresNonce() {
 		oidcFlow, err := identity.NewOIDCFlow()
 		if err != nil {
-			logger.ErrorContext(r.Context(), "start external login", "provider", m.id, "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+			console.WriteMappedError(logger, w, r, "start external login", err, "provider", m.id)
 			return "", false
 		}
 		flow = authFlowCookie{
@@ -251,8 +249,7 @@ func (m *OAuthAuthMethod) issueFlowCookieAndAuthURL(w http.ResponseWriter, r *ht
 	} else {
 		oauthFlow, err := identity.NewOAuthFlow()
 		if err != nil {
-			logger.ErrorContext(r.Context(), "start external login", "provider", m.id, "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+			console.WriteMappedError(logger, w, r, "start external login", err, "provider", m.id)
 			return "", false
 		}
 		flow = authFlowCookie{
@@ -269,8 +266,7 @@ func (m *OAuthAuthMethod) issueFlowCookieAndAuthURL(w http.ResponseWriter, r *ht
 	flow.ExpiresAt = expiresAt.Unix()
 	cookieVal, err := encodeFlowCookie(flow, spec.key)
 	if err != nil {
-		logger.ErrorContext(r.Context(), "encode flow cookie", "provider", m.id, "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, console.CodeInternalError, "internal error")
+		console.WriteMappedError(logger, w, r, "encode flow cookie", err, "provider", m.id)
 		return "", false
 	}
 
@@ -338,7 +334,7 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 		if httpx.IsClientGone(logger, r) {
 			return
 		}
-		if acceptsHTML(r) {
+		if console.AcceptsHTML(r) {
 			http.Redirect(w, r, loginErrorRedirectURL(m.id, oauthErrorCodeFromExchange(logger, r, err), flow.ReturnTo), http.StatusFound)
 			return
 		}
@@ -370,6 +366,9 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 	}
 	info, err := sessions.GetSessionInfo(console.WithRequestSessionMeta(r), cookies[0].Value)
 	if err != nil {
+		if httpx.IsClientGone(logger, r) {
+			return
+		}
 		if errors.Is(err, identity.ErrUnauthenticated) {
 			logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, 0, "provider", m.id)
 			http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
@@ -379,6 +378,7 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
 		return
 	}
+	logx.SetActor(r.Context(), 0, string(identity.ActorUser), info.User.ID)
 	if info.User.ID != flow.BindUserID {
 		logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, info.SessionID, "provider", m.id)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
@@ -412,6 +412,9 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 
 	res, err := binder.BindIdentityToUser(r.Context(), info.User.ID, id)
 	if err != nil {
+		if httpx.IsClientGone(logger, r) {
+			return
+		}
 		if errors.Is(err, identity.ErrIdentityAlreadyBound) {
 			logAccountSecurityEvent(
 				logger, r, slog.LevelWarn, "account.identity_bind_conflict",
@@ -456,7 +459,7 @@ func oauthErrorCodeFromExchange(logger *slog.Logger, r *http.Request, err error)
 }
 
 func (m *OAuthAuthMethod) writeLoginCallbackError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, status int, apiCode, apiMsg, redirectErrCode, returnTo string) {
-	if acceptsHTML(r) {
+	if console.AcceptsHTML(r) {
 		http.Redirect(w, r, loginErrorRedirectURL(m.id, redirectErrCode, returnTo), http.StatusFound)
 		return
 	}
@@ -474,30 +477,6 @@ func loginErrorRedirectURL(providerID, errCode, returnTo string) string {
 		Path:     "/login",
 		RawQuery: v.Encode(),
 	}).String()
-}
-
-func acceptsHTML(r *http.Request) bool {
-	for _, rawRange := range strings.Split(r.Header.Get("Accept"), ",") {
-		parts := strings.Split(rawRange, ";")
-		mediaType := strings.ToLower(strings.TrimSpace(parts[0]))
-		if mediaType != "text/html" {
-			continue
-		}
-		rejected := false
-		for _, param := range parts[1:] {
-			k, v, ok := strings.Cut(param, "=")
-			if !ok || strings.ToLower(strings.TrimSpace(k)) != "q" {
-				continue
-			}
-			if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q == 0 {
-				rejected = true
-			}
-		}
-		if !rejected {
-			return true
-		}
-	}
-	return false
 }
 
 func accountBindRedirectURL(providerID, status, errCode string, alreadyBound bool) string {

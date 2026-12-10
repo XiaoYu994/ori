@@ -100,8 +100,7 @@ func ReadRequestBodyWithLimit(logger *slog.Logger, w http.ResponseWriter, r *htt
 			return nil, false
 		}
 		if errors.Is(err, http.ErrBodyReadAfterClose) {
-			logger.ErrorContext(r.Context(), "read request body", "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+			WriteMappedError(logger, w, r, "read request body", err)
 			return nil, false
 		}
 		if isReadBodyTimeout(r.Context(), err) {

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,13 +28,15 @@ type fakeIdempotencyEntry struct {
 }
 
 type fakeIdempotencyStore struct {
-	nextID        int64
-	entries       map[string]*fakeIdempotencyEntry
-	beginCalls    int
-	completeCalls int
-	releaseCalls  int
-	lastCtx       context.Context
-	completeErr   error
+	mu                sync.Mutex
+	nextID            int64
+	entries           map[string]*fakeIdempotencyEntry
+	beginCalls        int
+	completeCalls     int
+	releaseCalls      int
+	lastCtx           context.Context
+	lastReleaseCtxErr error
+	completeErr       error
 }
 
 func newFakeIdempotencyStore() *fakeIdempotencyStore {
@@ -45,6 +48,8 @@ func (f *fakeIdempotencyStore) key(scope IdempotencyScope, scopeID int64, route 
 }
 
 func (f *fakeIdempotencyStore) BeginIdempotency(ctx context.Context, p IdempotencyBeginParams) (IdempotencyBeginResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.beginCalls++
 	f.lastCtx = ctx
 	k := f.key(p.ScopeKind, p.ScopeID, p.MethodRoute, p.KeyHash)
@@ -73,6 +78,8 @@ func (f *fakeIdempotencyStore) BeginIdempotency(ctx context.Context, p Idempoten
 }
 
 func (f *fakeIdempotencyStore) CompleteIdempotency(ctx context.Context, _ IdempotencyScope, _, recordID int64, resp IdempotencyResponse, _ time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.completeCalls++
 	f.lastCtx = ctx
 	if f.completeErr != nil {
@@ -97,8 +104,11 @@ func (f *fakeIdempotencyStore) CompleteIdempotency(ctx context.Context, _ Idempo
 }
 
 func (f *fakeIdempotencyStore) ReleaseIdempotency(ctx context.Context, _ IdempotencyScope, _, recordID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.releaseCalls++
 	f.lastCtx = ctx
+	f.lastReleaseCtxErr = ctx.Err()
 	for k, e := range f.entries {
 		if e.id == recordID && e.status == "in_progress" {
 			delete(f.entries, k)
@@ -322,19 +332,26 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 		t.Fatalf("after failure retry = (code=%d calls=%d complete=%d), want (201, 2, 1)", rec2.Code, calls, store.completeCalls)
 	}
 
-	// 2. panic 时通过 context.WithoutCancel 释放锁并继续抛出 panic。
+	// 2. 处理中客户端断开随后 panic 时，仍通过 context.WithoutCancel 释放锁并继续抛出 panic；
+	// 入口已取消的请求则直接退出、不调用 BeginIdempotency。
+	preCancelCtx, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	reqPreCanceled := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/tags", strings.NewReader(`{"name":"promo"}`)).WithContext(preCancelCtx), 1)
+	reqPreCanceled.Header.Set(IdempotencyHeader, "precancel-key")
+	prevBegin := store.beginCalls
+	h(httptest.NewRecorder(), reqPreCanceled)
+	if store.beginCalls != prevBegin {
+		t.Fatalf("beginCalls on pre-canceled req = %d, want %d", store.beginCalls, prevBegin)
+	}
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
 	panicHandler := requireIdempotency(logger, store, IdempotencyScopeTenant, "POST /api/v1/tags", func(http.ResponseWriter, *http.Request) {
+		cancel()
 		panic("boom")
 	})
-	cancelCtx, cancel := context.WithCancel(context.Background())
 	reqPanic := httptest.NewRequest(http.MethodPost, "/api/v1/tags", strings.NewReader(`{"name":"promo"}`)).WithContext(cancelCtx)
 	reqPanic = withTenantPrincipal(reqPanic, 1)
 	reqPanic.Header.Set(IdempotencyHeader, "panic-key")
-	// 模拟请求在处理中客户端断开也不阻断释放。
-	cancel()
-	// Note: IsClientGone checks r.Context().Err(), so only cancel right before panic in real handler; test non-canceled panic:
-	reqPanic2 := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/tags", strings.NewReader(`{"name":"promo"}`)), 1)
-	reqPanic2.Header.Set(IdempotencyHeader, "panic-key")
 	prevRelease := store.releaseCalls
 	func() {
 		defer func() {
@@ -342,12 +359,14 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 				t.Fatal("expected panic to propagate")
 			}
 		}()
-		panicHandler(httptest.NewRecorder(), reqPanic2)
+		panicHandler(httptest.NewRecorder(), reqPanic)
 	}()
 	if store.releaseCalls != prevRelease+1 {
-		t.Fatalf("releaseCalls after panic = %d, want %d", store.releaseCalls, prevRelease+1)
+		t.Fatalf("releaseCalls after canceled panic = %d, want %d", store.releaseCalls, prevRelease+1)
 	}
-	_ = reqPanic
+	if store.lastReleaseCtxErr != nil {
+		t.Fatalf("release ctx err during ReleaseIdempotency = %v, want nil via context.WithoutCancel", store.lastReleaseCtxErr)
+	}
 
 	// 3. 并发 in_progress 返回 409 IDEMPOTENCY_IN_PROGRESS + Retry-After: 1 且不调下游。
 	blockedCh := make(chan struct{})
@@ -361,11 +380,12 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":"slow"}`))
 	})
 
-	go func() {
+	var wg sync.WaitGroup
+	wg.Go(func() {
 		req := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://slow.example"}`)), 1)
 		req.Header.Set(IdempotencyHeader, "inflight-key")
 		slowHandler(httptest.NewRecorder(), req)
-	}()
+	})
 	<-blockedCh
 
 	reqInFlight := withTenantPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/links", strings.NewReader(`{"url":"https://slow.example"}`)), 1)
@@ -373,6 +393,7 @@ func TestRequireIdempotencyInProgressAndReleaseOn4xxOrPanic(t *testing.T) {
 	recInFlight := httptest.NewRecorder()
 	slowHandler(recInFlight, reqInFlight)
 	close(releaseCh)
+	wg.Wait()
 
 	if recInFlight.Code != http.StatusConflict || concurrentCalls != 1 {
 		t.Fatalf("inflight = (code=%d calls=%d), want (409, 1)", recInFlight.Code, concurrentCalls)

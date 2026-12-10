@@ -185,3 +185,33 @@ func isBlockedReturnToPath(p string) bool {
 	clean := strings.ToLower(path.Clean(p))
 	return clean == "/api" || strings.HasPrefix(clean, "/api/") || clean == "/r" || strings.HasPrefix(clean, "/r/")
 }
+
+// AcceptsHTML 解析 Accept 请求头，判断客户端是否接受 text/html 且未以 q=0 显式拒绝。
+func AcceptsHTML(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, headerVal := range r.Header.Values("Accept") {
+		for rawRange := range strings.SplitSeq(headerVal, ",") {
+			parts := strings.Split(rawRange, ";")
+			mediaType := strings.ToLower(strings.TrimSpace(parts[0]))
+			if mediaType != "text/html" {
+				continue
+			}
+			rejected := false
+			for _, param := range parts[1:] {
+				k, v, ok := strings.Cut(param, "=")
+				if !ok || strings.ToLower(strings.TrimSpace(k)) != "q" {
+					continue
+				}
+				if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
+					rejected = true
+				}
+			}
+			if !rejected {
+				return true
+			}
+		}
+	}
+	return false
+}
