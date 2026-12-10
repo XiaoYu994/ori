@@ -63,8 +63,10 @@ const (
 	DefaultPeriodicTimeout = 30 * time.Second
 	reapQueryLimit         = 5 * time.Second
 	maxReapBatchesPerTick  = 20
+	maxReapedSampleIDs     = 10
 	maxClaimErrorBackoff   = 5 * time.Second
 	claimErrorLogInterval  = 10 * time.Second
+	metricsErrLogInterval  = 30 * time.Second
 )
 
 // 覆盖 1ms 到约 65s，适配空 handler 到 5s+ 外部抓取任务耗时。
@@ -468,7 +470,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 	defer r.inFlight.WithLabelValues(j.Kind).Dec()
 
 	baseCtx, jobEv := logx.WithJobEvent(logx.WithJob(parentCtx, j.ID, j.Kind, jobTenantID(j)))
-	execCtx, span := startJobSpan(baseCtx, j)
+	execCtx, span, sourceTraceID := startJobSpan(baseCtx, j)
 	defer span.End()
 
 	start := time.Now()
@@ -483,29 +485,31 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 	switch {
 	case err == nil:
 		if cerr := r.queue.Complete(commitCtx, j.ID, r.opts.WorkerID, j.LockVersion); cerr != nil {
-			r.handleCommitError(commitCtx, span, "complete job", j, dur, jobEv, panicked, panicStack, cerr)
+			r.handleCommitError(commitCtx, span, "complete job", j, dur, jobEv, sourceTraceID, panicked, panicStack, cerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultDone))
 		r.processed.WithLabelValues(j.Kind, resultDone).Inc()
 		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
-			level:  slog.LevelInfo,
-			result: resultDone,
-			dur:    dur,
+			level:         slog.LevelInfo,
+			result:        resultDone,
+			dur:           dur,
+			sourceTraceID: sourceTraceID,
 		})
 
 	case IsSkipped(err):
 		if cerr := r.queue.Complete(commitCtx, j.ID, r.opts.WorkerID, j.LockVersion); cerr != nil {
-			r.handleCommitError(commitCtx, span, "complete skipped job", j, dur, jobEv, panicked, panicStack, cerr)
+			r.handleCommitError(commitCtx, span, "complete skipped job", j, dur, jobEv, sourceTraceID, panicked, panicStack, cerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultSkipped))
 		r.processed.WithLabelValues(j.Kind, resultSkipped).Inc()
 		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
-			level:      slog.LevelInfo,
-			result:     resultSkipped,
-			dur:        dur,
-			skipReason: skipReason(err),
+			level:         slog.LevelInfo,
+			result:        resultSkipped,
+			dur:           dur,
+			skipReason:    skipReason(err),
+			sourceTraceID: sourceTraceID,
 		})
 
 	case isDeferred(err):
@@ -518,17 +522,18 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			LastError:      err.Error(),
 			ConsumeAttempt: false,
 		}); rerr != nil {
-			r.handleCommitError(commitCtx, span, "defer job", j, dur, jobEv, panicked, panicStack, rerr)
+			r.handleCommitError(commitCtx, span, "defer job", j, dur, jobEv, sourceTraceID, panicked, panicStack, rerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
 		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
-			level:    slog.LevelDebug,
-			result:   resultDeferred,
-			dur:      dur,
-			delay:    delay,
-			hasDelay: true,
+			level:         slog.LevelDebug,
+			result:        resultDeferred,
+			dur:           dur,
+			delay:         delay,
+			hasDelay:      true,
+			sourceTraceID: sourceTraceID,
 		})
 
 	case !panicked && parentCtx.Err() != nil && !IsPermanent(err):
@@ -540,33 +545,36 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			LastError:      "worker shutdown canceled in-flight job",
 			ConsumeAttempt: false,
 		}); rerr != nil {
-			r.handleCommitError(commitCtx, span, "requeue job on shutdown", j, dur, jobEv, panicked, panicStack, rerr)
+			r.handleCommitError(commitCtx, span, "requeue job on shutdown", j, dur, jobEv, sourceTraceID, panicked, panicStack, rerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
 		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
-			level:  slog.LevelWarn,
-			result: resultRequeued,
-			dur:    dur,
+			level:         slog.LevelWarn,
+			result:        resultRequeued,
+			dur:           dur,
+			sourceTraceID: sourceTraceID,
 		})
 
 	case IsPermanent(err) || j.Attempts >= j.MaxAttempts:
 		if derr := r.queue.Dead(commitCtx, j.ID, r.opts.WorkerID, j.LockVersion, err.Error()); derr != nil {
-			r.handleCommitError(commitCtx, span, "mark job dead", j, dur, jobEv, panicked, panicStack, derr)
+			r.handleCommitError(commitCtx, span, "mark job dead", j, dur, jobEv, sourceTraceID, panicked, panicStack, derr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultDead))
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		r.processed.WithLabelValues(j.Kind, resultDead).Inc()
+		// 无论是否 panic，任务彻底进入死信（不再重试）均升级为 ERROR，避免按 level=ERROR 排障时漏掉死信任务。
 		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
-			level:    failureLogLevel(panicked),
-			result:   resultDead,
-			dur:      dur,
-			err:      err,
-			panicked: panicked,
-			stack:    panicStack,
+			level:         slog.LevelError,
+			result:        resultDead,
+			dur:           dur,
+			err:           err,
+			panicked:      panicked,
+			stack:         panicStack,
+			sourceTraceID: sourceTraceID,
 		})
 
 	default:
@@ -582,7 +590,7 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 			LastError:      err.Error(),
 			ConsumeAttempt: true,
 		}); rerr != nil {
-			r.handleCommitError(commitCtx, span, "retry job", j, dur, jobEv, panicked, panicStack, rerr)
+			r.handleCommitError(commitCtx, span, "retry job", j, dur, jobEv, sourceTraceID, panicked, panicStack, rerr)
 			return
 		}
 		span.SetAttributes(attribute.String("ori.job.result", resultRetry))
@@ -590,19 +598,20 @@ func (r *Runner) executeJob(parentCtx context.Context, j Job) {
 		span.SetStatus(codes.Error, err.Error())
 		r.processed.WithLabelValues(j.Kind, resultRetry).Inc()
 		r.emitJobLog(commitCtx, j, jobEv, jobLogSummary{
-			level:    failureLogLevel(panicked),
-			result:   resultRetry,
-			dur:      dur,
-			delay:    delay,
-			hasDelay: true,
-			err:      err,
-			panicked: panicked,
-			stack:    panicStack,
+			level:         failureLogLevel(panicked),
+			result:        resultRetry,
+			dur:           dur,
+			delay:         delay,
+			hasDelay:      true,
+			err:           err,
+			panicked:      panicked,
+			stack:         panicStack,
+			sourceTraceID: sourceTraceID,
 		})
 	}
 }
 
-func startJobSpan(ctx context.Context, j Job) (context.Context, trace.Span) {
+func startJobSpan(ctx context.Context, j Job) (context.Context, trace.Span, string) {
 	attrs := make([]attribute.KeyValue, 0, 5)
 	attrs = append(attrs,
 		attribute.Int64("ori.job.id", j.ID),
@@ -618,30 +627,34 @@ func startJobSpan(ctx context.Context, j Job) (context.Context, trace.Span) {
 		trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithAttributes(attrs...),
 	}
+	var sourceTraceID string
 	if j.Traceparent != "" {
 		extracted := propagation.TraceContext{}.Extract(context.Background(), propagation.MapCarrier{"traceparent": j.Traceparent})
 		if producerSC := trace.SpanContextFromContext(extracted); producerSC.IsValid() {
+			sourceTraceID = producerSC.TraceID().String()
 			spanOpts = append(spanOpts,
 				trace.WithLinks(trace.Link{SpanContext: producerSC}),
-				trace.WithAttributes(attribute.String("ori.job.source_trace_id", producerSC.TraceID().String())),
+				trace.WithAttributes(attribute.String("ori.job.source_trace_id", sourceTraceID)),
 			)
 		}
 	}
-	return otel.Tracer(jobTracerName).Start(ctx, "job.process "+j.Kind, spanOpts...)
+	spanCtx, span := otel.Tracer(jobTracerName).Start(ctx, "job.process "+j.Kind, spanOpts...)
+	return spanCtx, span, sourceTraceID
 }
 
 type jobLogSummary struct {
-	level      slog.Level
-	result     string
-	dur        time.Duration
-	delay      time.Duration
-	hasDelay   bool
-	skipReason string
-	op         string
-	leaseLost  bool
-	panicked   bool
-	stack      string
-	err        error
+	level         slog.Level
+	result        string
+	dur           time.Duration
+	delay         time.Duration
+	hasDelay      bool
+	skipReason    string
+	op            string
+	leaseLost     bool
+	panicked      bool
+	stack         string
+	sourceTraceID string
+	err           error
 }
 
 func failureLogLevel(panicked bool) slog.Level {
@@ -660,7 +673,7 @@ handleCommitError 统一记录任务终态回写失败的指标、Span 与日志
     （租约频繁超时已有 OriJobReapedSpike 告警覆盖）。
   - 其他回写失败属于真实数据库或连接池异常，递增 result="commit_error" 触发 OriJobCommitErrors。
 */
-func (r *Runner) handleCommitError(ctx context.Context, span trace.Span, op string, j Job, dur time.Duration, jobEv *logx.JobEvent, panicked bool, panicStack string, err error) {
+func (r *Runner) handleCommitError(ctx context.Context, span trace.Span, op string, j Job, dur time.Duration, jobEv *logx.JobEvent, sourceTraceID string, panicked bool, panicStack string, err error) {
 	span.RecordError(err)
 	span.SetStatus(codes.Error, err.Error())
 	leaseLost := errors.Is(err, ErrLeaseLost)
@@ -675,14 +688,15 @@ func (r *Runner) handleCommitError(ctx context.Context, span trace.Span, op stri
 	span.SetAttributes(attribute.String("ori.job.result", metricResult))
 	r.processed.WithLabelValues(j.Kind, metricResult).Inc()
 	r.emitJobLog(ctx, j, jobEv, jobLogSummary{
-		level:     level,
-		result:    metricResult,
-		dur:       dur,
-		op:        op,
-		leaseLost: leaseLost,
-		panicked:  panicked,
-		stack:     panicStack,
-		err:       err,
+		level:         level,
+		result:        metricResult,
+		dur:           dur,
+		op:            op,
+		leaseLost:     leaseLost,
+		panicked:      panicked,
+		stack:         panicStack,
+		sourceTraceID: sourceTraceID,
+		err:           err,
 	})
 }
 
@@ -691,7 +705,7 @@ func (r *Runner) emitJobLog(ctx context.Context, j Job, jobEv *logx.JobEvent, s 
 		return
 	}
 	extra := jobEv.Attrs()
-	attrs := make([]slog.Attr, 0, 12+len(extra))
+	attrs := make([]slog.Attr, 0, 13+len(extra))
 	attrs = append(attrs,
 		slog.String("result", s.result),
 		slog.Float64("duration_ms", durationMillis(s.dur)),
@@ -699,6 +713,9 @@ func (r *Runner) emitJobLog(ctx context.Context, j Job, jobEv *logx.JobEvent, s 
 		slog.Int("max_attempts", j.MaxAttempts),
 		slog.String("worker_id", r.opts.WorkerID),
 	)
+	if s.sourceTraceID != "" {
+		attrs = append(attrs, slog.String("source_trace_id", s.sourceTraceID))
+	}
 	if s.hasDelay {
 		attrs = append(attrs, slog.Duration("delay", s.delay))
 	}
@@ -730,7 +747,7 @@ func (r *Runner) emitJobLog(ctx context.Context, j Job, jobEv *logx.JobEvent, s 
 
 func isReservedJobLogKey(key string) bool {
 	switch key {
-	case "", "result", "duration_ms", "attempts", "max_attempts", "worker_id",
+	case "", "result", "duration_ms", "attempts", "max_attempts", "worker_id", "source_trace_id",
 		"delay", "skip_reason", "op", "lock_version", "panic", "stack", "err",
 		"job_id", "job_kind", "tenant_id", "trace_id", "span_id", "trace_sampled":
 		return true
@@ -803,9 +820,12 @@ func (r *Runner) reapLoop(ctx context.Context) {
 
 func (r *Runner) reapOnce(ctx context.Context) {
 	totalReaped := 0
+	deadCount := 0
+	var byKind map[string]int
+	var sampleIDs []int64
 	for range maxReapBatchesPerTick {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		qctx, cancel := context.WithTimeout(ctx, reapQueryLimit)
 		records, err := r.queue.ReapExpired(qctx, r.opts.BaseBackoff, r.opts.ReapBatchSize)
@@ -814,11 +834,19 @@ func (r *Runner) reapOnce(ctx context.Context) {
 			if ctx.Err() == nil {
 				r.logger.Error("reap expired jobs", "err", err)
 			}
-			return
+			break
 		}
 		for _, rec := range records {
 			r.reaped.WithLabelValues(rec.Kind).Inc()
+			if byKind == nil {
+				byKind = make(map[string]int)
+			}
+			byKind[rec.Kind]++
+			if rec.ID > 0 && len(sampleIDs) < maxReapedSampleIDs {
+				sampleIDs = append(sampleIDs, rec.ID)
+			}
 			if rec.Status == StatusDead {
+				deadCount++
 				r.processed.WithLabelValues(rec.Kind, resultDead).Inc()
 			}
 		}
@@ -828,12 +856,18 @@ func (r *Runner) reapOnce(ctx context.Context) {
 		}
 	}
 	if totalReaped > 0 {
-		r.logger.Warn("reaped expired job leases", "count", totalReaped)
+		attrs := make([]any, 0, 8)
+		attrs = append(attrs, "count", totalReaped, "dead", deadCount, "by_kind", byKind)
+		if len(sampleIDs) > 0 {
+			attrs = append(attrs, "sample_job_ids", sampleIDs)
+		}
+		r.logger.Warn("reaped expired job leases", attrs...)
 	}
 }
 
 func (r *Runner) metricsLoop(ctx context.Context) {
-	r.refreshOldestPending(ctx)
+	errThrottle := logx.NewThrottler(metricsErrLogInterval)
+	r.refreshOldestPending(ctx, errThrottle)
 
 	ticker := time.NewTicker(r.opts.MetricsInterval)
 	defer ticker.Stop()
@@ -843,19 +877,25 @@ func (r *Runner) metricsLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			r.refreshOldestPending(ctx)
+			r.refreshOldestPending(ctx, errThrottle)
 		}
 	}
 }
 
-func (r *Runner) refreshOldestPending(ctx context.Context) {
+func (r *Runner) refreshOldestPending(ctx context.Context, errThrottle *logx.Throttler) {
 	qctx, cancel := context.WithTimeout(ctx, reapQueryLimit)
 	defer cancel()
 
 	ages, err := r.queue.OldestPendingAges(qctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			r.logger.Warn("refresh oldest pending job age", "err", err)
+			if allowed, suppressed := errThrottle.Allow(); allowed {
+				if suppressed > 0 {
+					r.logger.Warn("refresh oldest pending job age", "err", err, "suppressed", suppressed)
+				} else {
+					r.logger.Warn("refresh oldest pending job age", "err", err)
+				}
+			}
 		}
 		return
 	}

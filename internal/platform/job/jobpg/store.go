@@ -238,7 +238,7 @@ SET status = CASE WHEN j.attempts >= j.max_attempts THEN 'dead' ELSE 'pending' E
     updated_at = now()
 FROM expired e
 WHERE j.id = e.id
-RETURNING j.kind, j.status`
+RETURNING j.id, j.kind, j.status`
 
 	/*
 		沿 idx_jobs_pending_kind_run (kind, run_at) 做松散索引扫描：
@@ -448,7 +448,7 @@ func checkJobLeaseAffected(res sql.Result, op string, id int64) error {
 	return nil
 }
 
-// ReapExpired 分批回收至多 limit 条租约已过期的 running 任务，返回每条被回收任务的 kind 和新状态。
+// ReapExpired 分批回收至多 limit 条租约已过期的 running 任务，返回每条被回收任务的 ID、kind 和新状态。
 func (s *Store) ReapExpired(ctx context.Context, retryDelay time.Duration, limit int) ([]job.ReapedRecord, error) {
 	if retryDelay < 0 {
 		retryDelay = 0
@@ -458,7 +458,7 @@ func (s *Store) ReapExpired(ctx context.Context, retryDelay time.Duration, limit
 	}
 	records, err := pgdb.QueryAll(ctx, s.db, func(scanner pgdb.RowScanner) (job.ReapedRecord, error) {
 		var rec job.ReapedRecord
-		err := scanner.Scan(&rec.Kind, &rec.Status)
+		err := scanner.Scan(&rec.ID, &rec.Kind, &rec.Status)
 		return rec, err
 	}, reapExpiredJobsSQL, retryDelay.Microseconds(), limit)
 	if err != nil {

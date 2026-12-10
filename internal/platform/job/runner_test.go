@@ -34,6 +34,7 @@ type fakeQueue struct {
 	reaped         []ReapedRecord
 	reapErr        error
 	ages           map[string]time.Duration
+	agesErr        error
 	lastClaimKinds []string
 
 	claimedCount atomic.Int32
@@ -223,7 +224,7 @@ func (q *fakeQueue) ReapExpired(_ context.Context, retryDelay time.Duration, lim
 			j.RunAt = now.Add(retryDelay)
 			j.LastError = "lease expired"
 		}
-		records = append(records, ReapedRecord{Kind: j.Kind, Status: j.Status})
+		records = append(records, ReapedRecord{ID: j.ID, Kind: j.Kind, Status: j.Status})
 	}
 	q.reaped = append(q.reaped, records...)
 	return records, nil
@@ -232,6 +233,9 @@ func (q *fakeQueue) ReapExpired(_ context.Context, retryDelay time.Duration, lim
 func (q *fakeQueue) OldestPendingAges(_ context.Context) (map[string]time.Duration, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.agesErr != nil {
+		return nil, q.agesErr
+	}
 	out := make(map[string]time.Duration, len(q.ages))
 	for k, v := range q.ages {
 		out[k] = v
@@ -1940,4 +1944,186 @@ func TestRunnerPeriodicTaskRunOnStart(t *testing.T) {
 			t.Errorf("calls after pre-cancelled ctx = %d, want 0", got)
 		}
 	})
+}
+
+func TestRunnerDeadLevelSourceTraceIDReapDetailsAndMetricsThrottle(t *testing.T) {
+	t.Run("permanent dead logs ERROR, retry logs WARN, and source_trace_id propagates without tracing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var buf lockedBuffer
+			logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+			q := newFakeQueue()
+			deadID := q.add(Job{
+				Kind:        "perm",
+				MaxAttempts: 3,
+				Traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+			})
+			retryID := q.add(Job{
+				Kind:        "flaky",
+				MaxAttempts: 3,
+			})
+
+			var done atomic.Int32
+			runner := New(q, map[string]Handler{
+				"perm": func(context.Context, Job) error {
+					done.Add(1)
+					return Permanent(errors.New("bad payload"))
+				},
+				"flaky": func(context.Context, Job) error {
+					done.Add(1)
+					return errors.New("temporary outage")
+				},
+			}, logger, nil, Options{
+				Concurrency:     2,
+				PollInterval:    5 * time.Millisecond,
+				BaseBackoff:     time.Hour,
+				ReapInterval:    time.Hour,
+				MetricsInterval: time.Hour,
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			errCh := make(chan error, 1)
+			go func() { errCh <- runner.Run(ctx) }()
+
+			for done.Load() < 2 {
+				time.Sleep(time.Millisecond)
+			}
+			synctest.Wait()
+			cancel()
+			if err := <-errCh; err != nil {
+				t.Fatalf("Run error = %v", err)
+			}
+
+			byID := make(map[int64]map[string]any)
+			for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+				if len(line) == 0 {
+					continue
+				}
+				var entry map[string]any
+				if err := json.Unmarshal(line, &entry); err != nil {
+					t.Fatalf("decode log: %v\n%s", err, line)
+				}
+				if entry["msg"] != "job" {
+					continue
+				}
+				byID[int64(entry["job_id"].(float64))] = entry
+			}
+
+			deadLog := byID[deadID]
+			if deadLog == nil || deadLog["level"] != "ERROR" || deadLog["result"] != resultDead ||
+				deadLog["source_trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" {
+				t.Errorf("dead job log = %+v, want ERROR result=dead with source_trace_id", deadLog)
+			}
+			retryLog := byID[retryID]
+			if retryLog == nil || retryLog["level"] != "WARN" || retryLog["result"] != resultRetry {
+				t.Errorf("retry job log = %+v, want WARN result=retry", retryLog)
+			}
+		})
+	})
+
+	t.Run("reapOnce logs by_kind, dead count, and sample_job_ids", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		q := newFakeQueue()
+		past := time.Now().Add(-time.Minute)
+		id1 := q.add(Job{Kind: "webhook.deliver", Status: StatusRunning, Attempts: 1, MaxAttempts: 5, LockedUntil: &past})
+		id2 := q.add(Job{Kind: "link.risk_scan", Status: StatusRunning, Attempts: 5, MaxAttempts: 5, LockedUntil: &past})
+		runner := New(q, map[string]Handler{"webhook.deliver": func(context.Context, Job) error { return nil }}, logger, nil, Options{})
+
+		runner.reapOnce(context.Background())
+
+		var entry map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry); err != nil {
+			t.Fatalf("decode reap log: %v\n%s", err, buf.String())
+		}
+		if entry["msg"] != "reaped expired job leases" || entry["count"] != float64(2) || entry["dead"] != float64(1) {
+			t.Fatalf("reap log = %+v", entry)
+		}
+		byKind, _ := entry["by_kind"].(map[string]any)
+		if byKind["webhook.deliver"] != float64(1) || byKind["link.risk_scan"] != float64(1) {
+			t.Errorf("by_kind = %+v, want 1 each", byKind)
+		}
+		ids, _ := entry["sample_job_ids"].([]any)
+		if len(ids) != 2 || int64(ids[0].(float64)) != id1 || int64(ids[1].(float64)) != id2 {
+			t.Errorf("sample_job_ids = %+v, want [%d %d]", ids, id1, id2)
+		}
+	})
+
+	t.Run("reapOnce still logs summary for succeeded batches when later batch fails", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		q := &partialFailReapQueue{
+			firstBatch: []ReapedRecord{
+				{ID: 71, Kind: "webhook.deliver", Status: StatusPending},
+				{ID: 72, Kind: "link.risk_scan", Status: StatusDead},
+			},
+			secondErr: errors.New("db hiccup"),
+		}
+		runner := New(q, nil, logger, nil, Options{ReapBatchSize: 2})
+
+		runner.reapOnce(context.Background())
+
+		var sawErr, sawSummary bool
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var e map[string]any
+			if err := json.Unmarshal(line, &e); err != nil {
+				t.Fatalf("decode log: %v\n%s", err, line)
+			}
+			if e["msg"] == "reap expired jobs" && e["level"] == "ERROR" {
+				sawErr = true
+			}
+			if e["msg"] == "reaped expired job leases" && e["count"] == float64(2) && e["dead"] == float64(1) {
+				sawSummary = true
+			}
+		}
+		if !sawErr || !sawSummary {
+			t.Fatalf("expected both batch error and prior summary (err=%v summary=%v):\n%s", sawErr, sawSummary, buf.String())
+		}
+	})
+
+	t.Run("refreshOldestPending throttles repeated warnings and reports suppressed count", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+			q := newFakeQueue()
+			q.agesErr = errors.New("db unavailable")
+			runner := New(q, nil, logger, nil, Options{})
+			throttle := logx.NewThrottler(metricsErrLogInterval)
+
+			runner.refreshOldestPending(context.Background(), throttle)
+			runner.refreshOldestPending(context.Background(), throttle)
+			runner.refreshOldestPending(context.Background(), throttle)
+			time.Sleep(metricsErrLogInterval)
+			runner.refreshOldestPending(context.Background(), throttle)
+
+			lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+			if len(lines) != 2 {
+				t.Fatalf("expected 2 throttled warn lines, got %d:\n%s", len(lines), buf.String())
+			}
+			var second map[string]any
+			if err := json.Unmarshal(lines[1], &second); err != nil {
+				t.Fatalf("decode second warn: %v", err)
+			}
+			if second["suppressed"] != float64(2) {
+				t.Errorf("second warn suppressed = %v, want 2 (entry=%+v)", second["suppressed"], second)
+			}
+		})
+	})
+}
+
+type partialFailReapQueue struct {
+	failingClaimQueue
+	calls      int
+	firstBatch []ReapedRecord
+	secondErr  error
+}
+
+func (q *partialFailReapQueue) ReapExpired(context.Context, time.Duration, int) ([]ReapedRecord, error) {
+	q.calls++
+	if q.calls == 1 {
+		return q.firstBatch, nil
+	}
+	return nil, q.secondErr
 }

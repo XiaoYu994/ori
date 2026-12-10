@@ -92,8 +92,9 @@ type RetryParams struct {
 	ConsumeAttempt bool
 }
 
-// ReapedRecord 记录一条被 Reaper 回收的超时租约任务，用于统计指标。
+// ReapedRecord 记录一条被 Reaper 回收的超时租约任务，用于统计指标与排障日志。
 type ReapedRecord struct {
+	ID     int64
 	Kind   string
 	Status string // pending 或 dead
 }
