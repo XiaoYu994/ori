@@ -119,7 +119,7 @@ func TestNilAndTypedNilUsesLocalMode(t *testing.T) {
 		var observed []AllowResult
 		l := New[int64](typedNil, Options[int64]{
 			FormatKey: func(id int64) string { return strconv.FormatInt(id, 10) },
-			OnObserve: func(res AllowResult, _ time.Duration, _ error) {
+			OnObserve: func(_ context.Context, res AllowResult, _ time.Duration, _ error) {
 				observed = append(observed, res)
 			},
 		})
@@ -166,7 +166,7 @@ func TestCanceledCallerContextDoesNotTouchRedisOrLocalFallback(t *testing.T) {
 	fake := &fakeScripter{}
 	var observed []AllowResult
 	l := New[string](fake, Options[string]{
-		OnObserve: func(res AllowResult, _ time.Duration, _ error) {
+		OnObserve: func(_ context.Context, res AllowResult, _ time.Duration, _ error) {
 			observed = append(observed, res)
 		},
 	})
@@ -206,7 +206,7 @@ func TestParentCancelDuringSlowRedisDoesNotFallback(t *testing.T) {
 	var observed []AllowResult
 	l := New[int64](fake, Options[int64]{
 		OpTimeout: time.Second,
-		OnObserve: func(res AllowResult, _ time.Duration, _ error) {
+		OnObserve: func(_ context.Context, res AllowResult, _ time.Duration, _ error) {
 			observed = append(observed, res)
 		},
 	})
@@ -250,7 +250,7 @@ func TestSlowRedisTimesOutAndFallsBackToLocalThenRecovers(t *testing.T) {
 		l := New[int64](fake, Options[int64]{
 			OpTimeout: 40 * time.Millisecond,
 			Local:     ratelimit.Options{MaxBuckets: 16},
-			OnObserve: func(res AllowResult, _ time.Duration, _ error) {
+			OnObserve: func(_ context.Context, res AllowResult, _ time.Duration, _ error) {
 				mu.Lock()
 				results = append(results, res)
 				mu.Unlock()
@@ -297,7 +297,7 @@ func TestRedisErrorFallsBackToLocal(t *testing.T) {
 	var gotResult AllowResult
 	var gotErr error
 	l := New[string](fake, Options[string]{
-		OnObserve: func(res AllowResult, _ time.Duration, err error) {
+		OnObserve: func(_ context.Context, res AllowResult, _ time.Duration, err error) {
 			gotResult = res
 			gotErr = err
 		},

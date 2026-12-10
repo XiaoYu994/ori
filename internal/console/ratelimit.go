@@ -79,9 +79,9 @@ func newRateLimitObserver(
 	scope string,
 	fallback *prometheus.CounterVec,
 	duration *prometheus.HistogramVec,
-) func(redisrl.AllowResult, time.Duration, error) {
+) func(context.Context, redisrl.AllowResult, time.Duration, error) {
 	warnGate := logx.NewThrottler(fallbackWarnInterval)
-	return func(res redisrl.AllowResult, d time.Duration, err error) {
+	return func(ctx context.Context, res redisrl.AllowResult, d time.Duration, err error) {
 		switch res {
 		case redisrl.ResultAllowed, redisrl.ResultRejected:
 			if duration != nil {
@@ -97,9 +97,9 @@ func newRateLimitObserver(
 			if logger != nil {
 				if allow, suppressed := warnGate.Allow(); allow {
 					if suppressed > 0 {
-						logger.Warn("rate limit redis fallback to local", "scope", scope, "err", err, "suppressed", suppressed)
+						logger.WarnContext(ctx, "rate limit redis fallback to local", "scope", scope, "err", err, "suppressed", suppressed)
 					} else {
-						logger.Warn("rate limit redis fallback to local", "scope", scope, "err", err)
+						logger.WarnContext(ctx, "rate limit redis fallback to local", "scope", scope, "err", err)
 					}
 				}
 			}
@@ -204,7 +204,7 @@ func (s *Server) rateLimit(next http.Handler) http.Handler {
 			if s.handleRateLimitContextDone(w, r) {
 				return
 			}
-			s.writeRateLimited(w, r, s.rateLimited, retryAfter)
+			s.writeRateLimited(w, r, s.rateLimited, rateLimitScopeTenant, retryAfter)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -225,17 +225,18 @@ func (s *Server) ipRateLimit(next http.Handler) http.Handler {
 			if s.handleRateLimitContextDone(w, r) {
 				return
 			}
-			s.writeRateLimited(w, r, s.ipRateLimited, retryAfter)
+			s.writeRateLimited(w, r, s.ipRateLimited, rateLimitScopeIP, retryAfter)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-func (s *Server) writeRateLimited(w http.ResponseWriter, r *http.Request, counter prometheus.Counter, retryAfter time.Duration) {
+func (s *Server) writeRateLimited(w http.ResponseWriter, r *http.Request, counter prometheus.Counter, scope string, retryAfter time.Duration) {
 	counter.Inc()
 	seconds := RetryAfterSeconds(retryAfter)
 	logx.SetRateLimited(r.Context(), seconds)
+	logx.AddAttrs(r.Context(), slog.String("limit_scope", scope))
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	httpx.WriteError(s.logger, r.Context(), w, http.StatusTooManyRequests, CodeRateLimitExceeded, "rate limit exceeded")
 }

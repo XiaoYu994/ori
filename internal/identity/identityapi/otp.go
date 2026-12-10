@@ -117,6 +117,7 @@ func dispatchOTPChallenge(
 		if timedOut {
 			if hasEvent {
 				logx.SetOp(ctx, "send "+string(channel)+" otp timed out")
+				logx.AddAttrs(ctx, slog.String(targetLogKey, maskedTarget))
 			} else {
 				logger.WarnContext(ctx, "send "+string(channel)+" otp timed out", targetLogKey, maskedTarget, "err", err)
 			}
@@ -125,6 +126,7 @@ func dispatchOTPChallenge(
 		}
 		if hasEvent {
 			logx.SetOp(ctx, "send "+string(channel)+" otp")
+			logx.AddAttrs(ctx, slog.String(targetLogKey, maskedTarget))
 		} else {
 			logger.ErrorContext(ctx, "send "+string(channel)+" otp", targetLogKey, maskedTarget, "err", err)
 		}

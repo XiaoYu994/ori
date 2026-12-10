@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 // IdempotencyScope 表示幂等键所属的隔离作用域。
@@ -222,6 +223,7 @@ func requireIdempotencyWithLimit(
 			if w.Header().Get("X-Content-Type-Options") == "" {
 				w.Header().Set("X-Content-Type-Options", "nosniff")
 			}
+			logx.AddAttrs(r.Context(), slog.Bool("idempotency_replayed", true))
 			w.Header().Set(IdempotencyReplayedHeader, "true")
 			w.WriteHeader(beginRes.Response.StatusCode)
 			if len(beginRes.Response.Body) > 0 {

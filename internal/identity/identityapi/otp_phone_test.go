@@ -1,9 +1,11 @@
 package identityapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"ori/internal/console"
 	"ori/internal/identity"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/sms"
 )
 
@@ -299,4 +302,36 @@ type cancelingSMSSender struct {
 func (s *cancelingSMSSender) SendOTP(ctx context.Context, _ sms.Message) error {
 	s.cancel()
 	return ctx.Err()
+}
+
+func TestPhoneOTPSendFailureCanonicalLogIncludesMaskedPhone(t *testing.T) {
+	otpStore := &stubOTPStore{}
+	sender := &stubSMSSender{err: errors.Join(sms.ErrProviderUnavailable, errors.New("upstream 503"))}
+	method, err := NewPhoneOTPAuthMethod("phone", PhoneOTPOptions{Store: otpStore, Sender: sender})
+	if err != nil {
+		t.Fatalf("NewPhoneOTPAuthMethod: %v", err)
+	}
+	var buf bytes.Buffer
+	logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+	h := console.New(logger, 2*time.Second, prometheus.NewRegistry(), console.Options{
+		Authorizer:  identity.NewMapAuthorizer(),
+		Sessions:    &stubSessionStore{},
+		AuthMethods: []console.AuthMethod{method},
+	}).Routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/phone/send-code", strings.NewReader(`{"phone":"+8613800138000"}`)))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry); err != nil {
+		t.Fatalf("decode log: %v\n%s", err, buf.String())
+	}
+	if entry["level"] != "ERROR" || entry["op"] != "send phone otp" || entry["phone"] != logx.RedactPhone("+8613800138000") {
+		t.Errorf("otp failure canonical log = %+v, want masked phone", entry)
+	}
+	if strings.Contains(buf.String(), "13800138000") {
+		t.Errorf("log leaked unmasked phone number: %s", buf.String())
+	}
 }

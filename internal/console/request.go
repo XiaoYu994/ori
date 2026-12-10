@@ -13,6 +13,7 @@ import (
 	"os"
 
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 /*
@@ -104,12 +105,22 @@ func ReadRequestBodyWithLimit(logger *slog.Logger, w http.ResponseWriter, r *htt
 			return nil, false
 		}
 		if isReadBodyTimeout(r.Context(), err) {
-			logger.WarnContext(r.Context(), "read request body timed out", "err", err)
-			httpx.WriteError(logger, r.Context(), w, http.StatusRequestTimeout, CodeRequestTimeout, "request timed out")
+			if logx.RequestEventFrom(r.Context()) != nil {
+				logx.SetOp(r.Context(), "read request body")
+			} else if logger != nil {
+				logger.WarnContext(r.Context(), "read request body timed out", "err", err)
+			}
+			httpx.WriteAPIError(logger, r.Context(), w,
+				httpx.NewAPIError(http.StatusRequestTimeout, CodeRequestTimeout, "request timed out").WithCause(err))
 			return nil, false
 		}
-		logger.WarnContext(r.Context(), "read request body", "err", err)
-		httpx.WriteError(logger, r.Context(), w, http.StatusBadRequest, CodeInvalidRequest, "read request body")
+		if logx.RequestEventFrom(r.Context()) != nil {
+			logx.SetOp(r.Context(), "read request body")
+		} else if logger != nil {
+			logger.WarnContext(r.Context(), "read request body", "err", err)
+		}
+		httpx.WriteAPIError(logger, r.Context(), w,
+			httpx.NewAPIError(http.StatusBadRequest, CodeInvalidRequest, "read request body").WithCause(err))
 		return nil, false
 	}
 	return body, true

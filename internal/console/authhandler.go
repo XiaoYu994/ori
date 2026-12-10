@@ -214,6 +214,7 @@ func (h *authHandler) IssueSession(w http.ResponseWriter, r *http.Request, id id
 	issued, err := h.sessions.CreateSessionForIdentity(auditCtx, id, h.sessionTTL)
 	if err != nil {
 		if errors.Is(err, identity.ErrRegistrationClosed) && opts.ProviderID != "" && AcceptsHTML(r) {
+			logx.SetErrorCode(r.Context(), CodeRegistrationClosed)
 			http.Redirect(w, r, loginRegistrationClosedURL(opts.ProviderID, returnTo), http.StatusFound)
 			return
 		}
@@ -273,6 +274,7 @@ func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	cookies := SessionCookies(r)
 	if len(cookies) > 1 {
+		logx.AddAttrs(r.Context(), slog.String("auth_reason", "duplicate_session_cookie"))
 		httpx.WriteError(h.logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 		return
 	}

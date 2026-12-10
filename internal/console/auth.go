@@ -101,7 +101,7 @@ func (s *Server) authenticateAPIKeyOnly(next http.Handler) http.Handler {
 			return
 		}
 		if r.Header.Get("Authorization") == "" {
-			s.writeUnauthorized(r, w)
+			s.writeUnauthorized(r, w, "missing_authorization")
 			return
 		}
 		s.authenticateAPIKey(w, r, next)
@@ -116,12 +116,12 @@ func (s *Server) authenticateAPIKey(w http.ResponseWriter, r *http.Request, next
 
 	token, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
-		s.writeUnauthorized(r, w)
+		s.writeUnauthorized(r, w, "invalid_bearer_format")
 		return
 	}
 	p, err := s.keys.Authenticate(r.Context(), token)
 	if errors.Is(err, identity.ErrUnauthenticated) {
-		s.writeUnauthorized(r, w)
+		s.writeUnauthorized(r, w, "invalid_api_key")
 		return
 	}
 	if err != nil {
@@ -148,13 +148,13 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 	}
 	// 没配会话存储时只剩 API Key。401 仍广告 Bearer，方便只使用密钥的客户端。
 	if s.sessions == nil {
-		s.writeUnauthorized(r, w)
+		s.writeUnauthorized(r, w, "sessions_disabled")
 		return
 	}
 
 	cookies := SessionCookies(r)
 	if len(cookies) == 0 {
-		s.writeUnauthorized(r, w)
+		s.writeUnauthorized(r, w, "missing_session_cookie")
 		return
 	}
 	// 带了 Cookie 的写请求先拦截跨站，再决定用哪一份令牌。
@@ -166,8 +166,12 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 		父域上的另一份子域可以种下 Domain 版 ori_session，浏览器会把两份都带上，
 		静默选中先出现的那份会把请求算进别人的组织。
 	*/
-	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
-		s.writeSessionUnauthorized(r, w)
+	if len(cookies) != 1 {
+		s.writeSessionUnauthorized(r, w, "duplicate_session_cookie")
+		return
+	}
+	if !identity.SessionToken.Valid(cookies[0].Value) {
+		s.writeSessionUnauthorized(r, w, "invalid_session_format")
 		return
 	}
 	cookie := cookies[0]
@@ -180,7 +184,7 @@ func (s *Server) authenticateSession(w http.ResponseWriter, r *http.Request, nex
 
 	p, err := s.sessions.AuthenticateSessionForOrg(WithRequestSessionMeta(r), cookie.Value, orgID)
 	if errors.Is(err, identity.ErrUnauthenticated) {
-		s.writeSessionUnauthorized(r, w)
+		s.writeSessionUnauthorized(r, w, "invalid_session")
 		return
 	}
 	if errors.Is(err, identity.ErrOrgNotFound) {
@@ -203,12 +207,17 @@ func checkCrossOrigin(logger *slog.Logger, csrf *http.CrossOriginProtection, w h
 		return true
 	}
 	if err := csrf.Check(r); err != nil {
-		logger.WarnContext(r.Context(), "cross-origin request rejected",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"err", err,
-		)
-		httpx.WriteError(logger, r.Context(), w, http.StatusForbidden, CodeCSRFRejected, "cross-origin request rejected")
+		if logx.RequestEventFrom(r.Context()) != nil {
+			logx.SetOp(r.Context(), "check csrf")
+		} else if logger != nil {
+			logger.WarnContext(r.Context(), "cross-origin request rejected",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"err", err,
+			)
+		}
+		httpx.WriteAPIError(logger, r.Context(), w,
+			httpx.NewAPIError(http.StatusForbidden, CodeCSRFRejected, "cross-origin request rejected").WithCause(err))
 		return false
 	}
 	return true
@@ -274,6 +283,8 @@ func (s *Server) requirePerm(perm identity.Perm, next http.Handler) http.Handler
 			return
 		}
 		if !s.authz.Can(p, perm) {
+			// 对外响应保持不透出权限名称，仅在内部访问日志记录缺失权限以便快速定界 403。
+			logx.AddAttrs(r.Context(), slog.String("required_perm", string(perm)))
 			httpx.WriteError(s.logger, r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
 			return
 		}
@@ -282,16 +293,19 @@ func (s *Server) requirePerm(perm identity.Perm, next http.Handler) http.Handler
 }
 
 // writeUnauthorized 是 API Key 失败：广告 Bearer，让只使用密钥的客户端知道该带什么。
-func (s *Server) writeUnauthorized(r *http.Request, w http.ResponseWriter) {
+func (s *Server) writeUnauthorized(r *http.Request, w http.ResponseWriter, reason string) {
 	w.Header().Set("WWW-Authenticate", "Bearer")
-	s.writeSessionUnauthorized(r, w)
+	s.writeSessionUnauthorized(r, w, reason)
 }
 
 /*
 writeSessionUnauthorized 是会话失败。
 不广告 Bearer，否则客户端可能丢掉 Cookie、改走存着的 API Key。
 */
-func (s *Server) writeSessionUnauthorized(r *http.Request, w http.ResponseWriter) {
+func (s *Server) writeSessionUnauthorized(r *http.Request, w http.ResponseWriter, reason string) {
+	if reason != "" {
+		logx.AddAttrs(r.Context(), slog.String("auth_reason", reason))
+	}
 	httpx.WriteError(s.logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 }
 

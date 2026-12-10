@@ -1,10 +1,12 @@
 package identityapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +19,8 @@ import (
 	"ori/internal/console"
 	"ori/internal/identity"
 	"ori/internal/identity/fakeoidc"
+	"ori/internal/identity/oauth"
+	"ori/internal/platform/logx"
 )
 
 func TestOIDCRoutesDisabledWhenUnconfigured(t *testing.T) {
@@ -811,6 +815,129 @@ func TestOIDCCallbackBrowserRedirectsErrorsToLogin(t *testing.T) {
 		}
 		if sessions.calls != 0 {
 			t.Fatalf("sessions.calls = %d, want 0", sessions.calls)
+		}
+	})
+
+	t.Run("browser 302 callback failures record err_code and provider in structured logs", func(t *testing.T) {
+		fake := fakeoidc.Start(t, "ori-console", "ori-secret")
+		const redirectURL = "http://127.0.0.1:8081/api/v1/auth/oidc/callback"
+		client, err := oauth.NewOIDCProvider(context.Background(), oauth.OIDCConfig{
+			Issuer:       fake.URL(),
+			ClientID:     "ori-console",
+			ClientSecret: "ori-secret",
+			RedirectURL:  redirectURL,
+			HTTPClient:   fake.Client(),
+		})
+		if err != nil {
+			t.Fatalf("NewOIDCProvider: %v", err)
+		}
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := console.New(logger, 5*time.Second, newTestRegistry(), console.Options{
+			Keys:        allowKey{},
+			Authorizer:  identity.NewMapAuthorizer(),
+			Sessions:    &stubSessionStore{},
+			AuthMethods: []console.AuthMethod{mustOAuthMethod(t, "oidc", client)},
+		})
+		h := srv.Routes()
+
+		// 1. 缺 state cookie 重定向 302 时，访问日志必须记录 err_code=INVALID_LOGIN_STATE。
+		badStateReq := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?code=abc&state=missing", nil)
+		badStateReq.Header.Set("Accept", "text/html")
+		badStateRec := httptest.NewRecorder()
+		h.ServeHTTP(badStateRec, badStateReq)
+		if badStateRec.Code != http.StatusFound {
+			t.Fatalf("bad state status = %d, want 302", badStateRec.Code)
+		}
+		var stateEntry map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &stateEntry); err != nil {
+			t.Fatalf("decode bad state log: %v\n%s", err, buf.String())
+		}
+		if stateEntry["err_code"] != CodeInvalidLoginState || stateEntry["provider"] != "oidc" {
+			t.Errorf("bad state 302 log = %+v, want err_code=%s provider=oidc", stateEntry, CodeInvalidLoginState)
+		}
+
+		// 2. JWKS 故障重定向 302 时，内层 ERROR 日志必须带 provider=oidc 且外层宽日志带 err_code=PROVIDER_UNAVAILABLE。
+		buf.Reset()
+		loginRec := httptest.NewRecorder()
+		h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
+		flowCookie := findCookie(loginRec.Result().Cookies(), oidcFlowCookieName)
+		callbackURL := runAuthorizeAtFake(t, loginRec.Header().Get("Location"))
+		buf.Reset()
+		fake.SetTamper(fakeoidc.Tamper{JWKSFailure: true})
+
+		cbReq := httptest.NewRequest(http.MethodGet, callbackURL.RequestURI(), nil)
+		cbReq.Header.Set("Accept", "text/html")
+		cbReq.AddCookie(flowCookie)
+		cbRec := httptest.NewRecorder()
+		h.ServeHTTP(cbRec, cbReq)
+		if cbRec.Code != http.StatusFound {
+			t.Fatalf("jwks failure status = %d, want 302", cbRec.Code)
+		}
+		var sawProviderErr, sawAccessErrCode bool
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var e map[string]any
+			if err := json.Unmarshal(line, &e); err != nil {
+				t.Fatalf("decode log: %v\n%s", err, line)
+			}
+			if e["msg"] == "identity provider unavailable during auth callback" && e["level"] == "ERROR" && e["provider"] == "oidc" {
+				sawProviderErr = true
+			}
+			if e["msg"] == "request" && e["err_code"] == CodeProviderUnavailable {
+				sawAccessErrCode = true
+			}
+		}
+		if !sawProviderErr || !sawAccessErrCode {
+			t.Errorf("jwks failure logs missing provider or err_code (sawProviderErr=%v sawAccessErrCode=%v):\n%s", sawProviderErr, sawAccessErrCode, buf.String())
+		}
+
+		// 3. 外部回调注入超长且含控制字符的 error 参数时，必须截断清洗后再写入 WARN 与访问日志。
+		buf.Reset()
+		loginRec2 := httptest.NewRecorder()
+		h.ServeHTTP(loginRec2, httptest.NewRequest(http.MethodGet, oidcLoginPath, nil))
+		flowCookie2 := findCookie(loginRec2.Result().Cookies(), oidcFlowCookieName)
+		authLoc, _ := url.Parse(loginRec2.Header().Get("Location"))
+		state := authLoc.Query().Get("state")
+		buf.Reset()
+
+		hugeErr := "bad\r\nerror\t" + strings.Repeat("A", 200)
+		cbQ := url.Values{"state": {state}, "error": {hugeErr}}
+		hugeReq := httptest.NewRequest(http.MethodGet, oidcCallbackPath+"?"+cbQ.Encode(), nil)
+		hugeReq.Header.Set("Accept", "text/html")
+		hugeReq.AddCookie(flowCookie2)
+		hugeRec := httptest.NewRecorder()
+		h.ServeHTTP(hugeRec, hugeReq)
+		if hugeRec.Code != http.StatusFound {
+			t.Fatalf("huge error callback status = %d, want 302", hugeRec.Code)
+		}
+		wantSanitized := sanitizeProviderError(hugeErr)
+		if len(wantSanitized) != maxProviderErrorLogLen+3 || strings.ContainsAny(wantSanitized, "\r\n\t ") {
+			t.Fatalf("sanitizeProviderError = %q (len=%d)", wantSanitized, len(wantSanitized))
+		}
+		if strings.Contains(buf.String(), strings.Repeat("A", 100)) {
+			t.Errorf("oversized untrusted provider_error was not truncated:\n%s", buf.String())
+		}
+		var sawWarnSanitized, sawAccessSanitized bool
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var e map[string]any
+			if err := json.Unmarshal(line, &e); err != nil {
+				t.Fatalf("decode log: %v\n%s", err, line)
+			}
+			if e["msg"] == "identity provider returned error" && e["provider_error"] == wantSanitized {
+				sawWarnSanitized = true
+			}
+			if e["msg"] == "request" && e["provider_error"] == wantSanitized && e["err_code"] == CodeAuthenticationFailed {
+				sawAccessSanitized = true
+			}
+		}
+		if !sawWarnSanitized || !sawAccessSanitized {
+			t.Errorf("sanitized provider_error missing (warn=%v access=%v):\n%s", sawWarnSanitized, sawAccessSanitized, buf.String())
 		}
 	})
 }

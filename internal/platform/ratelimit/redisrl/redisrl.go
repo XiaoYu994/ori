@@ -54,8 +54,8 @@ type Options[K comparable] struct {
 	Local ratelimit.Options
 	// OpTimeout 是单次 Redis 限流调用超时；<=0 时使用 DefaultOpTimeout。
 	OpTimeout time.Duration
-	// OnObserve 在每次 Allow 结束时回调（不含 rps <= 0 的快速放行），供上层记录指标与日志。
-	OnObserve func(result AllowResult, duration time.Duration, err error)
+	// OnObserve 在每次 Allow 结束时回调（不含 rps <= 0 的快速放行），供上层记录指标与带请求上下文的日志。
+	OnObserve func(ctx context.Context, result AllowResult, duration time.Duration, err error)
 }
 
 /*
@@ -68,7 +68,7 @@ type Limiter[K comparable] struct {
 	formatKey func(K) string
 	local     *ratelimit.Limiter[K]
 	opTimeout time.Duration
-	onObserve func(AllowResult, time.Duration, error)
+	onObserve func(context.Context, AllowResult, time.Duration, error)
 }
 
 //go:embed gcra.lua
@@ -136,13 +136,13 @@ func (l *Limiter[K]) Allow(ctx context.Context, key K, rps, burst int) (retryAft
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		l.observe(ResultCanceled, 0, err)
+		l.observe(ctx, ResultCanceled, 0, err)
 		return 0, false
 	}
 
 	if l.rdb == nil {
 		retryAfter, ok := l.local.Allow(key, rps, burst)
-		l.observe(ResultLocal, 0, nil)
+		l.observe(ctx, ResultLocal, 0, nil)
 		return retryAfter, ok
 	}
 
@@ -155,32 +155,32 @@ func (l *Limiter[K]) Allow(ctx context.Context, key K, rps, burst int) (retryAft
 
 	if err != nil {
 		if ctx.Err() != nil {
-			l.observe(ResultCanceled, elapsed, ctx.Err())
+			l.observe(ctx, ResultCanceled, elapsed, ctx.Err())
 			return 0, false
 		}
-		l.observe(ResultFallback, elapsed, err)
+		l.observe(ctx, ResultFallback, elapsed, err)
 		return l.local.Allow(key, rps, burst)
 	}
 	if len(vals) != 2 {
 		if ctx.Err() != nil {
-			l.observe(ResultCanceled, elapsed, ctx.Err())
+			l.observe(ctx, ResultCanceled, elapsed, ctx.Err())
 			return 0, false
 		}
-		l.observe(ResultFallback, elapsed, fmt.Errorf("unexpected gcra script result length %d", len(vals)))
+		l.observe(ctx, ResultFallback, elapsed, fmt.Errorf("unexpected gcra script result length %d", len(vals)))
 		return l.local.Allow(key, rps, burst)
 	}
 	if vals[0] == 1 {
-		l.observe(ResultAllowed, elapsed, nil)
+		l.observe(ctx, ResultAllowed, elapsed, nil)
 		return 0, true
 	}
 	retryUs := max(vals[1], 1)
-	l.observe(ResultRejected, elapsed, nil)
+	l.observe(ctx, ResultRejected, elapsed, nil)
 	return time.Duration(retryUs) * time.Microsecond, false
 }
 
-func (l *Limiter[K]) observe(result AllowResult, duration time.Duration, err error) {
+func (l *Limiter[K]) observe(ctx context.Context, result AllowResult, duration time.Duration, err error) {
 	if l.onObserve != nil {
-		l.onObserve(result, duration, err)
+		l.onObserve(ctx, result, duration, err)
 	}
 }
 

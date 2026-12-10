@@ -56,14 +56,14 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request, rootPath
 	logx.SetAction(r.Context(), "link.redirect")
 	lookupHost, ok := s.resolveLookupHost(r.Host, rootPath)
 	if !ok {
-		s.writeNotFound(r, w)
+		s.writeNotFound(r, w, "invalid_host")
 		return
 	}
 
 	code := r.PathValue("code")
 	// 非法短码或自定义域名根路径下的保留词不可能存在；先 404，避免无效字符串污染缓存与日志。
 	if !link.ValidLookupCode(code) || (rootPath && link.IsReservedSlug(code)) {
-		s.writeNotFound(r, w)
+		s.writeNotFound(r, w, "invalid_code")
 		return
 	}
 	logx.SetResource(r.Context(), "link", code)
@@ -76,7 +76,7 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request, rootPath
 			return
 		}
 		if !verified {
-			s.writeNotFound(r, w)
+			s.writeNotFound(r, w, "unverified_domain")
 			return
 		}
 	}
@@ -84,7 +84,7 @@ func (s *Server) handleRedirect(w http.ResponseWriter, r *http.Request, rootPath
 	l, err := s.store.GetByHostCode(r.Context(), lookupHost, code)
 	if err != nil {
 		if errors.Is(err, link.ErrNotFound) {
-			s.writeNotFound(r, w)
+			s.writeNotFound(r, w, "not_found")
 			return
 		}
 		if lookupHost != "" {
@@ -138,7 +138,10 @@ func isASCIIAbsoluteHTTPURL(u string) bool {
 	return true
 }
 
-func (s *Server) writeNotFound(r *http.Request, w http.ResponseWriter) {
+func (s *Server) writeNotFound(r *http.Request, w http.ResponseWriter, reason string) {
+	if reason != "" {
+		logx.AddAttrs(r.Context(), slog.String("not_found_reason", reason))
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Add("Vary", "Accept")
 	if acceptsHTML(r.Header.Get("Accept")) {

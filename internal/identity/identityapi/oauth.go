@@ -314,7 +314,11 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 	}
 
 	if authErr := q.Get("error"); authErr != "" {
-		logger.WarnContext(r.Context(), "identity provider returned error", "provider", m.id, "provider_error", authErr)
+		safeErr := sanitizeProviderError(authErr)
+		logx.AddAttrs(r.Context(), slog.String("provider_error", safeErr))
+		if console.AcceptsHTML(r) {
+			logger.WarnContext(r.Context(), "identity provider returned error", "provider", m.id, "provider_error", safeErr)
+		}
 		redirectErrCode := "auth_failed"
 		if authErr == "access_denied" {
 			redirectErrCode = "cancelled"
@@ -335,7 +339,7 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if console.AcceptsHTML(r) {
-			http.Redirect(w, r, loginErrorRedirectURL(m.id, oauthErrorCodeFromExchange(logger, r, err), flow.ReturnTo), http.StatusFound)
+			http.Redirect(w, r, loginErrorRedirectURL(m.id, oauthErrorCodeFromExchange(logger, r, m.id, err), flow.ReturnTo), http.StatusFound)
 			return
 		}
 		console.WriteMappedError(logger, w, r, "auth callback", err)
@@ -352,6 +356,7 @@ func (m *OAuthAuthMethod) handleCallback(w http.ResponseWriter, r *http.Request,
 func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Request, logger *slog.Logger, sessions console.SessionManager, binder console.IdentityBinder, flow authFlowCookie, q url.Values) {
 	logx.SetAction(r.Context(), "auth.oauth_link_callback")
 	if sessions == nil || binder == nil {
+		logx.SetErrorCode(r.Context(), console.CodeInternalError)
 		logger.ErrorContext(r.Context(), "oauth link callback missing session or binder", "provider", m.id)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
 		return
@@ -360,6 +365,7 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 	// 必须在兑换外部授权码前重新核验当前登录态与 flow.BindUserID 一致，彻底阻断 Link CSRF。
 	cookies := console.SessionCookies(r)
 	if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
+		logx.SetErrorCode(r.Context(), console.CodeUnauthorized)
 		logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, 0, "provider", m.id)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
 		return
@@ -370,23 +376,30 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if errors.Is(err, identity.ErrUnauthenticated) {
+			logx.SetErrorCode(r.Context(), console.CodeUnauthorized)
 			logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, 0, "provider", m.id)
 			http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
 			return
 		}
+		logx.SetErrorCode(r.Context(), console.CodeInternalError)
+		logx.SetErrorCause(r.Context(), err)
 		logger.ErrorContext(r.Context(), "verify session on oauth link callback", "provider", m.id, "err", err)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
 		return
 	}
 	logx.SetActor(r.Context(), 0, string(identity.ActorUser), info.User.ID)
 	if info.User.ID != flow.BindUserID {
+		logx.SetErrorCode(r.Context(), console.CodeUnauthorized)
 		logAccountSecurityEvent(logger, r, slog.LevelWarn, "account.identity_link_session_mismatch", flow.BindUserID, info.SessionID, "provider", m.id)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "session_mismatch", false), http.StatusFound)
 		return
 	}
 
 	if authErr := q.Get("error"); authErr != "" {
-		logger.WarnContext(r.Context(), "identity provider returned error during bind", "provider", m.id, "provider_error", authErr)
+		safeErr := sanitizeProviderError(authErr)
+		logx.SetErrorCode(r.Context(), CodeAuthenticationFailed)
+		logx.AddAttrs(r.Context(), slog.String("provider_error", safeErr))
+		logger.WarnContext(r.Context(), "identity provider returned error during bind", "provider", m.id, "provider_error", safeErr)
 		code := "auth_failed"
 		if authErr == "access_denied" {
 			code = "cancelled"
@@ -397,6 +410,7 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 
 	authCode := q.Get("code")
 	if authCode == "" {
+		logx.SetErrorCode(r.Context(), CodeMissingAuthorizationCode)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "auth_failed", false), http.StatusFound)
 		return
 	}
@@ -406,7 +420,7 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 		if httpx.IsClientGone(logger, r) {
 			return
 		}
-		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", oauthErrorCodeFromExchange(logger, r, err), false), http.StatusFound)
+		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", oauthErrorCodeFromExchange(logger, r, m.id, err), false), http.StatusFound)
 		return
 	}
 
@@ -416,6 +430,7 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if errors.Is(err, identity.ErrIdentityAlreadyBound) {
+			logx.SetErrorCode(r.Context(), CodeIdentityAlreadyBound)
 			logAccountSecurityEvent(
 				logger, r, slog.LevelWarn, "account.identity_bind_conflict",
 				info.User.ID, info.SessionID,
@@ -425,6 +440,8 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 			http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "conflict", false), http.StatusFound)
 			return
 		}
+		logx.SetErrorCode(r.Context(), console.CodeInternalError)
+		logx.SetErrorCause(r.Context(), err)
 		logger.ErrorContext(r.Context(), "bind oauth identity to user", "provider", m.id, "user_id", info.User.ID, "err", err)
 		http.Redirect(w, r, accountBindRedirectURL(m.id, "error", "internal", false), http.StatusFound)
 		return
@@ -441,25 +458,34 @@ func (m *OAuthAuthMethod) handleLinkCallback(w http.ResponseWriter, r *http.Requ
 	http.Redirect(w, r, accountBindRedirectURL(m.id, "success", "", res.AlreadyBound), http.StatusFound)
 }
 
-func oauthErrorCodeFromExchange(logger *slog.Logger, r *http.Request, err error) string {
+func oauthErrorCodeFromExchange(logger *slog.Logger, r *http.Request, provider string, err error) string {
+	ctx := r.Context()
+	logx.SetOp(ctx, "oauth exchange")
+	logx.SetErrorCause(ctx, err)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		logger.WarnContext(r.Context(), "auth callback timed out", "err", err)
+		logx.SetErrorCode(ctx, console.CodeRequestTimeout)
+		logger.WarnContext(ctx, "auth callback timed out", "provider", provider, "err", err)
 		return "timeout"
 	case errors.Is(err, identity.ErrProviderUnavailable):
-		logger.ErrorContext(r.Context(), "identity provider unavailable during auth callback", "err", err)
+		logx.SetErrorCode(ctx, CodeProviderUnavailable)
+		logger.ErrorContext(ctx, "identity provider unavailable during auth callback", "provider", provider, "err", err)
 		return "provider_unavailable"
 	case errors.Is(err, identity.ErrAuthFailed), errors.Is(err, identity.ErrNonceMismatch):
-		logger.WarnContext(r.Context(), "external authentication failed during auth callback", "err", err)
+		logx.SetErrorCode(ctx, CodeAuthenticationFailed)
+		logger.WarnContext(ctx, "external authentication failed during auth callback", "provider", provider, "err", err)
 		return "auth_failed"
 	default:
-		logger.ErrorContext(r.Context(), "auth callback error", "err", err)
+		logx.SetErrorCode(ctx, console.CodeInternalError)
+		logger.ErrorContext(ctx, "auth callback error", "provider", provider, "err", err)
 		return "internal"
 	}
 }
 
 func (m *OAuthAuthMethod) writeLoginCallbackError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, status int, apiCode, apiMsg, redirectErrCode, returnTo string) {
 	if console.AcceptsHTML(r) {
+		// 浏览器回调失败通过 302 跳转回登录页，仍须将错误码写入宽事件，避免在访问日志里伪装成正常成功跳转。
+		logx.SetErrorCode(r.Context(), apiCode)
 		http.Redirect(w, r, loginErrorRedirectURL(m.id, redirectErrCode, returnTo), http.StatusFound)
 		return
 	}
@@ -587,4 +613,32 @@ func decodeFlowCookie(sealed string, spec flowCookieSpec) (authFlowCookie, bool)
 		return authFlowCookie{}, false
 	}
 	return flow, true
+}
+
+const maxProviderErrorLogLen = 64
+
+// sanitizeProviderError 对来自外部回调查询串的 OAuth error 参数做有界清洗：
+// 仅保留可见无空白 ASCII 字符并截断至 64 字节，防止匿名回调注入超长或含控制字符的文本放大单条日志。
+func sanitizeProviderError(raw string) string {
+	var b strings.Builder
+	b.Grow(min(len(raw), maxProviderErrorLogLen))
+	truncated := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < 0x21 || c > 0x7e {
+			continue
+		}
+		if b.Len() >= maxProviderErrorLogLen {
+			truncated = true
+			break
+		}
+		b.WriteByte(c)
+	}
+	if b.Len() == 0 {
+		return "unknown"
+	}
+	if truncated {
+		return b.String() + "..."
+	}
+	return b.String()
 }

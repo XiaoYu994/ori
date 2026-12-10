@@ -109,11 +109,13 @@ func RequireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 			var cookies []*http.Cookie
 			if opts.WriteAction {
 				if r.Header.Get("Authorization") != "" {
+					logx.AddAttrs(r.Context(), slog.String("auth_reason", "authorization_forbidden"))
 					httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 					return
 				}
 				cookies = SessionCookies(r)
 				if len(cookies) == 0 {
+					logx.AddAttrs(r.Context(), slog.String("auth_reason", "missing_session_cookie"))
 					httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 					return
 				}
@@ -122,9 +124,20 @@ func RequireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 				}
 			} else {
 				cookies = SessionCookies(r)
+				if len(cookies) == 0 {
+					logx.AddAttrs(r.Context(), slog.String("auth_reason", "missing_session_cookie"))
+					httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
+					return
+				}
 			}
 
-			if len(cookies) != 1 || !identity.SessionToken.Valid(cookies[0].Value) {
+			if len(cookies) != 1 {
+				logx.AddAttrs(r.Context(), slog.String("auth_reason", "duplicate_session_cookie"))
+				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
+				return
+			}
+			if !identity.SessionToken.Valid(cookies[0].Value) {
+				logx.AddAttrs(r.Context(), slog.String("auth_reason", "invalid_session_format"))
 				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 				return
 			}
@@ -132,6 +145,7 @@ func RequireSession(logger *slog.Logger, sessions SessionManager, csrf *http.Cro
 			reqCtx := WithRequestSessionMeta(r)
 			info, err := sessions.GetSessionInfo(reqCtx, cookies[0].Value)
 			if errors.Is(err, identity.ErrUnauthenticated) {
+				logx.AddAttrs(r.Context(), slog.String("auth_reason", "invalid_session"))
 				httpx.WriteError(logger, r.Context(), w, http.StatusUnauthorized, CodeUnauthorized, "unauthorized")
 				return
 			}

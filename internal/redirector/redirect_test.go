@@ -1014,4 +1014,43 @@ func TestMultiDomainRedirectRouting(t *testing.T) {
 			t.Fatalf("malformed host = (%d, calls=%d), want (404, 0)", rec.Code, store.calls-before)
 		}
 	})
+
+	t.Run("404 access logs record low-cardinality not_found_reason at INFO level", func(t *testing.T) {
+		var buf bytes.Buffer
+		logSrv := New(slog.New(slog.NewJSONHandler(&buf, nil)), store, 5*time.Second, newTestRegistry(), Options{
+			DefaultHosts: []string{"s.ori.test"},
+		})
+		logHandler := logSrv.Routes()
+
+		cases := []struct {
+			name       string
+			host       string
+			path       string
+			wantReason string
+		}{
+			{name: "invalid host", host: "bad host/slash", path: "/r/AbC123xy", wantReason: "invalid_host"},
+			{name: "invalid code", host: "s.ori.test", path: "/r/a", wantReason: "invalid_code"},
+			{name: "unverified domain", host: "stale.acme.com", path: "/docs", wantReason: "unverified_domain"},
+			{name: "missing link", host: "go.acme.com", path: "/missing", wantReason: "not_found"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				buf.Reset()
+				req := httptest.NewRequest(http.MethodGet, "https://example.invalid"+tc.path, nil)
+				req.Host = tc.host
+				rec := httptest.NewRecorder()
+				logHandler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusNotFound {
+					t.Fatalf("status = %d, want 404", rec.Code)
+				}
+				var entry map[string]any
+				if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry); err != nil {
+					t.Fatalf("decode log: %v\n%s", err, buf.String())
+				}
+				if entry["level"] != "INFO" || entry["not_found_reason"] != tc.wantReason {
+					t.Errorf("404 log = %+v, want level=INFO not_found_reason=%q", entry, tc.wantReason)
+				}
+			})
+		}
+	})
 }
