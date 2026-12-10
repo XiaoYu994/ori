@@ -627,12 +627,12 @@ deploy-check: ## 校验生产/本地 Compose、K8s Kustomize、生产配置模�
 	@expected_img=$$(awk -F= '/^ORI_IMAGE=/{print $$2; exit}' deploy/prod/.env.prod.example); \
 	test -n "$$expected_img" || { echo "deploy-check: missing ORI_IMAGE in deploy/prod/.env.prod.example" >&2; exit 1; }; \
 	grep -qF 'image: $${ORI_IMAGE:?ORI_IMAGE is required}' deploy/prod/docker-compose.prod.yml || { echo "deploy-check: docker-compose.prod.yml must require ORI_IMAGE without hardcoded tag" >&2; exit 1; }; \
-	if grep -Eq 'ghcr\.io/xiaoyu994/ori:' deploy/prod/docker-compose.prod.yml; then echo "deploy-check: docker-compose.prod.yml must not hardcode image tag" >&2; exit 1; fi; \
+	if grep -Eq 'ghcr\.io/by-allen/ori:' deploy/prod/docker-compose.prod.yml; then echo "deploy-check: docker-compose.prod.yml must not hardcode image tag" >&2; exit 1; fi; \
 	for f in deploy/k8s/redirector.yaml deploy/k8s/console.yaml deploy/k8s/worker.yaml; do \
-		grep -qE '^[[:space:]]*image: ghcr\.io/xiaoyu994/ori$$' "$$f" || { echo "deploy-check: $$f must use untagged image ghcr.io/xiaoyu994/ori" >&2; exit 1; }; \
+		grep -qE '^[[:space:]]*image: ghcr\.io/by-allen/ori$$' "$$f" || { echo "deploy-check: $$f must use untagged image ghcr.io/by-allen/ori" >&2; exit 1; }; \
 	done; \
 	grep -qF "image: $$expected_img" deploy/k8s/job-migrate.yaml || { echo "deploy-check: job-migrate.yaml image != $$expected_img" >&2; exit 1; }; \
-	k8s_imgs=$$(kubectl kustomize deploy/k8s | awk '/image: ghcr\.io\/xiaoyu994\/ori:/{print $$2}'); \
+	k8s_imgs=$$(kubectl kustomize deploy/k8s | awk '/image: ghcr\.io\/by-allen\/ori:/{print $$2}'); \
 	test -n "$$k8s_imgs" || { echo "deploy-check: no ori images found in kustomize output" >&2; exit 1; }; \
 	for img in $$k8s_imgs; do \
 		if [ "$$img" != "$$expected_img" ]; then \

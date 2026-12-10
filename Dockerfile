@@ -48,7 +48,7 @@ RUN LDFLAGS="-s -w -X ori/internal/platform/buildinfo.Version=${VERSION} -X ori/
 # 避免基础镜像无关系统包的新 CVE 阻断 CI/发版；Compose 探活由镜像内建 console healthcheck 承担。
 FROM scratch
 
-LABEL org.opencontainers.image.source="https://github.com/XiaoYu994/ori"
+LABEL org.opencontainers.image.source="https://github.com/by-allen/ori"
 
 ENV PATH="/usr/local/bin"
 

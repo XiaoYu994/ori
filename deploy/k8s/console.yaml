@@ -47,7 +47,7 @@ spec:
       containers:
         - name: console
           # 基线清单不写死补丁版本，统一由 kustomization.yaml 或发布期 Overlay / CD 注入不可变 Tag 或 Digest。
-          image: ghcr.io/xiaoyu994/ori
+          image: ghcr.io/by-allen/ori
           args: ["console", "serve"]
           ports:
             - name: http

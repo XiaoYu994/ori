@@ -187,11 +187,11 @@
    - 将 `deploy/k8s/configmap.yaml` 与 `deploy/k8s/ingress.yaml` 中的 `s.example.com` / `console.example.com` 替换为真实域名（建议用 Kustomize overlay 覆盖）；
    - 参考 `deploy/k8s/secret.example.yaml`，在 `ori` 命名空间通过 External Secrets / Sealed Secrets 创建 `Secret/ori-secrets`。
 2. **版本解耦发布（不要手工改 Base YAML 版本号）**：
-   - `redirector` / `console` / `worker` 的 K8s 基线清单仅声明无 tag 规范镜像名 `ghcr.io/xiaoyu994/ori`（与 Compose 强制注入 `${ORI_IMAGE:?ORI_IMAGE is required}` 一致），发版时通过环境 Overlay 或 CI/CD 动态注入不可变 Tag / Digest（`kustomize edit set image`），并先用同一镜像渲染迁移任务；
+   - `redirector` / `console` / `worker` 的 K8s 基线清单仅声明无 tag 规范镜像名 `ghcr.io/by-allen/ori`（与 Compose 强制注入 `${ORI_IMAGE:?ORI_IMAGE is required}` 一致），发版时通过环境 Overlay 或 CI/CD 动态注入不可变 Tag / Digest（`kustomize edit set image`），并先用同一镜像渲染迁移任务；
    ```bash
    kubectl apply -f deploy/k8s/namespace.yaml
    # 先确保 ori-secrets 已就绪，再在发布目录/Overlay 动态锁定不可变镜像并先运行一次性迁移 Job
-   (cd deploy/k8s && kustomize edit set image ghcr.io/xiaoyu994/ori=ghcr.io/xiaoyu994/ori:v1.0.1)
+   (cd deploy/k8s && kustomize edit set image ghcr.io/by-allen/ori=ghcr.io/by-allen/ori:v1.0.1)
    kubectl apply -f deploy/k8s/job-migrate.yaml
    kubectl -n ori wait --for=condition=complete job/ori-migrate --timeout=120s
 

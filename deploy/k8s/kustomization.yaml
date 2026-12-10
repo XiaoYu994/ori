@@ -20,7 +20,7 @@ resources:
 # 2. 数据库迁移：发版前执行 kubectl apply -f deploy/k8s/job-migrate.yaml && kubectl -n ori wait --for=condition=complete job/ori-migrate --timeout=120s；
 # 3. 监控抓取（如装有 Prometheus Operator）：kubectl apply -f deploy/k8s/servicemonitor.yaml。
 # Base 清单仅保留单一默认回退版本；生产发版勿每次手工改此处，应通过环境 Overlay、
-# `kustomize edit set image ghcr.io/xiaoyu994/ori=<image>@<digest>` 或 ArgoCD/Flux Image Updater 在发布期动态注入。
+# `kustomize edit set image ghcr.io/by-allen/ori=<image>@<digest>` 或 ArgoCD/Flux Image Updater 在发布期动态注入。
 images:
-  - name: ghcr.io/xiaoyu994/ori
+  - name: ghcr.io/by-allen/ori
     newTag: v1.0.1

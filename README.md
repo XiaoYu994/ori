@@ -126,7 +126,7 @@ make demo
 
 ```bash
 # 1. 克隆仓库并准备本地配置
-git clone https://github.com/XiaoYu994/ori.git && cd ori
+git clone https://github.com/by-allen/ori.git && cd ori
 cp .env.example .env
 
 # 2. 启动本地数据库、Redis 与模拟登录服务，并初始化表结构

@@ -44,7 +44,7 @@ func TestDemoSandboxPolicy(t *testing.T) {
 	}{
 		{url: "https://go.dev/doc/", want: true},
 		{url: "https://pkg.go.dev/net/http", want: true},
-		{url: "https://GITHUB.COM./XiaoYu994/ori", want: true},
+		{url: "https://GITHUB.COM./by-allen/ori", want: true},
 		{url: "http://ori.example.com/demo", want: true},
 		{url: "https://evil-go.dev/", want: false},
 		{url: "https://go.dev.evil.com/", want: false},

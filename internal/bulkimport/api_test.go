@@ -449,7 +449,7 @@ func TestBulkImportDemoSandboxGuard(t *testing.T) {
 	}
 
 	// 全部命中白名单域名的 CSV 放行。
-	recOK := postCSV("url,title\nhttps://pkg.go.dev/std,go\nhttps://github.com/XiaoYu994/ori,ori\n")
+	recOK := postCSV("url,title\nhttps://pkg.go.dev/std,go\nhttps://github.com/by-allen/ori,ori\n")
 	if recOK.Code != http.StatusAccepted || createCalls.Load() != 1 {
 		t.Fatalf("allowlisted csv = %d %s (calls=%d), want 202 and 1 call", recOK.Code, recOK.Body.String(), createCalls.Load())
 	}
