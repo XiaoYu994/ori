@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       use_mirror:
-        description: "Prefer China mirror registry (default false: direct 4-stream chunked GHCR -> SSH delivery)"
+        description: "Prefer China mirror registry (default false: direct 8-stream 1MiB chunked GHCR -> SSH delivery)"
         required: false
         default: false
         type: boolean
@@ -24,9 +24,9 @@ on:
         required: true
         type: string
       use_mirror:
-        description: "Pull from China mirror registry instead of 4-stream GHCR -> SSH delivery"
+        description: "Pull from China mirror registry when MIRROR_IMAGE is set (uncheck for 8-stream GHCR -> SSH fallback)"
         required: false
-        default: false
+        default: true
         type: boolean
       skip_smoke:
         description: "Skip post-deploy HTTPS smoke checks"
@@ -163,8 +163,8 @@ jobs:
             exit 0
           fi
 
-          # Direct delivery: pull linux/amd64 on US runner (~10s), split gzip tarball into 4 MiB chunks,
-          # upload via 4 parallel independent SSH TCP streams with per-chunk SHA-256 verification and retry.
+          # Direct fallback delivery: pull linux/amd64 on US runner (~10s), split gzip tarball into 1 MiB chunks,
+          # upload via 8 parallel independent SSH TCP streams (below default sshd MaxStartups=10) with per-chunk SHA-256 verification and retry.
           REPO_LOWER="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
           SRC_IMAGE="ghcr.io/${REPO_LOWER}:${TAG}"
           if ! docker pull --platform linux/amd64 "${SRC_IMAGE}"; then
@@ -192,17 +192,17 @@ jobs:
           t_pack="$(date +%s)"
           docker save "${LOCAL_IMAGE}" | gzip -6 > "${WORK_DIR}/image.tar.gz"
           total_bytes="$(stat -c '%s' "${WORK_DIR}/image.tar.gz")"
-          split -b 4m -d -a 3 "${WORK_DIR}/image.tar.gz" "${WORK_DIR}/part."
+          split -b 1m -d -a 3 "${WORK_DIR}/image.tar.gz" "${WORK_DIR}/part."
           rm -f "${WORK_DIR}/image.tar.gz"
           (cd "${WORK_DIR}" && sha256sum part.* > checksums.sha256)
           chunk_count="$(wc -l < "${WORK_DIR}/checksums.sha256" | tr -d ' ')"
-          echo "Packed ${LOCAL_IMAGE}: $((total_bytes / 1024)) KiB in $(( $(date +%s) - t_pack ))s (${chunk_count} x <=4MiB chunks)"
+          echo "Packed ${LOCAL_IMAGE}: $((total_bytes / 1024)) KiB in $(( $(date +%s) - t_pack ))s (${chunk_count} x <=1MiB chunks)"
 
           ssh -F ~/.ssh/deploy_config ori-target "rm -rf $(printf '%q' "${REMOTE_DIR}") && mkdir -p $(printf '%q' "${REMOTE_DIR}")"
 
           t_xfer="$(date +%s)"
           export WORK_DIR REMOTE_DIR
-          find "${WORK_DIR}" -maxdepth 1 -type f -name 'part.*' | sort | xargs -P 4 -I {} bash -euo pipefail -c '
+          find "${WORK_DIR}" -maxdepth 1 -type f -name 'part.*' | sort | xargs -P 8 -I {} bash -euo pipefail -c '
             chunk_path="$1"
             name="$(basename "${chunk_path}")"
             size_bytes="$(stat -c "%s" "${chunk_path}")"

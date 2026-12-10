@@ -21,17 +21,14 @@ jobs:
       tag: ${{ steps.info.outputs.tag }}
       primary_image: ${{ steps.info.outputs.primary_image }}
       digest: ${{ steps.build.outputs.digest }}
-      has_mirror: ${{ steps.info.outputs.has_mirror }}
-      has_mirror_auth: ${{ steps.info.outputs.has_mirror_auth }}
+      has_cnb: ${{ steps.info.outputs.has_cnb }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Prepare build metadata
         id: info
         env:
-          MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
-          MIRROR_REGISTRY: ${{ secrets.MIRROR_REGISTRY }}
-          MIRROR_USERNAME: ${{ secrets.MIRROR_USERNAME }}
-          MIRROR_PASSWORD: ${{ secrets.MIRROR_PASSWORD }}
+          CNB_REPO_URL: ${{ secrets.CNB_REPO_URL }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
           repo_lower="$(printf '%s' '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
           {
@@ -39,15 +36,10 @@ jobs:
             echo "tag=${GITHUB_REF_NAME}"
             echo "primary_image=ghcr.io/${repo_lower}"
           } >> "$GITHUB_OUTPUT"
-          if [ -n "${MIRROR_IMAGE}" ]; then
-            echo "has_mirror=true" >> "$GITHUB_OUTPUT"
+          if [ -n "${CNB_REPO_URL}" ] && [ -n "${CNB_TOKEN}" ]; then
+            echo "has_cnb=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_mirror=false" >> "$GITHUB_OUTPUT"
-          fi
-          if [ -n "${MIRROR_REGISTRY}" ] && [ -n "${MIRROR_USERNAME}" ] && [ -n "${MIRROR_PASSWORD}" ]; then
-            echo "has_mirror_auth=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_mirror_auth=false" >> "$GITHUB_OUTPUT"
+            echo "has_cnb=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Log in to GHCR
@@ -67,12 +59,12 @@ jobs:
             type=semver,pattern=v{{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
-      - name: Build and push multi-arch image
+      - name: Build and push linux/amd64 image
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -93,139 +85,82 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-  # 将国内镜像仓库同步独立为并行旁路 job（linux/amd64 单架构）：
-  # 1) 与 deploy-prod 并行执行，发版不再干等国内镜像仓库跨境推包；
-  # 2) 仅同步生产所需单架构并输出标准单架构 manifest 兼容国内个人版仓库，供人工拉取或灾备留底；
-  # 3) 跨境拥塞超时时仅输出告警，不阻断也不打红发版流水线。
-  sync-mirror:
-    name: sync-mirror
-    needs: docker-release
-    if: github.event_name == 'push' && needs.docker-release.outputs.has_mirror == 'true'
+  # 将轻量的 Git 增量与发布标签同步至腾讯云 CNB (cnb.cool)，触发国内 .cnb.yml 同云构建与生产部署；
+  # 仅传输 KB 级源码变更（约 2~5 秒），彻底规避从海外 Runner 跨太平洋推送数十 MiB 镜像。
+  sync-cnb:
+    name: sync-cnb
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    outputs:
-      synced: ${{ steps.sync.outputs.synced }}
+    timeout-minutes: 5
     permissions:
       contents: read
-      packages: read
     steps:
-      - name: Log in to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Log in to China Mirror Registry (optional)
-        id: mirror_login
-        if: needs.docker-release.outputs.has_mirror_auth == 'true'
-        continue-on-error: true
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ${{ secrets.MIRROR_REGISTRY }}
-          username: ${{ secrets.MIRROR_USERNAME }}
-          password: ${{ secrets.MIRROR_PASSWORD }}
-      - name: Sync linux/amd64 image to China Mirror Registry
-        id: sync
+          fetch-depth: 0
+      - name: Push release tag to CNB
         env:
-          PRIMARY_IMAGE: ${{ needs.docker-release.outputs.primary_image }}
-          DIGEST: ${{ needs.docker-release.outputs.digest }}
-          TAG: ${{ needs.docker-release.outputs.tag }}
-          MIRROR_IMAGE: ${{ secrets.MIRROR_IMAGE }}
-          MIRROR_LOGIN_OUTCOME: ${{ steps.mirror_login.outcome }}
+          CNB_REPO_URL: ${{ secrets.CNB_REPO_URL }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
-          warn_mirror_skipped() {
-            echo "::warning::$1 (non-blocking; deploy-prod delivers directly from GHCR)."
-            echo "synced=false" >> "$GITHUB_OUTPUT"
+          if [ -z "${CNB_REPO_URL}" ] || [ -z "${CNB_TOKEN}" ]; then
+            echo "::notice::CNB sync skipped: configure CNB_REPO_URL and CNB_TOKEN repository secrets to enable domestic CNB build & deploy."
             exit 0
-          }
-
-          if [ "${MIRROR_LOGIN_OUTCOME}" = "failure" ]; then
-            warn_mirror_skipped "China Mirror Registry login failed"
           fi
 
-          retry_cmd() {
-            local max_attempts="$1"
-            local per_attempt_timeout="$2"
-            shift 2
+          REPO_URL="$(printf '%s' "${CNB_REPO_URL}" | tr -d '[:space:]')"
+          REPO_URL="${REPO_URL%/}"
+          case "${REPO_URL}" in
+            https://*) ;;
+            *)
+              echo "Invalid CNB_REPO_URL: must start with https://" >&2
+              exit 1
+              ;;
+          esac
+          case "${REPO_URL}" in
+            *.git) ;;
+            *) REPO_URL="${REPO_URL}.git" ;;
+          esac
+
+          # 通过 Basic Auth HTTP 头传递 CNB 令牌（固定用户名 cnb），避免令牌写入 .git/config 或出现在错误日志中。
+          TOKEN_CLEAN="$(printf '%s' "${CNB_TOKEN}" | tr -d '\r\n')"
+          AUTH_B64="$(printf 'cnb:%s' "${TOKEN_CLEAN}" | base64 -w 0)"
+          echo "::add-mask::${AUTH_B64}"
+
+          retry_git_push() {
             local attempt=1
-            while [ "$attempt" -le "$max_attempts" ]; do
-              echo "Attempt ${attempt}/${max_attempts}: $*"
-              if timeout --kill-after=30s "$per_attempt_timeout" "$@"; then
+            while [ "${attempt}" -le 3 ]; do
+              if git -c "http.extraHeader=Authorization: Basic ${AUTH_B64}" push "$@"; then
                 return 0
               fi
-              if [ "$attempt" -eq "$max_attempts" ]; then
+              if [ "${attempt}" -eq 3 ]; then
                 return 1
               fi
-              sleep $((attempt * 5))
+              sleep $((attempt * 3))
               attempt=$((attempt + 1))
             done
           }
 
-          # 从多架构 OCI Index 解析精确的 linux/amd64 子清单摘要，
-          # 避免 Docker/containerd 存储驱动按多架构 Index 摘要 tag 推送时携带残缺多架构元数据。
-          AMD64_DIGEST=""
-          for attempt in 1 2 3; do
-            if raw_index="$(timeout --kill-after=15s 1m docker buildx imagetools inspect --raw "${PRIMARY_IMAGE}@${DIGEST}")"; then
-              AMD64_DIGEST="$(printf '%s' "${raw_index}" | python3 -c '
-          import json, sys
-          doc = json.load(sys.stdin)
-          for m in doc.get("manifests", []):
-              p = m.get("platform") or {}
-              if p.get("os") == "linux" and p.get("architecture") == "amd64":
-                  print(m["digest"])
-                  sys.exit(0)
-          sys.exit(1)
-          ' || true)"
-              if [ -n "${AMD64_DIGEST}" ]; then
-                break
-              fi
-            fi
-            if [ "${attempt}" -eq 3 ]; then
-              warn_mirror_skipped "Failed to resolve linux/amd64 manifest digest from ${PRIMARY_IMAGE}@${DIGEST}"
-            fi
-            sleep $((attempt * 5))
-          done
+          git show-ref --verify --quiet "refs/tags/${TAG}" \
+            || git fetch --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}"
 
-          SRC_IMAGE="${PRIMARY_IMAGE}@${AMD64_DIGEST}"
-          if ! retry_cmd 3 3m docker pull "${SRC_IMAGE}"; then
-            warn_mirror_skipped "Failed to pull ${SRC_IMAGE} from GHCR"
+          # 同步 main 分支供 CNB 镜像仓保持最新（允许覆盖镜像仓初始提交），随后推送不可变发布标签触发 .cnb.yml。
+          if git show-ref --verify --quiet refs/remotes/origin/main; then
+            retry_git_push --force "${REPO_URL}" "refs/remotes/origin/main:refs/heads/main"
           fi
-          SRC_ID="$(docker image inspect --format '{{.Id}}' "${SRC_IMAGE}")"
+          retry_git_push "${REPO_URL}" "refs/tags/${TAG}:refs/tags/${TAG}"
 
-          # 单次给足 10m 让 15 MiB 级单层在跨国低速链路上跑完，避免半途掐断重来。
-          PRIMARY_DST="${MIRROR_IMAGE}:${TAG}"
-          docker tag "${SRC_ID}" "${PRIMARY_DST}"
-          if ! retry_cmd 2 10m docker push "${PRIMARY_DST}"; then
-            warn_mirror_skipped "Timed out or failed pushing ${PRIMARY_DST} to China Mirror Registry"
-          fi
-
-          echo "synced=true" >> "$GITHUB_OUTPUT"
-
-          ALIAS_TAGS=()
-          if [ "${TAG#v}" != "${TAG}" ]; then
-            ALIAS_TAGS+=("${TAG#v}")
-          fi
-          # 仅正式语义化版本更新 latest，避免预发布 tag（如 v1.3.0-rc.1）覆盖 latest。
-          if [[ "${TAG}" != *-* ]]; then
-            ALIAS_TAGS+=("latest")
-          fi
-
-          for t in "${ALIAS_TAGS[@]}"; do
-            DST="${MIRROR_IMAGE}:${t}"
-            docker tag "${SRC_ID}" "${DST}"
-            if ! retry_cmd 2 1m docker push "${DST}"; then
-              echo "::warning::Failed to push mirror alias tag ${DST} (primary ${PRIMARY_DST} already synced)."
-            fi
-          done
-
+  # 未配置 CNB 时自动回退为 GitHub Actions 直连生产部署；已配置 CNB 时由 CNB 接管部署，避免双重发版。
   deploy-prod:
     name: deploy-prod
     needs: docker-release
     if: >-
       github.event_name == 'push' &&
-      startsWith(github.ref, 'refs/tags/v')
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.docker-release.outputs.has_cnb != 'true'
     uses: ./.github/workflows/deploy.yml
     with:
       image_tag: ${{ needs.docker-release.outputs.tag }}

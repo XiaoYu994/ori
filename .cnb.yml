@@ -1,0 +1,207 @@
+# 腾讯云云原生构建（CNB / cnb.cool）国内发布与生产部署流水线。
+# 由 GitHub Actions (.github/workflows/release.yml) 在推送 v* 标签时同步触发：
+# 1) 在国内同云完成 linux/amd64 单架构构建（复用 CNB 制品库 BuildKit 缓存与国内依赖源）；
+# 2) 推送镜像至国内仓库（优先密钥仓库配置的 MIRROR_IMAGE，留空则回退 CNB 内置制品库 docker.cnb.cool）；
+# 3) 通过 SSH 复用 scripts/deploy-prod.sh 完成迁库、原子替换 .env.prod、滚动重启、冒烟与失败自动回滚。
+#
+# 接入方式（零硬编码个人组织名）：
+# 在与本仓库相同的 CNB 组织（${CNB_GROUP_SLUG}）下创建私有密钥仓库 ori-secrets，
+# 并在 main 分支根目录放置 deploy.yml（模板与权限配置见 deploy/README.md）。
+
+v*:
+  tag_push:
+    - services:
+        - docker
+      imports:
+        - https://cnb.cool/${CNB_GROUP_SLUG}/ori-secrets/-/blob/main/deploy.yml
+      stages:
+        - name: Build and push linux/amd64 image
+          script: |
+            set -eu
+
+            TAG="${CNB_BRANCH:?CNB_BRANCH is required}"
+            case "${TAG}" in
+              *[!A-Za-z0-9._-]*)
+                echo "Invalid release tag: ${TAG}" >&2
+                exit 1
+                ;;
+            esac
+
+            COMMIT="${CNB_COMMIT:-unknown}"
+            BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            GOPROXY_ARG="${CNB_GOPROXY:-https://goproxy.cn,direct}"
+            NPM_REGISTRY_ARG="${CNB_NPM_REGISTRY:-https://registry.npmmirror.com}"
+
+            CNB_IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+            CNB_CACHE_REF="${CNB_IMAGE}:buildcache"
+
+            printf '%s' "${CNB_TOKEN:?CNB_TOKEN is required}" \
+              | docker login -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin "${CNB_DOCKER_REGISTRY}"
+
+            if [ -n "${MIRROR_REGISTRY:-}" ] && [ -n "${MIRROR_USERNAME:-}" ] && [ -n "${MIRROR_PASSWORD:-}" ]; then
+              printf '%s' "${MIRROR_PASSWORD}" \
+                | docker login -u "${MIRROR_USERNAME}" --password-stdin "${MIRROR_REGISTRY}"
+            fi
+
+            docker buildx inspect ori-builder >/dev/null 2>&1 \
+              || docker buildx create --name ori-builder --driver docker-container --use
+            docker buildx use ori-builder
+
+            # 显式附加 image-manifest=true,oci-mediatypes=true 适配 CNB 制品库缓存清单格式；
+            # 使用单架构 --load 产出标准 Docker schema 2 镜像，确保兼容腾讯云 TCR 个人版。
+            docker buildx build \
+              --platform linux/amd64 \
+              --provenance=false \
+              --sbom=false \
+              --cache-from "type=registry,ref=${CNB_CACHE_REF}" \
+              --cache-to "type=registry,ref=${CNB_CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true" \
+              --build-arg "VERSION=${TAG}" \
+              --build-arg "COMMIT=${COMMIT}" \
+              --build-arg "BUILD_TIME=${BUILD_TIME}" \
+              --build-arg "GOPROXY=${GOPROXY_ARG}" \
+              --build-arg "NPM_REGISTRY=${NPM_REGISTRY_ARG}" \
+              --label "org.opencontainers.image.version=${TAG}" \
+              --label "org.opencontainers.image.revision=${COMMIT}" \
+              --label "org.opencontainers.image.created=${BUILD_TIME}" \
+              -t "${CNB_IMAGE}:${TAG}" \
+              --load \
+              .
+
+            retry_push() {
+              ref="$1"
+              attempt=1
+              while [ "${attempt}" -le 3 ]; do
+                if docker push "${ref}"; then
+                  return 0
+                fi
+                if [ "${attempt}" -eq 3 ]; then
+                  return 1
+                fi
+                sleep $((attempt * 3))
+                attempt=$((attempt + 1))
+              done
+            }
+
+            push_repo_tags() {
+              repo="$1"
+              if [ "${repo}" != "${CNB_IMAGE}" ]; then
+                docker tag "${CNB_IMAGE}:${TAG}" "${repo}:${TAG}"
+              fi
+              retry_push "${repo}:${TAG}"
+
+              tag_no_v="${TAG#v}"
+              if [ "${tag_no_v}" != "${TAG}" ]; then
+                docker tag "${CNB_IMAGE}:${TAG}" "${repo}:${tag_no_v}"
+                retry_push "${repo}:${tag_no_v}" || echo "WARN: failed to push alias ${repo}:${tag_no_v}" >&2
+              fi
+
+              # 仅正式语义化版本更新 latest，避免预发布 tag（如 v1.5.0-rc.1）覆盖 latest。
+              case "${TAG}" in
+                *-*) ;;
+                *)
+                  docker tag "${CNB_IMAGE}:${TAG}" "${repo}:latest"
+                  retry_push "${repo}:latest" || echo "WARN: failed to push alias ${repo}:latest" >&2
+                  ;;
+              esac
+            }
+
+            push_repo_tags "${CNB_IMAGE}"
+            if [ -n "${MIRROR_IMAGE:-}" ]; then
+              push_repo_tags "${MIRROR_IMAGE}"
+            fi
+
+        - name: Deploy production via SSH
+          script: |
+            set -eu
+
+            if [ -z "${DEPLOY_HOST:-}" ] || [ -z "${DEPLOY_SSH_KEY:-}" ]; then
+              echo "Production deploy skipped: configure DEPLOY_HOST and DEPLOY_SSH_KEY in ori-secrets/deploy.yml."
+              exit 0
+            fi
+
+            TAG="${CNB_BRANCH:?CNB_BRANCH is required}"
+            case "${TAG}" in
+              *[!A-Za-z0-9._-]*)
+                echo "Invalid release tag: ${TAG}" >&2
+                exit 1
+                ;;
+            esac
+
+            port="${DEPLOY_PORT:-22}"
+            case "${port}" in
+              ''|*[!0-9]*)
+                echo "Invalid DEPLOY_PORT: ${port}" >&2
+                exit 1
+                ;;
+            esac
+            user="${DEPLOY_USER:-ubuntu}"
+            deploy_dir="${DEPLOY_DIR:-/opt/ori/deploy/prod}"
+
+            if ! command -v ssh >/dev/null 2>&1; then
+              if command -v apt-get >/dev/null 2>&1; then
+                apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-client >/dev/null
+              elif command -v apk >/dev/null 2>&1; then
+                apk add --no-cache openssh-client >/dev/null
+              else
+                echo "ssh client not found and no supported package manager available" >&2
+                exit 1
+              fi
+            fi
+
+            shell_quote() {
+              printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+            }
+
+            mkdir -p "${HOME}/.ssh"
+            chmod 700 "${HOME}/.ssh"
+            cleanup_ssh() {
+              rm -f "${HOME}/.ssh/deploy_key" "${HOME}/.ssh/deploy_known_hosts" "${HOME}/.ssh/deploy_config"
+            }
+            trap cleanup_ssh EXIT
+
+            printf '%s\n' "${DEPLOY_SSH_KEY}" > "${HOME}/.ssh/deploy_key"
+            chmod 600 "${HOME}/.ssh/deploy_key"
+
+            {
+              echo "Host ori-target"
+              echo "  HostName ${DEPLOY_HOST}"
+              echo "  User ${user}"
+              echo "  Port ${port}"
+              echo "  IdentityFile ${HOME}/.ssh/deploy_key"
+              echo "  IdentitiesOnly yes"
+              echo "  BatchMode yes"
+              echo "  ConnectTimeout 15"
+              echo "  ServerAliveInterval 15"
+              echo "  ServerAliveCountMax 4"
+              if [ -n "${DEPLOY_SSH_KNOWN_HOSTS:-}" ]; then
+                printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${HOME}/.ssh/deploy_known_hosts"
+                chmod 600 "${HOME}/.ssh/deploy_known_hosts"
+                echo "  StrictHostKeyChecking yes"
+                echo "  UserKnownHostsFile ${HOME}/.ssh/deploy_known_hosts"
+              else
+                echo "  StrictHostKeyChecking accept-new"
+              fi
+            } > "${HOME}/.ssh/deploy_config"
+            chmod 600 "${HOME}/.ssh/deploy_config"
+
+            if [ -n "${MIRROR_IMAGE:-}" ]; then
+              TARGET_IMAGE="${MIRROR_IMAGE}:${TAG}"
+              if [ -n "${MIRROR_REGISTRY:-}" ] && [ -n "${MIRROR_USERNAME:-}" ] && [ -n "${MIRROR_PASSWORD:-}" ]; then
+                printf '%s' "${MIRROR_PASSWORD}" \
+                  | ssh -F "${HOME}/.ssh/deploy_config" ori-target \
+                      "docker login --username $(shell_quote "${MIRROR_USERNAME}") --password-stdin $(shell_quote "${MIRROR_REGISTRY}")"
+              fi
+            else
+              TARGET_IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}:${TAG}"
+              printf '%s' "${CNB_TOKEN:?CNB_TOKEN is required}" \
+                | ssh -F "${HOME}/.ssh/deploy_config" ori-target \
+                    "docker login --username $(shell_quote "${CNB_TOKEN_USER_NAME:-cnb}") --password-stdin $(shell_quote "${CNB_DOCKER_REGISTRY}")"
+            fi
+
+            ssh -F "${HOME}/.ssh/deploy_config" ori-target \
+              "bash -s -- --image $(shell_quote "${TARGET_IMAGE}") --deploy-dir $(shell_quote "${deploy_dir}") --pull" \
+              < scripts/deploy-prod.sh
+
+      endStages:
+        - name: Cleanup SSH credentials
+          script: rm -f "${HOME}/.ssh/deploy_key" "${HOME}/.ssh/deploy_known_hosts" "${HOME}/.ssh/deploy_config"

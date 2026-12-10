@@ -10,7 +10,9 @@ FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS web-build
 
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
-RUN pnpm_spec=$(node -p 'require("./package.json").packageManager.split("+")[0]') \
+ARG NPM_REGISTRY=
+RUN if [ -n "${NPM_REGISTRY}" ]; then export npm_config_registry="${NPM_REGISTRY}"; fi \
+    && pnpm_spec=$(node -p 'require("./package.json").packageManager.split("+")[0]') \
     && npm install -g "${pnpm_spec}" \
     && CI=true pnpm install --frozen-lockfile
 COPY web/ ./
@@ -24,7 +26,9 @@ RUN apk add --no-cache ca-certificates
 
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+ARG GOPROXY=
+RUN if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi \
+    && go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY migrations ./migrations

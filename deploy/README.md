@@ -1,8 +1,8 @@
-<!-- last-reviewed: 2026-12-08 -->
+<!-- last-reviewed: 2026-12-09 -->
 
 # 生产部署与云原生运维指南
 
-本目录存放 Ori 的生产部署编排、边缘网关、Prometheus 告警规则与 Grafana 可观测性看板。镜像由 [.github/workflows/release.yml](../.github/workflows/release.yml) 按多架构（`linux/amd64`、`linux/arm64`）构建并附带 SLSA provenance 签名，最终运行阶段基于无 OS 包的 `scratch` 非 root（UID `65532:65532`）镜像，内含静态编译的 `redirector`、`console`（内置 `console healthcheck` 供 Compose 探活替代 `wget`）、`migrate`（内嵌 `migrations/*.sql`）、CA 根证书及预构建的前端控制台静态产物（`/srv/web`，生产配置默认启用）。
+本目录存放 Ori 的生产部署编排、边缘网关、Prometheus 告警规则与 Grafana 可观测性看板。镜像由 [.github/workflows/release.yml](../.github/workflows/release.yml)（海外 GHCR + SLSA provenance）与 [.cnb.yml](../.cnb.yml)（国内腾讯云 CNB 同云构建与发布）按生产架构 `linux/amd64` 构建，最终运行阶段基于无 OS 包的 `scratch` 非 root（UID `65532:65532`）镜像，内含静态编译的 `redirector`、`console`（内置 `console healthcheck` 供 Compose 探活替代 `wget`）、`migrate`（内嵌 `migrations/*.sql`）、CA 根证书及预构建的前端控制台静态产物（`/srv/web`，生产配置默认启用）。
 
 ## 目录地图
 
@@ -219,16 +219,49 @@
 
 ---
 
-## 自动发布 CD（GitHub Actions）与一键回滚
+## 自动发布 CD（CNB 国内云原生构建 + GitHub Actions）与一键回滚
 
-项目已通过 [.github/workflows/release.yml](../.github/workflows/release.yml)、[.github/workflows/deploy.yml](../.github/workflows/deploy.yml) 与 [scripts/deploy-prod.sh](../scripts/deploy-prod.sh) 接入标准化不可变镜像自动发布（服务器无需安装 Jenkins 或 Go/Node 环境）：
+项目以 GitHub 为唯一源码事实源，结合 [.cnb.yml](../.cnb.yml)、[.github/workflows/release.yml](../.github/workflows/release.yml)、[.github/workflows/deploy.yml](../.github/workflows/deploy.yml) 与 [scripts/deploy-prod.sh](../scripts/deploy-prod.sh) 实现**国内零成本同云构建与不可变镜像滚动发布**（目标服务器无需安装 Jenkins 或 Go/Node 环境）：
 
-1. **自动发版流程**：推送语义化标签（如 `git push origin main v1.0.2`）→ `docker-release` 构建多架构不可变镜像并推送 GHCR 与签发 provenance → 并行触发两条下游：
-   - **`deploy-prod`（主路径，不等待国内镜像）**：海外 Runner 从 GHCR 拉取 `linux/amd64` 镜像，经 `gzip` 切为 4 MiB 分块并开 **4 路独立 SSH 并发传包**（单块独立 SHA-256 校验与重试，规避跨太平洋单 TCP 拥塞）→ 目标机校验合并 `docker load` → 先独立执行 `migrate up`（失败即止，不动在跑业务容器）→ 原子更新 `.env.prod` 中 `ORI_IMAGE` → `--no-deps` 仅重建 `redirector`/`console`/`worker` 并等待 `/readyz` 就绪 → 自动冒烟验证 HTTPS `/api/v1/capabilities`、`/` 与 `/metrics` `404` 隔离；**任意一步失败自动回滚到上一版本镜像并打印健康检查诊断输出**。
-   - **`sync-mirror`（可选旁路）**：并行将 `linux/amd64` 单架构镜像同步至国内加速仓库留底（失败仅发告警，不阻塞也不打红发版）。
-   > 注意：`scripts/deploy-prod.sh` 只替换 `.env.prod` 中的 `ORI_IMAGE`，不会覆盖服务器手工维护的 `docker-compose.prod.yml`、`Caddyfile` 与 `config.prod.yaml`。若版本包含编排探活或配置变更（如从 `wget` 切到 `console healthcheck`），需先同步服务器对应文件再触发自动部署。
-2. **手动发布或回滚**：在 GitHub Actions 运行 **Deploy Production**（`workflow_dispatch`），填入目标版本号（例如回滚到 `v1.0.1` 或 `1.0.1`）即可触发同一套迁移/切流/冒烟流水线；默认走 4 路分块 GHCR → SSH 直传（如需改从国内镜像仓库拉取，勾选 `use_mirror` 即可）。
-3. **GitHub 密钥配置**：
-   - **`production` Environment secrets**（部署密钥）：`DEPLOY_HOST`（服务器 IP）、`DEPLOY_USER`（如 `ubuntu`）、`DEPLOY_SSH_KEY`（专用部署私钥）；可选 `DEPLOY_PORT`（默认 `22`）、`DEPLOY_DIR`（默认 `/opt/ori/deploy/prod`）、`DEPLOY_SSH_KNOWN_HOSTS`（推荐填 `ssh-keyscan` 公钥以严格校验主机指纹）。
-   - **Repository secrets**（可选国内镜像旁路同步；须配在仓库级 Secrets）：`MIRROR_REGISTRY`、`MIRROR_IMAGE`、`MIRROR_USERNAME`、`MIRROR_PASSWORD`；配置后由并行 `sync-mirror` 备份至国内仓库，未配置或同步超时均不影响 `deploy-prod`。
+1. **推荐主路径（腾讯云 CNB `cnb.cool` 国内同云构建，零跨国传包）**：
+   - 本地正常推送语义化标签（如 `git push origin main v1.5.0`）→ GitHub Actions 并行执行两条流水线：
+     - `docker-release`：构建 `linux/amd64` 镜像推送 GHCR 并签发 SLSA provenance 留底；
+     - `sync-cnb`：约 2~5 秒内仅将轻量 Git 源码增量与 `v*` 标签同步到 CNB（不跨国传输镜像包），自动跳过 GitHub 侧 `deploy-prod` 避免双重部署。
+   - CNB 收到 `v*` 标签后触发 [.cnb.yml](../.cnb.yml)：使用国内依赖源（`goproxy.cn` + `npmmirror.com`）与 CNB 制品库 BuildKit 远程缓存（`:buildcache`）快速构建 `linux/amd64` 标准镜像 → 推送至国内仓库（优先密钥仓库中的 `MIRROR_IMAGE` 腾讯云 TCR；留空则自动回退 CNB 内置制品库 `docker.cnb.cool`）→ SSH 触发 `scripts/deploy-prod.sh --pull`（国内同云秒级拉镜像 → 先执行 `migrate up` → 原子更新 `.env.prod` 中 `ORI_IMAGE` → `--no-deps` 仅重建 `redirector`/`console`/`worker` 并等 `/readyz` 就绪 → HTTPS 公网冒烟 → **任意一步失败自动回滚到上一版本并打印诊断输出**）。
+   > 注意：`scripts/deploy-prod.sh` 只替换 `.env.prod` 中的 `ORI_IMAGE`，不会覆盖服务器手工维护的 `docker-compose.prod.yml`、`Caddyfile` 与 `config.prod.yaml`。若版本包含编排探活或配置变更，需先同步服务器对应文件再触发自动部署。
+
+2. **CNB 一次性接入（3 步，零额外费用）**：
+   - **步骤 A（建代码镜像仓与密钥仓）**：登录 `https://cnb.cool`，在你的组织 `<org>` 下创建两个仓库：镜像代码仓库 `ori` 与私有**密钥仓库** `ori-secrets`（`.cnb.yml` 通过 `${CNB_GROUP_SLUG}` 自动指向同组织下的 `ori-secrets/deploy.yml`，无需修改 `.cnb.yml`）。
+   - **步骤 B（写入 `ori-secrets` 根目录的 `deploy.yml`）**：
+     ```yaml
+     allow_slugs:
+       - <你的CNB组织名>/ori
+     allow_events:
+       - tag_push
+
+     # 生产服务器 SSH 部署凭据（必填；与 GitHub production Environment Secrets 同名）
+     DEPLOY_HOST: "你的服务器公网IP"
+     DEPLOY_USER: "ubuntu"
+     DEPLOY_PORT: "22"
+     DEPLOY_DIR: "/opt/ori/deploy/prod"
+     DEPLOY_SSH_KNOWN_HOSTS: ""
+     DEPLOY_SSH_KEY: |
+       -----BEGIN OPENSSH PRIVATE KEY-----
+       ...
+       -----END OPENSSH PRIVATE KEY-----
+
+     # 可选：腾讯云 TCR 个人版仓库（推荐填写，便于后续手工秒级回滚；留空则自动使用 CNB 内置制品库 docker.cnb.cool）
+     MIRROR_REGISTRY: "ccr.ccs.tencentyun.com"
+     MIRROR_IMAGE: "ccr.ccs.tencentyun.com/<命名空间>/ori"
+     MIRROR_USERNAME: "你的TCR用户名"
+     MIRROR_PASSWORD: "你的TCR密码"
+     ```
+   - **步骤 C（配置 GitHub Repository Secrets）**：在 `cnb.cool` 个人设置生成具备代码库读写权限的访问令牌（Token），在 GitHub 仓库级 Secrets 添加：
+     - `CNB_REPO_URL`：`https://cnb.cool/<你的CNB组织名>/ori.git`
+     - `CNB_TOKEN`：刚生成的 CNB 访问令牌
+
+3. **未接入 CNB 时的回退路径与一键回滚**：
+   - **未配置 `CNB_REPO_URL` / `CNB_TOKEN` 时**：GitHub Actions 在 `docker-release` 完成后自动回退 `deploy-prod`（`.github/workflows/deploy.yml`），从 GHCR 拉取 `linux/amd64` 镜像切为 `1 MiB` 分块并开 **8 路并发独立 SSH 传包**（单块独立 SHA-256 校验与重试），部署到 `production` Environment 配置的服务器（需配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`，可选 `DEPLOY_PORT`、`DEPLOY_DIR`、`DEPLOY_SSH_KNOWN_HOSTS`）。
+   - **手动发布或一键回滚**：在 GitHub Actions 运行 **Deploy Production**（`workflow_dispatch`），填入历史版本号（如 `v1.4.5`）即可复用同一套迁移/切流/冒烟流水线；默认 `use_mirror: true` 直接让国内服务器从腾讯云 TCR 秒级拉取（需仓库级配置 `MIRROR_*` Secrets；未配置或取消勾选则自动回退 8 路分块 GHCR → SSH 直传）。也可直接在 CNB 对应历史 Tag 的流水线点击重跑。
+
 4. **回滚数据库兼容提醒**：数据库迁移请严格遵循 **Expand & Contract（先扩后缩）**——新增字段先允许为空或设默认值、先发新版本再清理旧列/旧枚举，确保回滚到前一版本镜像时旧代码仍可兼容当前库表结构。
