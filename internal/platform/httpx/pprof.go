@@ -265,7 +265,7 @@ func StartDebugServer(addr string, logger *slog.Logger, level *slog.LevelVar) (b
 	})
 	srv := &http.Server{
 		Handler:           handler,
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		MaxHeaderBytes:    defaultMaxHeaderBytes,
 	}

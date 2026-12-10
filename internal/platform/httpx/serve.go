@@ -68,7 +68,7 @@ func serve(
 	readWriteTimeout := cfg.RequestTimeout + readWriteMargin
 	httpSrv := &http.Server{
 		Handler:           handler,
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		ReadTimeout:       readWriteTimeout,
 		WriteTimeout:      readWriteTimeout,
@@ -142,7 +142,7 @@ func StartOpsServer(addr string, handler http.Handler, logger *slog.Logger) (bou
 	}
 	httpSrv := &http.Server{
 		Handler:           handler,
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,

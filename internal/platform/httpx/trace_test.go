@@ -258,3 +258,29 @@ func TestObserveEndsNonRecordingSpanWhenAccessLogEmitted(t *testing.T) {
 		t.Fatalf("non-recording span SetAttributes calls = %d, want 0", got)
 	}
 }
+
+func TestObserveMarksSpanErrorOnCommittedHeaderPanic(t *testing.T) {
+	exp := setupHTTPTestTracer(t)
+
+	srv := newTestServer()
+	handler := srv.Handler(func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /stream-boom", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("head"))
+			panic("stream boom")
+		})
+	})
+
+	func() {
+		defer func() { _ = recover() }()
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/stream-boom", nil))
+	}()
+
+	spans := exp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("spans = %d, want 1", len(spans))
+	}
+	if spans[0].Status.Code != codes.Error || spans[0].Status.Description != "panic" {
+		t.Errorf("span status = (%v, %q), want (Error, panic)", spans[0].Status.Code, spans[0].Status.Description)
+	}
+}

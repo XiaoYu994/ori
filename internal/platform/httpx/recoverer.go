@@ -50,20 +50,40 @@ func recoverer(logger *slog.Logger) middleware {
 				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(rec)
 				}
+				ctx := r.Context()
 				panicErr := fmt.Errorf("panic: %v", rec)
-				logx.MarkPanicLogged(r.Context())
-				logx.SetOp(r.Context(), "panic")
-				logx.SetErrorCode(r.Context(), CodeInternalError)
-				logx.SetErrorCause(r.Context(), panicErr)
-				span := trace.SpanFromContext(r.Context())
+				logx.MarkPanicLogged(ctx)
+				logx.SetOp(ctx, "panic")
+				logx.SetErrorCode(ctx, CodeInternalError)
+				logx.SetErrorCause(ctx, panicErr)
+				span := trace.SpanFromContext(ctx)
 				span.RecordError(panicErr)
 				span.SetStatus(codes.Error, panicErr.Error())
-				logger.ErrorContext(r.Context(), "panic",
+				attrs := make([]any, 0, 16)
+				attrs = append(attrs,
 					"err", rec,
 					"method", r.Method,
 					"path", r.URL.Path,
-					"stack", string(debug.Stack()),
 				)
+				// 内层鉴权/路由写入的新 ctx 不回传到外层 recoverer，从 RequestEvent 快照补齐租户、主体与动作维度，
+				// 使单条带堆栈的 ERROR panic 日志即可直接定界，无需二次按 request_id 联查。
+				if ev := logx.RequestEventFrom(ctx); ev != nil {
+					snap := ev.Snapshot()
+					if snap.TenantID > 0 && logx.TenantIDFrom(ctx) == 0 {
+						attrs = append(attrs, "tenant_id", snap.TenantID)
+					}
+					if actor := logx.FormatActor(snap.ActorKind, snap.ActorID); actor != "" && logx.ActorFrom(ctx) == "" {
+						attrs = append(attrs, "actor", actor)
+					}
+					if snap.Action != "" {
+						attrs = append(attrs, "action", snap.Action)
+					}
+					if snap.Resource != "" {
+						attrs = append(attrs, "resource", snap.Resource)
+					}
+				}
+				attrs = append(attrs, "stack", string(debug.Stack()))
+				logger.ErrorContext(ctx, "panic", attrs...)
 				// 若响应头已提交（如流式响应或已写部分正文），严禁向半截 200 正文追加 JSON 错误体，
 				// 直接抛出 http.ErrAbortHandler 让 net/http 中止底层连接/发 RST_STREAM。
 				if responseHeaderCommitted(w) {

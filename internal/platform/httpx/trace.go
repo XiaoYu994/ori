@@ -82,7 +82,7 @@ func finishRequestSpan(span trace.Span, status, bytesWritten int, snap logx.Requ
 	}
 	span.SetAttributes(attrs...)
 
-	if status >= http.StatusInternalServerError {
+	if status >= http.StatusInternalServerError || snap.PanicLogged {
 		desc := snap.ErrorCode
 		if snap.PanicLogged {
 			desc = "panic"

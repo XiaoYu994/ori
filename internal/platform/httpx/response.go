@@ -22,13 +22,22 @@ func IsClientGone(logger *slog.Logger, r *http.Request) bool {
 
 // WriteJSON 先将 v 编码到内存再写入响应，避免写出一半状态码后才编码失败，并统一附加 X-Content-Type-Options: nosniff。
 func WriteJSON(logger *slog.Logger, ctx context.Context, w http.ResponseWriter, status int, v any) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	/*
 		先编码到内存，成功后再写响应。直接 Encoder.Encode 会在状态码已经发出后才可能失败，客户端只能收到半截 body。
 		ctx 只负责把 request_id 带进日志，不用它取消已经开始的写出。
 	*/
 	data, err := json.Marshal(v)
 	if err != nil {
-		logger.ErrorContext(ctx, "marshal JSON response", "err", err)
+		if logx.RequestEventFrom(ctx) != nil {
+			logx.SetOp(ctx, "marshal JSON response")
+			logx.SetErrorCode(ctx, CodeInternalError)
+			logx.SetErrorCause(ctx, err)
+		} else {
+			logger.ErrorContext(ctx, "marshal JSON response", "err", err)
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusInternalServerError)

@@ -66,7 +66,7 @@ func (a accessLogger) prepare(
 	ev *logx.RequestEvent,
 ) (level slog.Level, slow bool, emittedSampleRate float64, ok bool) {
 	slow = !probe && !stream && dur >= a.opts.SlowThreshold
-	panicLogged := status >= http.StatusInternalServerError && ev.PanicLogged()
+	panicLogged := ev.PanicLogged()
 	level = a.classifyLevel(probe, status, slow, panicLogged)
 
 	if !probe && level == slog.LevelInfo && !slow && status < http.StatusInternalServerError {
@@ -182,14 +182,18 @@ func (a accessLogger) classifyLevel(probe bool, status int, slow, panicLogged bo
 		// 非 2xx 探针保留 Info：真实依赖故障已由 handleReadyz 记 Warn，draining/canceled 探针不误报 Warn。
 		return slog.LevelInfo
 	}
+	if panicLogged {
+		// recoverer 已单独记录带堆栈的 ERROR 日志；无论响应头是否已提交（如流式半截 panic 时 status=200）还是 500，
+		// 外层均以 Warn 保留完整请求摘要，避免单次 panic 误计成两条 ERROR 或被降为 Info 采样丢弃。
+		return slog.LevelWarn
+	}
 	switch {
 	case status >= http.StatusInternalServerError:
-		// recoverer 已单独记录带堆栈的 ERROR 日志，此处降为 Warn 保留完整请求摘要且避免把一次 panic 误计成两条 ERROR。
-		if panicLogged {
-			return slog.LevelWarn
-		}
 		return slog.LevelError
 	case status == statusClientClosedRequest:
+		if slow {
+			return slog.LevelWarn
+		}
 		return slog.LevelInfo
 	case status == http.StatusNotFound && a.opts.Treat404AsInfo:
 		if slow {

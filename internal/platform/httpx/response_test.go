@@ -104,3 +104,12 @@ func TestIsClientGone(t *testing.T) {
 		t.Error("deadline exceeded reported as client canceled")
 	}
 }
+
+func TestWriteJSONHandlesNilLoggerOnMarshalAndWriteError(t *testing.T) {
+	rec := httptest.NewRecorder()
+	WriteJSON(nil, context.Background(), rec, http.StatusOK, make(chan int))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("marshal error status = %d, want 500", rec.Code)
+	}
+	WriteJSON(nil, context.Background(), &failingWriter{err: errors.New("write boom")}, http.StatusOK, map[string]bool{"ok": true})
+}

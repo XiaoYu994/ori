@@ -795,9 +795,9 @@ func (r *Reader) SetDomainVerified(ctx context.Context, host string, verified bo
 	pubCmd := pipe.Publish(writeCtx, invalidationChannel, domainInvPrefix+host)
 	_, _ = pipe.Exec(writeCtx)
 	if setCmd.Err() != nil {
-		r.warnWriteCache(writeCtx, "set domain verified cache", domainVerifiedRedisKey(host), setCmd.Err())
+		r.warnCache(writeCtx, "set domain verified cache", domainVerifiedRedisKey(host), setCmd.Err())
 	} else if pubCmd.Err() != nil {
-		r.warnWriteCache(writeCtx, "publish domain l1 invalidation", domainVerifiedRedisKey(host), pubCmd.Err())
+		r.warnCache(writeCtx, "publish domain l1 invalidation", domainVerifiedRedisKey(host), pubCmd.Err())
 	}
 	if r.l1 != nil {
 		r.l1.invalidateDomain(host, invReasonLocalWrite)
@@ -832,7 +832,7 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 		data, ttl, _, ok, prepErr := prepareWritePayload(item.val, writeOverwrite)
 		if prepErr != nil {
 			r.writes.WithLabelValues(writeError).Inc()
-			r.warnWriteCache(writeCtx, opLabel+" prepare cache", item.key, prepErr)
+			r.warnCache(writeCtx, opLabel+" prepare cache", item.key, prepErr)
 			continue
 		}
 		if !ok {
@@ -881,17 +881,17 @@ func (r *Reader) writePipeline(ctx context.Context, items []pipelineCacheItem, o
 		}
 	}
 	if pubCmd != nil && pubCmd.Err() != nil && failedCount == 0 {
-		r.warnWriteCache(writeCtx, opLabel+" publish l1 invalidation", queued[0].key, pubCmd.Err())
+		r.warnCache(writeCtx, opLabel+" publish l1 invalidation", queued[0].key, pubCmd.Err())
 	}
 
 	if failedCount > 0 {
 		r.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
-		r.warnWriteCache(writeCtx, fmt.Sprintf("%s write cache (%d/%d failed)", opLabel, failedCount, len(queued)), firstKey, firstErr)
+		r.warnCache(writeCtx, fmt.Sprintf("%s write cache (%d/%d failed)", opLabel, failedCount, len(queued)), firstKey, firstErr)
 		return
 	}
 	if pipeErr != nil && !errors.Is(pipeErr, redis.Nil) {
 		r.duration.WithLabelValues(operationSet, writeError).Observe(elapsed)
-		r.warnWriteCache(writeCtx, opLabel+" write cache", queued[0].key, pipeErr)
+		r.warnCache(writeCtx, opLabel+" write cache", queued[0].key, pipeErr)
 		return
 	}
 	r.duration.WithLabelValues(operationSet, writeSuccess).Observe(elapsed)
@@ -1031,6 +1031,7 @@ func (r *Reader) readCache(ctx context.Context, key, host, code string, traceOn 
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 		}
+		r.warnCache(ctx, "read cache", key, err)
 		r.finishReadCache(start, resultFallback, span)
 		return nil, resultFallback
 	}
@@ -1060,6 +1061,7 @@ func (r *Reader) readDomainCache(ctx context.Context, key string) (verified bool
 		r.finishReadCache(start, resultSkipped, nil)
 		return false, resultSkipped
 	default:
+		r.warnCache(ctx, "read domain cache", key, err)
 		r.finishReadCache(start, resultFallback, nil)
 		return false, resultFallback
 	}
@@ -1128,11 +1130,11 @@ func (r *Reader) writeCommittedResult(ctx context.Context, key, invTok string, l
 // writeCacheBestEffort 写失败只记日志和指标，调用方不受影响。
 func (r *Reader) writeCacheBestEffort(ctx context.Context, key, invTok string, l *link.Link, mode writeMode) {
 	if err := r.writeCache(ctx, key, invTok, l, mode); err != nil {
-		r.warnWriteCache(ctx, "write cache", key, err)
+		r.warnCache(ctx, "write cache", key, err)
 	}
 }
 
-func (r *Reader) warnWriteCache(ctx context.Context, msg, key string, err error) {
+func (r *Reader) warnCache(ctx context.Context, msg, key string, err error) {
 	allowed, suppressed := r.warnThrottle.Allow()
 	if !allowed {
 		return
@@ -1239,7 +1241,7 @@ func (r *Reader) writeCache(ctx context.Context, key, invTok string, l *link.Lin
 		written = setErr == nil
 		if setErr == nil {
 			if pubCmd != nil && pubCmd.Err() != nil {
-				r.warnWriteCache(writeCtx, "publish l1 invalidation", key, pubCmd.Err())
+				r.warnCache(writeCtx, "publish l1 invalidation", key, pubCmd.Err())
 			}
 			if r.l1 != nil && invTok != "" {
 				r.l1.invalidateToken(invTok, invReasonLocalWrite)

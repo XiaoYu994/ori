@@ -552,4 +552,107 @@ func TestHandleStoreErrorSingleErrorLogAndPanicNotDoubleError(t *testing.T) {
 			t.Fatalf("errorCount=%d sawPanic=%v sawAccess=%v entries=%+v", errorCount, sawPanic, sawAccess, entries)
 		}
 	})
+
+	t.Run("slow 499 client cancel promoted to WARN and retained under sampling", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+			srv := New(logger, 5*time.Second, newTestRegistry())
+			srv.SetAccessLog(AccessLogOptions{
+				SampleRate:    0,
+				SlowThreshold: 2 * time.Millisecond,
+			})
+			handler := srv.Handler(func(mux *http.ServeMux) {
+				mux.HandleFunc("GET /slow-cancel", func(_ http.ResponseWriter, r *http.Request) {
+					time.Sleep(5 * time.Millisecond)
+					_ = r.Context().Err()
+				})
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() {
+				time.Sleep(4 * time.Millisecond)
+				cancel()
+			}()
+			req := httptest.NewRequest(http.MethodGet, "/slow-cancel", nil).WithContext(ctx)
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			entry := oneLogEntry(t, &buf)
+			if entry["level"] != "WARN" || logStatus(t, entry) != statusClientClosedRequest || entry["slow"] != true {
+				t.Errorf("slow 499 log = %+v, want WARN status=499 slow=true", entry)
+			}
+		})
+	})
+
+	t.Run("committed-header panic logs tenant and action on ERROR panic and WARN canonical log", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := New(logger, 5*time.Second, newTestRegistry())
+		srv.SetAccessLog(AccessLogOptions{SampleRate: 0, SlowThreshold: time.Hour})
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /stream-panic", func(w http.ResponseWriter, r *http.Request) {
+				logx.SetActor(r.Context(), 19, "user", 7)
+				logx.SetAction(r.Context(), "audit.export")
+				logx.SetResource(r.Context(), "audit", "tenant-19")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("partial"))
+				panic("stream exploded")
+			})
+		})
+
+		var caught any
+		func() {
+			defer func() { caught = recover() }()
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/stream-panic", nil))
+		}()
+		err, ok := caught.(error)
+		if !ok || !errors.Is(err, http.ErrAbortHandler) {
+			t.Fatalf("recover() = %v, want http.ErrAbortHandler", caught)
+		}
+
+		entries := logEntries(t, &buf)
+		if len(entries) != 2 {
+			t.Fatalf("entries = %d, want 2:\n%s", len(entries), buf.String())
+		}
+		var panicLog, accessLog map[string]any
+		for _, e := range entries {
+			switch e["msg"] {
+			case "panic":
+				panicLog = e
+			case "request":
+				accessLog = e
+			}
+		}
+		if panicLog == nil || panicLog["level"] != "ERROR" ||
+			panicLog["tenant_id"] != float64(19) || panicLog["actor"] != "user:7" ||
+			panicLog["action"] != "audit.export" || panicLog["resource"] != "audit:tenant-19" {
+			t.Errorf("panic log = %+v, want ERROR with tenant_id/actor/action/resource", panicLog)
+		}
+		if accessLog == nil || accessLog["level"] != "WARN" || accessLog["panic"] != true || logStatus(t, accessLog) != http.StatusOK {
+			t.Errorf("access log after committed panic = %+v, want WARN panic=true status=200", accessLog)
+		}
+	})
+
+	t.Run("WriteJSON marshal failure emits single ERROR canonical log line", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := New(logger, 5*time.Second, newTestRegistry())
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /bad-json", func(w http.ResponseWriter, r *http.Request) {
+				WriteJSON(srv.Logger(), r.Context(), w, http.StatusOK, make(chan int))
+			})
+		})
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/bad-json", nil))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+
+		entry := oneLogEntry(t, &buf)
+		if entry["level"] != "ERROR" || entry["msg"] != "request" ||
+			entry["op"] != "marshal JSON response" || entry["err_code"] != CodeInternalError || entry["err"] == nil {
+			t.Errorf("marshal failure canonical log = %+v", entry)
+		}
+	})
 }

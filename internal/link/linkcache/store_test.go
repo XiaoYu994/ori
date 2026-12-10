@@ -1,10 +1,13 @@
 package linkcache
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -1237,5 +1240,65 @@ func TestDeleteTargetsRemovesCacheWithoutNegativeEntry(t *testing.T) {
 		if _, err := rdb.Get(ctx, linkRedisKey("", c)).Result(); !errors.Is(err, redis.Nil) {
 			t.Fatalf("Get(%s) after DeleteTargets = %v, want redis.Nil", c, err)
 		}
+	}
+}
+
+func TestReadCacheLogsThrottledWarnOnRedisErrorAndSilentOnCancel(t *testing.T) {
+	dialErr := errors.New("redis connection refused")
+	rdb := redis.NewClient(&redis.Options{
+		Addr:       "127.0.0.1:0",
+		MaxRetries: -1,
+		Dialer: func(context.Context, string, string) (net.Conn, error) {
+			return nil, dialErr
+		},
+	})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	var buf bytes.Buffer
+	logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+	next := &fakeStore{
+		get: func(context.Context, string, string) (*link.Link, error) {
+			return &link.Link{ID: 1, TenantID: 2, Code: "AbC123xy", URL: "https://example.com"}, nil
+		},
+		isVerifiedDomain: func(context.Context, string) (bool, error) {
+			return true, nil
+		},
+	}
+	reader := NewReader(next, rdb, prometheus.NewRegistry(), Options{Logger: logger})
+
+	// 1. 客户端 ctx 已取消时，不得误打读缓存故障 WARN。
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := reader.GetByHostCode(canceledCtx, "", "AbC123xy"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled GetByHostCode err = %v, want context.Canceled", err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("canceled read logged unexpected warning: %s", buf.String())
+	}
+
+	// 2. Redis 真实读错误回退源库时，必须输出节流 WARN 且包含 key 与底层错误。
+	ctx := logx.WithRequestID(context.Background(), "req-read-fallback")
+	l, err := reader.GetByHostCode(ctx, "", "AbC123xy")
+	if err != nil || l == nil || l.Code != "AbC123xy" {
+		t.Fatalf("GetByHostCode fallback = (%+v, %v), want link", l, err)
+	}
+	// 紧随其后的域名缓存读失败受节流抑制，不产生第二条日志。
+	verified, err := reader.IsVerifiedDomain(ctx, "go.acme.com")
+	if err != nil || !verified {
+		t.Fatalf("IsVerifiedDomain fallback = (%v, %v), want (true, nil)", verified, err)
+	}
+
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 throttled warn line, got %d:\n%s", len(lines), buf.String())
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(lines[0], &entry); err != nil {
+		t.Fatalf("decode warn log: %v\n%s", err, lines[0])
+	}
+	if entry["level"] != "WARN" || entry["msg"] != "read cache" ||
+		entry["key"] != linkRedisKey("", "AbC123xy") || entry["request_id"] != "req-read-fallback" ||
+		!strings.Contains(fmt.Sprint(entry["err"]), "redis connection refused") {
+		t.Errorf("read cache warn log = %+v", entry)
 	}
 }
