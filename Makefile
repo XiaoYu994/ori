@@ -91,8 +91,8 @@ build: ## 编译到 bin/redirector、bin/console、bin/migrate 和 bin/ori-mcp
 	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/migrate ./cmd/migrate
 	go build -ldflags "$(BUILD_LDFLAGS)" -o bin/ori-mcp ./cmd/ori-mcp
 
-clean: ## 清理本地编译产物与热更新临时目录
-	rm -rf bin tmp
+clean: ## 清理本地编译产物、残留测试二进制与临时目录
+	rm -rf bin tmp *.test scripts/__pycache__ deploy/alertmanager/__pycache__
 
 console: ## 运维命令。例如 make console ARGS="key issue --name acme"
 	go run ./cmd/console $(ARGS)
@@ -599,6 +599,12 @@ prometheus-config: ## 按两个监听地址生成 Prometheus 抓取配置
 		printf '%s\n' 'rule_files:'; \
 		printf '%s\n' '  - alerts.yml'; \
 		printf '%s\n' ''; \
+		printf '%s\n' 'alerting:'; \
+		printf '%s\n' '  alertmanagers:'; \
+		printf '%s\n' '    - static_configs:'; \
+		printf '%s\n' '        - targets:'; \
+		printf '%s\n' '            - alertmanager:9093'; \
+		printf '%s\n' ''; \
 		printf '%s\n' 'scrape_configs:'; \
 		printf '%s\n' '  - job_name: redirector'; \
 		printf '%s\n' '    static_configs:'; \
@@ -640,8 +646,8 @@ deploy-check: ## 校验生产/本地 Compose、K8s Kustomize、生产配置模�
 		fi; \
 	done
 	for f in deploy/grafana/dashboards/*.json; do python3 -m json.tool "$$f" >/dev/null; done
-	python3 -m unittest discover -s deploy/alertmanager -p 'test_*.py'
-	python3 -m unittest discover -s scripts -p 'test_*.py'
+	python3 -B -m unittest discover -s deploy/alertmanager -p 'test_*.py'
+	python3 -B -m unittest discover -s scripts -p 'test_*.py'
 	env -i PATH="$$PATH" HOME="$$HOME" GOPATH="$$(go env GOPATH)" GOCACHE="$$(go env GOCACHE)" DATABASE_URL=postgres://ori:ori@127.0.0.1:5432/ori?sslmode=disable go run ./cmd/console config dump --config deploy/prod/config.prod.yaml >/dev/null
 	@echo "deploy-check: ok"
 

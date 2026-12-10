@@ -41,6 +41,7 @@ md_files: set[Path] = set()
 for rel in [
     "AGENTS.md",
     "README.md",
+    "deploy/README.md",
     "web/AGENTS.md",
     "web/README.md",
     "internal/pgtx/AGENTS.md",
@@ -143,6 +144,8 @@ code_adr_re = re.compile(r"ADR\s+\d{4}")
 code_files: set[Path] = set()
 for root_rel in [
     "Makefile",
+    "Dockerfile",
+    ".cnb.yml",
     ".env.example",
     ".gitignore",
     "config.example.yaml",
@@ -153,7 +156,7 @@ for root_rel in [
     if p.is_file():
         code_files.add(p)
 
-code_suffixes = {".go", ".ts", ".tsx", ".js", ".jsx", ".sh", ".yml", ".yaml"}
+code_suffixes = {".go", ".ts", ".tsx", ".js", ".jsx", ".sh", ".py", ".yml", ".yaml"}
 for base in [
     ROOT / "cmd",
     ROOT / "internal",
@@ -212,6 +215,8 @@ living_anchor_docs: set[Path] = set()
 for rel in [
     "AGENTS.md",
     "README.md",
+    "deploy/README.md",
+    "web/AGENTS.md",
     "web/README.md",
     "internal/pgtx/AGENTS.md",
 ]:
@@ -284,7 +289,12 @@ today = datetime.date.today()
 reviewed_re = re.compile(r"<!--\s*last-reviewed:\s*(\d{4}-\d{2}-\d{2})\s*-->")
 freshness_docs = [
     p
-    for p in [ROOT / "docs" / "architecture.md", ROOT / "docs" / "runbook.md", *domain_files]
+    for p in [
+        ROOT / "docs" / "architecture.md",
+        ROOT / "docs" / "runbook.md",
+        ROOT / "deploy" / "README.md",
+        *domain_files,
+    ]
     if p.is_file()
 ]
 for doc in freshness_docs:

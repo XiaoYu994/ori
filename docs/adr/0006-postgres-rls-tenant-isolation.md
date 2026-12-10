@@ -8,7 +8,7 @@
 
 | 决策点 | 结论 |
 | --- | --- |
-| 双防线定位 | 应用层 SQL 保留显式 `WHERE tenant_id = $1` 作第一防线（兼顾索引计划清晰度）；PostgreSQL 引擎级 RLS 作兜底第二防线，覆盖全部租户业务与任务外围表（当前 16 张） |
+| 双防线定位 | 应用层 SQL 保留显式 `WHERE tenant_id = $1` 作第一防线（兼顾索引计划清晰度）；PostgreSQL 引擎级 RLS 作兜底第二防线，覆盖全部租户业务与任务外围表（当前 17 张） |
 | 事务级降权角色 | 迁移创建 `NOLOGIN NOBYPASSRLS` 非属主角色 `ori_tenant`；`pgtx.WithTenantTx` / `WithTenantReadTx` 在事务首句执行 `SET LOCAL ROLE ori_tenant` 与 `set_config('app.tenant_id', $1, true)`；**开启 `ENABLE` 但刻意不加 `FORCE`** |
 | 零 `OR` fail-closed 策略 | `USING` / `WITH CHECK` 严格只写 `(id\|tenant_id) = NULLIF(current_setting('app.tenant_id', true), '')::bigint`，严禁 `OR` 旁路后门；未设租户上下文时读返 `0` 行、越权写抛 `SQLSTATE 42501` |
 | 受控 `SECURITY DEFINER` 探针 | 针对 PG 17 RLS 阻止非 `LEAKPROOF` 操作符（`pg_trgm` `||`/`~~*`、JSONB `@>`）下推 GIN 索引的限制，仅允许窄只读、**无 `tenant_id` 入参**、默认拒绝的候选主键探针（上限 `1000` 行交由外层 RLS 回表复核） |

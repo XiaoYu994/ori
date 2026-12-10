@@ -9,7 +9,7 @@
 | 决策点 | 结论 |
 | --- | --- |
 | 单一定位与降级总纲 | Redis 在本仓严格限定为**可丢失加速与通知层（fail-open）**，不存不可丢的任务队列、会话或 UV 真值；统一复用 `REDIS_URL` 单一开关，留空时完整退化为无 Redis 极简单 PG 模式（同时关闭 L1 近端缓存） |
-| 跳转两级读缓存（L1 近端 + L2 Redis） | `internal/link/linkcache` 在 L2 Redis（`ori:link:<code>`，正 `5m` / 负 `1m`，回源 `SET NX` + `singleflight` + 双路并发舱壁）之上为 `redirector` 提供基于 `otter/v2` 的有界 L1 进程内缓存（默认 `32768` 条、正 `30s` / 负 `10s`，可一键关闭）；管理写在同一 Redis Pipeline 内附带 `PUBLISH ori:link:inv` 毫秒级广播失效，由 64 分片 `invSeq` 写后双检防在途旧快照回填，Pub/Sub 断连或重连瞬间自动清空并旁路 L1 |
+| 跳转两级读缓存（L1 近端 + L2 Redis） | `internal/link/linkcache` 在 L2 Redis（`ori:v2:link:<host>:<code>` 与 `ori:v2:domain:verified:<host>`，正 `5m` / 负 `1m`，回源 `SET NX` + `singleflight` + 双路并发舱壁）之上为 `redirector` 提供基于 `otter/v2` 的有界 L1 进程内缓存（默认 `32768` 条、正 `30s` / 负 `10s`，可一键关闭）；管理写在同一 Redis Pipeline 内附带 `PUBLISH ori:link:inv` 毫秒级广播失效，由 64 分片 `invSeq` 写后双检防在途旧快照回填，Pub/Sub 断连或重连瞬间自动清空并旁路 L1 |
 | 分布式 Lua 限流与回落 | `internal/platform/ratelimit` 保持零外部依赖，`ratelimit/redisrl` 实现 Redis Lua GCRA（服务端 `TIME`、单键 `<rps>:<burst>|<tat_us>`、拒收零写入）；`REDIS_URL` 非空时接管 IP 与租户限流（`200ms` 超时），故障自动记指标并回落本地令牌桶（父 `ctx` 已取消直接短路） |
 | 跨副本 Notify-then-Fetch | `internal/platform/events` 单副本共享 1 条 `*redis.PubSub` 连接按租户引用计数订阅 `tenant:<id>:events`（零 SQL 迁移）；`worker` 尽最大努力发布轻量通知，重连或断流下发 `event: resync` 驱动前端回查 PG 真值 |
 

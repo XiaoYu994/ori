@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-08 -->
+<!-- last-reviewed: 2026-12-10 -->
 
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
@@ -29,7 +29,8 @@
 - **两段式短事务（零长连接占用）**：`FOR UPDATE SKIP LOCKED` 抢占任务后立即提交释放 DB 连接，耗时外部网络/磁盘 I/O 期间绝不持有连接池连接。
 - **按已注册 `kind` 白名单抢占**：`Store.Claim` 仅抢占当前 `Runner` 已注册的 `Kinds`，防止滚动发布期间旧 `worker` 将新类型任务误判为未知并打入 `dead`；已关闭特性的存量任务由 `disabledSkipHandler` 走 `job.Skip` 安全消化。
 - **单租户公平上限与槽位即时唤醒**：SQL 层通过递归松散索引扫描 + `LATERAL` 限制单租户在途任务数（`worker.max_per_tenant` 默认 `4`），防大户积压饿死他人；任意任务结束释放槽位时通过非阻塞 `slotFreed` 信号即时唤醒 `pollLoop`（DB 错误退避期除外），避免受并发上限截断后干等整个 `PollInterval`。
-- **Fencing Token（`lock_version`）与告警分流**：所有 `Complete`/`Retry`/`Dead`/`Defer` 回写强制核对 `jobs.lock_version`，防止超租约回收后旧协程发生 ABA 状态覆盖；租约丢失记 `result="lease_lost"`（`WARN` 不触发故障告警），真实写库失败记 `result="commit_error"`（`ERROR`）。`Lease Reaper` 与 `done`（默认 `7d`）/`dead`（默认 `30d`）清理一律带 `LIMIT` 分批执行；周期任务同步暴露 `interval` 与 `last_success` 指标供动态判定停滞。
+- **Fencing Token（`lock_version`）与告警分流**：所有 `Complete`/`Retry`/`Dead`/`Defer` 回写强制核对 `jobs.lock_version` 防超租约后 ABA 覆盖；租约丢失记 `result="lease_lost"`（`WARN` 不触发故障告警），真实写库失败记 `result="commit_error"`（`ERROR`）。
+- **分批回收与周期任务停滞监控**：`Lease Reaper` 与 `done`（默认 `7d`）/`dead`（默认 `30d`）清理一律带 `LIMIT` 分批执行；周期任务同步暴露 `interval` 与 `last_success` 指标供动态判定停滞。
 
 ---
 
@@ -65,7 +66,8 @@
 - **Webhook 订阅与出站投递（`webhook`）**：
   - **权限与密文存储**：受 `WEBHOOK_SECRET_KEY` 保护，仅 `owner`/`admin` 会话可管理，每租户上限 `5` 个订阅（创建锁 `tenants` 行）。签名密钥 `whsec_<64hex>` 经 AES-256-GCM 绑定 `ori:webhook-secret:v1:tenant:<id>` AAD 加密入库（明文仅创建/轮换当次返回）；修改已启用订阅的 `url` 时同事务清零 `consecutive_failures`。
   - **二次查库与禁跟重定向**：`jobs.payload` 不冗余 URL 与密文，投递前二次查库取最新配置，附带 `X-Ori-Event`、`X-Ori-Delivery: dlv_<job_id>`、`X-Ori-Signature: t=<ts>,v1=<hex>` 发包，并**强制 `DisableRedirects: true` 禁跟 3xx**。
-  - **退避重试、熔断与验签**：`2xx` 仅在 `enabled = TRUE` 时清零失败计数；`408`/`429`（遵循 `Retry-After` 钳位）/`5xx`/非标准状态码（`<100` 或 `>599`，不写 `http_status`）/超时退避重试（默认 `6` 次）；`3xx`/其余 `4xx`/SSRF/解密失败立即记终态 `failed`，连败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 审计。`VerifySignature` 采用无溢出区间比对，`WithExcludedTenantExternalIDs` 跳过演示租户出站扇出。
+  - **退避重试与熔断**：`2xx` 仅在 `enabled = TRUE` 时清零失败计数；`408`/`429`（遵循 `Retry-After` 钳位）/`5xx`/非标准状态码（`<100` 或 `>599`，不写 `http_status`）/超时退避重试（默认 `6` 次）。
+  - **终态失败与安全边界**：`3xx`/其余 `4xx`/SSRF/解密失败立即记终态 `failed`，连败达阈值（默认 `10`）自动熔断停用并写 `webhook.auto_disable` 审计；`VerifySignature` 采用无溢出区间比对，`WithExcludedTenantExternalIDs` 跳过演示租户出站扇出。
 - **异步邀请邮件（`invitejob` + `platform/mailer`）**：`mailer` 保持零第三方与零业务依赖（支持 `starttls`/`smtps`/`none`、防 `\r\n` 头注入并消除 `SetDeadline` 与 `ctx` 竞态）；SMTP `5xx` 永久失败直接进 `dead`，`4xx`/网络超时退避重试。
 - **跨副本实时通知（Notify-then-Fetch）**：风控研判、域名验证、Webhook 投递/熔断及批量导入推进/完成提交后，统一经 `events.PublishBestEffort`（`1s` 超时，`REDIS_URL` 为空走 Noop，失败仅记 `Warn`）向 `tenant:<id>:events` 发布轻量通知驱动前端回查，载荷严禁携带密钥、原始 CSV 或响应正文。
 

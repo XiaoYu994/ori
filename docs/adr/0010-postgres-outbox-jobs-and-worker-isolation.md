@@ -2,7 +2,7 @@
 
 - 状态：Accepted
 - 日期：2026-11-23（2026-11-24 补 Fencing Token；2026-11-27 补按 `kind` 白名单抢占与外部不可达 `job.Skip` 分流）
-- 相关：`0001`, `0006`, `0008`, `0011`；5 类任务与风控/Webhook 细节见 [jobs-integrations.md](../domains/jobs-integrations.md)
+- 相关：`0001`, `0006`, `0008`, `0011`；7 类任务与风控/Webhook 细节见 [jobs-integrations.md](../domains/jobs-integrations.md)
 
 ## 决策总览
 

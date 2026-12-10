@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-09 -->
+<!-- last-reviewed: 2026-12-10 -->
 
 # 短链、标签、自定义域名与跳转缓存域
 
@@ -41,7 +41,7 @@
 
 - **回源写 vs 管理写防覆盖**：读未命中回源写 L2 使用 `SET NX`；管理端写操作在 DB 提交后，用 `context.WithoutCancel` + `1s` 超时经单次 Pipeline 无条件 `SET` 覆盖 L2，并同步 `PUBLISH ori:link:inv`（载荷为 `code`、`host/code` 或 `domain:<host>`）。
 - **64 分片 `invSeq` 防在途旧快照脏回填 L1**：`singleflight` leader 在回源读库前采样分片序列号并随结果返回给等待者双检，拦截并发变更期间的陈旧快照写入 L1；域名级失效仅递增 `invShard(host)` 并驱逐该域名验证态，不清空全量 32k 短链缓存。
-- **缓存键收口与防脏键污染**：归属已软删自定义域名（`DomainID != nil && DomainHost == ""`）或 `cacheable == false` 的链接一律跳过写缓存；域验证失效或组织解散时**先置 `domain:verified="0"` 并广播 `domain:<host>`，再批删关联短链缓存**。批量删键统一调 `linkcache.DeleteTargets`，严禁跨包硬编码键前缀。
+- **缓存键收口与防脏键污染**：归属已软删或非 `verified` 自定义域名（`DomainHost == ""` 或 `Cacheable == false`）的链接跳过写缓存；仅 `verified` 域在验证失效、删除或组织解散时**先置 `domain:verified="0"` 并广播 `domain:<host>`，再批删关联短链缓存**，批量删键统一走 `linkcache.DeleteTargets`。
 - **并发舱壁、热路径零分配与容错边界**：回源经 `singleflight` 合并（`cache.fetch_timeout` 默认 `1s`），普通未命中与 Redis 故障 `fallback` 各受独立舱壁保护（默认并发均为 `8`，满载直接返 `503`）。热命中在未采样时跳过空 OTel Span 并经 `sync.Once` 懒绑定 Prometheus 指标。常规写操作遇 Redis 失败不阻断主流程（由 `5m` TTL 兜底），唯独 `Ban`/`Unban` 写缓存失败返回 `cache.ErrNotUpdated` 提示重跑。
 
 ---
@@ -50,7 +50,9 @@
 
 ### 核心业务规则
 
-- **UTC 自然月创建配额（删除不返还）**：`tenants.link_quota`（默认 `1000`，收口于 `tenant.DefaultEntitlements().MonthlyLinkQuota`）统计每个 UTC 自然月内的**创建成功次数**，超限返回 `403 LINK_QUOTA_EXCEEDED`。过期、停用、封禁、软删或彻底删除均不退回当月配额。单条创建（`ReserveOne`）与 CSV 批量导入（`LockSnapshot` + `ConsumeBatch`）统一经 `pgtx.LinkQuotaAllocator` 按 `link_usage_month` 跨月懒重置，并校验 `tenants.deleted_at IS NULL`。
+- **UTC 自然月创建配额（删除不返还）**：
+  - `tenants.link_quota`（默认 `1000`，收口于 `tenant.DefaultEntitlements().MonthlyLinkQuota`）统计每个 UTC 自然月内的**创建成功次数**，超限返 `403 LINK_QUOTA_EXCEEDED`；过期、停用、封禁、软删或彻底删除均不退回配额。
+  - 单条创建（`ReserveOne`）与 CSV 批量导入（`LockSnapshot` + `ConsumeBatch`）统一经 `pgtx.LinkQuotaAllocator` 按 `link_usage_month` 跨月懒重置，并校验 `tenants.deleted_at IS NULL`。
 - **四态优先级与封禁互斥**：
   - 派生状态优先级严格为：**`banned` > `disabled` > `expired` > `active`**。停用（`disabled_at`）与过期（`expires_at`）独立存储、互不覆盖，解封后仍保留原停用/过期状态。
   - **封禁与回收站严格互斥**（`ck_links_not_both_banned_and_deleted`）：已封禁链接对租户完全只读（`PATCH` / `DELETE` / `POST /restore` / `DELETE /permanent` 一律返 `403 LINK_BANNED`）；若平台 `Ban` / `BanIfURL`（含异步风控）命中回收站中的软删链接，会自动清零 `deleted_at`、递增 `version` 并拉回主列表只读封禁态留证。
@@ -82,7 +84,7 @@
 - **DNS TXT 异步核验（`domain.verify`）**：创建域名生成 `ori-verify=...` 令牌并同事务入队核验；`POST /api/v1/domains/{id}/verify` 刷新 `updated_at` 并以 `dedup_key = NULL` 入队（避免被在途/退避旧任务静默吞掉）。`worker` 以 `5s` 超时查 `_ori-verify.<host>` TXT：
   - 匹配成功：核验无跨租户已验证冲突后置 `verified`（遇 `uq_domains_verified_host` 冲突则优雅转 `failed` 且不驱逐他租户缓存），写域缓存并推送 SSE `domain.verified`；
   - 重试耗尽失败：按 `updated_at` 条件回写脱敏 `last_error` 并置 `failed`（旧退避任务不得覆盖更新后的验证态）；仅 `verified -> failed` 转换时失效关联短链缓存并推送 `domain.verify_failed`。
-- **删除与级联进回收站**：域名下存在活跃短链时，普通 `DELETE /api/v1/domains/{id}` 返回 `409 DOMAIN_IN_USE`；传 `?force=true` 则同事务软删域名并将受影响短链统一移入 30 天回收站，提交后调 `linkcache.InvalidateDomain` 驱逐域缓存与关联短链缓存。
+- **删除与级联进回收站**：域名下存在活跃短链时，普通 `DELETE /api/v1/domains/{id}` 返回 `409 DOMAIN_IN_USE`；传 `?force=true` 则同事务软删域名并将活跃短链移入 30 天回收站。仅删除前为 `verified` 的域名在提交后调 `linkcache.InvalidateDomain` 驱逐缓存，非 `verified` 域不触发缓存失效。
 
 ### 实现与防坑约束
 
@@ -108,13 +110,16 @@
 - **`pg_trgm` 三列统一检索**：搜索词同时匹配 `code`、`url`、`title`（单表达式 GIN 索引 `idx_links_search_trgm` 配合三列 `ILIKE` 复核防跨列拼接误命中；刻意不做精确短码短路，避免漏掉 URL 或标题中含同名短码的其他链接）。
 - **实现与索引约束**：
   - **RLS 下的 GIN 检索探针**：因 PG 17 RLS 下 `||` 与 `~~*` 非 `LEAKPROOF` 阻止直推 GIN 索引，搜索通过窄只读、无 `tenant_id` 入参的 `SECURITY DEFINER` 函数 `ori_search_link_ids` 提取最多 `1000` 条候选 ID，超限自动回退外层租户索引截断。
-  - **查询防退化与 HOT Update 红线**：`status=expired` 命中覆盖部分索引 `idx_links_tenant_expiring (tenant_id, id DESC, expires_at)`；`clicks_today` 采用两段式有序索引扫描替代全表 `LEFT JOIN`；`links.clicks` 与 `links.unique_visitors` 为支撑管理端 `0.3ms` Keyset 翻页建有部分索引（有意接受点击更新 `0%` HOT Update），但 **`links.last_clicked_at` 与 `tenants.link_usage` 严禁建索引**，避免写放大并保护创链配额更新的 HOT Update。
+  - **状态与今日点击防退化**：`status=expired` 命中覆盖部分索引 `idx_links_tenant_expiring (tenant_id, id DESC, expires_at)`；`clicks_today` 采用两段式有序索引扫描替代全表 `LEFT JOIN`。
+  - **HOT Update 索引红线**：`links.clicks` 与 `links.unique_visitors` 为支撑管理端 `0.3ms` Keyset 翻页建有部分索引（有意接受点击更新 `0%` HOT Update）；但 **`links.last_clicked_at` 与 `tenants.link_usage` 严禁建索引**，防写放大并保护创链配额更新的 HOT Update。
 
 ---
 
 ## 7. 批量操作与 CSV 导入导出
 
-- **单事务批量操作（`POST /api/v1/links/bulk`）**：单次最多处理 `100` 个短码，支持 `enable`、`disable`、`delete`、`restore`、`permanent_delete`、`add_tags`、`remove_tags`（可选 `domain_id` 消歧）。采用**部分成功语义**（返回 `succeeded_codes` + `failed[]`）：遇 `LINK_BANNED` 或状态不匹配项仅记入 `failed` 而不回滚其余合法项；成功项递增 `version`、记审计（`metadata` 标 `"bulk": true`）、按需入队 `link.risk_scan` / `link.purge_stats` 并同步刷缓存。
+- **单事务批量操作（`POST /api/v1/links/bulk`）**：
+  - 单次最多处理 `100` 个短码，支持 `enable`、`disable`、`delete`、`restore`、`permanent_delete`、`add_tags`、`remove_tags`（可选 `domain_id` 消歧）。
+  - 采用**部分成功语义**（返回 `succeeded_codes` + `failed[]`）：遇 `LINK_BANNED` 或状态不匹配仅记入 `failed` 不回滚其余合法项；成功项递增 `version`、记审计（`metadata` 标 `"bulk": true`）、按需入队 `link.risk_scan` / `link.purge_stats` 并同步刷缓存。
 - **流式 CSV 导出（`GET /api/v1/links/export`）**：复用列表筛选条件按 Keyset 游标分批读取（禁 `OFFSET`），经 [internal/platform/csvx/](../../internal/platform/csvx) 的 `io.Pipe` 边查边写（开启统计时包含 `domain_host` 与 `unique_visitors` 列）；挂载 `StreamRouteProvider` 豁免全局 `5s` 短超时，响应客户端断连取消 DB 查询，并对 `=`、`+`、`-`、`@` 等公式前缀执行 CSV 注入转义。
 - **异步 CSV 批量导入（`/api/v1/link-imports*`）**：
   - **独立路由挂载**：为避开 Go `net/http.ServeMux` 中 `/api/v1/links/imports/{id}` 与 `/api/v1/links/{code}/stats` 的路径模式冲突，独立挂载于 `/api/v1/link-imports`（支持 `Idempotency-Key`）。

@@ -11,7 +11,7 @@
 | 路由命名空间隔离 | 公开跳转固定在无版本 `/r/{code}`（永久外部契约，与顶层路径天然隔离免维护保留字表）；管理 API 统一挂载 `/api/v1/*`；运维探针 `/healthz`、`/readyz`、`/metrics` 保持无版本 |
 | 响应信封与错误契约 | **不做**全站 `{"code":0,"data":...}` 2xx 包装信封，成功直出资源 JSON 或 `204 No Content`；非 2xx 统一返回 `{"code": "<UPPER_SNAKE_CASE>", "message": "...", "details"?: {...}}` |
 | Go 错误分层与契约守门 | 领域包保持零 `net/http` 依赖，边界由 `console` 集中映射表 `WriteMappedError` + `httpx.APIError` 收口（`Cause` 仅进日志与 Span）；建立 [api/openapi.yaml](../../api/openapi.yaml)（OpenAPI `3.1.0`），后端单测与前端 `openapi-typescript` 双向编译期校验，不引入重型服务端代码生成 |
-| `Idempotency-Key` 写幂等 | 受 RLS 隔离的 `idempotency_keys` 以 `INSERT ... ON CONFLICT DO NOTHING` 抢占 `30s` 租约（并发 `409`、异构载荷 `422`、`2xx` 缓存 `24h` 重放并标 `Idempotency-Replayed: true`、非 `2xx`/panic 立即释放）；仅挂载于非明文凭据创建接口（`/links`、`/tags`、`/link-imports`、`/orgs`） |
+| `Idempotency-Key` 写幂等 | 受 RLS 隔离的 `idempotency_keys` 以 `INSERT ... ON CONFLICT DO NOTHING` 抢占 `30s` 租约（并发 `409`、异构载荷 `422`、`2xx` 缓存 `24h` 重放并标 `Idempotency-Replayed: true`、非 `2xx`/panic 立即释放）；仅挂载于非明文凭据创建接口（`/links`、`/domains`、`/tags`、`/link-imports`、`/orgs`） |
 
 ## 背景与备选方案
 

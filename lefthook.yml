@@ -15,7 +15,7 @@ pre-commit:
       glob: "*.{ts,tsx,js,jsx,json,css,html}"
       run: pnpm exec prettier --check {staged_files}
     shellcheck:
-      glob: "scripts/*.sh"
+      glob: "{scripts/*.sh,deploy/alertmanager/render-config.sh}"
       run: |
         if command -v shellcheck >/dev/null 2>&1; then
           shellcheck -S warning {staged_files}

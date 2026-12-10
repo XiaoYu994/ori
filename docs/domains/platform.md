@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-08 -->
+<!-- last-reviewed: 2026-12-10 -->
 
 # 平台底座、API 契约、限流、配置与可观测性域
 
@@ -10,7 +10,9 @@
 
 ## 1. 进程隔离、运维端点与部署基线
 
-- **同模块多进程与静态依赖门禁**：`cmd/redirector`（只读公开跳转）、`cmd/console serve`（按 `feature_*.go` 垂直装配管理 API 与可选前端静态资源 `console.web_dist_dir`）、`cmd/console worker`（后台任务与分区维护）与 `cmd/ori-mcp`（纯 REST 客户端 MCP）互不发内部 RPC；由 `Makefile` `arch-check` 强制守护 `internal/platform/...` 零业务依赖、阻断测试包 `internal/platform/chaos` 进入生产二进制，并锁定 OpenTelemetry SDK 仅归属 `internal/platform/tracex`。
+- **同模块多进程与静态依赖门禁**：
+  - `cmd/redirector`（只读跳转）、`cmd/console serve`（按 `feature_*.go` 垂直装配管理 API 与可选前端静态资源 `console.web_dist_dir`）、`cmd/console worker`（后台任务与分区维护）与 `cmd/ori-mcp`（纯 REST MCP）互不发内部 RPC。
+  - `Makefile` `arch-check` 强制守护 `internal/platform/...` 零业务依赖、阻断测试包 `internal/platform/chaos` 进入生产二进制，并锁定 OpenTelemetry SDK 仅归属 `internal/platform/tracex`。
 - **独立运维端口与回环动态调级**：
   - 配置 `OPS_ADDR` / `CONSOLE_OPS_ADDR` / `WORKER_ADDR` 后，`/healthz`、`/readyz`、`/metrics` 与 `/internal/tls-ask` 经 `httpx.StartOpsServer` 物理剥离到独立内网监听（含 `worker` 进程，**先于业务启动、晚于排空关闭**，确保摘流窗口期上游观测到 `503`）。
   - 三进程支持各自配置回环 `pprof_addr`，挂载 `/debug/pprof/` 与免重启动态调级端点 `GET/PUT /debug/log/level`（支持 `ttl` 到期自动回滚、强制记录调级日志，并经 `ori_log_level` 指标暴露当前级别）。
@@ -71,7 +73,9 @@
 - **Logs（`internal/platform/logx` + Alloy/Loki）**：
   - 统一 `slog` 根与 `contextHandler` 自动去重注入 `request_id`/`client_request_id`/`tenant_id`/`actor`/`job_id`/`job_kind`/`trace_id`/`span_id`；HTTP 请求与后台任务分别通过 `RequestEvent` 与 `JobEvent` 在收尾时输出**唯一一条宽日志（Canonical Log Line）**，支持与 Trace 采样对齐及慢请求阈值过滤。
   - **内存与脱敏硬约束**：`RequestEvent` 采用 `[2]slog.Attr` Small-Vector 控制堆尺寸，**严禁放入 `sync.Pool` 池化**；日志层内置键名 + 字符串值双层纵深脱敏（自动抹除 `orik_`/`oris_`/`orii_`/`whsec_` 令牌、`Bearer` 头、URL 密码及 `?key=` 等敏感查询参数）；高频故障循环统一用 `logx.Throttler` 节流。容器 JSON 日志由 Alloy 按 `ori.logs=true` 采集入 Loki。
-- **Metrics & Alerting**：各进程使用自建 Prometheus Registry 暴露 `/metrics`（指标清单见 [api.md](../api.md)），配合 `deploy/alerts.yml` 29 条告警规则与 Alertmanager 飞书/邮件双路由（`feishu-relay.py` 强制 `Content-Length`、设读超时并安全关闭错误流），辅以 `backup-pg.sh`（支持 `--snapshot-only` 与按前缀时间戳精确裁剪）、`restore-pg.sh`（PL/pgSQL 强断言迁移状态、17 张表 RLS 与 `ori_tenant` 探针）及启用系统根 CA 校验的 `uptime-probe.py`。
+- **Metrics、Alerting 与灾备拨测**：
+  - **指标与告警**：各进程经自建 Prometheus Registry 暴露 `/metrics`（清单见 [api.md](../api.md)），配合 `deploy/alerts.yml` 29 条告警与 Alertmanager 飞书/邮件双路由（`feishu-relay.py` 强制 `Content-Length`、设读超时并安全关闭错误流）。
+  - **备份恢复与拨测**：`backup-pg.sh` 支持 `--snapshot-only` 与按前缀时间戳精确裁剪；`restore-pg.sh` 用 PL/pgSQL 强断言迁移状态、17 张表 RLS 与 `ori_tenant` 探针；`uptime-probe.py` 启用系统根 CA 校验做异地拨测。
 - **Traces（`internal/platform/tracex`）**：配置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时启用 OTLP/HTTP 上报，串联 HTTP、`singleflight` Span Link、`pgx.QueryTracer`（脱敏不记 SQL 参数值，连接池区分 `ori-redirector`/`ori-console`/`ori-worker` `application_name`）与 `jobs.traceparent` 跨进程消费链路；**未配置时显式安装无锁 `noop.TracerProvider`**，供热路径零分配短路。
 
 ---

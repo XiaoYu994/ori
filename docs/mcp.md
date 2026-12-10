@@ -145,7 +145,7 @@ ORI_API_KEY="orik_..." ORI_API_URL="http://127.0.0.1:8081" ./bin/ori-mcp --timeo
 | `get_link_stats` | `GET /api/v1/links/{code}/stats` | `stats:read` | 查询单条短链的按天/按小时点击趋势、Bot 计数、UV 与来源/国家/设备/系统/浏览器/触发方式分布 |
 | `get_org_overview` | `GET /api/v1/analytics/overview` | `stats:read` | 查询组织近 `7`/`30`/`90` 天宏观点击环比、7 日移动平均、多维分布、热门短链与标签汇总 |
 
-> 业务错误（如 `401 UNAUTHORIZED`、`404 LINK_NOT_FOUND`、`409 LINK_CODE_CONFLICT` / `LINK_VERSION_CONFLICT`、`429 LINK_QUOTA_EXCEEDED`）以 `isError: true` 的结构化 JSON 温和返还给模型便于自主纠错，不会中断 MCP 会话。
+> 业务错误（如 `401 UNAUTHORIZED`、`403 LINK_QUOTA_EXCEEDED`、`404 LINK_NOT_FOUND`、`409 LINK_CODE_CONFLICT` / `LINK_VERSION_CONFLICT`）以 `isError: true` 的结构化 JSON 温和返还给模型便于自主纠错，不会中断 MCP 会话。
 
 ### MCP Resources（1 个）
 

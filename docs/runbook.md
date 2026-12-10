@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-04 -->
+<!-- last-reviewed: 2026-12-10 -->
 
 # 运行与排障手册（Runbook）
 
@@ -217,7 +217,7 @@ make smoke            # 启动真实进程做全链路冒烟（完整模式 + �
 make selfcheck        # verify + test-integration + smoke（AI 改动 Go 行为必跑）
 ```
 
-> 本地安装工具链与 Hooks：`make install-lint`、`make install-hooks`（`lefthook` 校验提交格式与格式检查）。CI 配置见 `.github/workflows/ci.yml` / `security.yml` / `release.yml`。
+> 本地安装工具链与 Hooks：`make install-lint`、`make install-hooks`（`lefthook` 校验提交格式与格式检查）。CI/CD 与拨测配置见 `.github/workflows/ci.yml` / `security.yml` / `release.yml` / `deploy.yml` / `uptime-probe.yml`。
 
 **停止进程**：前后台进程响应 `SIGINT`/`SIGTERM` 先切 `/readyz` 为 `503` 等 `DRAIN_DELAY`（默认 `5s`），再进入 `SHUTDOWN_TIMEOUT`（默认 `10s`）并排空点击缓冲 / 在途任务；再按一次 `Ctrl+C` 立即强退。
 

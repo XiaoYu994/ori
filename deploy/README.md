@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-09 -->
+<!-- last-reviewed: 2026-12-10 -->
 
 # 生产部署与云原生运维指南
 
@@ -49,7 +49,7 @@
 2. **启用数据库自动备份与无损恢复演练**：生产优先使用托管 PostgreSQL 自动快照；若使用 `--profile local-db` 单机卷 `pgdata`，上线前务必启用 `ori-pg-backup.timer`（调用 `scripts/backup-pg.sh`，建议同时配置 `BACKUP_RCLONE_REMOTE` 异地同步）并跑通一次 `scripts/restore-pg.sh --drill`。
 3. **域名、认证方式与 GeoIP**：替换 `deploy/prod/config.prod.yaml` / `deploy/k8s/configmap.yaml` / `deploy/k8s/ingress.yaml` 中的 `example.com` 域名，至少配置一种 `console.auth` 登录方式（OIDC / GitHub / Email OTP / Phone OTP），并按需挂载 MaxMind MMDB 或可信代理国家头。
 4. **最小权限账号与 TLS 匹配**：托管库按 `docs/runbook.md` 创建非属主且带 `BYPASSRLS` + `GRANT ori_tenant` 的 `ori_app` 账号与 `ori_migrate` 账号，保证 `sslmode=require`；若测试 `--profile local-db` 内置 PG（默认无 TLS），注意连接串对应调整。
-5. **前置 CDN/SLB 与 Compose 摘流边界**：若 `Caddy` 前方还套有 Cloudflare / 云 SLB，勿直接覆盖 `X-Forwarded-For {remote_host}`（会丢失真实客户端 IP），应改写 `Caddyfile` 透传可信代理头并在 `trusted_proxies` 填入 CDN/SLB 网段；另注意 Compose 模式下 `caddy` 仅接入 `edge` 网络、无法主动探测 `:9090/readyz`，Compose 滚动升级存在短暂摘流窗口（K8s 走 Pod Terminating + EndpointSlice 零丢包）。
+5. **前置 CDN/SLB 与 Compose 摘流边界**：若 `Caddy` 前方还套有 Cloudflare / 云 SLB，勿直接覆盖 `X-Forwarded-For {remote_host}`（会丢失真实客户端 IP），应改写 `Caddyfile` 透传可信代理头并在 `trusted_proxies` 填入 CDN/SLB 网段；另注意 Compose 模式下 `caddy` 仅接入 `edge` 网络（不直通数据库、Redis 与 `worker`；公网 `@ops` 路由被拦截，仅在按需 TLS 校验时内网调用 `http://redirector:9090/internal/tls-ask`），且 `Caddyfile` 未对 `:9090/readyz` 配置主动健康探活（仅依赖 `dynamic a` 与被动熔断），因此 Compose 滚动升级存在短暂摘流窗口（K8s 走 Pod Terminating + EndpointSlice 零丢包）。
 6. **Caddy 直管 80/443 与自定义域名按需 TLS**：[deploy/prod/Caddyfile](prod/Caddyfile) 本身即为生产边缘反代网关，单机仅部署 Ori 时应由 Caddy 直接监听公网 `80/tcp`、`443/tcp`（及 `443/udp` HTTP/3），**切勿在 Caddy 前再套一层写死 `server_name` + Certbot 的宿主机 Nginx**——否则租户自助绑定的自定义品牌域名会在 Nginx 侧被拦截，无法触发 `on_demand_tls`（调用内网 `http://redirector:9090/internal/tls-ask` 核验后自动签发 ACME 证书）。若宿主机必须与非 Ori 站点共享 443，需通过 Nginx `stream` + `ssl_preread` 按 SNI 做 4 层透传给 Caddy。
 
 ---

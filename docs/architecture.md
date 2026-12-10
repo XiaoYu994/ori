@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-08 -->
+<!-- last-reviewed: 2026-12-10 -->
 
 # 系统架构
 
@@ -136,7 +136,9 @@ GET /r/{code} 或 <verified-custom-host>/{slug}  (同路由兼容 HEAD)
   -> writeMappedError (将领域错误集中映射为扁平 {code, message, details?})
 ```
 
-- **超时层级与流式豁免**：`http.Server` 的 `ReadTimeout` / `WriteTimeout` 恒设为 `request_timeout + 5s`，为内层 `timeout` 中间件留出请求体读取与 `504` 写出窗口。长连接 SSE（`GET /api/v1/events`）与流式 CSV 导出（`links/export`、`audit-logs/export`、`link-imports/{id}/errors.csv`）经 `SetStreamRoutes` 豁免全局 `5s` 短超时：SSE 建流后按单帧 `SetWriteDeadline` 防慢消费者阻塞，CSV 导出借助 `csvx.StreamHTTP` 的 `io.Pipe` 在客户端断连时即时取消数据库查询。
+- **超时层级与流式豁免**：
+  - **常规请求窗口**：`http.Server` 的 `ReadTimeout` / `WriteTimeout` 恒设为 `request_timeout + 5s`，为内层 `timeout` 中间件留出请求体读取与 `504` 写出窗口。
+  - **流式路由豁免**：长连接 SSE（`GET /api/v1/events`）与 3 条 CSV 流式导出（`links/export`、`audit-logs/export`、`link-imports/{id}/errors.csv`）经 `SetStreamRoutes` 豁免全局 `5s` 短超时——SSE 按单帧 `SetWriteDeadline` 防慢消费者阻塞，CSV 借助 `csvx.StreamHTTP` 的 `io.Pipe` 在客户端断连时即时取消 DB 查询。
 
 ---
 
@@ -144,9 +146,13 @@ GET /r/{code} 或 <verified-custom-host>/{slug}  (同路由兼容 HEAD)
 
 采用 **「代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag」** 四层覆盖（[ADR 0002](adr/0002-layered-config-and-secret-separation.md)）；三进程通过 `yaml.Node` 仅解码各自归属节点，可通过 `make console ARGS="config dump"` 校验并脱敏打印生效配置：
 
-- **Env-only 连接串与密钥（严禁写入 YAML）**：`DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`（可选 DDL 专用账号）、`REDIS_URL`（留空退化为单 PG 模式）、`KAFKA_BROKERS` 与 `CLICKHOUSE_URL`（可选 OLAP 管线，附 `KAFKA_CLICKS_TOPIC` / `KAFKA_CONSUMER_GROUP` / `OLAP_BATCH_SIZE` / `OLAP_FLUSH_INTERVAL`）、`VISITOR_SALT`（开统计时必填）、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY`（另 `ori-mcp` 读取 `ORI_API_URL` 与 `ORI_API_KEY`）。
-- **高频环境变量覆盖项（13 个）**：`ORI_CONFIG`、`ADDR`、`OPS_ADDR`、`CONSOLE_ADDR`、`CONSOLE_OPS_ADDR`、`WORKER_ADDR`、`LOG_LEVEL`、`LOG_FORMAT`、`DRAIN_DELAY`、`TRUSTED_PROXIES`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`FEATURE_ANALYTICS`、`FEATURE_RISK_SCAN`。
-- **结构化调优参数**：完整默认键值与说明以 [config.example.yaml](../config.example.yaml) 为唯一事实源（单测强制校验与代码默认值一致）。
+| 配置类别 | 变量与来源 | 说明 |
+| --- | --- | --- |
+| **Env-only 数据库与缓存** | `DATABASE_URL`（必填）、`MIGRATE_DATABASE_URL`、`REDIS_URL` | 严禁写入 YAML；`MIGRATE_DATABASE_URL` 供 DDL 专用账号，`REDIS_URL` 留空退化为单 PG 模式 |
+| **Env-only 密钥与凭据** | `VISITOR_SALT`、`OIDC_CLIENT_SECRET`、`GITHUB_CLIENT_SECRET`、`SMS_WEBHOOK_TOKEN`、`WEBHOOK_SECRET_KEY`、`SMTP_PASSWORD`、`RISK_GSB_API_KEY`、`RISK_LLM_API_KEY` | 严禁写入 YAML；`VISITOR_SALT` 开统计时必填；另 `ori-mcp` 读取 `ORI_API_URL` 与 `ORI_API_KEY` |
+| **Env-only 可选 OLAP** | `KAFKA_BROKERS`、`CLICKHOUSE_URL`（附 `KAFKA_CLICKS_TOPIC` / `KAFKA_CONSUMER_GROUP` / `OLAP_BATCH_SIZE` / `OLAP_FLUSH_INTERVAL`） | 仅启用 Kafka + ClickHouse 扩展管线时配置（[ADR 0012](adr/0012-optional-kafka-clickhouse-olap-pipeline.md)） |
+| **高频环境变量覆盖（18 个）** | `ORI_CONFIG`、`ORI_ENV`、`ADDR`、`OPS_ADDR`、`CONSOLE_ADDR`、`CONSOLE_OPS_ADDR`、`WORKER_ADDR`、`PUBLIC_HOSTS`、`LOG_LEVEL`、`LOG_FORMAT`、`DRAIN_DELAY`、`TRUSTED_PROXIES`、`OTEL_EXPORTER_OTLP_ENDPOINT`、`FEATURE_ANALYTICS`、`FEATURE_RISK_SCAN`、`DEMO_MODE`、`ALLOW_DEMO_IN_PRODUCTION`、`DEMO_RESET_INTERVAL` | 覆盖 YAML 同名运行期参数与演示开关 |
+| **结构化调优参数** | [config.example.yaml](../config.example.yaml) | 唯一事实源，单测强制校验与代码默认值 100% 一致 |
 
 ---
 

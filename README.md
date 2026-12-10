@@ -218,7 +218,7 @@ Ori 支持通过配置自由裁剪组件，既能零负担跑在一台小主机�
 
 ```text
 ori/
-├── cmd/           # 三个独立进程入口：redirector（跳转）、console（管理+后台任务）、migrate（迁移）
+├── cmd/           # 四个独立进程入口：redirector（跳转）、console（管理+后台任务）、migrate（迁移）、ori-mcp（本地 MCP）
 ├── internal/      # 领域模型、存储实现、多租户隔离、点击分析、风控与平台底座
 ├── migrations/    # PostgreSQL 增量迁移脚本（支持 up / down 双向验证）
 ├── api/           # OpenAPI 3.1 唯一接口契约（api/openapi.yaml）

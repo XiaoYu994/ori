@@ -190,7 +190,7 @@ services:
     networks:
       - internal
 
-  # 公网自动 TLS 边缘网关（仅接入 edge 网络，不直通数据库、Redis 与任何运维端口）。
+  # 公网自动 TLS 边缘网关（仅接入 edge 网络，不直通数据库、Redis 与 worker；对公网严格拦截 @ops，仅在按需 TLS 校验时内网调用 redirector:9090/internal/tls-ask）。
   caddy:
     image: caddy:2.9-alpine
     restart: unless-stopped
