@@ -227,7 +227,7 @@
    - 本地正常推送语义化标签（如 `git push origin main v1.5.0`）→ GitHub Actions 并行执行两条流水线：
      - `docker-release`：构建 `linux/amd64` 镜像推送 GHCR 并签发 SLSA provenance 留底；
      - `sync-cnb`：约 2~5 秒内仅将轻量 Git 源码增量与 `v*` 标签同步到 CNB（不跨国传输镜像包），自动跳过 GitHub 侧 `deploy-prod` 避免双重部署。
-   - CNB 收到 `v*` 标签后触发 [.cnb.yml](../.cnb.yml)：使用国内依赖源（`goproxy.cn` + `npmmirror.com`）与 CNB 制品库 BuildKit 远程缓存（`:buildcache`）快速构建 `linux/amd64` 标准镜像 → 推送至国内仓库（优先密钥仓库中的 `MIRROR_IMAGE` 腾讯云 TCR；留空则自动回退 CNB 内置制品库 `docker.cnb.cool`）→ SSH 触发 `scripts/deploy-prod.sh --pull`（国内同云秒级拉镜像 → 先执行 `migrate up` → 原子更新 `.env.prod` 中 `ORI_IMAGE` → `--no-deps` 仅重建 `redirector`/`console`/`worker` 并等 `/readyz` 就绪 → HTTPS 公网冒烟 → **任意一步失败自动回滚到上一版本并打印诊断输出**）。
+   - CNB 收到 `v*` 标签后触发 [.cnb.yml](../.cnb.yml)：在 16 核同云环境使用国内依赖源（`goproxy.cn` + `npmmirror.com`）并复用依赖层远程缓存（`:cache-go-deps` / `:cache-web-deps`）快速构建 `linux/amd64` 标准镜像 → 优先仅推送部署目标主标签（密钥仓库配置了 `MIRROR_IMAGE` 腾讯云 TCR 时直推 TCR，留空回退 CNB 内置制品库 `docker.cnb.cool`）→ SSH 触发 `scripts/deploy-prod.sh --pull`（国内同云秒级拉镜像 → 先执行 `migrate up` → 原子更新 `.env.prod` 中 `ORI_IMAGE` → `--no-deps` 仅重建 `redirector`/`console`/`worker` 并等 `/readyz` 就绪 → HTTPS 公网冒烟 → **任意一步失败自动回滚到上一版本并打印诊断输出**）→ 线上生效后再后置同步别名标签、CNB 备份仓与依赖层缓存（避免回写编译产物层拖慢发版）。
    > 注意：`scripts/deploy-prod.sh` 只替换 `.env.prod` 中的 `ORI_IMAGE`，不会覆盖服务器手工维护的 `docker-compose.prod.yml`、`Caddyfile` 与 `config.prod.yaml`。若版本包含编排探活或配置变更，需先同步服务器对应文件再触发自动部署。
 
 2. **CNB 一次性接入（3 步，零额外费用）**：

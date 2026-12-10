@@ -1,8 +1,9 @@
 # 腾讯云云原生构建（CNB / cnb.cool）国内发布与生产部署流水线。
 # 由 GitHub Actions (.github/workflows/release.yml) 在推送 v* 标签时同步触发：
-# 1) 在国内同云完成 linux/amd64 单架构构建（复用 CNB 制品库 BuildKit 缓存与国内依赖源）；
-# 2) 推送镜像至国内仓库（优先密钥仓库配置的 MIRROR_IMAGE，留空则回退 CNB 内置制品库 docker.cnb.cool）；
-# 3) 通过 SSH 复用 scripts/deploy-prod.sh 完成迁库、原子替换 .env.prod、滚动重启、冒烟与失败自动回滚。
+# 1) 关键路径优先：复用依赖层远程缓存（:cache-go-deps / :cache-web-deps）在 16 核环境快速构建 linux/amd64 镜像，
+#    仅推送部署目标主标签（优先 MIRROR_IMAGE 腾讯云 TCR，留空回退 CNB 内置制品库），零阻塞直达生产发布；
+# 2) 通过 SSH 复用 scripts/deploy-prod.sh 完成迁库、原子替换 .env.prod、滚动重启、冒烟与失败自动回滚；
+# 3) 线上生效后再后置同步别名标签（不带 v / latest）、CNB 备份仓以及仅含依赖层的远程缓存，避免回写无效编译层拖慢上线。
 #
 # 接入方式（零硬编码个人组织名）：
 # 在与本仓库相同的 CNB 组织（${CNB_GROUP_SLUG}）下创建私有密钥仓库 ori-secrets，
@@ -10,12 +11,15 @@
 
 v*:
   tag_push:
-    - services:
+    - runner:
+        tags: cnb:arch:amd64
+        cpus: 16
+      services:
         - docker
       imports:
         - https://cnb.cool/${CNB_GROUP_SLUG}/ori-secrets/-/blob/main/deploy.yml
       stages:
-        - name: Build and push linux/amd64 image
+        - name: Build and push deploy image
           script: |
             set -eu
 
@@ -33,7 +37,9 @@ v*:
             NPM_REGISTRY_ARG="${CNB_NPM_REGISTRY:-https://registry.npmmirror.com}"
 
             CNB_IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
-            CNB_CACHE_REF="${CNB_IMAGE}:buildcache"
+            GO_DEPS_CACHE_REF="${CNB_IMAGE}:cache-go-deps"
+            WEB_DEPS_CACHE_REF="${CNB_IMAGE}:cache-web-deps"
+            PRIMARY_IMAGE="${MIRROR_IMAGE:-${CNB_IMAGE}}"
 
             printf '%s' "${CNB_TOKEN:?CNB_TOKEN is required}" \
               | docker login -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin "${CNB_DOCKER_REGISTRY}"
@@ -44,14 +50,14 @@ v*:
             fi
 
             # 直接使用 CNB services.docker 内置默认构建器（非特权 DinD 禁止嵌套 docker-container 挂载 sysfs）；
-            # 显式附加 image-manifest=true,oci-mediatypes=true 适配 CNB 制品库缓存清单格式；
+            # 关键路径只读 --cache-from，不在此阶段执行 --cache-to，避免把每次必变的编译层上传阻塞上线；
             # 使用单架构 --load 产出标准 Docker schema 2 镜像，确保兼容腾讯云 TCR 个人版。
             docker buildx build \
               --platform linux/amd64 \
               --provenance=false \
               --sbom=false \
-              --cache-from "type=registry,ref=${CNB_CACHE_REF}" \
-              --cache-to "type=registry,ref=${CNB_CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true" \
+              --cache-from "type=registry,ref=${GO_DEPS_CACHE_REF}" \
+              --cache-from "type=registry,ref=${WEB_DEPS_CACHE_REF}" \
               --build-arg "VERSION=${TAG}" \
               --build-arg "COMMIT=${COMMIT}" \
               --build-arg "BUILD_TIME=${BUILD_TIME}" \
@@ -60,52 +66,21 @@ v*:
               --label "org.opencontainers.image.version=${TAG}" \
               --label "org.opencontainers.image.revision=${COMMIT}" \
               --label "org.opencontainers.image.created=${BUILD_TIME}" \
-              -t "${CNB_IMAGE}:${TAG}" \
+              -t "${PRIMARY_IMAGE}:${TAG}" \
               --load \
               .
 
-            retry_push() {
-              ref="$1"
-              attempt=1
-              while [ "${attempt}" -le 3 ]; do
-                if docker push "${ref}"; then
-                  return 0
-                fi
-                if [ "${attempt}" -eq 3 ]; then
-                  return 1
-                fi
-                sleep $((attempt * 3))
-                attempt=$((attempt + 1))
-              done
-            }
-
-            push_repo_tags() {
-              repo="$1"
-              if [ "${repo}" != "${CNB_IMAGE}" ]; then
-                docker tag "${CNB_IMAGE}:${TAG}" "${repo}:${TAG}"
+            attempt=1
+            while [ "${attempt}" -le 3 ]; do
+              if docker push "${PRIMARY_IMAGE}:${TAG}"; then
+                break
               fi
-              retry_push "${repo}:${TAG}"
-
-              tag_no_v="${TAG#v}"
-              if [ "${tag_no_v}" != "${TAG}" ]; then
-                docker tag "${CNB_IMAGE}:${TAG}" "${repo}:${tag_no_v}"
-                retry_push "${repo}:${tag_no_v}" || echo "WARN: failed to push alias ${repo}:${tag_no_v}" >&2
+              if [ "${attempt}" -eq 3 ]; then
+                exit 1
               fi
-
-              # 仅正式语义化版本更新 latest，避免预发布 tag（如 v1.5.0-rc.1）覆盖 latest。
-              case "${TAG}" in
-                *-*) ;;
-                *)
-                  docker tag "${CNB_IMAGE}:${TAG}" "${repo}:latest"
-                  retry_push "${repo}:latest" || echo "WARN: failed to push alias ${repo}:latest" >&2
-                  ;;
-              esac
-            }
-
-            push_repo_tags "${CNB_IMAGE}"
-            if [ -n "${MIRROR_IMAGE:-}" ]; then
-              push_repo_tags "${MIRROR_IMAGE}"
-            fi
+              sleep $((attempt * 3))
+              attempt=$((attempt + 1))
+            done
 
         - name: Deploy production via SSH
           script: |
@@ -198,6 +173,85 @@ v*:
             ssh -F "${HOME}/.ssh/deploy_config" ori-target \
               "bash -s -- --image $(shell_quote "${TARGET_IMAGE}") --deploy-dir $(shell_quote "${deploy_dir}") --pull" \
               < scripts/deploy-prod.sh
+
+        - name: Publish aliases and refresh dep cache
+          script: |
+            set -eu
+
+            TAG="${CNB_BRANCH:?CNB_BRANCH is required}"
+            case "${TAG}" in
+              *[!A-Za-z0-9._-]*)
+                echo "Invalid release tag: ${TAG}" >&2
+                exit 1
+                ;;
+            esac
+
+            GOPROXY_ARG="${CNB_GOPROXY:-https://goproxy.cn,direct}"
+            NPM_REGISTRY_ARG="${CNB_NPM_REGISTRY:-https://registry.npmmirror.com}"
+            CNB_IMAGE="${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}"
+            GO_DEPS_CACHE_REF="${CNB_IMAGE}:cache-go-deps"
+            WEB_DEPS_CACHE_REF="${CNB_IMAGE}:cache-web-deps"
+            PRIMARY_IMAGE="${MIRROR_IMAGE:-${CNB_IMAGE}}"
+
+            retry_push() {
+              ref="$1"
+              attempt=1
+              while [ "${attempt}" -le 3 ]; do
+                if docker push "${ref}"; then
+                  return 0
+                fi
+                if [ "${attempt}" -eq 3 ]; then
+                  return 1
+                fi
+                sleep $((attempt * 3))
+                attempt=$((attempt + 1))
+              done
+            }
+
+            push_aliases() {
+              repo="$1"
+              tag_no_v="${TAG#v}"
+              if [ "${tag_no_v}" != "${TAG}" ]; then
+                docker tag "${PRIMARY_IMAGE}:${TAG}" "${repo}:${tag_no_v}"
+                retry_push "${repo}:${tag_no_v}" || echo "WARN: failed to push alias ${repo}:${tag_no_v}" >&2
+              fi
+
+              # 仅正式语义化版本更新 latest，避免预发布 tag（如 v1.5.0-rc.1）覆盖 latest。
+              case "${TAG}" in
+                *-*) ;;
+                *)
+                  docker tag "${PRIMARY_IMAGE}:${TAG}" "${repo}:latest"
+                  retry_push "${repo}:latest" || echo "WARN: failed to push alias ${repo}:latest" >&2
+                  ;;
+              esac
+            }
+
+            push_aliases "${PRIMARY_IMAGE}"
+            if [ "${PRIMARY_IMAGE}" != "${CNB_IMAGE}" ]; then
+              docker tag "${PRIMARY_IMAGE}:${TAG}" "${CNB_IMAGE}:${TAG}"
+              retry_push "${CNB_IMAGE}:${TAG}" || echo "WARN: failed to push backup ${CNB_IMAGE}:${TAG}" >&2
+              push_aliases "${CNB_IMAGE}"
+            fi
+
+            # 仅导出 go-deps / web-deps 稳定依赖层（本地 DinD 已全命中缓存，依赖未变时远端 0s 跳过，绝不回传编译输出层）；
+            # 缓存刷新失败仅告警不阻断已生效的生产发版。
+            docker buildx build \
+              --platform linux/amd64 \
+              --target go-deps \
+              --build-arg "GOPROXY=${GOPROXY_ARG}" \
+              --cache-from "type=registry,ref=${GO_DEPS_CACHE_REF}" \
+              --cache-to "type=registry,ref=${GO_DEPS_CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true" \
+              --output type=cacheonly \
+              . || echo "WARN: failed to refresh ${GO_DEPS_CACHE_REF}" >&2
+
+            docker buildx build \
+              --platform linux/amd64 \
+              --target web-deps \
+              --build-arg "NPM_REGISTRY=${NPM_REGISTRY_ARG}" \
+              --cache-from "type=registry,ref=${WEB_DEPS_CACHE_REF}" \
+              --cache-to "type=registry,ref=${WEB_DEPS_CACHE_REF},mode=max,image-manifest=true,oci-mediatypes=true" \
+              --output type=cacheonly \
+              . || echo "WARN: failed to refresh ${WEB_DEPS_CACHE_REF}" >&2
 
       endStages:
         - name: Cleanup SSH credentials

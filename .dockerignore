@@ -7,13 +7,17 @@ config.local.yaml
 bin
 tmp
 docs
-*.md
+**/*.md
 *.test
 *.out
 coverage.html
 lefthook-local.yml
 deploy
-# 仅排除前端依赖缓存、构建产物与测试报告，保留源码供 Dockerfile 多阶段构建 web/dist。
+**/*_test.go
+# 仅排除前端依赖缓存、构建产物、单测与测试报告，保留应用源码供 Dockerfile 多阶段构建 web/dist。
 web/node_modules
 web/dist
 web/coverage
+web/src/**/*.test.ts
+web/src/**/*.test.tsx
+web/src/test
