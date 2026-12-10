@@ -41,6 +41,6 @@ func (m emailWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 	if m.logger != nil {
 		m.logger.Info("invitation email sender enabled", "host", m.smtp.Host, "port", m.smtp.Port, "tls_mode", m.smtp.TLSMode)
 	}
-	r.Handle(job.KindInvitationEmail, invitejob.NewHandler(m.store, sender, m.consolePublicURL, m.logger))
+	r.Handle(job.KindInvitationEmail, invitejob.NewHandler(m.store, sender, m.consolePublicURL))
 	return nil
 }

@@ -3,7 +3,6 @@ package invitejob
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -30,10 +29,7 @@ NewHandler 返回消费 invitation.email 任务的 job.Handler：
 2. 回表读取邀请最新状态、组织名与邀请人信息；已不存在、已兑现、已撤销、被替代或已过期一律 job.Skip；
 3. 构造纯文本邀请邮件通过 SMTP 发送；5xx/配置错误转成 job.Permanent，4xx/网络超时按退避重试。
 */
-func NewHandler(store EmailTargetStore, sender mailer.Sender, consolePublicURL string, logger *slog.Logger) job.Handler {
-	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	}
+func NewHandler(store EmailTargetStore, sender mailer.Sender, consolePublicURL string) job.Handler {
 	inner := job.JSONHandler(func(ctx context.Context, _ job.Job, p invitationEmailPayload) error {
 		if p.InvitationID <= 0 {
 			return job.Permanent(errors.New("invitation.email payload missing invitation_id"))
@@ -62,10 +58,6 @@ func NewHandler(store EmailTargetStore, sender mailer.Sender, consolePublicURL s
 			}
 			return err
 		}
-		logger.InfoContext(ctx, "sent invitation email",
-			"invitation_id", target.InvitationID,
-			"email_domain", emailDomain,
-		)
 		return nil
 	})
 	return func(ctx context.Context, j job.Job) error {

@@ -61,7 +61,6 @@ func (w assembledWorker) runStartup(ctx context.Context) error {
 }
 
 type workerRegistry struct {
-	logger   *slog.Logger
 	handlers map[string]job.Handler
 	periodic []job.PeriodicTask
 	startup  []workerStartupHook
@@ -85,7 +84,7 @@ func withSystemAuditMeta() job.Middleware {
 }
 
 func (r *workerRegistry) HandleDisabled(kind, featureName string) {
-	r.handlers[kind] = disabledSkipHandler(r.logger, featureName)
+	r.handlers[kind] = disabledSkipHandler(featureName)
 }
 
 func (r *workerRegistry) Periodic(task job.PeriodicTask) {
@@ -97,12 +96,8 @@ func (r *workerRegistry) OnStart(name string, fn func(context.Context) error) {
 }
 
 // assembleWorkerModules 按注册顺序收集同仓固定模块的 Handler、PeriodicTask 与启动钩子。
-func assembleWorkerModules(logger *slog.Logger, modules ...WorkerModule) (assembledWorker, error) {
-	if logger != nil {
-		logger = slog.New(logx.WrapContext(logger.Handler()))
-	}
+func assembleWorkerModules(modules ...WorkerModule) (assembledWorker, error) {
 	reg := &workerRegistry{
-		logger:   logger,
 		handlers: make(map[string]job.Handler),
 	}
 	for _, m := range modules {
@@ -122,14 +117,12 @@ func assembleWorkerModules(logger *slog.Logger, modules ...WorkerModule) (assemb
 
 /*
 disabledSkipHandler 为已关闭内置特性的历史/滚动发布期残留任务提供兜底处理器。
-记一条信息日志后返回 job.Skip，由 job.Runner 按 result="skipped" 归档为 done，避免打入 dead 触发误告警。
+将特性名写入 JobEvent 后返回 job.Skip，由 job.Runner 统一以单条 Canonical Job Log（result="skipped"）归档为 done，避免双打或打入 dead 触发误告警。
 */
-func disabledSkipHandler(logger *slog.Logger, featureName string) job.Handler {
+func disabledSkipHandler(featureName string) job.Handler {
 	reason := "feature disabled: " + featureName
 	return func(ctx context.Context, _ job.Job) error {
-		if logger != nil {
-			logger.InfoContext(ctx, "job skipped because feature is disabled", "feature", featureName)
-		}
+		logx.AddJobAttrs(ctx, slog.String("feature", featureName))
 		return job.Skip(reason)
 	}
 }

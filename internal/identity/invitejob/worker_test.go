@@ -39,7 +39,7 @@ func (f *fakeMailer) Send(_ context.Context, msg mailer.Message) error {
 func TestInvitationEmailHandler(t *testing.T) {
 	t.Run("skips when smtp sender is nil", func(t *testing.T) {
 		store := &fakeInvEmailStore{}
-		h := NewHandler(store, nil, "", nil)
+		h := NewHandler(store, nil, "")
 		err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":1}`)})
 		if !job.IsSkipped(err) {
 			t.Fatalf("err = %v, want job.Skip", err)
@@ -52,7 +52,7 @@ func TestInvitationEmailHandler(t *testing.T) {
 	t.Run("skips missing or non-pending invitation", func(t *testing.T) {
 		sender := &fakeMailer{}
 		missingStore := &fakeInvEmailStore{err: identity.ErrInvitationNotFound}
-		hMissing := NewHandler(missingStore, sender, "", nil)
+		hMissing := NewHandler(missingStore, sender, "")
 		if err := hMissing(context.Background(), job.Job{Payload: []byte(`{"invitation_id":9}`)}); !job.IsSkipped(err) {
 			t.Fatalf("missing err = %v, want job.Skip", err)
 		}
@@ -66,7 +66,7 @@ func TestInvitationEmailHandler(t *testing.T) {
 			Email:        "a@example.com",
 			RevokedAt:    &now,
 		}}
-		hRevoked := NewHandler(revokedStore, sender, "", nil)
+		hRevoked := NewHandler(revokedStore, sender, "")
 		if err := hRevoked(context.Background(), job.Job{Payload: []byte(`{"invitation_id":2}`)}); !job.IsSkipped(err) {
 			t.Fatalf("revoked err = %v, want job.Skip", err)
 		}
@@ -75,7 +75,7 @@ func TestInvitationEmailHandler(t *testing.T) {
 		}
 
 		canceledStore := &fakeInvEmailStore{err: context.Canceled}
-		hCanceled := NewHandler(canceledStore, sender, "", nil)
+		hCanceled := NewHandler(canceledStore, sender, "")
 		if err := hCanceled(context.Background(), job.Job{Payload: []byte(`{"invitation_id":3}`)}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled err = %v, want context.Canceled", err)
 		}
@@ -95,7 +95,7 @@ func TestInvitationEmailHandler(t *testing.T) {
 			Role:         "admin",
 			ExpiresAt:    &future,
 		}
-		h := NewHandler(&fakeInvEmailStore{target: target}, sender, "https://console.example.com", nil)
+		h := NewHandler(&fakeInvEmailStore{target: target}, sender, "https://console.example.com")
 		if err := h(context.Background(), job.Job{Payload: []byte(`{"invitation_id":5,"token":"orii_worker_tok"}`)}); err != nil {
 			t.Fatalf("send err = %v", err)
 		}

@@ -25,6 +25,7 @@ import (
 	"ori/internal/identity/identitypg"
 	"ori/internal/link"
 	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/mailer"
 	"ori/internal/platform/sms"
 	"ori/internal/risk"
@@ -173,7 +174,6 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 	var olapPurgedTenantID, olapPurgedID int64
 
 	assembled, err := assembleWorkerModules(
-		nil,
 		coreWorkerModule{
 			store:               store,
 			identity:            store,
@@ -321,11 +321,8 @@ func TestAssembleWorkerModulesAllEnabled(t *testing.T) {
 
 func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T) {
 	store := &stubWorkerStore{}
-	var logBuf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
 
 	assembled, err := assembleWorkerModules(
-		logger,
 		coreWorkerModule{
 			store:               store,
 			identity:            store,
@@ -382,7 +379,8 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 		if !ok {
 			t.Fatalf("missing disabled skip handler for %q", tc.kind)
 		}
-		err := h(context.Background(), job.Job{Kind: tc.kind, Payload: []byte(`{"link_id":1,"code":"AbC12345"}`)})
+		ctx, jobEv := logx.WithJobEvent(context.Background())
+		err := h(ctx, job.Job{Kind: tc.kind, Payload: []byte(`{"link_id":1,"code":"AbC12345"}`)})
 		if !job.IsSkipped(err) {
 			t.Errorf("%s error = %v, want job.Skip", tc.kind, err)
 		}
@@ -392,8 +390,14 @@ func TestAssembleWorkerModulesDisabledReturnSkipWithoutSideEffects(t *testing.T)
 		if !strings.Contains(err.Error(), tc.feature) {
 			t.Errorf("%s skip reason = %q, want feature name %q", tc.kind, err.Error(), tc.feature)
 		}
-		if !strings.Contains(logBuf.String(), "feature="+tc.feature) {
-			t.Errorf("skip log missing feature=%s: %s", tc.feature, logBuf.String())
+		var sawFeature bool
+		for _, a := range jobEv.Attrs() {
+			if a.Key == "feature" && a.Value.String() == tc.feature {
+				sawFeature = true
+			}
+		}
+		if !sawFeature {
+			t.Errorf("job event attrs missing feature=%s: %+v", tc.feature, jobEv.Attrs())
 		}
 	}
 	if store.banCalls != 0 || store.whReads != 0 || store.emailReads != 0 || store.purgeCalls != 0 || store.whClean != 0 || store.statsCalls != 0 {
@@ -441,7 +445,7 @@ func (s *tenantPurgeFuncStore) purgeStep(ctx context.Context, tenantID int64, li
 func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
 	t.Run("missing tenant_id returns permanent without touching store or steps", func(t *testing.T) {
 		store := &tenantPurgeFuncStore{}
-		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
+		assembled, err := assembleWorkerModules(coreWorkerModule{
 			store: store, identity: store,
 			tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
 			jobs:             store, idempotency: store, audit: store,
@@ -465,7 +469,7 @@ func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
 				return identitypg.ErrTenantNotSoftDeleted
 			},
 		}
-		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
+		assembled, err := assembleWorkerModules(coreWorkerModule{
 			store: store, identity: store,
 			tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
 			jobs:             store, idempotency: store, audit: store,
@@ -489,7 +493,7 @@ func TestTenantPurgeWorkerHandlerBoundaries(t *testing.T) {
 				return int64(limit), nil
 			},
 		}
-		assembled, err := assembleWorkerModules(nil, coreWorkerModule{
+		assembled, err := assembleWorkerModules(coreWorkerModule{
 			store: store, identity: store,
 			tenantPurgeSteps: []TenantPurgeStep{{Name: "stub", PurgeBatch: store.purgeStep}},
 			jobs:             store, idempotency: store, audit: store,
@@ -630,7 +634,7 @@ func TestAssembleWorkerModulesValidation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := assembleWorkerModules(nil, tt.modules...); err == nil {
+			if _, err := assembleWorkerModules(tt.modules...); err == nil {
 				t.Fatalf("assembleWorkerModules(%s) = nil, want error", tt.name)
 			}
 		})
@@ -708,7 +712,7 @@ func (m *auditCaptureWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 
 func TestWorkerRegistryInjectsSystemAuditMeta(t *testing.T) {
 	mod := &auditCaptureWorkerModule{}
-	assembled, err := assembleWorkerModules(nil, mod)
+	assembled, err := assembleWorkerModules(mod)
 	if err != nil {
 		t.Fatalf("assembleWorkerModules: %v", err)
 	}
@@ -825,7 +829,6 @@ func TestDisabledWorkerModulesThroughRunnerMarkDoneAndRecordSkippedMetric(t *tes
 	registry := prometheus.NewRegistry()
 
 	assembled, err := assembleWorkerModules(
-		logger,
 		riskWorkerModule{enabled: false},
 		webhookWorkerModule{secretKey: ""},
 	)
@@ -907,10 +910,13 @@ func TestDisabledWorkerModulesThroughRunnerMarkDoneAndRecordSkippedMetric(t *tes
 	}
 
 	logs := logBuf.String()
-	for _, want := range []string{"job skipped because feature is disabled", "feature=webhooks", "feature=risk_scan", "job_id=101", "job_id=102"} {
+	for _, want := range []string{"result=skipped", `skip_reason="feature disabled: webhooks"`, `skip_reason="feature disabled: risk_scan"`, "feature=webhooks", "feature=risk_scan", "job_id=101", "job_id=102"} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("runner logs missing %q:\n%s", want, logs)
 		}
+	}
+	if strings.Contains(logs, "job skipped because feature is disabled") {
+		t.Errorf("disabledSkipHandler should not emit duplicate info log alongside canonical job log:\n%s", logs)
 	}
 }
 
@@ -989,7 +995,7 @@ func TestWorkerStartupContinuesOnNonCancelErrorAndSetsDegradedGauge(t *testing.T
 }
 
 func TestDemoWorkerModule(t *testing.T) {
-	disabled, err := assembleWorkerModules(nil, demoWorkerModule{resetInterval: 0})
+	disabled, err := assembleWorkerModules(demoWorkerModule{resetInterval: 0})
 	if err != nil {
 		t.Fatalf("disabled demoWorkerModule: %v", err)
 	}
@@ -1003,7 +1009,7 @@ func TestDemoWorkerModule(t *testing.T) {
 		gotSecretKey   string
 		invalidatedOut []link.CacheTarget
 	)
-	enabled, err := assembleWorkerModules(nil, demoWorkerModule{
+	enabled, err := assembleWorkerModules(demoWorkerModule{
 		resetInterval:    6 * time.Hour,
 		webhookSecretKey: testWebhookSecretHex,
 		seed: func(_ context.Context, _ *sql.DB, opts demo.SeedOptions) (demo.SeedResult, error) {
@@ -1045,11 +1051,11 @@ func TestDemoWorkerModule(t *testing.T) {
 }
 
 func TestDomainVerifyWorkerModuleRegistersHandler(t *testing.T) {
-	if _, err := assembleWorkerModules(nil, domainVerifyWorkerModule{}); err == nil {
+	if _, err := assembleWorkerModules(domainVerifyWorkerModule{}); err == nil {
 		t.Fatal("expected error when domainVerifyWorkerModule store is nil")
 	}
 	store := &stubWorkerStore{}
-	assembled, err := assembleWorkerModules(nil, domainVerifyWorkerModule{store: store})
+	assembled, err := assembleWorkerModules(domainVerifyWorkerModule{store: store})
 	if err != nil {
 		t.Fatalf("assemble domainVerifyWorkerModule: %v", err)
 	}
@@ -1074,7 +1080,7 @@ func TestRiskWorkerModuleRegistersFeedsPeriodicTask(t *testing.T) {
 	defer feedSrv.Close()
 
 	store := &stubWorkerStore{}
-	assembled, err := assembleWorkerModules(nil, riskWorkerModule{
+	assembled, err := assembleWorkerModules(riskWorkerModule{
 		enabled:      true,
 		banner:       store,
 		fetchTimeout: time.Second,

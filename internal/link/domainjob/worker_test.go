@@ -1,9 +1,11 @@
 package domainjob
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"ori/internal/link"
 	"ori/internal/platform/events"
 	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 )
 
 type fakeDomainStore struct {
@@ -414,4 +417,79 @@ func TestDomainVerifyHandlerSkipsSupersededFailureAndStaleBackoffJob(t *testing.
 	if resolver2.calls != 0 || store2.updateCalls != 0 {
 		t.Fatalf("stale backoff job had side effects: resolver=%d updates=%d", resolver2.calls, store2.updateCalls)
 	}
+}
+
+func TestDomainVerifyLogsPreserveRawDNSErrorAndAvoidDuplicateVerifiedInfo(t *testing.T) {
+	t.Run("verified sets job attr without emitting duplicate info log", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		store := &fakeDomainStore{dom: &link.Domain{
+			ID:                9,
+			TenantID:          4,
+			Host:              "go.acme.com",
+			Status:            link.DomainStatusPending,
+			VerificationToken: "ori-verify=abc123",
+		}}
+		resolver := &fakeTXTResolver{fn: func(context.Context, string) ([]string, error) {
+			return []string{"ori-verify=abc123"}, nil
+		}}
+		h := NewHandler(Options{Store: store, Resolver: resolver, Logger: logger})
+		ctx, jobEv := logx.WithJobEvent(context.Background())
+		if err := h(ctx, makeVerifyJob(9, 1, 5)); err != nil {
+			t.Fatalf("handler err = %v", err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("verified handler should rely on canonical job log without duplicate info: %s", buf.String())
+		}
+		var sawOutcome bool
+		for _, a := range jobEv.Attrs() {
+			if a.Key == "verify_outcome" && a.Value.String() == "verified" {
+				sawOutcome = true
+			}
+		}
+		if !sawOutcome {
+			t.Errorf("job event attrs missing verify_outcome=verified: %+v", jobEv.Attrs())
+		}
+	})
+
+	t.Run("retry error and final warn preserve underlying DNS cause while DB and SSE stay sanitized", func(t *testing.T) {
+		rawDNS := &net.DNSError{
+			Err:    "server misbehaving",
+			Name:   "_ori-verify.go.acme.com",
+			Server: "10.96.0.10:53",
+		}
+		store := &fakeDomainStore{dom: &link.Domain{
+			ID:                10,
+			TenantID:          4,
+			Host:              "go.acme.com",
+			Status:            link.DomainStatusPending,
+			VerificationToken: "ori-verify=abc123",
+		}}
+		resolver := &fakeTXTResolver{fn: func(context.Context, string) ([]string, error) {
+			return nil, rawDNS
+		}}
+		pub := &recordingPublisher{}
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		h := NewHandler(Options{Store: store, Resolver: resolver, Events: pub, Logger: logger})
+
+		retryErr := h(context.Background(), makeVerifyJob(10, 1, 5))
+		if !errors.Is(retryErr, rawDNS) || !strings.Contains(retryErr.Error(), "server misbehaving") {
+			t.Fatalf("retry error = %v, want wrapped raw DNS error", retryErr)
+		}
+
+		if err := h(context.Background(), makeVerifyJob(10, 5, 5)); err != nil {
+			t.Fatalf("final attempt err = %v", err)
+		}
+		if strings.Contains(store.lastErrMsg, "10.96.0.10") || strings.Contains(store.lastErrMsg, "server misbehaving") {
+			t.Fatalf("domains.last_error leaked raw DNS error: %q", store.lastErrMsg)
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry); err != nil {
+			t.Fatalf("decode warn log: %v\n%s", err, buf.String())
+		}
+		if entry["level"] != "WARN" || !strings.Contains(entry["err"].(string), "server misbehaving") {
+			t.Errorf("final failure warn log = %+v, want underlying DNS err", entry)
+		}
+	})
 }

@@ -226,7 +226,6 @@ func runWorker(cliOpts workerCLIOptions) error {
 	}
 
 	assembled, err := assembleWorkerModules(
-		logger,
 		coreWorkerModule{
 			store:    pgStore,
 			identity: identityStore,

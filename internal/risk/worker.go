@@ -184,9 +184,8 @@ func NewHandler(opts HandlerOptions) job.Handler {
 					slog.Bool("cache_hit", false),
 					slog.String("verdict_stage", StageFetch),
 					slog.String("verdict_outcome", skipOutcome),
+					slog.Any("skip_err", err),
 				)
-				logger.InfoContext(ctx, "risk scan skipped unscannable target url",
-					"code", p.Code, "outcome", skipOutcome, "err", err)
 				return job.Skip(reason)
 			}
 			if err != nil {
@@ -275,6 +274,9 @@ func NewHandler(opts HandlerOptions) job.Handler {
 		if verdict.Reason != "" {
 			logx.AddJobAttrs(ctx, slog.String("ban_reason", string(verdict.Reason)))
 		}
+		if verdict.Detail != "" {
+			logx.AddJobAttrs(ctx, slog.String("ban_detail", verdict.Detail))
+		}
 
 		banCtx := audit.EnsureMeta(ctx, audit.SystemMeta(fmt.Sprintf("job:%d", j.ID)))
 		banned, err := opts.Banner.BanIfURL(banCtx, p.LinkID, p.URL, verdict.Reason, link.BanSourceRisk)
@@ -282,9 +284,6 @@ func NewHandler(opts HandlerOptions) job.Handler {
 			if errors.Is(err, linkcache.ErrNotUpdated) {
 				logger.WarnContext(ctx, "risk ban committed; cache write failed and will expire within ttl",
 					"code", p.Code, "reason", verdict.Reason, "err", err)
-			} else {
-				logger.InfoContext(ctx, "risk scan banned link",
-					"code", p.Code, "reason", verdict.Reason, "detail", verdict.Detail)
 			}
 			var tenantID int64
 			switch {

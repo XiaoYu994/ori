@@ -1679,7 +1679,10 @@ def read_entries(path):
 console_ok = any(e.get('trace_id') == '$SMOKE_TRACE_ID' and e.get('span_id') for e in read_entries('$CONSOLE_LOG'))
 redir_ok = any(e.get('trace_id') == '$SMOKE_TRACE_ID' and e.get('span_id') for e in read_entries('$REDIRECTOR_LOG'))
 worker_ok = any(
-    e.get('msg') == 'risk scan banned link' and e.get('code') == '$risk_code'
+    e.get('msg') == 'job' and e.get('job_kind') == 'link.risk_scan'
+    and e.get('result') == 'done' and e.get('code') == '$risk_code'
+    and e.get('ban_reason') == 'phishing'
+    and e.get('source_trace_id') == '$SMOKE_TRACE_ID'
     and len(e.get('trace_id', '')) == 32 and len(e.get('span_id', '')) == 16
     for e in read_entries('$WORKER_LOG')
 )

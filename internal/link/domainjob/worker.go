@@ -108,6 +108,7 @@ func NewHandler(opts Options) job.Handler {
 			updated := res.Domain
 			// 若同一 host 已被其他组织抢先完成验证，落库已自动转为 failed；切勿清掉其他已验证组织的域名缓存。
 			if updated.Status != link.DomainStatusVerified {
+				logx.AddJobAttrs(ctx, slog.String("verify_outcome", "conflict"))
 				publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerifyFailed, "domain verification failed: "+updated.Host, map[string]any{
 					"host":   updated.Host,
 					"status": string(updated.Status),
@@ -119,11 +120,11 @@ func NewHandler(opts Options) job.Handler {
 			if opts.Cache != nil {
 				opts.Cache.SetDomainVerified(ctx, updated.Host, true, nil)
 			}
+			logx.AddJobAttrs(ctx, slog.String("verify_outcome", "verified"))
 			publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerified, "domain verified: "+updated.Host, map[string]any{
 				"host":   updated.Host,
 				"status": string(updated.Status),
 			})
-			logger.InfoContext(ctx, "domain verified via dns txt", "domain_id", updated.ID, "domain_host", updated.Host)
 			return nil
 		}
 
@@ -134,6 +135,11 @@ func NewHandler(opts Options) job.Handler {
 
 		reason := formatVerifyFailureReason(txtHost, records, lookupErr)
 		if j.Attempts < j.MaxAttempts {
+			// 重试错误仅进入内部队列与服务端日志，保留原始 lookupErr 以便排查 DNS 解析器故障；
+			// 对外落库 domains.last_error 与 SSE 仍只写脱敏后的 reason。
+			if lookupErr != nil {
+				return fmt.Errorf("%s: %w", reason, lookupErr)
+			}
 			return errors.New(reason)
 		}
 
@@ -158,12 +164,17 @@ func NewHandler(opts Options) job.Handler {
 		if opts.Cache != nil && res.WasVerified {
 			opts.Cache.SetDomainVerified(ctx, updated.Host, false, res.ActiveCodes)
 		}
+		logx.AddJobAttrs(ctx, slog.String("verify_outcome", "failed"))
 		publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerifyFailed, "domain verification failed: "+updated.Host, map[string]any{
 			"host":   updated.Host,
 			"status": string(updated.Status),
 			"error":  updated.LastError,
 		})
-		logger.WarnContext(ctx, "domain verification failed after max attempts", "domain_id", updated.ID, "domain_host", updated.Host, "reason", reason)
+		if lookupErr != nil {
+			logger.WarnContext(ctx, "domain verification failed after max attempts", "domain_id", updated.ID, "domain_host", updated.Host, "reason", reason, "err", lookupErr)
+		} else {
+			logger.WarnContext(ctx, "domain verification failed after max attempts", "domain_id", updated.ID, "domain_host", updated.Host, "reason", reason)
+		}
 		return nil
 	})
 }
