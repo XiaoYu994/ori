@@ -378,28 +378,15 @@ func (s *Store) Claim(ctx context.Context, p job.ClaimParams) ([]job.Job, error)
 	}
 
 	var (
-		rows *sql.Rows
-		err  error
+		out []job.Job
+		err error
 	)
 	if p.MaxPerTenant <= 0 {
-		rows, err = s.db.QueryContext(ctx, claimJobsNoFairnessSQL, kinds, p.Limit, p.Lease.Microseconds(), p.LockedBy)
+		out, err = pgdb.QueryAll(ctx, s.db, scanJob, claimJobsNoFairnessSQL, kinds, p.Limit, p.Lease.Microseconds(), p.LockedBy)
 	} else {
-		rows, err = s.db.QueryContext(ctx, claimJobsFairSQL, kinds, p.MaxPerTenant, p.Limit, p.Lease.Microseconds(), p.LockedBy)
+		out, err = pgdb.QueryAll(ctx, s.db, scanJob, claimJobsFairSQL, kinds, p.MaxPerTenant, p.Limit, p.Lease.Microseconds(), p.LockedBy)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("claim jobs: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	out := make([]job.Job, 0, p.Limit)
-	for rows.Next() {
-		j, err := scanJob(rows)
-		if err != nil {
-			return nil, fmt.Errorf("claim jobs: %w", err)
-		}
-		out = append(out, j)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("claim jobs: %w", err)
 	}
 	return out, nil
@@ -469,21 +456,12 @@ func (s *Store) ReapExpired(ctx context.Context, retryDelay time.Duration, limit
 	if limit <= 0 {
 		limit = job.DefaultReapBatchSize
 	}
-	rows, err := s.db.QueryContext(ctx, reapExpiredJobsSQL, retryDelay.Microseconds(), limit)
-	if err != nil {
-		return nil, fmt.Errorf("reap expired jobs: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var records []job.ReapedRecord
-	for rows.Next() {
+	records, err := pgdb.QueryAll(ctx, s.db, func(scanner pgdb.RowScanner) (job.ReapedRecord, error) {
 		var rec job.ReapedRecord
-		if err := rows.Scan(&rec.Kind, &rec.Status); err != nil {
-			return nil, fmt.Errorf("reap expired jobs: %w", err)
-		}
-		records = append(records, rec)
-	}
-	if err := rows.Err(); err != nil {
+		err := scanner.Scan(&rec.Kind, &rec.Status)
+		return rec, err
+	}, reapExpiredJobsSQL, retryDelay.Microseconds(), limit)
+	if err != nil {
 		return nil, fmt.Errorf("reap expired jobs: %w", err)
 	}
 	return records, nil

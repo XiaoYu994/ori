@@ -25,6 +25,7 @@ const (
 	overviewCacheKeyPrefix        = "ori:analytics:overview:v1:"
 	defaultOverviewCacheOpTimeout = 500 * time.Millisecond
 	defaultOverviewFetchTimeout   = 5 * time.Second
+	overviewCacheWarnInterval     = 10 * time.Second
 
 	overviewCacheLookupsMetricName = "ori_overview_cache_lookups_total"
 	overviewCacheResultHit         = "hit"
@@ -54,6 +55,7 @@ type CachedOverviewReader struct {
 	ttl          time.Duration
 	fetchTimeout time.Duration
 	logger       *slog.Logger
+	warnThrottle *logx.Throttler
 	lookups      *prometheus.CounterVec
 }
 
@@ -86,6 +88,7 @@ func NewCachedOverviewReader(
 		ttl:          ttl,
 		fetchTimeout: fetchTimeout,
 		logger:       logger,
+		warnThrottle: logx.NewThrottler(overviewCacheWarnInterval),
 		lookups: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: overviewCacheLookupsMetricName,
 			Help: "Total number of org overview cache lookups by result.",
@@ -202,7 +205,7 @@ func (c *CachedOverviewReader) readCache(ctx context.Context, key string) (*OrgO
 			return nil, false, false, ctxErr
 		}
 		c.lookups.WithLabelValues(overviewCacheResultFallback).Inc()
-		c.logger.WarnContext(ctx, "read org overview cache", "err", err)
+		c.warnCache(ctx, "read org overview cache", err)
 		return nil, false, true, nil
 	}
 }
@@ -216,6 +219,18 @@ func (c *CachedOverviewReader) writeCacheBestEffort(ctx context.Context, key str
 	defer cancel()
 
 	if err := c.rdb.Set(opCtx, key, data, c.ttl).Err(); err != nil {
-		c.logger.WarnContext(ctx, "write org overview cache", "err", err)
+		c.warnCache(ctx, "write org overview cache", err)
 	}
+}
+
+func (c *CachedOverviewReader) warnCache(ctx context.Context, msg string, err error) {
+	allowed, suppressed := c.warnThrottle.Allow()
+	if !allowed {
+		return
+	}
+	if suppressed > 0 {
+		c.logger.WarnContext(ctx, msg, "err", err, "suppressed", suppressed)
+		return
+	}
+	c.logger.WarnContext(ctx, msg, "err", err)
 }

@@ -212,28 +212,37 @@ func (s *FeedStore) Refresh(ctx context.Context) (int64, error) {
 	}
 	wg.Wait()
 
+	type failedSource struct {
+		src FeedSource
+		err error
+	}
 	var (
 		succeeded int
 		errs      []error
+		failed    []failedSource
 	)
 	for i, src := range s.sources {
 		res := results[i]
 		if res.err != nil {
 			errs = append(errs, fmt.Errorf("feed %s: %w", src.Name, res.err))
-			if ctx.Err() == nil {
-				s.logger.WarnContext(ctx, "risk feed refresh failed for source; keeping previous entries",
-					"source", src.Name,
-					"url", logx.RedactURL(src.URL),
-					"err", res.err,
-				)
-			}
+			failed = append(failed, failedSource{src: src, err: res.err})
 			continue
 		}
 		s.perSource[src.Name] = res.entries
 		succeeded++
 	}
 	if succeeded == 0 {
+		// 全部源均失败时将聚合错误交由上层统一记录与处理，避免同错双打日志。
 		return 0, errors.Join(errs...)
+	}
+	if ctx.Err() == nil {
+		for _, f := range failed {
+			s.logger.WarnContext(ctx, "risk feed refresh failed for source; keeping previous entries",
+				"source", f.src.Name,
+				"url", logx.RedactURL(f.src.URL),
+				"err", f.err,
+			)
+		}
 	}
 
 	next := &feedSnapshot{

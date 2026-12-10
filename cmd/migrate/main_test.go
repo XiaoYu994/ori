@@ -414,6 +414,15 @@ func TestCheckUpMigrationDDL(t *testing.T) {
 			wantRule: "concurrently-single-stmt",
 		},
 		{
+			name: "concurrent drop index single statement passes",
+			sql:  `DROP INDEX CONCURRENTLY IF EXISTS idx_links_foo;`,
+		},
+		{
+			name:     "concurrent drop index with second statement fails",
+			sql:      "SET lock_timeout = '3s';\nDROP INDEX CONCURRENTLY IF EXISTS idx_links_foo;",
+			wantRule: "concurrently-single-stmt",
+		},
+		{
 			name: "non-concurrent index on newly created table passes",
 			sql: `CREATE TABLE domains (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -552,6 +561,7 @@ var (
 	reCreateIndex             = regexp.MustCompile(`(?is)\bCREATE\s+(?:UNIQUE\s+)?INDEX\b`)
 	reIndexTable              = regexp.MustCompile(`(?is)\bCREATE\s+(?:UNIQUE\s+)?INDEX\b.*?\bON\s+(?:ONLY\s+)?([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)`)
 	reCreateIndexConcurrently = regexp.MustCompile(`(?is)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b`)
+	reDropIndexConcurrently   = regexp.MustCompile(`(?is)\bDROP\s+INDEX\s+CONCURRENTLY\b`)
 	reDropTable               = regexp.MustCompile(`(?is)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)`)
 	reAlterTable              = regexp.MustCompile(`(?is)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)`)
 	reDestructiveAlt          = regexp.MustCompile(`(?i)\b(?:DROP\s+COLUMN|RENAME\s+TO|RENAME\s+COLUMN)\b`)
@@ -594,6 +604,10 @@ func checkUpMigrationDDL(name, sqlText string) []string {
 					violations = append(violations, fmt.Sprintf("%s [index-concurrently]: CREATE INDEX on existing table %q must use CONCURRENTLY (or add '-- ddl-lint:ignore index-concurrently: <reason>')", name, table))
 				}
 			}
+		}
+
+		if reDropIndexConcurrently.MatchString(stmt) {
+			concurrentStmtCount++
 		}
 
 		if m := reDropTable.FindStringSubmatch(stmt); m != nil {

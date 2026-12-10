@@ -4,6 +4,7 @@ serve 是 console 的 HTTP 模式：提供可选的 OIDC / GitHub OAuth 2.0 / �
 创建、修改、删除后维护 Redis 缓存，公开跳转在 redirector 进程里读同一份缓存。
 密钥、租户和成员命令仍然走 admin.go 的路径，不加载 Redis。
 */
+
 package main
 
 import (
@@ -500,7 +501,7 @@ func initAuthMethods(
 		}
 		demoMethod, err := identityapi.NewDemoAuthMethod("demo", identityapi.DemoOptions{
 			Personas:      personas,
-			SecureCookies: strings.HasPrefix(strings.ToLower(cfg.PublicURL), "https://"),
+			SecureCookies: cfg.Demo.SecureCookies,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("init demo auth method: %w", err)

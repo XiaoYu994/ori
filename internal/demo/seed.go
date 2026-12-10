@@ -185,7 +185,11 @@ func buildWebhookCipher(rawKey string) (*webhook.SecretCipher, error) {
 }
 
 func loadDemoOrgsTx(ctx context.Context, tx *sql.Tx) ([]SeededOrg, error) {
-	rows, err := tx.QueryContext(ctx, `
+	out, err := pgdb.QueryAll(ctx, tx, func(s pgdb.RowScanner) (SeededOrg, error) {
+		var item SeededOrg
+		err := s.Scan(&item.ID, &item.Name, &item.ExternalID, &item.LinkCount, &item.LinkUsage, &item.LinkQuota)
+		return item, err
+	}, `
 SELECT t.id,
        t.name,
        t.external_id,
@@ -198,19 +202,6 @@ WHERE t.external_id = ANY($1)
 ORDER BY t.id ASC`, []string{TeamOrgExternalID, PersonalOrgExternalID})
 	if err != nil {
 		return nil, fmt.Errorf("load demo orgs: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []SeededOrg
-	for rows.Next() {
-		var item SeededOrg
-		if err := rows.Scan(&item.ID, &item.Name, &item.ExternalID, &item.LinkCount, &item.LinkUsage, &item.LinkQuota); err != nil {
-			return nil, fmt.Errorf("scan demo org: %w", err)
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate demo orgs: %w", err)
 	}
 	return out, nil
 }
@@ -349,21 +340,11 @@ WHERE m.user_id = ANY($2)
 }
 
 func queryInt64SliceTx(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var out []int64
-	for rows.Next() {
+	return pgdb.QueryAll(ctx, tx, func(s pgdb.RowScanner) (int64, error) {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+		err := s.Scan(&id)
+		return id, err
+	}, query, args...)
 }
 
 func upsertDemoUsersTx(ctx context.Context, tx *sql.Tx, now time.Time) (map[string]int64, error) {

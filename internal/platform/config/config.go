@@ -39,10 +39,6 @@ const (
 
 	// DefaultTraceSampleRate 为开启 OTLP 导出时的默认采样率（1.0 全采，经 ParentBased 传播）。
 	DefaultTraceSampleRate = 1.0
-
-	// LogFormatText / LogFormatJSON 区分本地可读日志与生产结构化采集日志。
-	LogFormatText = "text"
-	LogFormatJSON = "json"
 )
 
 /*
@@ -160,7 +156,7 @@ func LoadBaseConfig(file *File, defaults BaseConfigDefaults) (BaseConfig, error)
 		ShutdownTimeout:   DefaultShutdownTimeout,
 		DrainDelay:        DefaultDrainDelay,
 		LogLevel:          slog.LevelInfo,
-		LogFormat:         LogFormatText,
+		LogFormat:         logx.FormatText,
 		CacheFetchTimeout: defaults.CacheFetchTimeout,
 		Tracing:           DefaultTracingConfig(),
 	}
@@ -415,10 +411,10 @@ func (cfg BaseConfig) NewLoggerWithService(w io.Writer, service string) (*slog.L
 
 func parseLogFormat(field, raw string) (string, error) {
 	switch raw {
-	case "", LogFormatText:
-		return LogFormatText, nil
-	case LogFormatJSON:
-		return LogFormatJSON, nil
+	case "", logx.FormatText:
+		return logx.FormatText, nil
+	case logx.FormatJSON:
+		return logx.FormatJSON, nil
 	default:
 		return "", fmt.Errorf("%s must be text or json, got %q", field, raw)
 	}

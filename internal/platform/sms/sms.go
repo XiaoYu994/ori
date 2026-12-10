@@ -53,7 +53,7 @@ type Message struct {
 	TTL  time.Duration
 }
 
-// Sender 抽象最小短信验证码发送能力（单方法接口，对标 internal/mailer.Sender）。
+// Sender 抽象最小短信验证码发送能力（单方法接口，对标 internal/platform/mailer.Sender）。
 type Sender interface {
 	SendOTP(ctx context.Context, msg Message) error
 }

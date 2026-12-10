@@ -78,7 +78,7 @@ func TestDispatchHooksOrderShortCircuitAndNil(t *testing.T) {
 	}
 }
 
-func TestParseMonthlyPartitionEndProtectsDefaultAndBadNames(t *testing.T) {
+func TestParseMonthlyPartitionProtectsDefaultAndBadNames(t *testing.T) {
 	spec := NewPartitionSpec("audit_logs", PartitionKeyTimestamptz)
 
 	for _, skip := range []string{
@@ -89,15 +89,15 @@ func TestParseMonthlyPartitionEndProtectsDefaultAndBadNames(t *testing.T) {
 		"other_2026_11",
 		"audit_logs_2026_11_extra",
 	} {
-		if _, ok := parseMonthlyPartitionEnd(spec.pattern, skip); ok {
-			t.Errorf("parseMonthlyPartitionEnd(%q) = true, want false", skip)
+		if _, _, _, ok := parseMonthlyPartition(spec.pattern, skip); ok {
+			t.Errorf("parseMonthlyPartition(%q) = true, want false", skip)
 		}
 	}
 
-	gotDec, ok := parseMonthlyPartitionEnd(spec.pattern, "audit_logs_2026_12")
+	gotYear, gotMonth, gotDec, ok := parseMonthlyPartition(spec.pattern, "audit_logs_2026_12")
 	wantDec := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
-	if !ok || !gotDec.Equal(wantDec) {
-		t.Fatalf("parseMonthlyPartitionEnd(2026_12) = (%v, %v), want (%v, true)", gotDec, ok, wantDec)
+	if !ok || gotYear != 2026 || gotMonth != 12 || !gotDec.Equal(wantDec) {
+		t.Fatalf("parseMonthlyPartition(2026_12) = (%d, %d, %v, %v), want (2026, 12, %v, true)", gotYear, gotMonth, gotDec, ok, wantDec)
 	}
 }
 

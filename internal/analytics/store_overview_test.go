@@ -542,7 +542,7 @@ CROSS JOIN generate_series($1::date, $2::date, interval '4 day') AS d`, startKey
 			{
 				name:    "overviewDimensions",
 				sqlText: overviewDimensionsSQL,
-				args:    []any{tenantA, startKey, toKey, fromKey, int32(OverviewTopDimensionsLimit)},
+				args:    []any{fromKey, tenantA, startKey, toKey, int32(OverviewTopDimensionsLimit)},
 				wantIdx: "tenant_dimension_daily_",
 			},
 			{
@@ -573,5 +573,12 @@ CROSS JOIN generate_series($1::date, $2::date, interval '4 day') AS d`, startKey
 	})
 	if err != nil {
 		t.Fatalf("explain tx: %v", err)
+	}
+}
+
+func TestOverviewSummarySQLFiltersSoftDeletedTenants(t *testing.T) {
+	targetClause, _, ok := strings.Cut(overviewSummaryAndQuotaSQL, "\n)")
+	if !ok || !strings.Contains(targetClause, "FROM tenants") || !strings.Contains(targetClause, "deleted_at IS NULL") {
+		t.Fatalf("overviewSummaryAndQuotaSQL target_tenant CTE must filter deleted_at IS NULL:\n%s", overviewSummaryAndQuotaSQL)
 	}
 }

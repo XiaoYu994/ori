@@ -136,14 +136,51 @@ LookupMappingString 从映射节点中读取指定字符串键（不解码同节
 用于 worker 跨节读取 console.public_url 而无需完整解码 console 节。
 */
 func LookupMappingString(node yaml.Node, key string) (string, bool, error) {
+	v, err := lookupMappingValue(node, key)
+	if err != nil || v == nil {
+		return "", false, err
+	}
+	if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+		return "", false, fmt.Errorf("%s must be a string", key)
+	}
+	return v.Value, true, nil
+}
+
+/*
+LookupMappingBool 按键路径从嵌套映射节点中读取布尔值（不解码同节其他字段），
+用于 worker 跨节读取 console.auth.demo.enabled 而不引入完整 console 节校验。
+*/
+func LookupMappingBool(node yaml.Node, keys ...string) (bool, bool, error) {
+	if len(keys) == 0 {
+		return false, false, nil
+	}
+	cur := &node
+	for _, key := range keys {
+		next, err := lookupMappingValue(*cur, key)
+		if err != nil || next == nil {
+			return false, false, err
+		}
+		cur = next
+	}
+	if cur.Kind != yaml.ScalarNode || cur.Tag != "!!bool" {
+		return false, false, fmt.Errorf("%s must be a bool", strings.Join(keys, "."))
+	}
+	var b bool
+	if err := cur.Decode(&b); err != nil {
+		return false, false, fmt.Errorf("%s: %w", strings.Join(keys, "."), err)
+	}
+	return b, true, nil
+}
+
+func lookupMappingValue(node yaml.Node, key string) (*yaml.Node, error) {
 	for node.Kind == yaml.AliasNode && node.Alias != nil {
 		node = *node.Alias
 	}
 	if node.Kind == 0 || node.Tag == "!!null" {
-		return "", false, nil
+		return nil, nil
 	}
 	if node.Kind != yaml.MappingNode {
-		return "", false, errors.New("section must be a YAML mapping")
+		return nil, errors.New("section must be a YAML mapping")
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		k := node.Content[i]
@@ -158,12 +195,9 @@ func LookupMappingString(node yaml.Node, key string) (string, bool, error) {
 			v = v.Alias
 		}
 		if v.Kind == 0 || v.Tag == "!!null" {
-			return "", false, nil
+			return nil, nil
 		}
-		if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
-			return "", false, fmt.Errorf("%s must be a string", key)
-		}
-		return v.Value, true, nil
+		return v, nil
 	}
-	return "", false, nil
+	return nil, nil
 }

@@ -129,14 +129,14 @@ func NewHandler(opts HandlerOptions) job.Handler {
 				slog.String("verdict_outcome", outcome),
 			)
 			trace.SpanFromContext(ctx).SetAttributes(
-				attribute.Bool("risk.linkcache.hit", true),
+				attribute.Bool("risk.cache.hit", true),
 				attribute.String("risk.stage", StageCache),
 				attribute.String("risk.outcome", outcome),
 			)
 		} else {
 			scanCtx, span := otel.Tracer(riskTracerName).Start(ctx, "risk.scan",
 				trace.WithSpanKind(trace.SpanKindClient),
-				trace.WithAttributes(attribute.Bool("risk.linkcache.hit", false)),
+				trace.WithAttributes(attribute.Bool("risk.cache.hit", false)),
 			)
 			var err error
 			verdict, err = opts.Scanner.Scan(scanCtx, p.URL)

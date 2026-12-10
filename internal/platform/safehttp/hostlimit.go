@@ -9,7 +9,7 @@ import (
 
 /*
 HostLimiter 按目标站点 host 做进程内有界令牌桶限速，防止后台任务集中冲击同一第三方站点。
-底层复用 internal/ratelimit 的精确 LRU 有界桶表，惰性清理空闲桶并限制最大桶数，避免随机域名撑爆内存。
+底层复用 internal/platform/ratelimit 的精确 LRU 有界桶表，惰性清理空闲桶并限制最大桶数，避免随机域名撑爆内存。
 */
 type HostLimiter struct {
 	limit   int

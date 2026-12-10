@@ -668,6 +668,51 @@ func TestConsumerBatchingPoisonPillAndRetrySemantics(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("commit offset failure warnings are throttled and report suppressed count", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			r1 := mustEncodeRecord(t, 1, click.Click{TenantID: 1, LinkID: 10, At: at})
+			r2 := mustEncodeRecord(t, 2, click.Click{TenantID: 1, LinkID: 11, At: at})
+			kf := &fakeConsumerKafka{
+				batches:         []kgo.Fetches{makeFetch(r1, r2)},
+				commitFailCount: 10,
+				commitFailErr:   errors.New("coordinator unavailable"),
+			}
+			wr := &fakeClickWriter{}
+			var logBuf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logBuf, nil))
+			c := newConsumerWithDeps(kf, wr, ConsumerOptions{
+				BatchSize:       2,
+				FlushInterval:   2 * time.Second,
+				RetryBaseDelay:  100 * time.Millisecond,
+				ShutdownTimeout: 5 * time.Second,
+				Logger:          log,
+			})
+
+			done := make(chan error, 1)
+			go func() {
+				done <- c.Run(ctx)
+			}()
+
+			// 首轮写盘提交失败（记第 1 条），随后每 2s 重试 5 次（跨过 10s 节流窗后应放行第 2 条并上报 suppressed）。
+			for range 6 {
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("Consumer.Run: %v", err)
+			}
+			logs := logBuf.String()
+			if got := strings.Count(logs, "olap commit kafka offsets failed after clickhouse write"); got != 2 {
+				t.Fatalf("commit warn count = %d, want 2 (10s throttle):\n%s", got, logs)
+			}
+			if !strings.Contains(logs, "suppressed=") {
+				t.Fatalf("expected suppressed count in throttled commit logs, got:\n%s", logs)
+			}
+		})
+	})
 }
 
 func TestReaderValidationAndDisabledState(t *testing.T) {

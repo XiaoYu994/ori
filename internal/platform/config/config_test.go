@@ -58,7 +58,7 @@ func TestLoadBaseConfig(t *testing.T) {
 		ShutdownTimeout:   DefaultShutdownTimeout,
 		DrainDelay:        DefaultDrainDelay,
 		LogLevel:          slog.LevelInfo,
-		LogFormat:         LogFormatText,
+		LogFormat:         logx.FormatText,
 		CacheFetchTimeout: DefaultCacheFetchTimeout,
 		Tracing:           DefaultTracingConfig(),
 	}
@@ -114,7 +114,7 @@ tracing:
 				ShutdownTimeout:   15 * time.Second,
 				DrainDelay:        3 * time.Second,
 				LogLevel:          slog.LevelDebug,
-				LogFormat:         LogFormatJSON,
+				LogFormat:         logx.FormatJSON,
 				CacheFetchTimeout: 500 * time.Millisecond,
 				Tracing: TracingConfig{
 					Endpoint:   "http://127.0.0.1:4318",
@@ -246,14 +246,14 @@ func TestLoadOutboundAllowedPorts(t *testing.T) {
 
 func TestNewLoggerFormat(t *testing.T) {
 	var buf bytes.Buffer
-	cfg := BaseConfig{LogLevel: slog.LevelInfo, LogFormat: LogFormatJSON}
+	cfg := BaseConfig{LogLevel: slog.LevelInfo, LogFormat: logx.FormatJSON}
 	cfg.NewLogger(&buf).Info("listening", "addr", ":8080")
 	if !strings.Contains(buf.String(), `"msg":"listening"`) {
 		t.Fatalf("json log = %q", buf.String())
 	}
 
 	buf.Reset()
-	cfg.LogFormat = LogFormatText
+	cfg.LogFormat = logx.FormatText
 	cfg.NewLogger(&buf).Info("listening", "addr", ":8080")
 	out := buf.String()
 	if !strings.Contains(out, "listening") || !strings.Contains(out, "addr=:8080") || strings.Contains(out, `"msg"`) {
@@ -263,7 +263,7 @@ func TestNewLoggerFormat(t *testing.T) {
 
 func TestNewLoggerWithServiceAndDynamicLevel(t *testing.T) {
 	var buf bytes.Buffer
-	cfg := BaseConfig{LogLevel: slog.LevelInfo, LogFormat: LogFormatJSON}
+	cfg := BaseConfig{LogLevel: slog.LevelInfo, LogFormat: logx.FormatJSON}
 	logger, levelVar := cfg.NewLoggerWithService(&buf, "console-worker")
 
 	logger.Debug("skipped")
@@ -292,7 +292,7 @@ func TestBaseConfigRedaction(t *testing.T) {
 		OpsAddr:     ":9090",
 		DatabaseURL: "postgres://ori:pg-secret-pass@db:5432/ori?sslmode=disable",
 		RedisURL:    "rediss://:redis-secret-pass@redis:6380/0",
-		LogFormat:   LogFormatJSON,
+		LogFormat:   logx.FormatJSON,
 		Tracing: TracingConfig{
 			Endpoint:   "https://user:otel-secret-pass@otel.example.com:4318",
 			SampleRate: 0.5,

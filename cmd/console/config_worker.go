@@ -160,6 +160,7 @@ type WorkerConfig struct {
 	WebhookMaxConsecutiveFailures int
 	ConsolePublicURL              string
 	SMTP                          mailer.SMTPConfig
+	DemoEnabled                   bool
 	DemoResetInterval             time.Duration
 	OLAP                          config.OLAPConfig
 }
@@ -170,7 +171,7 @@ func (cfg WorkerConfig) StoreFeatures() StoreFeatures {
 		Analytics:        cfg.Features.Analytics,
 		RiskScan:         cfg.Features.RiskScan,
 		Webhooks:         cfg.WebhookSecretKey != "",
-		SkipDemoWebhooks: cfg.DemoResetInterval > 0,
+		SkipDemoWebhooks: cfg.DemoEnabled || cfg.DemoResetInterval > 0,
 		Email:            cfg.SMTP.Enabled(),
 	}
 }
@@ -210,6 +211,7 @@ func (cfg WorkerConfig) LogValue() slog.Value {
 		slog.Int("webhook_max_consecutive_failures", cfg.WebhookMaxConsecutiveFailures),
 		slog.String("console_public_url", cfg.ConsolePublicURL),
 		slog.Any("smtp", cfg.SMTP.LogValue()),
+		slog.Bool("demo_enabled", cfg.DemoEnabled),
 		slog.Duration("demo_reset_interval", cfg.DemoResetInterval),
 		slog.Any("olap", cfg.OLAP.LogValue()),
 	)
@@ -346,6 +348,15 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 	}
 	consolePublicURL = strings.TrimRight(strings.TrimSpace(consolePublicURL), "/")
 
+	demoEnabled, _, err := config.LookupMappingBool(file.Console, "auth", "demo", "enabled")
+	if err != nil {
+		return WorkerConfig{}, fmt.Errorf("console.auth.demo.enabled: %w", err)
+	}
+	demoEnabled, err = config.EnvBool("DEMO_MODE", demoEnabled)
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+
 	blockedHosts, err := risk.NormalizeHostRules(sec.Risk.BlockedHosts)
 	if err != nil {
 		return WorkerConfig{}, fmt.Errorf("worker.risk.blocked_hosts: %w", err)
@@ -418,6 +429,7 @@ func loadWorkerConfig(configPath string) (WorkerConfig, error) {
 		WebhookMaxConsecutiveFailures: webhook.DefaultMaxConsecutiveFailures,
 		ConsolePublicURL:              consolePublicURL,
 		SMTP:                          smtpCfg,
+		DemoEnabled:                   demoEnabled,
 		OLAP:                          olapCfg,
 	}
 
@@ -628,6 +640,9 @@ func validateWorker(cfg WorkerConfig) error {
 	}
 	if cfg.DemoResetInterval > 0 && cfg.DemoResetInterval < time.Minute {
 		return errors.New("worker.demo.reset_interval must be at least 1m")
+	}
+	if err := validateDemoProductionGuard(cfg.DemoEnabled, "demo mode"); err != nil {
+		return err
 	}
 	if err := validateDemoProductionGuard(cfg.DemoResetInterval > 0, "demo periodic reset"); err != nil {
 		return err

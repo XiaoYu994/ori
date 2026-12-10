@@ -179,6 +179,7 @@ type Consumer struct {
 	fetchErrThrottle     *logx.Throttler
 	writeErrThrottle     *logx.Throttler
 	malformedErrThrottle *logx.Throttler
+	commitErrThrottle    *logx.Throttler
 	ingested             *prometheus.CounterVec
 	flushDuration        prometheus.Histogram
 	closeOnce            sync.Once
@@ -263,6 +264,7 @@ func newConsumerWithDeps(client consumerKafkaClient, writer clickBatchWriter, op
 		fetchErrThrottle:     logx.NewThrottler(defaultConsumerErrorLogInterval),
 		writeErrThrottle:     logx.NewThrottler(defaultConsumerErrorLogInterval),
 		malformedErrThrottle: logx.NewThrottler(defaultConsumerErrorLogInterval),
+		commitErrThrottle:    logx.NewThrottler(defaultConsumerErrorLogInterval),
 		ingested:             ingested,
 		flushDuration:        flushDuration,
 	}
@@ -509,7 +511,13 @@ func (c *Consumer) flushAndCommit(ctx context.Context, clicks []click.Click) (wr
 		}
 		// 写入 ClickHouse 已成功，仅提交位点失败：保留 uncommitted 交由下一窗口或停机排空重试提交，不阻塞主循环。
 		if c.logger != nil {
-			c.logger.WarnContext(ctx, "olap commit kafka offsets failed after clickhouse write", "err", err)
+			if allowed, suppressed := c.commitErrThrottle.Allow(); allowed {
+				attrs := []any{"err", err}
+				if suppressed > 0 {
+					attrs = append(attrs, "suppressed", suppressed)
+				}
+				c.logger.WarnContext(ctx, "olap commit kafka offsets failed after clickhouse write", attrs...)
+			}
 		}
 		return written, false, nil
 	}

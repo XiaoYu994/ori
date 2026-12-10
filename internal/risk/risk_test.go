@@ -1,10 +1,13 @@
 package risk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -365,17 +368,82 @@ func TestNormalizeKeywordRules(t *testing.T) {
 }
 
 func TestVerdictCacheRedisAndFailOpen(t *testing.T) {
-	t.Run("fail-open when redis down", func(t *testing.T) {
+	t.Run("fail-open when redis down and throttles warnings", func(t *testing.T) {
 		down := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
 		_ = down.Close()
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 		reg := prometheus.NewRegistry()
-		vc := NewVerdictCache(down, reg, VerdictCacheOptions{})
+		vc := NewVerdictCache(down, reg, VerdictCacheOptions{Logger: logger})
 
-		if _, hit := vc.Get(context.Background(), "https://example.com/a"); hit {
-			t.Fatal("expected miss on redis down")
+		for range 3 {
+			if _, hit := vc.Get(context.Background(), "https://example.com/a"); hit {
+				t.Fatal("expected miss on redis down")
+			}
 		}
-		if got := testutil.ToFloat64(vc.lookups.WithLabelValues(cacheResultFallback)); got != 1 {
-			t.Errorf("lookups{fallback} = %v, want 1", got)
+		if got := testutil.ToFloat64(vc.lookups.WithLabelValues(cacheResultFallback)); got != 3 {
+			t.Errorf("lookups{fallback} = %v, want 3", got)
+		}
+		if lines := strings.Count(strings.TrimSpace(logBuf.String()), "\n") + 1; logBuf.Len() == 0 || lines != 1 {
+			t.Errorf("throttled warn lines = %d, want 1; log=%s", lines, logBuf.String())
+		}
+	})
+
+	t.Run("canceled context avoids redis dial, fallback metric, and warn log", func(t *testing.T) {
+		var dialCalls atomic.Int32
+		rdb := redis.NewClient(&redis.Options{
+			Addr:       "127.0.0.1:1",
+			MaxRetries: 0,
+			Dialer: func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialCalls.Add(1)
+				return nil, errors.New("unexpected dial")
+			},
+		})
+		t.Cleanup(func() { _ = rdb.Close() })
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		reg := prometheus.NewRegistry()
+		vc := NewVerdictCache(rdb, reg, VerdictCacheOptions{Logger: logger})
+
+		// 1) 入口已取消：不拨号 Redis、不记任何指标、不打告警。
+		preCanceled, cancelPre := context.WithCancel(context.Background())
+		cancelPre()
+		if _, hit := vc.Get(preCanceled, "https://example.com/canceled"); hit {
+			t.Fatal("expected miss on pre-canceled context")
+		}
+		if dialCalls.Load() != 0 {
+			t.Errorf("pre-canceled dialCalls = %d, want 0", dialCalls.Load())
+		}
+		for _, label := range []string{cacheResultHit, cacheResultMiss, cacheResultFallback} {
+			if got := testutil.ToFloat64(vc.lookups.WithLabelValues(label)); got != 0 {
+				t.Errorf("pre-canceled lookups{%s} = %v, want 0", label, got)
+			}
+		}
+		if logBuf.Len() != 0 {
+			t.Errorf("pre-canceled emitted unexpected log: %s", logBuf.String())
+		}
+
+		// 2) Redis 读在途取消：default 分支识别 ctx.Err() != nil，不计 fallback 也不打告警。
+		inFlightCtx, cancelInFlight := context.WithCancel(context.Background())
+		rdbInFlight := redis.NewClient(&redis.Options{
+			Addr:       "127.0.0.1:1",
+			MaxRetries: 0,
+			Dialer: func(_ context.Context, _, _ string) (net.Conn, error) {
+				cancelInFlight()
+				return nil, errors.New("connection aborted during shutdown")
+			},
+		})
+		t.Cleanup(func() { _ = rdbInFlight.Close() })
+		vcInFlight := NewVerdictCache(rdbInFlight, prometheus.NewRegistry(), VerdictCacheOptions{Logger: logger})
+		if _, hit := vcInFlight.Get(inFlightCtx, "https://example.com/in-flight"); hit {
+			t.Fatal("expected miss on in-flight canceled context")
+		}
+		if got := testutil.ToFloat64(vcInFlight.lookups.WithLabelValues(cacheResultFallback)); got != 0 {
+			t.Errorf("in-flight canceled lookups{fallback} = %v, want 0", got)
+		}
+		if logBuf.Len() != 0 {
+			t.Errorf("in-flight canceled emitted unexpected log: %s", logBuf.String())
 		}
 	})
 
@@ -631,7 +699,7 @@ func TestRiskTracingScanSpanDoesNotLeakTraceparent(t *testing.T) {
 		}
 		var sawCacheMiss, sawSafe bool
 		for _, a := range sp.Attributes {
-			if a.Key == attribute.Key("risk.linkcache.hit") && !a.Value.AsBool() {
+			if a.Key == attribute.Key("risk.cache.hit") && !a.Value.AsBool() {
 				sawCacheMiss = true
 			}
 			if a.Key == attribute.Key("risk.verdict.unsafe") && !a.Value.AsBool() {

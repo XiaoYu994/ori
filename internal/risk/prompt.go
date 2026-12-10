@@ -135,9 +135,15 @@ func buildLLMUserPrompt(targetURL string, page PageContent) string {
 		b.WriteString("\nfinal_url: ")
 		b.WriteString(sanitizePromptURL(finalURL))
 	}
-	if metaRefresh := sanitizePromptURL(page.MetaRefresh); metaRefresh != "" {
-		b.WriteString("\nmeta_refresh: ")
-		b.WriteString(metaRefresh)
+	metaRefreshes := page.MetaRefreshes
+	if len(metaRefreshes) == 0 && page.MetaRefresh != "" {
+		metaRefreshes = []string{page.MetaRefresh}
+	}
+	for _, target := range metaRefreshes {
+		if sanitized := sanitizePromptURL(target); sanitized != "" {
+			b.WriteString("\nmeta_refresh: ")
+			b.WriteString(sanitized)
+		}
 	}
 	for _, target := range page.ScriptTargets {
 		if sanitized := sanitizePromptURL(target); sanitized != "" {

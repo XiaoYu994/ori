@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strconv"
 	"time"
-
-	"ori/internal/platform/pgdb"
 )
 
 // PartitionKeyKind 描述按月范围分区表的主分区键类型。
@@ -107,10 +105,6 @@ func ensureSingleMonthPartition(ctx context.Context, db *sql.DB, spec PartitionS
 	var created bool
 	err := WithTx(ctx, db, nil, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, ensureMonthlyPartitionSQL, spec.name, year, month).Scan(&created); err != nil {
-			if pgdb.IsUniqueViolation(err) || pgdb.IsDuplicateTable(err) {
-				created = false
-				return nil
-			}
 			return fmt.Errorf("ensure partition %s: %w", childName, err)
 		}
 		return nil
@@ -224,11 +218,6 @@ func parseMonthlyPartition(pattern *regexp.Regexp, childName string) (year, mont
 		return 0, 0, time.Time{}, false
 	}
 	return year, month, time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0), true
-}
-
-func parseMonthlyPartitionEnd(pattern *regexp.Regexp, childName string) (time.Time, bool) {
-	_, _, monthEnd, ok := parseMonthlyPartition(pattern, childName)
-	return monthEnd, ok
 }
 
 func dropSinglePartition(ctx context.Context, db *sql.DB, parentName string, part expiredMonthlyPartition) (bool, error) {

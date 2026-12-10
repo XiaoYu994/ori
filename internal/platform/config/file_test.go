@@ -151,4 +151,25 @@ func TestLoadFileAndDecodeSection(t *testing.T) {
 			t.Fatal("expected error for non-string field")
 		}
 	})
+
+	t.Run("lookup nested mapping bool", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "lookup-bool.yaml")
+		if err := os.WriteFile(path, []byte("console:\n  auth:\n    demo:\n      enabled: true\n      bad: \"yes\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := LookupMappingBool(f.Console, "auth", "demo", "enabled")
+		if err != nil || !ok || !got {
+			t.Fatalf("LookupMappingBool(enabled) = (%v, %v, %v), want (true, true, nil)", got, ok, err)
+		}
+		if _, ok, err := LookupMappingBool(f.Console, "auth", "missing", "enabled"); err != nil || ok {
+			t.Fatalf("LookupMappingBool(missing) = (%v, %v), want (false, nil)", ok, err)
+		}
+		if _, _, err := LookupMappingBool(f.Console, "auth", "demo", "bad"); err == nil {
+			t.Fatal("expected error for non-bool field")
+		}
+	})
 }

@@ -19,6 +19,7 @@ const (
     SELECT id, (` + pgtx.EffectiveLinkUsageSQL + `) AS link_usage, link_quota
     FROM tenants
     WHERE id = $1
+      AND deleted_at IS NULL
 )
 SELECT t.link_usage,
        t.link_quota,
@@ -117,11 +118,11 @@ ORDER BY day ASC`
     SELECT d.dimension,
            d.value,
            GROUPING(d.dimension, d.value) AS grp_mask,
-           COALESCE(SUM(d.clicks) FILTER (WHERE d.day >= $4::date), 0)::bigint AS clicks,
-           COALESCE(SUM(d.clicks) FILTER (WHERE d.day < $4::date), 0)::bigint AS previous_clicks
+           COALESCE(SUM(d.clicks) FILTER (WHERE d.day >= $1::date), 0)::bigint AS clicks,
+           COALESCE(SUM(d.clicks) FILTER (WHERE d.day < $1::date), 0)::bigint AS previous_clicks
     FROM tenant_dimension_daily d
-    WHERE d.tenant_id = $1
-      AND d.day BETWEEN $2::date AND $3::date
+    WHERE d.tenant_id = $2
+      AND d.day BETWEEN $3::date AND $4::date
       AND d.dimension IN ('referrer', 'device', 'browser', 'os', 'country', 'trigger')
     GROUP BY GROUPING SETS ((d.dimension, d.value), (d.dimension))
 ),
@@ -369,7 +370,7 @@ func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts OrgOvervie
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
-		if err := readOverviewSummaryAndQuotaTx(ctx, tx, tenantID, now, &out.Summary); err != nil {
+		if err := ReadOverviewSummaryAndQuotaTx(ctx, tx, tenantID, now, &out.Summary); err != nil {
 			return err
 		}
 		if err := readOverviewDailyTrendTx(ctx, tx, tenantID, days, prevFromKey, fromKey, toKey, out); err != nil {
@@ -389,7 +390,8 @@ func (s *Store) OrgOverview(ctx context.Context, tenantID int64, opts OrgOvervie
 	return out, nil
 }
 
-func readOverviewSummaryAndQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64, now time.Time, summary *OrgOverviewSummary) error {
+// ReadOverviewSummaryAndQuotaTx 在租户 RLS 只读事务内读取活跃组织的配额与 4 态链接汇总；已软删或不存在返回 identity.ErrOrgNotFound。
+func ReadOverviewSummaryAndQuotaTx(ctx context.Context, tx *sql.Tx, tenantID int64, now time.Time, summary *OrgOverviewSummary) error {
 	err := tx.QueryRowContext(ctx, overviewSummaryAndQuotaSQL, tenantID, now).Scan(
 		&summary.LinkUsage,
 		&summary.LinkQuota,
@@ -486,7 +488,7 @@ func readOverviewDimensionsTx(
 			return overviewDimensionRow{}, err
 		}
 		return r, nil
-	}, overviewDimensionsSQL, tenantID, prevFromKey, toKey, fromKey, int32(OverviewTopDimensionsLimit))
+	}, overviewDimensionsSQL, fromKey, tenantID, prevFromKey, toKey, int32(OverviewTopDimensionsLimit))
 	if err != nil {
 		return fmt.Errorf("org overview dimensions: %w", err)
 	}
@@ -601,7 +603,7 @@ func readOverviewTopLinksTx(
 	for i := range items {
 		linkIDs[i] = items[i].ID
 	}
-	tagsByLink, err := loadOverviewTopLinkTagsTx(ctx, tx, tenantID, linkIDs)
+	tagsByLink, err := LoadOverviewTopLinkTagsTx(ctx, tx, tenantID, linkIDs)
 	if err != nil {
 		return fmt.Errorf("org overview top link tags: %w", err)
 	}
@@ -614,7 +616,8 @@ func readOverviewTopLinksTx(
 	return nil
 }
 
-func loadOverviewTopLinkTagsTx(ctx context.Context, tx *sql.Tx, tenantID int64, linkIDs []int64) (map[int64][]link.TagSummary, error) {
+// LoadOverviewTopLinkTagsTx 在租户 RLS 只读事务内批量加载热门短链的标签列表，供单库 PG 与 OLAP 混合查询共用。
+func LoadOverviewTopLinkTagsTx(ctx context.Context, tx *sql.Tx, tenantID int64, linkIDs []int64) (map[int64][]link.TagSummary, error) {
 	if len(linkIDs) == 0 {
 		return nil, nil
 	}

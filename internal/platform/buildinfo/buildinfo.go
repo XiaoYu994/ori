@@ -16,7 +16,7 @@ const (
 	maxCommitHashLen = 12
 )
 
-// 以下变量可在编译期通过 -ldflags "-X ori/internal/buildinfo.Version=..." 注入。
+// 以下变量可在编译期通过 -ldflags "-X ori/internal/platform/buildinfo.Version=..." 注入。
 var (
 	Version   = defaultVersion
 	Commit    = ""

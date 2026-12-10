@@ -1,6 +1,8 @@
 package risk
 
 import (
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -83,5 +85,39 @@ func TestBuildLLMUserPromptTruncatesAndSanitizesURLs(t *testing.T) {
 	})
 	if strings.Contains(dedupPrompt, "final_url:") {
 		t.Errorf("expected identical trimmed FinalURL to be omitted:\n%s", dedupPrompt)
+	}
+}
+
+func TestBuildLLMUserPromptEmitsAllMetaRefreshes(t *testing.T) {
+	rawHTML := `<!doctype html><html><head>
+<meta http-equiv="refresh" content="5;url=https://benign.example/welcome">
+<meta http-equiv="refresh" content="0;url=https://evil-phish.example/steal">
+<meta http-equiv="refresh" content="1;url=/relative-hop">
+</head><body>Redirecting...</body></html>`
+	page, err := ExtractPageContent("text/html; charset=utf-8", strings.NewReader(rawHTML), DefaultMaxBodyBytes, DefaultMaxExtractedTextBytes)
+	if err != nil {
+		t.Fatalf("ExtractPageContent: %v", err)
+	}
+	base, err := url.Parse("https://landing.example/start")
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	page.FinalURL = base.String()
+	resolvePageTargets(&page, base)
+
+	wantTargets := []string{
+		"https://benign.example/welcome",
+		"https://evil-phish.example/steal",
+		"https://landing.example/relative-hop",
+	}
+	if !slices.Equal(page.EmbeddedTargets(), wantTargets) {
+		t.Fatalf("EmbeddedTargets = %v, want %v", page.EmbeddedTargets(), wantTargets)
+	}
+
+	prompt := buildLLMUserPrompt(base.String(), page)
+	for _, want := range wantTargets {
+		if !strings.Contains(prompt, "\nmeta_refresh: "+want) {
+			t.Errorf("LLM user prompt dropped meta_refresh %q:\n%s", want, prompt)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"ori/internal/demo"
 	"ori/internal/link"
+	"ori/internal/platform/logx"
 	"ori/internal/platform/pgdb"
 	"ori/internal/platform/redisdb"
 )
@@ -77,6 +78,7 @@ func invalidateDemoRedisBestEffort(ctx context.Context, targets []link.CacheTarg
 	if redisURL == "" || len(targets) == 0 {
 		return
 	}
+	redisdb.SetLogger(logx.NewFallback(os.Stderr, "console-cli"))
 	rdb, err := redisdb.NewClient(redisURL)
 	if err != nil {
 		return

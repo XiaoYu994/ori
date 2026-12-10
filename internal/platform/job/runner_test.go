@@ -893,64 +893,63 @@ func TestRunnerTracingConsumerSpanLinkAndLogCorrelation(t *testing.T) {
 	var buf lockedBuffer
 	logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo, Service: "console-worker"})
 
-	q := newFakeQueue()
-	tenantID := int64(42)
-	const sourceTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	idDone := q.add(Job{Kind: KindLinkRiskScan, TenantID: &tenantID, Traceparent: sourceTraceparent})
-	idRetry := q.add(Job{Kind: KindWebhookDeliver, TenantID: &tenantID, MaxAttempts: 2, Traceparent: "malformed-traceparent"})
-	idSkip := q.add(Job{Kind: KindLinkPurgeStats, TenantID: &tenantID})
+	synctest.Test(t, func(t *testing.T) {
+		q := newFakeQueue()
+		tenantID := int64(42)
+		const sourceTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+		idDone := q.add(Job{Kind: KindLinkRiskScan, TenantID: &tenantID, Traceparent: sourceTraceparent})
+		idRetry := q.add(Job{Kind: KindWebhookDeliver, TenantID: &tenantID, MaxAttempts: 2, Traceparent: "malformed-traceparent"})
+		idSkip := q.add(Job{Kind: KindLinkPurgeStats, TenantID: &tenantID})
 
-	var handled atomic.Int32
-	allHandled := make(chan struct{})
-	var closeOnce sync.Once
-	markHandled := func() {
-		if handled.Add(1) == 3 {
-			closeOnce.Do(func() { close(allHandled) })
+		var handled atomic.Int32
+		allHandled := make(chan struct{})
+		var closeOnce sync.Once
+		markHandled := func() {
+			if handled.Add(1) == 3 {
+				closeOnce.Do(func() { close(allHandled) })
+			}
 		}
-	}
 
-	runner := New(q, map[string]Handler{
-		KindLinkRiskScan: func(ctx context.Context, _ Job) error {
-			logger.InfoContext(ctx, "job running")
-			markHandled()
-			return nil
-		},
-		KindWebhookDeliver: func(ctx context.Context, _ Job) error {
-			markHandled()
-			return errors.New("upstream 500")
-		},
-		KindLinkPurgeStats: func(ctx context.Context, _ Job) error {
-			markHandled()
-			return Skip("already purged")
-		},
-	}, logger, prometheus.NewRegistry(), Options{
-		Concurrency:     3,
-		PollInterval:    10 * time.Millisecond,
-		BaseBackoff:     time.Minute,
-		MetricsInterval: time.Hour,
-		ReapInterval:    time.Hour,
-	})
+		runner := New(q, map[string]Handler{
+			KindLinkRiskScan: func(ctx context.Context, _ Job) error {
+				logger.InfoContext(ctx, "job running")
+				markHandled()
+				return nil
+			},
+			KindWebhookDeliver: func(ctx context.Context, _ Job) error {
+				markHandled()
+				return errors.New("upstream 500")
+			},
+			KindLinkPurgeStats: func(ctx context.Context, _ Job) error {
+				markHandled()
+				return Skip("already purged")
+			},
+		}, logger, prometheus.NewRegistry(), Options{
+			Concurrency:     3,
+			PollInterval:    10 * time.Millisecond,
+			BaseBackoff:     time.Minute,
+			MetricsInterval: time.Hour,
+			ReapInterval:    time.Hour,
+		})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	errCh := make(chan error, 1)
-	go func() { errCh <- runner.Run(ctx) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- runner.Run(ctx) }()
 
-	<-allHandled
-	// 等待队列状态写回完成再停机。
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+		<-allHandled
+		// 等待 3 个任务协程全部完成状态写回并重新进入空闲等待。
+		synctest.Wait()
 		j1, _ := q.get(idDone)
 		j2, _ := q.get(idRetry)
 		j3, _ := q.get(idSkip)
-		if j1.Status == StatusDone && j2.Status == StatusPending && j3.Status == StatusDone {
-			break
+		if j1.Status != StatusDone || j2.Status != StatusPending || j3.Status != StatusDone {
+			t.Fatalf("job statuses = (%s, %s, %s), want (done, pending, done)", j1.Status, j2.Status, j3.Status)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	cancel()
-	if err := <-errCh; err != nil {
-		t.Fatalf("Run error = %v", err)
-	}
+		cancel()
+		if err := <-errCh; err != nil {
+			t.Fatalf("Run error = %v", err)
+		}
+	})
 
 	spans := exp.GetSpans()
 	byName := make(map[string]tracetest.SpanStub, len(spans))

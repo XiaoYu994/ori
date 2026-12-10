@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -369,4 +371,114 @@ func TestStreamHTTPHeadAndClearedWriteTimeoutOnRealServer(t *testing.T) {
 	if getResp.StatusCode != http.StatusOK || string(body) != "id\nok\n" {
 		t.Fatalf("GET status=%d body=%q, want 200 id\\nok\\n", getResp.StatusCode, string(body))
 	}
+}
+
+type shutdownDeadlineWriter struct {
+	mu           sync.Mutex
+	header       http.Header
+	deadlines    []time.Time
+	writeCalls   int
+	flushCalls   int
+	onFirstFlush func()
+}
+
+func (w *shutdownDeadlineWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *shutdownDeadlineWriter) WriteHeader(int) {}
+
+func (w *shutdownDeadlineWriter) SetWriteDeadline(d time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deadlines = append(w.deadlines, d)
+	return nil
+}
+
+func (w *shutdownDeadlineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.writeCalls++
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *shutdownDeadlineWriter) Flush() {
+	w.mu.Lock()
+	w.flushCalls++
+	call := w.flushCalls
+	cb := w.onFirstFlush
+	w.mu.Unlock()
+	if call == 1 && cb != nil {
+		cb()
+	}
+}
+
+func TestStreamHTTPShutdownDoesNotOverwriteWriteDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		shutdownCh := make(chan struct{})
+		req := httptest.NewRequest(http.MethodGet, "/export", nil)
+
+		var shutdownTriggeredAt int
+		w := &shutdownDeadlineWriter{}
+		w.onFirstFlush = func() {
+			// 等待生产者将第 2 块数据阻塞在 io.Pipe 写端、且 shutdown watcher 阻塞在 ShutdownCh 上。
+			synctest.Wait()
+			close(shutdownCh)
+			// 等待 watcher 完成 cancel() 与 SetWriteDeadline(now)。
+			synctest.Wait()
+			w.mu.Lock()
+			shutdownTriggeredAt = len(w.deadlines)
+			w.mu.Unlock()
+		}
+
+		var gotOnError atomic.Bool
+		runStreamHTTPExpectAbort(t, func() {
+			StreamHTTP(w, req, StreamOptions{
+				Filename:          "links.csv",
+				Header:            []string{"id"},
+				ChunkWriteTimeout: 30 * time.Second,
+				ShutdownCh:        shutdownCh,
+				OnError: func(error) {
+					gotOnError.Store(true)
+				},
+			}, func(_ context.Context, emit func([]string) error) error {
+				for range csvFlushIntervalRows + 1 {
+					if err := emit([]string{"row"}); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		})
+
+		if gotOnError.Load() {
+			t.Fatal("shutdown cancellation must not invoke OnError")
+		}
+		if shutdownTriggeredAt == 0 {
+			t.Fatal("expected shutdown watcher to record immediate write deadline before first flush returned")
+		}
+
+		w.mu.Lock()
+		deadlines := append([]time.Time(nil), w.deadlines...)
+		writeCalls := w.writeCalls
+		w.mu.Unlock()
+
+		// shutdown watcher 应将写截止时间拉到当前时刻（<= start）。
+		if got := deadlines[shutdownTriggeredAt-1]; got.After(start) {
+			t.Fatalf("watcher deadline = %v, want <= %v", got, start)
+		}
+		// 停机生效后，主协程读到管道内剩余分块时绝不可再把写截止延后 30s 或继续向客户端写块。
+		for i := shutdownTriggeredAt; i < len(deadlines); i++ {
+			if deadlines[i].After(start) {
+				t.Fatalf("SetWriteDeadline[%d] after shutdown = %v (start=%v), overwrote immediate shutdown deadline", i, deadlines[i], start)
+			}
+		}
+		if writeCalls != 1 {
+			t.Fatalf("writeCalls = %d, want 1 (must not write another chunk after shutdown)", writeCalls)
+		}
+	})
 }

@@ -1,7 +1,9 @@
 package risk
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -135,6 +137,7 @@ func TestFeedStoreRefreshLookupAndResilience(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var logBuf bytes.Buffer
 	store, err := NewFeedStore(FeedStoreOptions{
 		Sources: []FeedSource{
 			{Name: "urls", URL: srv.URL + "/urls.txt?token=super-secret-token", Format: FeedFormatURL, Reason: link.BanReasonPhishing},
@@ -143,6 +146,7 @@ func TestFeedStoreRefreshLookupAndResilience(t *testing.T) {
 		Timeout:    2 * time.Second,
 		MaxEntries: 100,
 		HTTPClient: srv.Client(),
+		Logger:     slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	})
 	if err != nil {
 		t.Fatalf("NewFeedStore: %v", err)
@@ -193,21 +197,29 @@ func TestFeedStoreRefreshLookupAndResilience(t *testing.T) {
 		t.Errorf("non-canonical ipv6 host check = (%+v, %v), want unsafe/malware", v, ok)
 	}
 
-	// 3. 部分源失败：hosts 失败时应保留其旧数据，Refresh 返回 nil。
+	// 3. 部分源失败：hosts 失败时应保留其旧数据，Refresh 返回 nil 并记录 1 条降级告警。
 	failHostFeed.Store(true)
+	logBuf.Reset()
 	if _, err := store.Refresh(context.Background()); err != nil {
 		t.Fatalf("partial failure Refresh err = %v, want nil", err)
+	}
+	if !strings.Contains(logBuf.String(), "risk feed refresh failed for source") || !strings.Contains(logBuf.String(), `"source":"hosts"`) {
+		t.Errorf("partial failure expected source warn log, got: %s", logBuf.String())
 	}
 	if v, ok := store.CheckURL("https://evil-bank.example/"); !ok || !v.Unsafe {
 		t.Errorf("previous host snapshot lost on partial failure: (%+v, %v)", v, ok)
 	}
 
-	// 4. 全部源失败：返回聚合错误且不泄露 URL 查询凭据，同时仍保留原有快照。
+	// 4. 全部源失败：返回聚合错误且不泄露 URL 查询凭据，同时不重复打 WarnContext，保留原有快照。
 	failURLFeed.Store(true)
+	logBuf.Reset()
 	if _, err := store.Refresh(context.Background()); err == nil {
 		t.Fatal("all-failed Refresh = nil, want error")
 	} else if strings.Contains(err.Error(), "super-secret-token") {
 		t.Errorf("Refresh error leaked secret query token: %v", err)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("all-failed Refresh must not double-log warnings while returning error, got: %s", logBuf.String())
 	}
 	if v, ok := store.CheckURL("https://phish.example/login?id=1"); !ok || !v.Unsafe {
 		t.Errorf("previous URL snapshot lost on total failure: (%+v, %v)", v, ok)

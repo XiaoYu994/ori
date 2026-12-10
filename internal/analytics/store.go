@@ -14,6 +14,27 @@ import (
 )
 
 const (
+	lookupActiveLinkForStatsBaseSQL = `SELECT id, clicks, last_clicked_at
+FROM links
+WHERE code = $1
+  AND tenant_id = $2
+  AND deleted_at IS NULL`
+
+	readDailyClicksAndVisitorsSQL = `SELECT day, clicks, bot_clicks, unique_visitors
+FROM link_clicks_daily
+WHERE link_id = $1 AND day BETWEEN $2::date AND $3::date
+ORDER BY day`
+
+	readDailyVisitorsFromSummarySQL = `SELECT day, unique_visitors
+FROM link_clicks_daily
+WHERE link_id = $1 AND day BETWEEN $2::date AND $3::date AND unique_visitors > 0
+ORDER BY day`
+
+	readHourlyClicksSQL = `SELECT hour, clicks, bot_clicks
+FROM link_clicks_hourly
+WHERE link_id = $1 AND hour >= $2 AND hour <= $3
+ORDER BY hour`
+
 	/*
 		单遍扫描 link_dimension_daily (link_id, day, dimension, value) 主键前缀，
 		一次聚合同时产出固定维度全集与高基数维度 Top N，省去 4 次重复分区扫描与往返。
@@ -206,49 +227,12 @@ func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts Sta
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
-		query := `SELECT id, clicks, last_clicked_at FROM links WHERE code = $1 AND tenant_id = $2 AND deleted_at IS NULL`
-		args := []any{code, tenantID}
-		switch {
-		case opts.DomainID == nil:
-			query += ` ORDER BY id ASC LIMIT 2`
-		case *opts.DomainID == 0:
-			query += ` AND domain_id IS NULL LIMIT 1`
-		default:
-			args = append(args, *opts.DomainID)
-			query += ` AND domain_id = $3 LIMIT 1`
-		}
-
-		rows, err := tx.QueryContext(ctx, query, args...)
+		linkID, totalClicks, lastClickedAt, err := LookupActiveLinkForStatsTx(ctx, tx, tenantID, code, opts.DomainID)
 		if err != nil {
-			return fmt.Errorf("link stats: %w", err)
+			return err
 		}
-		defer func() { _ = rows.Close() }()
-
-		type statsLinkRow struct {
-			id            int64
-			clicks        int64
-			lastClickedAt sql.NullTime
-		}
-		var matches []statsLinkRow
-		for rows.Next() {
-			var item statsLinkRow
-			if scanErr := rows.Scan(&item.id, &item.clicks, &item.lastClickedAt); scanErr != nil {
-				return fmt.Errorf("link stats: %w", scanErr)
-			}
-			matches = append(matches, item)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("link stats: %w", err)
-		}
-		if len(matches) == 0 {
-			return link.ErrNotFound
-		}
-		if opts.DomainID == nil && len(matches) > 1 {
-			return link.ErrAmbiguousCode
-		}
-		linkID := matches[0].id
-		stats.TotalClicks = matches[0].clicks
-		stats.LastClickedAt = pgdb.NullTimeUTC(matches[0].lastClickedAt)
+		stats.TotalClicks = totalClicks
+		stats.LastClickedAt = lastClickedAt
 
 		fromDay, toDay := link.DayKey(from), link.DayKey(to)
 		switch granularity {
@@ -272,12 +256,49 @@ func (s *Store) Stats(ctx context.Context, tenantID int64, code string, opts Sta
 	return stats, nil
 }
 
+/*
+LookupActiveLinkForStatsTx 在租户 RLS 只读事务内按 code 与可选 domainID 定位唯一活跃短链。
+未传 domainID 且同租户跨域名存在同名活跃短码时返回 link.ErrAmbiguousCode；供单库 PG 与 OLAP 混合查询共用。
+*/
+func LookupActiveLinkForStatsTx(ctx context.Context, tx *sql.Tx, tenantID int64, code string, domainID *int64) (linkID, totalClicks int64, lastClickedAt *time.Time, err error) {
+	query := lookupActiveLinkForStatsBaseSQL
+	args := []any{code, tenantID}
+	switch {
+	case domainID == nil:
+		query += ` ORDER BY id ASC LIMIT 2`
+	case *domainID == 0:
+		query += ` AND domain_id IS NULL LIMIT 1`
+	default:
+		args = append(args, *domainID)
+		query += ` AND domain_id = $3 LIMIT 1`
+	}
+
+	type statsLinkRow struct {
+		id            int64
+		clicks        int64
+		lastClickedAt sql.NullTime
+	}
+	matches, err := pgdb.QueryAll(ctx, tx, func(scanner pgdb.RowScanner) (statsLinkRow, error) {
+		var item statsLinkRow
+		if scanErr := scanner.Scan(&item.id, &item.clicks, &item.lastClickedAt); scanErr != nil {
+			return statsLinkRow{}, scanErr
+		}
+		return item, nil
+	}, query, args...)
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("link stats: %w", err)
+	}
+	if len(matches) == 0 {
+		return 0, 0, nil, link.ErrNotFound
+	}
+	if domainID == nil && len(matches) > 1 {
+		return 0, 0, nil, link.ErrAmbiguousCode
+	}
+	return matches[0].id, matches[0].clicks, pgdb.NullTimeUTC(matches[0].lastClickedAt), nil
+}
+
 func readDailyClicksAndVisitors(ctx context.Context, tx *sql.Tx, linkID int64, from, to string, stats *Stats) error {
-	rows, err := tx.QueryContext(ctx, `
-SELECT day, clicks, bot_clicks, unique_visitors
-FROM link_clicks_daily
-WHERE link_id = $1 AND day BETWEEN $2::date AND $3::date
-ORDER BY day`, linkID, from, to)
+	rows, err := tx.QueryContext(ctx, readDailyClicksAndVisitorsSQL, linkID, from, to)
 	if err != nil {
 		return fmt.Errorf("link stats daily clicks: %w", err)
 	}
@@ -316,11 +337,7 @@ ORDER BY day`, linkID, from, to)
 }
 
 func readDailyVisitorsFromSummary(ctx context.Context, tx *sql.Tx, linkID int64, from, to string, stats *Stats) error {
-	rows, err := tx.QueryContext(ctx, `
-SELECT day, unique_visitors
-FROM link_clicks_daily
-WHERE link_id = $1 AND day BETWEEN $2::date AND $3::date AND unique_visitors > 0
-ORDER BY day`, linkID, from, to)
+	rows, err := tx.QueryContext(ctx, readDailyVisitorsFromSummarySQL, linkID, from, to)
 	if err != nil {
 		return fmt.Errorf("link stats visitors: %w", err)
 	}
@@ -347,11 +364,7 @@ ORDER BY day`, linkID, from, to)
 }
 
 func readHourlyClicks(ctx context.Context, tx *sql.Tx, linkID int64, from, to time.Time, stats *Stats) error {
-	rows, err := tx.QueryContext(ctx, `
-SELECT hour, clicks, bot_clicks
-FROM link_clicks_hourly
-WHERE link_id = $1 AND hour >= $2 AND hour <= $3
-ORDER BY hour`, linkID, from, to)
+	rows, err := tx.QueryContext(ctx, readHourlyClicksSQL, linkID, from, to)
 	if err != nil {
 		return fmt.Errorf("link stats hourly clicks: %w", err)
 	}

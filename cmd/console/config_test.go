@@ -75,7 +75,7 @@ func defaultBaseConfig(addr string) config.BaseConfig {
 		ShutdownTimeout:   config.DefaultShutdownTimeout,
 		DrainDelay:        config.DefaultDrainDelay,
 		LogLevel:          slog.LevelInfo,
-		LogFormat:         config.LogFormatText,
+		LogFormat:         logx.FormatText,
 		CacheFetchTimeout: linkcache.DefaultFetchTimeout,
 		Tracing:           config.DefaultTracingConfig(),
 	}
@@ -273,6 +273,7 @@ console:
 				c.PublicURL = "https://console.example.com"
 				c.PhoneOTP.SecureCookies = true
 				c.EmailOTP.SecureCookies = true
+				c.Demo.SecureCookies = true
 				return c
 			}(),
 		},
@@ -342,6 +343,7 @@ console:
 				c.PublicURL = "https://console.example.com"
 				c.PhoneOTP.SecureCookies = true
 				c.EmailOTP.SecureCookies = true
+				c.Demo.SecureCookies = true
 				c.GitHub = GitHubConfig{
 					ClientID:     "gh-client",
 					ClientSecret: "gh-secret",
@@ -428,6 +430,7 @@ console:
 					SecureCookies: true,
 				}
 				c.EmailOTP.SecureCookies = true
+				c.Demo.SecureCookies = true
 				return c
 			}(),
 		},
@@ -457,6 +460,7 @@ smtp:
 				c.PublicURL = "https://console.example.com"
 				c.EmailEnabled = true
 				c.PhoneOTP.SecureCookies = true
+				c.Demo.SecureCookies = true
 				c.EmailOTP = EmailOTPConfig{
 					Provider:      "smtp",
 					TTL:           10 * time.Minute,
@@ -1081,6 +1085,7 @@ func consoleConfigEqual(a, b ConsoleConfig) bool {
 		phoneOTPConfigEqual(a.PhoneOTP, b.PhoneOTP) &&
 		a.EmailOTP == b.EmailOTP &&
 		a.Demo.Enabled == b.Demo.Enabled &&
+		a.Demo.SecureCookies == b.Demo.SecureCookies &&
 		slices.Equal(a.Demo.AllowedTargetHosts, b.Demo.AllowedTargetHosts) &&
 		a.RegistrationMode == b.RegistrationMode &&
 		a.SMTP == b.SMTP &&
@@ -1129,6 +1134,7 @@ func workerConfigEqual(a, b WorkerConfig) bool {
 		a.WebhookMaxConsecutiveFailures == b.WebhookMaxConsecutiveFailures &&
 		a.ConsolePublicURL == b.ConsolePublicURL &&
 		a.SMTP == b.SMTP &&
+		a.DemoEnabled == b.DemoEnabled &&
 		a.DemoResetInterval == b.DemoResetInterval &&
 		olapConfigEqual(a.OLAP, b.OLAP)
 }
@@ -1340,6 +1346,51 @@ func TestLoadWorkerDemoResetIntervalAndProductionGuard(t *testing.T) {
 	}
 	if gotAck.DemoResetInterval != 6*time.Hour {
 		t.Fatalf("DemoResetInterval = %s, want 6h", gotAck.DemoResetInterval)
+	}
+	if !gotAck.StoreFeatures().SkipDemoWebhooks {
+		t.Fatal("expected SkipDemoWebhooks=true when DemoResetInterval > 0")
+	}
+
+	// worker 与 serve 保持同一 DEMO_MODE / console.auth.demo.enabled 口径：
+	// 未设 DEMO_RESET_INTERVAL 时启用演示模式也必须跳过内置演示组织的 Webhook 扇出。
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_MODE": "true",
+	})
+	gotDemoEnv, err := loadWorkerConfig("")
+	if err != nil {
+		t.Fatalf("worker DEMO_MODE=true failed: %v", err)
+	}
+	if !gotDemoEnv.DemoEnabled || !gotDemoEnv.StoreFeatures().SkipDemoWebhooks {
+		t.Fatalf("worker DEMO_MODE=true: DemoEnabled=%v SkipDemoWebhooks=%v, want both true", gotDemoEnv.DemoEnabled, gotDemoEnv.StoreFeatures().SkipDemoWebhooks)
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), nil)
+	yamlDemoPath := writeTempYAML(t, "console:\n  auth:\n    demo:\n      enabled: true\n")
+	gotDemoYAML, err := loadWorkerConfig(yamlDemoPath)
+	if err != nil {
+		t.Fatalf("worker console.auth.demo.enabled=true failed: %v", err)
+	}
+	if !gotDemoYAML.DemoEnabled || !gotDemoYAML.StoreFeatures().SkipDemoWebhooks {
+		t.Fatalf("worker yaml demo enabled: DemoEnabled=%v SkipDemoWebhooks=%v, want both true", gotDemoYAML.DemoEnabled, gotDemoYAML.StoreFeatures().SkipDemoWebhooks)
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_MODE": "false",
+	})
+	gotDemoOverride, err := loadWorkerConfig(yamlDemoPath)
+	if err != nil {
+		t.Fatalf("worker DEMO_MODE=false override failed: %v", err)
+	}
+	if gotDemoOverride.DemoEnabled || gotDemoOverride.StoreFeatures().SkipDemoWebhooks {
+		t.Fatalf("worker DEMO_MODE=false override: DemoEnabled=%v SkipDemoWebhooks=%v, want both false", gotDemoOverride.DemoEnabled, gotDemoOverride.StoreFeatures().SkipDemoWebhooks)
+	}
+
+	applyEnv(t, baseConsoleTestEnv(), map[string]string{
+		"DEMO_MODE": "true",
+		"ORI_ENV":   "production",
+	})
+	if _, err := loadWorkerConfig(""); err == nil || !strings.Contains(err.Error(), "ORI_ENV=production") {
+		t.Fatalf("expected worker DEMO_MODE production guard error, got %v", err)
 	}
 }
 

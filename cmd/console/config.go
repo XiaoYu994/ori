@@ -194,6 +194,7 @@ func (c EmailOTPConfig) String() string {
 type DemoAuthConfig struct {
 	Enabled            bool
 	AllowedTargetHosts []string
+	SecureCookies      bool
 }
 
 // LogValue 格式化演示模式登录开关状态与白名单数量。
@@ -201,6 +202,7 @@ func (c DemoAuthConfig) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.Bool("enabled", c.Enabled),
 		slog.Int("allowed_target_hosts_count", len(c.AllowedTargetHosts)),
+		slog.Bool("secure_cookies", c.SecureCookies),
 	)
 }
 
@@ -311,7 +313,7 @@ type smtpSection struct {
 /*
 loadConsoleConfig 加载并校验管理进程 HTTP 模式配置。
 主监听地址优先读 CONSOLE_ADDR，其次 console.addr（默认 :8081）；独立运维端口读 CONSOLE_OPS_ADDR / console.ops_addr。
-OIDC/GitHub 回调与 PhoneOTP/EmailOTP SecureCookies 均由 console.public_url 自动推导（单一事实来源）。
+OIDC/GitHub 回调与 PhoneOTP/EmailOTP/Demo SecureCookies 均由 console.public_url 自动推导（单一事实来源）。
 */
 func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 	file, err := config.LoadFile(config.ResolvePath(configPath))
@@ -410,6 +412,9 @@ func loadConsoleConfig(configPath string) (ConsoleConfig, error) {
 			Cooldown:      identity.DefaultOTPCooldown,
 			MaxPerHour:    identity.DefaultOTPMaxPerHour,
 			MaxAttempts:   identity.DefaultOTPMaxAttempts,
+			SecureCookies: secureCookies,
+		},
+		Demo: DemoAuthConfig{
 			SecureCookies: secureCookies,
 		},
 		SMTP:                   smtpCfg,

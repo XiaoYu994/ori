@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -79,69 +80,71 @@ func TestLoggerIncludesRequestID(t *testing.T) {
 }
 
 func TestStreamRouteSkipsTimeoutSlowLogAndDurationHistogram(t *testing.T) {
-	var buf bytes.Buffer
-	reg := newTestRegistry()
-	srv := New(slog.New(slog.NewJSONHandler(&buf, nil)), 30*time.Millisecond, reg)
-	srv.SetAccessLog(AccessLogOptions{
-		SampleRate:    1,
-		SlowThreshold: 5 * time.Millisecond,
-	})
-	srv.SetStreamRoutes("GET /events")
-
-	var streamHasDeadline, normalHasDeadline bool
-	handler := srv.Handler(func(mux *http.ServeMux) {
-		mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
-			_, streamHasDeadline = r.Context().Deadline()
-			time.Sleep(40 * time.Millisecond)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok"))
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		reg := newTestRegistry()
+		srv := New(slog.New(slog.NewJSONHandler(&buf, nil)), 30*time.Millisecond, reg)
+		srv.SetAccessLog(AccessLogOptions{
+			SampleRate:    1,
+			SlowThreshold: 5 * time.Millisecond,
 		})
-		mux.HandleFunc("GET /normal", func(w http.ResponseWriter, r *http.Request) {
-			_, normalHasDeadline = r.Context().Deadline()
-			time.Sleep(10 * time.Millisecond)
-			w.WriteHeader(http.StatusOK)
+		srv.SetStreamRoutes("GET /events")
+
+		var streamHasDeadline, normalHasDeadline bool
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+				_, streamHasDeadline = r.Context().Deadline()
+				time.Sleep(40 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ok"))
+			})
+			mux.HandleFunc("GET /normal", func(w http.ResponseWriter, r *http.Request) {
+				_, normalHasDeadline = r.Context().Deadline()
+				time.Sleep(10 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+			})
 		})
-	})
 
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/events", nil))
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/normal", nil))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/events", nil))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/normal", nil))
 
-	if streamHasDeadline {
-		t.Fatal("stream route should not have requestTimeout deadline on context")
-	}
-	if !normalHasDeadline {
-		t.Fatal("normal route should retain requestTimeout deadline on context")
-	}
-
-	entries := logEntries(t, &buf)
-	if len(entries) != 2 {
-		t.Fatalf("expected 2 access log entries, got %d:\n%s", len(entries), buf.String())
-	}
-	for _, entry := range entries {
-		switch entry["route"] {
-		case "GET /events":
-			if entry["level"] != "INFO" {
-				t.Errorf("stream log level = %v, want INFO", entry["level"])
-			}
-			if _, hasSlow := entry["slow"]; hasSlow {
-				t.Errorf("stream log unexpectedly marked slow: %+v", entry)
-			}
-		case "GET /normal":
-			if entry["level"] != "WARN" || entry["slow"] != true {
-				t.Errorf("normal slow log = %+v, want level=WARN slow=true", entry)
-			}
-		default:
-			t.Errorf("unexpected log route: %+v", entry)
+		if streamHasDeadline {
+			t.Fatal("stream route should not have requestTimeout deadline on context")
 		}
-	}
+		if !normalHasDeadline {
+			t.Fatal("normal route should retain requestTimeout deadline on context")
+		}
 
-	statusOK := strconv.Itoa(http.StatusOK)
-	if got := testutil.ToFloat64(srv.metrics.requests.WithLabelValues("GET /events", http.MethodGet, statusOK)); got != 1 {
-		t.Errorf("requests{GET /events} = %v, want 1", got)
-	}
-	if n := testutil.CollectAndCount(srv.metrics.duration); n != 1 {
-		t.Errorf("duration histogram series = %d, want 1 (only GET /normal)", n)
-	}
+		entries := logEntries(t, &buf)
+		if len(entries) != 2 {
+			t.Fatalf("expected 2 access log entries, got %d:\n%s", len(entries), buf.String())
+		}
+		for _, entry := range entries {
+			switch entry["route"] {
+			case "GET /events":
+				if entry["level"] != "INFO" {
+					t.Errorf("stream log level = %v, want INFO", entry["level"])
+				}
+				if _, hasSlow := entry["slow"]; hasSlow {
+					t.Errorf("stream log unexpectedly marked slow: %+v", entry)
+				}
+			case "GET /normal":
+				if entry["level"] != "WARN" || entry["slow"] != true {
+					t.Errorf("normal slow log = %+v, want level=WARN slow=true", entry)
+				}
+			default:
+				t.Errorf("unexpected log route: %+v", entry)
+			}
+		}
+
+		statusOK := strconv.Itoa(http.StatusOK)
+		if got := testutil.ToFloat64(srv.metrics.requests.WithLabelValues("GET /events", http.MethodGet, statusOK)); got != 1 {
+			t.Errorf("requests{GET /events} = %v, want 1", got)
+		}
+		if n := testutil.CollectAndCount(srv.metrics.duration); n != 1 {
+			t.Errorf("duration histogram series = %d, want 1 (only GET /normal)", n)
+		}
+	})
 }
 
 func TestBusinessHandlerObservesUnmountedOpsPaths(t *testing.T) {
@@ -234,62 +237,64 @@ func TestBusinessHandlerObservesUnmountedOpsPaths(t *testing.T) {
 
 func TestRouteTimeoutsOverrideDefaultDeadlineAndWriteTimeout(t *testing.T) {
 	t.Run("custom route timeout overrides requestTimeout without affecting normal or stream routes", func(t *testing.T) {
-		srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), 30*time.Millisecond, newTestRegistry())
-		srv.SetStreamRoutes("GET /events")
-		srv.SetRouteTimeouts(map[string]time.Duration{
-			"GET /callback": 180 * time.Millisecond,
-			"GET /events":   50 * time.Millisecond, // 流式路由保持无全局短超时
-		})
+		synctest.Test(t, func(t *testing.T) {
+			srv := New(slog.New(slog.NewTextHandler(io.Discard, nil)), 30*time.Millisecond, newTestRegistry())
+			srv.SetStreamRoutes("GET /events")
+			srv.SetRouteTimeouts(map[string]time.Duration{
+				"GET /callback": 180 * time.Millisecond,
+				"GET /events":   50 * time.Millisecond, // 流式路由保持无全局短超时
+			})
 
-		var (
-			callbackRemaining time.Duration
-			normalRemaining   time.Duration
-			streamHasDeadline bool
-		)
-		handler := srv.Handler(func(mux *http.ServeMux) {
-			mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
-				dl, ok := r.Context().Deadline()
-				if !ok {
-					t.Error("callback route missing deadline")
-				}
-				callbackRemaining = time.Until(dl)
-				time.Sleep(50 * time.Millisecond)
-				if r.Context().Err() != nil {
-					t.Errorf("callback context canceled early: %v", r.Context().Err())
-				}
-				w.WriteHeader(http.StatusOK)
+			var (
+				callbackRemaining time.Duration
+				normalRemaining   time.Duration
+				streamHasDeadline bool
+			)
+			handler := srv.Handler(func(mux *http.ServeMux) {
+				mux.HandleFunc("GET /callback", func(w http.ResponseWriter, r *http.Request) {
+					dl, ok := r.Context().Deadline()
+					if !ok {
+						t.Error("callback route missing deadline")
+					}
+					callbackRemaining = time.Until(dl)
+					time.Sleep(50 * time.Millisecond)
+					if r.Context().Err() != nil {
+						t.Errorf("callback context canceled early: %v", r.Context().Err())
+					}
+					w.WriteHeader(http.StatusOK)
+				})
+				mux.HandleFunc("GET /normal", func(w http.ResponseWriter, r *http.Request) {
+					dl, ok := r.Context().Deadline()
+					if !ok {
+						t.Error("normal route missing deadline")
+					}
+					normalRemaining = time.Until(dl)
+					w.WriteHeader(http.StatusOK)
+				})
+				mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+					_, streamHasDeadline = r.Context().Deadline()
+					w.WriteHeader(http.StatusOK)
+				})
 			})
-			mux.HandleFunc("GET /normal", func(w http.ResponseWriter, r *http.Request) {
-				dl, ok := r.Context().Deadline()
-				if !ok {
-					t.Error("normal route missing deadline")
-				}
-				normalRemaining = time.Until(dl)
-				w.WriteHeader(http.StatusOK)
-			})
-			mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
-				_, streamHasDeadline = r.Context().Deadline()
-				w.WriteHeader(http.StatusOK)
-			})
-		})
 
-		for _, path := range []string{"/callback", "/normal", "/events"} {
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s = %d, want 200", path, rec.Code)
+			for _, path := range []string{"/callback", "/normal", "/events"} {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET %s = %d, want 200", path, rec.Code)
+				}
 			}
-		}
 
-		if callbackRemaining < 100*time.Millisecond {
-			t.Errorf("callback remaining deadline = %s, want >= 100ms", callbackRemaining)
-		}
-		if normalRemaining > 50*time.Millisecond {
-			t.Errorf("normal remaining deadline = %s, want <= 50ms", normalRemaining)
-		}
-		if streamHasDeadline {
-			t.Error("stream route unexpectedly received a deadline")
-		}
+			if callbackRemaining != 180*time.Millisecond {
+				t.Errorf("callback remaining deadline = %s, want 180ms", callbackRemaining)
+			}
+			if normalRemaining != 30*time.Millisecond {
+				t.Errorf("normal remaining deadline = %s, want 30ms", normalRemaining)
+			}
+			if streamHasDeadline {
+				t.Error("stream route unexpectedly received a deadline")
+			}
+		})
 	})
 
 	t.Run("longer route timeout extends per-request http.Server WriteDeadline", func(t *testing.T) {

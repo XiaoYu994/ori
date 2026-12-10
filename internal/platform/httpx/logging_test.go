@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -348,74 +349,78 @@ func TestCanonicalLogLineEnrichmentAndGrading(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			srv := New(slog.New(slog.NewJSONHandler(&buf, nil)), 5*time.Second, newTestRegistry())
-			srv.SetAccessLog(AccessLogOptions{
-				SampleRate:     1,
-				SlowThreshold:  tt.slowThreshold,
-				Treat404AsInfo: tt.treat404AsInfo,
-			})
-			handler := srv.Handler(func(mux *http.ServeMux) {
-				mux.HandleFunc("GET /test", func(w http.ResponseWriter, r *http.Request) {
-					tt.handle(srv, w, r)
+			synctest.Test(t, func(t *testing.T) {
+				var buf bytes.Buffer
+				srv := New(slog.New(slog.NewJSONHandler(&buf, nil)), 5*time.Second, newTestRegistry())
+				srv.SetAccessLog(AccessLogOptions{
+					SampleRate:     1,
+					SlowThreshold:  tt.slowThreshold,
+					Treat404AsInfo: tt.treat404AsInfo,
 				})
-			})
-			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/test", nil))
+				handler := srv.Handler(func(mux *http.ServeMux) {
+					mux.HandleFunc("GET /test", func(w http.ResponseWriter, r *http.Request) {
+						tt.handle(srv, w, r)
+					})
+				})
+				handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/test", nil))
 
-			entry := oneLogEntry(t, &buf)
-			if entry["level"] != tt.wantLevel {
-				t.Errorf("level = %v, want %s (entry=%+v)", entry["level"], tt.wantLevel, entry)
-			}
-			if tt.check != nil {
-				tt.check(t, entry)
-			}
+				entry := oneLogEntry(t, &buf)
+				if entry["level"] != tt.wantLevel {
+					t.Errorf("level = %v, want %s (entry=%+v)", entry["level"], tt.wantLevel, entry)
+				}
+				if tt.check != nil {
+					tt.check(t, entry)
+				}
+			})
 		})
 	}
 }
 
 func TestAccessLogSamplingRetainsErrorsAndSlowRequests(t *testing.T) {
-	var buf bytes.Buffer
-	srv := New(slog.New(slog.NewJSONHandler(&buf, nil)), 5*time.Second, newTestRegistry())
-	srv.SetAccessLog(AccessLogOptions{
-		SampleRate:     0,
-		SlowThreshold:  2 * time.Millisecond,
-		Treat404AsInfo: true,
-	})
-	handler := srv.Handler(func(mux *http.ServeMux) {
-		mux.HandleFunc("GET /ok", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-		mux.HandleFunc("GET /missing", func(w http.ResponseWriter, r *http.Request) {
-			WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, CodeNotFound, "link not found")
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		srv := New(slog.New(slog.NewJSONHandler(&buf, nil)), 5*time.Second, newTestRegistry())
+		srv.SetAccessLog(AccessLogOptions{
+			SampleRate:     0,
+			SlowThreshold:  2 * time.Millisecond,
+			Treat404AsInfo: true,
 		})
-		mux.HandleFunc("GET /forbidden", func(w http.ResponseWriter, r *http.Request) {
-			WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /ok", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+			mux.HandleFunc("GET /missing", func(w http.ResponseWriter, r *http.Request) {
+				WriteError(srv.Logger(), r.Context(), w, http.StatusNotFound, CodeNotFound, "link not found")
+			})
+			mux.HandleFunc("GET /forbidden", func(w http.ResponseWriter, r *http.Request) {
+				WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, CodeForbidden, "forbidden")
+			})
+			mux.HandleFunc("GET /boom", func(w http.ResponseWriter, r *http.Request) {
+				WriteError(srv.Logger(), r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
+			})
+			mux.HandleFunc("GET /slow", func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(5 * time.Millisecond)
+				w.WriteHeader(http.StatusOK)
+			})
 		})
-		mux.HandleFunc("GET /boom", func(w http.ResponseWriter, r *http.Request) {
-			WriteError(srv.Logger(), r.Context(), w, http.StatusInternalServerError, CodeInternalError, "internal error")
-		})
-		mux.HandleFunc("GET /slow", func(w http.ResponseWriter, _ *http.Request) {
-			time.Sleep(5 * time.Millisecond)
-			w.WriteHeader(http.StatusOK)
-		})
-	})
 
-	for _, path := range []string{"/ok", "/missing", "/forbidden", "/boom", "/slow"} {
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
-	}
-
-	entries := logEntries(t, &buf)
-	if len(entries) != 3 {
-		t.Fatalf("sampled entries = %d, want 3 (/forbidden, /boom, /slow):\n%s", len(entries), buf.String())
-	}
-	gotPaths := map[string]bool{}
-	for _, entry := range entries {
-		p, _ := entry["path"].(string)
-		gotPaths[p] = true
-	}
-	for _, want := range []string{"/forbidden", "/boom", "/slow"} {
-		if !gotPaths[want] {
-			t.Errorf("missing retained path %s in %+v", want, gotPaths)
+		for _, path := range []string{"/ok", "/missing", "/forbidden", "/boom", "/slow"} {
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 		}
-	}
+
+		entries := logEntries(t, &buf)
+		if len(entries) != 3 {
+			t.Fatalf("sampled entries = %d, want 3 (/forbidden, /boom, /slow):\n%s", len(entries), buf.String())
+		}
+		gotPaths := map[string]bool{}
+		for _, entry := range entries {
+			p, _ := entry["path"].(string)
+			gotPaths[p] = true
+		}
+		for _, want := range []string{"/forbidden", "/boom", "/slow"} {
+			if !gotPaths[want] {
+				t.Errorf("missing retained path %s in %+v", want, gotPaths)
+			}
+		}
+	})
 }
 
 func TestAccessLogSamplingTraceAlignedAndEmitsSampleRate(t *testing.T) {

@@ -232,58 +232,60 @@ func TestParentCancelDuringSlowRedisDoesNotFallback(t *testing.T) {
 }
 
 func TestSlowRedisTimesOutAndFallsBackToLocalThenRecovers(t *testing.T) {
-	var down atomic.Bool
-	down.Store(true)
-	fake := &fakeScripter{
-		eval: func(ctx context.Context, _ []string, _ ...any) ([]int64, error) {
-			if down.Load() {
-				<-ctx.Done()
-				return nil, ctx.Err()
-			}
-			return []int64{1, 0}, nil
-		},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var down atomic.Bool
+		down.Store(true)
+		fake := &fakeScripter{
+			eval: func(ctx context.Context, _ []string, _ ...any) ([]int64, error) {
+				if down.Load() {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return []int64{1, 0}, nil
+			},
+		}
 
-	var results []AllowResult
-	var mu sync.Mutex
-	l := New[int64](fake, Options[int64]{
-		OpTimeout: 40 * time.Millisecond,
-		Local:     ratelimit.Options{MaxBuckets: 16},
-		OnObserve: func(res AllowResult, _ time.Duration, _ error) {
-			mu.Lock()
-			results = append(results, res)
-			mu.Unlock()
-		},
+		var results []AllowResult
+		var mu sync.Mutex
+		l := New[int64](fake, Options[int64]{
+			OpTimeout: 40 * time.Millisecond,
+			Local:     ratelimit.Options{MaxBuckets: 16},
+			OnObserve: func(res AllowResult, _ time.Duration, _ error) {
+				mu.Lock()
+				results = append(results, res)
+				mu.Unlock()
+			},
+		})
+
+		// 1. Slow Redis hits OpTimeout -> falls back to local bucket -> allowed (1/1).
+		start := time.Now()
+		if _, ok := l.Allow(context.Background(), 9, 1, 1); !ok {
+			t.Fatal("first request should succeed via local fallback")
+		}
+		if elapsed := time.Since(start); elapsed != 40*time.Millisecond {
+			t.Errorf("fallback took %v, want exact OpTimeout (40ms)", elapsed)
+		}
+
+		// 2. Second immediate request also falls back -> rejected by local bucket.
+		if retry, ok := l.Allow(context.Background(), 9, 1, 1); ok || retry <= 0 {
+			t.Fatalf("second request = (%v, %v), want rejected by local fallback", retry, ok)
+		}
+		if l.LocalLen() != 1 {
+			t.Errorf("LocalLen = %d, want 1", l.LocalLen())
+		}
+
+		// 3. Redis recovers -> uses Redis result directly.
+		down.Store(false)
+		if _, ok := l.Allow(context.Background(), 9, 1, 1); !ok {
+			t.Fatal("request after Redis recovery should succeed via Redis")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(results) != 3 || results[0] != ResultFallback || results[1] != ResultFallback || results[2] != ResultAllowed {
+			t.Errorf("observed results = %v, want [fallback fallback allowed]", results)
+		}
 	})
-
-	// 1. Slow Redis hits OpTimeout -> falls back to local bucket -> allowed (1/1).
-	start := time.Now()
-	if _, ok := l.Allow(context.Background(), 9, 1, 1); !ok {
-		t.Fatal("first request should succeed via local fallback")
-	}
-	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
-		t.Errorf("fallback took %v, expected near OpTimeout (40ms)", elapsed)
-	}
-
-	// 2. Second immediate request also falls back -> rejected by local bucket.
-	if retry, ok := l.Allow(context.Background(), 9, 1, 1); ok || retry <= 0 {
-		t.Fatalf("second request = (%v, %v), want rejected by local fallback", retry, ok)
-	}
-	if l.LocalLen() != 1 {
-		t.Errorf("LocalLen = %d, want 1", l.LocalLen())
-	}
-
-	// 3. Redis recovers -> uses Redis result directly.
-	down.Store(false)
-	if _, ok := l.Allow(context.Background(), 9, 1, 1); !ok {
-		t.Fatal("request after Redis recovery should succeed via Redis")
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(results) != 3 || results[0] != ResultFallback || results[1] != ResultFallback || results[2] != ResultAllowed {
-		t.Errorf("observed results = %v, want [fallback fallback allowed]", results)
-	}
 }
 
 func TestRedisErrorFallsBackToLocal(t *testing.T) {

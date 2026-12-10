@@ -1,11 +1,14 @@
 package analytics
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -131,22 +134,29 @@ func TestCachedOverviewReaderFailOpenWhenRedisDown(t *testing.T) {
 	down := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
 	_ = down.Close()
 
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	next := &countingOverviewReader{}
 	reg := prometheus.NewRegistry()
-	cached := NewCachedOverviewReader(next, down, reg, OverviewCacheOptions{})
+	cached := NewCachedOverviewReader(next, down, reg, OverviewCacheOptions{Logger: logger})
 
-	got, err := cached.OrgOverview(context.Background(), 1, OrgOverviewOptions{Days: OverviewDays30})
-	if err != nil {
-		t.Fatalf("OrgOverview fail-open err = %v", err)
+	for range 3 {
+		got, err := cached.OrgOverview(context.Background(), 1, OrgOverviewOptions{Days: OverviewDays30})
+		if err != nil {
+			t.Fatalf("OrgOverview fail-open err = %v", err)
+		}
+		if got.Days != OverviewDays30 {
+			t.Errorf("Days = %d, want %d", got.Days, OverviewDays30)
+		}
 	}
-	if got.Days != OverviewDays30 {
-		t.Errorf("Days = %d, want %d", got.Days, OverviewDays30)
+	if next.calls.Load() != 3 {
+		t.Errorf("downstream calls = %d, want 3", next.calls.Load())
 	}
-	if next.calls.Load() != 1 {
-		t.Errorf("downstream calls = %d, want 1", next.calls.Load())
+	if fb := testutil.ToFloat64(cached.lookups.WithLabelValues(overviewCacheResultFallback)); fb != 3 {
+		t.Errorf("lookups{fallback} = %v, want 3", fb)
 	}
-	if fb := testutil.ToFloat64(cached.lookups.WithLabelValues(overviewCacheResultFallback)); fb != 1 {
-		t.Errorf("lookups{fallback} = %v, want 1", fb)
+	if lines := strings.Count(strings.TrimSpace(logBuf.String()), "\n") + 1; logBuf.Len() == 0 || lines != 1 {
+		t.Errorf("throttled warn lines = %d, want 1; log=%s", lines, logBuf.String())
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ori/internal/link"
+	"ori/internal/platform/logx"
 )
 
 const (
@@ -26,6 +27,7 @@ const (
 	defaultSafeTTL     = 10 * time.Minute
 	defaultUnsafeTTL   = 5 * time.Minute
 	cacheOpTimeout     = 500 * time.Millisecond
+	cacheWarnInterval  = 10 * time.Second
 
 	cacheLookupsMetricName = "ori_risk_cache_lookups_total"
 	cacheResultHit         = "hit"
@@ -44,12 +46,13 @@ VerdictCache 把最近扫描过的 URL 结论短时缓存在 Redis 里，减少�
 严格遵循缓存 fail-open 定位：Redis 读写出错只记日志与指标，降级为直接扫描。
 */
 type VerdictCache struct {
-	rdb         *redis.Client
-	logger      *slog.Logger
-	safeTTL     time.Duration
-	unsafeTTL   time.Duration
-	ruleVersion string
-	lookups     *prometheus.CounterVec
+	rdb          *redis.Client
+	logger       *slog.Logger
+	warnThrottle *logx.Throttler
+	safeTTL      time.Duration
+	unsafeTTL    time.Duration
+	ruleVersion  string
+	lookups      *prometheus.CounterVec
 }
 
 // VerdictCacheOptions 控制缓存 TTL、规则指纹与日志。零值使用默认值。
@@ -144,11 +147,12 @@ func NewVerdictCache(rdb *redis.Client, registry *prometheus.Registry, opts Verd
 	}
 
 	c := &VerdictCache{
-		rdb:         rdb,
-		logger:      opts.Logger,
-		safeTTL:     opts.SafeTTL,
-		unsafeTTL:   opts.UnsafeTTL,
-		ruleVersion: strings.TrimSpace(opts.RuleVersion),
+		rdb:          rdb,
+		logger:       opts.Logger,
+		warnThrottle: logx.NewThrottler(cacheWarnInterval),
+		safeTTL:      opts.SafeTTL,
+		unsafeTTL:    opts.UnsafeTTL,
+		ruleVersion:  strings.TrimSpace(opts.RuleVersion),
 		lookups: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: cacheLookupsMetricName,
 			Help: "Total number of risk scan verdict cache lookups by result.",
@@ -208,9 +212,12 @@ func (c *VerdictCache) cacheKey(normalizedURL string) string {
 	return riskCacheKeyPrefix + digest
 }
 
-// Get 查询缓存中的扫描结论。未命中或 Redis 异常返回 (Verdict{}, false)。
+// Get 查询缓存中的扫描结论。未命中、调用方 ctx 已结束或 Redis 异常返回 (Verdict{}, false)。
 func (c *VerdictCache) Get(ctx context.Context, rawURL string) (Verdict, bool) {
 	if c == nil || c.rdb == nil {
+		return Verdict{}, false
+	}
+	if ctx.Err() != nil {
 		return Verdict{}, false
 	}
 	norm, err := NormalizeURL(rawURL)
@@ -237,13 +244,17 @@ func (c *VerdictCache) Get(ctx context.Context, rawURL string) (Verdict, bool) {
 		c.lookups.WithLabelValues(cacheResultMiss).Inc()
 		return Verdict{}, false
 	default:
+		// 调用方 ctx 已结束不属于 Redis 故障，不计 fallback 也不打告警。
+		if ctx.Err() != nil {
+			return Verdict{}, false
+		}
 		c.lookups.WithLabelValues(cacheResultFallback).Inc()
-		c.logger.WarnContext(ctx, "read risk verdict cache", "err", err)
+		c.warnCache(ctx, "read risk verdict cache", err)
 		return Verdict{}, false
 	}
 }
 
-// Set 尽力写入扫描结论；写失败只记日志，不影响当前风控任务。
+// Set 尽力写入扫描结论；写失败只记节流日志，不影响当前风控任务。
 func (c *VerdictCache) Set(ctx context.Context, rawURL string, v Verdict) {
 	if c == nil || c.rdb == nil {
 		return
@@ -268,6 +279,18 @@ func (c *VerdictCache) Set(ctx context.Context, rawURL string, v Verdict) {
 	defer cancel()
 
 	if err := c.rdb.Set(opCtx, c.cacheKey(norm), data, ttl).Err(); err != nil {
-		c.logger.WarnContext(ctx, "write risk verdict cache", "err", err)
+		c.warnCache(ctx, "write risk verdict cache", err)
 	}
+}
+
+func (c *VerdictCache) warnCache(ctx context.Context, msg string, err error) {
+	allowed, suppressed := c.warnThrottle.Allow()
+	if !allowed {
+		return
+	}
+	if suppressed > 0 {
+		c.logger.WarnContext(ctx, msg, "err", err, "suppressed", suppressed)
+		return
+	}
+	c.logger.WarnContext(ctx, msg, "err", err)
 }

@@ -27,42 +27,6 @@ const (
 	statsReferrerCountryLimit = 10
 	statsBrowserLimit         = 12
 
-	pgOverviewSummaryAndQuotaSQL = `WITH target_tenant AS (
-    SELECT id, (` + pgtx.EffectiveLinkUsageSQL + `) AS link_usage, link_quota
-    FROM tenants
-    WHERE id = $1
-)
-SELECT t.link_usage,
-       t.link_quota,
-       COALESCE(l.total_links, 0)::bigint,
-       COALESCE(l.active_links, 0)::bigint,
-       COALESCE(l.disabled_links, 0)::bigint,
-       COALESCE(l.expired_links, 0)::bigint,
-       COALESCE(l.banned_links, 0)::bigint
-FROM target_tenant t
-LEFT JOIN LATERAL (
-    SELECT count(*)::bigint AS total_links,
-           count(*) FILTER (
-               WHERE l.banned_at IS NULL
-                 AND l.disabled_at IS NULL
-                 AND (l.expires_at IS NULL OR l.expires_at > $2::timestamptz)
-           )::bigint AS active_links,
-           count(*) FILTER (
-               WHERE l.banned_at IS NULL
-                 AND l.disabled_at IS NOT NULL
-           )::bigint AS disabled_links,
-           count(*) FILTER (
-               WHERE l.banned_at IS NULL
-                 AND l.disabled_at IS NULL
-                 AND l.expires_at IS NOT NULL
-                 AND l.expires_at <= $2::timestamptz
-           )::bigint AS expired_links,
-           count(*) FILTER (WHERE l.banned_at IS NOT NULL)::bigint AS banned_links
-    FROM links l
-    WHERE l.tenant_id = $1
-      AND l.deleted_at IS NULL
-) l ON true`
-
 	pgOverviewTagBaseSQL = `SELECT t.id,
        t.name,
        t.color,
@@ -118,12 +82,6 @@ LEFT JOIN domains dm
 WHERE l.tenant_id = $1
   AND l.deleted_at IS NULL
   AND l.id = ANY($2::bigint[])`
-
-	pgOverviewTopLinkTagsSQL = `SELECT lt.link_id, t.id, t.name, t.color
-FROM link_tags lt
-JOIN tags t ON t.id = lt.tag_id AND t.tenant_id = lt.tenant_id
-WHERE lt.tenant_id = $1 AND lt.link_id = ANY($2::bigint[])
-ORDER BY lt.link_id ASC, lower(t.name) ASC, t.id ASC`
 
 	pgOverviewActiveLinkTagsSQL = `SELECT l.id, COALESCE(lt.tag_id, 0)::bigint
 FROM links l
@@ -401,50 +359,9 @@ func (r *Reader) lookupActiveLinkPG(ctx context.Context, tenantID int64, code st
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
-		query := `SELECT id, clicks, last_clicked_at FROM links WHERE code = $1 AND tenant_id = $2 AND deleted_at IS NULL`
-		args := []any{code, tenantID}
-		switch {
-		case domainID == nil:
-			query += ` ORDER BY id ASC LIMIT 2`
-		case *domainID == 0:
-			query += ` AND domain_id IS NULL LIMIT 1`
-		default:
-			args = append(args, *domainID)
-			query += ` AND domain_id = $3 LIMIT 1`
-		}
-
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return fmt.Errorf("link stats: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-
-		type matchRow struct {
-			id            int64
-			clicks        int64
-			lastClickedAt sql.NullTime
-		}
-		var matches []matchRow
-		for rows.Next() {
-			var m matchRow
-			if scanErr := rows.Scan(&m.id, &m.clicks, &m.lastClickedAt); scanErr != nil {
-				return fmt.Errorf("link stats: %w", scanErr)
-			}
-			matches = append(matches, m)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("link stats: %w", err)
-		}
-		if len(matches) == 0 {
-			return link.ErrNotFound
-		}
-		if domainID == nil && len(matches) > 1 {
-			return link.ErrAmbiguousCode
-		}
-		linkID = matches[0].id
-		totalClicks = matches[0].clicks
-		lastClickedAt = pgdb.NullTimeUTC(matches[0].lastClickedAt)
-		return nil
+		var lookupErr error
+		linkID, totalClicks, lastClickedAt, lookupErr = analytics.LookupActiveLinkForStatsTx(ctx, tx, tenantID, code, domainID)
+		return lookupErr
 	})
 	return linkID, totalClicks, lastClickedAt, err
 }
@@ -985,21 +902,10 @@ func (r *Reader) readOverviewMetaPG(
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	}, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, pgOverviewSummaryAndQuotaSQL, tenantID, now).Scan(
-			&summary.LinkUsage,
-			&summary.LinkQuota,
-			&summary.TotalLinks,
-			&summary.ActiveLinks,
-			&summary.DisabledLinks,
-			&summary.ExpiredLinks,
-			&summary.BannedLinks,
-		)
-		if errors.Is(err, sql.ErrNoRows) {
-			return identity.ErrOrgNotFound
+		if err := analytics.ReadOverviewSummaryAndQuotaTx(ctx, tx, tenantID, now, summary); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("olap org overview summary: %w", err)
-		}
+		var err error
 
 		tags, err = pgdb.QueryAll(ctx, tx, func(s pgdb.RowScanner) (tagBaseRow, error) {
 			var (
@@ -1191,7 +1097,7 @@ func (r *Reader) enrichOverviewLinksPG(
 				topLinks[i].Rank = i + 1
 				topIDs[i] = topLinks[i].ID
 			}
-			tagsByLink, err := loadTopLinkTagsTx(ctx, tx, tenantID, topIDs)
+			tagsByLink, err := analytics.LoadOverviewTopLinkTagsTx(ctx, tx, tenantID, topIDs)
 			if err != nil {
 				return fmt.Errorf("olap org overview top link tags: %w", err)
 			}
@@ -1221,32 +1127,6 @@ func (r *Reader) enrichOverviewLinksPG(
 		return nil
 	})
 	return topLinks, activeLinkTags, err
-}
-
-func loadTopLinkTagsTx(ctx context.Context, tx *sql.Tx, tenantID int64, linkIDs []int64) (map[int64][]link.TagSummary, error) {
-	rows, err := tx.QueryContext(ctx, pgOverviewTopLinkTagsSQL, tenantID, linkIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	out := make(map[int64][]link.TagSummary, len(linkIDs))
-	for rows.Next() {
-		var (
-			linkID int64
-			tag    link.TagSummary
-			color  string
-		)
-		if err := rows.Scan(&linkID, &tag.ID, &tag.Name, &color); err != nil {
-			return nil, err
-		}
-		tag.Color = link.TagColor(color)
-		out[linkID] = append(out[linkID], tag)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func (r *Reader) mergeTopLinksLifetimeCH(ctx context.Context, tenantID int64, topLinks []analytics.OrgOverviewTopLink) error {

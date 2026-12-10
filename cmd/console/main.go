@@ -268,6 +268,8 @@ func openLinkStore(ctx context.Context, configPath string) (linkStore, io.Closer
 		}
 		return newConfiguredPostgresStore(db, features), db, nil
 	}
+	logger := logx.NewFallback(os.Stderr, "console-cli")
+	redisdb.SetLogger(logger)
 	rdb, err := redisdb.NewClient(redisURL)
 	if err != nil {
 		return nil, nil, err
@@ -278,7 +280,7 @@ func openLinkStore(ctx context.Context, configPath string) (linkStore, io.Closer
 		return nil, nil, err
 	}
 	store := linkcache.New(newConfiguredPostgresStore(db, features), rdb, prometheus.NewRegistry(), linkcache.Options{
-		Logger: logx.NewFallback(os.Stderr, "console-cli"),
+		Logger: logger,
 	})
 	return store, multiCloser{db, rdb}, nil
 }

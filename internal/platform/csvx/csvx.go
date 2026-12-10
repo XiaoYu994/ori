@@ -170,13 +170,33 @@ func StreamHTTP(
 		_ = rc.SetWriteDeadline(time.Now().Add(chunkWriteTimeout))
 	}
 
+	// 与 shutdown watcher 串行化写截止时间更新：避免主协程刚从管道读出分块后，
+	// 用 now+chunkWriteTimeout 覆盖 watcher 刚拉到 now 的停机截止时间。
+	var deadlineMu sync.Mutex
+	setChunkWriteDeadline := func(timeout time.Duration) error {
+		deadlineMu.Lock()
+		defer deadlineMu.Unlock()
+		if err := streamCtx.Err(); err != nil {
+			return err
+		}
+		if timeout <= 0 {
+			return nil
+		}
+		if err := rc.SetWriteDeadline(time.Now().Add(timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
+		return nil
+	}
+
 	if opts.ShutdownCh != nil {
 		wg.Go(func() {
 			select {
 			case <-opts.ShutdownCh:
+				deadlineMu.Lock()
 				cancel()
 				// 进程优雅关停时立即把写截止拉到现在，唤醒卡在慢客户端 w.Write/Flush 上的主协程。
 				_ = rc.SetWriteDeadline(time.Now())
+				deadlineMu.Unlock()
 			case <-streamCtx.Done():
 			}
 		})
@@ -248,7 +268,7 @@ func StreamHTTP(
 	for {
 		n, readErr := pr.Read(buf)
 		if n > 0 {
-			if err := writeHTTPChunk(rc, w, chunkWriteTimeout, buf[:n]); err != nil {
+			if err := writeHTTPChunk(rc, w, setChunkWriteDeadline, chunkWriteTimeout, buf[:n]); err != nil {
 				writeErr = err
 				cancel()
 				_ = pr.CloseWithError(err)
@@ -263,7 +283,7 @@ func StreamHTTP(
 		}
 	}
 	if writeErr == nil && chunkWriteTimeout > 0 {
-		if err := rc.SetWriteDeadline(time.Now().Add(chunkWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		if err := setChunkWriteDeadline(chunkWriteTimeout); err != nil {
 			writeErr = err
 		}
 	}
@@ -286,11 +306,15 @@ func StreamHTTP(
 	}
 }
 
-func writeHTTPChunk(rc *http.ResponseController, w http.ResponseWriter, timeout time.Duration, p []byte) error {
-	if timeout > 0 {
-		if err := rc.SetWriteDeadline(time.Now().Add(timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			return err
-		}
+func writeHTTPChunk(
+	rc *http.ResponseController,
+	w http.ResponseWriter,
+	setWriteDeadline func(time.Duration) error,
+	timeout time.Duration,
+	p []byte,
+) error {
+	if err := setWriteDeadline(timeout); err != nil {
+		return err
 	}
 	if _, err := w.Write(p); err != nil {
 		return err

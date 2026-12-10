@@ -396,6 +396,10 @@ func (s *Store) GetImportJob(ctx context.Context, tenantID, jobID int64) (Import
 	return out, nil
 }
 
+func scanImportJobRow(scanner pgdb.RowScanner) (ImportJob, error) {
+	return scanImportJob(scanner)
+}
+
 // ListImportJobs 按 id DESC Keyset 分页列出当前租户导入历史记录。
 func (s *Store) ListImportJobs(ctx context.Context, opts ListJobsOptions) ([]ImportJob, error) {
 	if opts.TenantID <= 0 {
@@ -409,29 +413,18 @@ func (s *Store) ListImportJobs(ctx context.Context, opts ListJobsOptions) ([]Imp
 	var items []ImportJob
 	err := pgtx.WithTenantReadTx(ctx, s.db, opts.TenantID, func(tx *sql.Tx) error {
 		var (
-			rows *sql.Rows
+			rows []ImportJob
 			qErr error
 		)
 		if opts.CursorID > 0 {
-			rows, qErr = tx.QueryContext(ctx, listImportJobsCursorSQL, opts.TenantID, opts.CursorID, limit)
+			rows, qErr = pgdb.QueryAll(ctx, tx, scanImportJobRow, listImportJobsCursorSQL, opts.TenantID, opts.CursorID, limit)
 		} else {
-			rows, qErr = tx.QueryContext(ctx, listImportJobsFirstSQL, opts.TenantID, limit)
+			rows, qErr = pgdb.QueryAll(ctx, tx, scanImportJobRow, listImportJobsFirstSQL, opts.TenantID, limit)
 		}
 		if qErr != nil {
 			return fmt.Errorf("list import jobs: %w", qErr)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			j, scanErr := scanImportJob(rows)
-			if scanErr != nil {
-				return fmt.Errorf("list import jobs: scan: %w", scanErr)
-			}
-			items = append(items, j)
-		}
-		if rowsErr := rows.Err(); rowsErr != nil {
-			return fmt.Errorf("list import jobs: iterate: %w", rowsErr)
-		}
+		items = rows
 		return nil
 	})
 	if err != nil {
@@ -467,29 +460,18 @@ func (s *Store) ListImportJobErrors(ctx context.Context, tenantID, jobID int64, 
 		}
 
 		var (
-			rows *sql.Rows
+			rows []ImportJobError
 			qErr error
 		)
 		if afterRow > 0 {
-			rows, qErr = tx.QueryContext(ctx, listImportJobErrorsCursorSQL, tenantID, jobID, afterRow, limit)
+			rows, qErr = pgdb.QueryAll(ctx, tx, scanImportJobError, listImportJobErrorsCursorSQL, tenantID, jobID, afterRow, limit)
 		} else {
-			rows, qErr = tx.QueryContext(ctx, listImportJobErrorsFirstSQL, tenantID, jobID, limit)
+			rows, qErr = pgdb.QueryAll(ctx, tx, scanImportJobError, listImportJobErrorsFirstSQL, tenantID, jobID, limit)
 		}
 		if qErr != nil {
 			return fmt.Errorf("list import job errors: %w", qErr)
 		}
-		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			item, scanErr := scanImportJobError(rows)
-			if scanErr != nil {
-				return fmt.Errorf("list import job errors: scan: %w", scanErr)
-			}
-			out = append(out, item)
-		}
-		if rowsErr := rows.Err(); rowsErr != nil {
-			return fmt.Errorf("list import job errors: iterate: %w", rowsErr)
-		}
+		out = rows
 		return nil
 	})
 	if err != nil {
@@ -802,22 +784,9 @@ func (s *Store) CleanupStaleImportJobs(ctx context.Context, staleBefore time.Tim
 }
 
 func cleanupStaleRowsTx(ctx context.Context, tx *sql.Tx, staleBefore time.Time, limit int) ([]ImportJob, error) {
-	rows, err := tx.QueryContext(ctx, cleanupStaleImportJobsSQL, staleBefore.UTC(), limit)
+	cleaned, err := pgdb.QueryAll(ctx, tx, scanImportJobRow, cleanupStaleImportJobsSQL, staleBefore.UTC(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("cleanup stale import jobs: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var cleaned []ImportJob
-	for rows.Next() {
-		item, scanErr := scanImportJob(rows)
-		if scanErr != nil {
-			return nil, fmt.Errorf("cleanup stale import jobs: scan: %w", scanErr)
-		}
-		cleaned = append(cleaned, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("cleanup stale import jobs: iterate: %w", err)
 	}
 	return cleaned, nil
 }
