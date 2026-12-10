@@ -692,6 +692,34 @@ func TestWebhookWriteLiveActorMembershipCheck(t *testing.T) {
 	}
 }
 
+func TestWebhookSoftDeletedTenantBlockedOnCreateAndDelivery(t *testing.T) {
+	store, tenantID := newTestWebhookStore(t)
+	ctx := testAuditCtx(context.Background())
+
+	sub := seedTestWebhook(t, store, tenantID, "https://hooks.example.com/active", EventLinkCreated)
+	if _, err := store.GetWebhookForDelivery(ctx, sub.ID); err != nil {
+		t.Fatalf("GetWebhookForDelivery active tenant: %v", err)
+	}
+
+	if _, err := store.db.ExecContext(ctx, `UPDATE tenants SET deleted_at = now() WHERE id = $1`, tenantID); err != nil {
+		t.Fatalf("soft-delete tenant: %v", err)
+	}
+
+	if _, err := store.CreateWebhook(ctx, CreateParams{
+		TenantID:         tenantID,
+		URL:              "https://hooks.example.com/after-delete",
+		Events:           []EventType{EventLinkCreated},
+		SecretCiphertext: bytesRepeat(0xef, 40),
+		SecretPrefix:     "whsec_del01",
+	}); !errors.Is(err, ErrTenantNotFound) {
+		t.Fatalf("CreateWebhook on soft-deleted tenant = %v, want ErrTenantNotFound", err)
+	}
+
+	if _, err := store.GetWebhookForDelivery(ctx, sub.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetWebhookForDelivery on soft-deleted tenant = %v, want ErrNotFound", err)
+	}
+}
+
 func bytesRepeat(b byte, n int) []byte {
 	out := make([]byte, n)
 	for i := range out {

@@ -27,7 +27,7 @@ FROM webhooks
 WHERE tenant_id = $1
 ORDER BY id DESC`
 
-	lockTenantForWebhookCreateSQL = `SELECT id FROM tenants WHERE id = $1 FOR UPDATE`
+	lockTenantForWebhookCreateSQL = `SELECT id FROM tenants WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 
 	lockWebhookActorRoleSQL = `SELECT role FROM memberships WHERE tenant_id = $1 AND user_id = $2 FOR SHARE`
 
@@ -43,24 +43,24 @@ WHERE id = $1 AND tenant_id = $2
 FOR UPDATE`
 
 	updateWebhookSQL = `UPDATE webhooks
-SET url = $3,
-    description = $4,
-    events = $5::text[],
-    enabled = $6,
-    consecutive_failures = $7,
-    disabled_reason = $8,
-    disabled_at = $9,
+SET url = $1,
+    description = $2,
+    events = $3::text[],
+    enabled = $4,
+    consecutive_failures = $5,
+    disabled_reason = $6,
+    disabled_at = $7,
     updated_at = now()
-WHERE id = $1 AND tenant_id = $2
+WHERE id = $8 AND tenant_id = $9
 RETURNING ` + webhookColumns
 
 	deleteWebhookSQL = `DELETE FROM webhooks WHERE id = $1 AND tenant_id = $2`
 
 	rotateWebhookSecretSQL = `UPDATE webhooks
-SET secret_ciphertext = $3,
-    secret_prefix = $4,
+SET secret_ciphertext = $1,
+    secret_prefix = $2,
     updated_at = now()
-WHERE id = $1 AND tenant_id = $2
+WHERE id = $3 AND tenant_id = $4
 RETURNING ` + webhookColumns
 
 	webhookExistsForTenantSQL = `SELECT EXISTS (SELECT 1 FROM webhooks WHERE id = $1 AND tenant_id = $2)`
@@ -120,9 +120,10 @@ WHERE tenant_id = $1 AND webhook_id = $2 AND id < $3
 ORDER BY id DESC
 LIMIT $4`
 
-	getWebhookForDeliverySQL = `SELECT id, tenant_id, url, enabled, secret_ciphertext
-FROM webhooks
-WHERE id = $1`
+	getWebhookForDeliverySQL = `SELECT w.id, w.tenant_id, w.url, w.enabled, w.secret_ciphertext
+FROM webhooks w
+JOIN tenants t ON t.id = w.tenant_id AND t.deleted_at IS NULL
+WHERE w.id = $1`
 
 	insertWebhookDeliverySQL = `INSERT INTO webhook_deliveries (
     tenant_id, webhook_id, job_id, delivery_id, event, attempt, status,
@@ -142,12 +143,12 @@ WHERE id = $1 AND tenant_id = $2
 FOR UPDATE`
 
 	incrementWebhookFailureSQL = `UPDATE webhooks
-SET consecutive_failures = $3,
-    enabled = $4,
-    disabled_reason = $5,
-    disabled_at = $6,
+SET consecutive_failures = $1,
+    enabled = $2,
+    disabled_reason = $3,
+    disabled_at = $4,
     updated_at = now()
-WHERE id = $1 AND tenant_id = $2`
+WHERE id = $5 AND tenant_id = $6`
 
 	cleanupWebhookDeliveriesSQL = `DELETE FROM webhook_deliveries
 WHERE id IN (
@@ -229,9 +230,7 @@ func (s *Store) CreateWebhook(ctx context.Context, p CreateParams) (Subscription
 
 	var sub Subscription
 	err := pgtx.WithTenantTx(ctx, s.db, p.TenantID, nil, func(tx *sql.Tx) error {
-		if err := requireWebhookManagerTx(ctx, tx, p.TenantID, p.CreatedBy); err != nil {
-			return err
-		}
+		// 先锁活跃租户行再锁 memberships 行，与 UpdateOrgName / LeaveOrg / DeleteOrg 保持一致的 tenants -> memberships 偏序，消除 AB-BA 死锁。
 		var lockedTenantID int64
 		err := tx.QueryRowContext(ctx, lockTenantForWebhookCreateSQL, p.TenantID).Scan(&lockedTenantID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -239,6 +238,9 @@ func (s *Store) CreateWebhook(ctx context.Context, p CreateParams) (Subscription
 		}
 		if err != nil {
 			return fmt.Errorf("create webhook: lock tenant: %w", err)
+		}
+		if err := requireWebhookManagerTx(ctx, tx, p.TenantID, p.CreatedBy); err != nil {
+			return err
 		}
 
 		var count int
@@ -354,8 +356,9 @@ func (s *Store) UpdateWebhook(ctx context.Context, p UpdateParams) (Subscription
 		auditMeta["fields"] = changedFields
 
 		res, err := scanWebhookSubscription(tx.QueryRowContext(ctx, updateWebhookSQL,
-			p.WebhookID, p.TenantID, nextURL, nextDesc, nextEvents,
+			nextURL, nextDesc, nextEvents,
 			nextEnabled, nextFailures, string(nextReason), nextDisabledAt,
+			p.WebhookID, p.TenantID,
 		))
 		if err != nil {
 			return fmt.Errorf("update webhook: %w", err)
@@ -424,7 +427,7 @@ func (s *Store) RotateWebhookSecret(ctx context.Context, tenantID, webhookID int
 		if err := requireWebhookManagerTx(ctx, tx, tenantID, nil); err != nil {
 			return err
 		}
-		res, err := scanWebhookSubscription(tx.QueryRowContext(ctx, rotateWebhookSecretSQL, webhookID, tenantID, ciphertext, prefix))
+		res, err := scanWebhookSubscription(tx.QueryRowContext(ctx, rotateWebhookSecretSQL, ciphertext, prefix, webhookID, tenantID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -682,7 +685,7 @@ func (s *Store) RecordWebhookDelivery(ctx context.Context, p RecordDeliveryParam
 					nextDisabledAt = sql.NullTime{Time: time.Now().UTC(), Valid: true}
 				}
 				if _, err := tx.ExecContext(ctx, incrementWebhookFailureSQL,
-					p.WebhookID, p.TenantID, nextFailures, nextEnabled, string(nextReason), nextDisabledAt,
+					nextFailures, nextEnabled, string(nextReason), nextDisabledAt, p.WebhookID, p.TenantID,
 				); err != nil {
 					return fmt.Errorf("record webhook delivery: update failure count: %w", err)
 				}
@@ -722,7 +725,7 @@ func requireWebhookManagerTx(ctx context.Context, tx *sql.Tx, tenantID int64, ex
 		if explicitUserID != nil && *explicitUserID != actorUserID {
 			return identity.ErrForbidden
 		}
-	case ok && meta.ActorKind != audit.ActorUser:
+	case ok && (meta.ActorKind == audit.ActorOperator || meta.ActorKind == audit.ActorSystem):
 		return nil
 	case explicitUserID != nil && *explicitUserID > 0:
 		actorUserID = *explicitUserID

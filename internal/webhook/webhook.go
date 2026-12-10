@@ -17,7 +17,6 @@ import (
 
 const (
 	MaxDescriptionBytes = 200
-	MaxURLLength        = 2048
 
 	DefaultMaxAttempts            = 6
 	DefaultTimeout                = 5 * time.Second
