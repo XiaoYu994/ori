@@ -285,7 +285,7 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5">
                     <p className="text-sm font-semibold text-ink">{filename}</p>
-                    <p className="text-xs text-ink-secondary">
+                    <p className="text-xs text-ink-secondary tabular-nums">
                       共解析 {preview.totalRows} 行：预计可通过 {preview.validCount} 条
                       {preview.invalidCount > 0 ? `，预检异常 ${preview.invalidCount} 条` : ''}
                     </p>
@@ -329,16 +329,25 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
                     <tbody className="divide-y divide-border-soft/70">
                       {preview.rows.slice(0, 20).map((row) => (
                         <tr key={row.rowNumber} className={cn(row.error && 'bg-red-50/45')}>
-                          <td className="px-2.5 py-1.5 font-mono text-muted-foreground">
+                          <td className="px-2.5 py-1.5 font-mono text-muted-foreground tabular-nums">
                             {row.rowNumber}
                           </td>
-                          <td className="max-w-[210px] truncate px-2.5 py-1.5 font-mono text-ink">
+                          <td
+                            className="max-w-[210px] truncate px-2.5 py-1.5 font-mono text-ink"
+                            title={row.url || undefined}
+                          >
                             {row.url || '—'}
                           </td>
-                          <td className="max-w-[120px] truncate px-2.5 py-1.5 text-ink-secondary">
+                          <td
+                            className="max-w-[120px] truncate px-2.5 py-1.5 text-ink-secondary"
+                            title={row.title || undefined}
+                          >
                             {row.title || '—'}
                           </td>
-                          <td className="max-w-[100px] truncate px-2.5 py-1.5 text-ink-secondary">
+                          <td
+                            className="max-w-[100px] truncate px-2.5 py-1.5 text-ink-secondary"
+                            title={row.tags || undefined}
+                          >
                             {row.tags || '—'}
                           </td>
                           <td className="px-2.5 py-1.5">
@@ -413,7 +422,10 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2">
-                            <span className="truncate text-sm font-semibold text-ink">
+                            <span
+                              className="truncate text-sm font-semibold text-ink"
+                              title={job.filename}
+                            >
                               {job.filename}
                             </span>
                             <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
@@ -433,7 +445,7 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
                         )}
 
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
-                          <span>
+                          <span className="tabular-nums">
                             已处理 {job.processed_rows}/{job.total_rows} · 成功 {job.succeeded_rows}{' '}
                             · 失败 {job.failed_rows}
                           </span>
@@ -466,7 +478,9 @@ export function BulkImportDialog({ orgId, open, onOpenChange, knownTags }: BulkI
                         </div>
 
                         {job.status === 'failed' && job.error_message && (
-                          <p className="text-xs text-stamp-red">任务异常：{job.error_message}</p>
+                          <p className="text-xs text-stamp-red">
+                            任务异常：{translateAPIError(job.error_message, 500)}
+                          </p>
                         )}
 
                         {isExpanded && (

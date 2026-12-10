@@ -170,7 +170,7 @@ export function MembersPage() {
             <TabsTrigger value="members">
               <Users className="size-4" />
               组织成员
-              <span className="rounded-full border border-ink/25 bg-card px-2 py-0.5 font-mono text-xs text-ink">
+              <span className="rounded-full border border-ink/25 bg-card px-2 py-0.5 font-mono text-xs text-ink tabular-nums">
                 {membersQuery.data?.length ?? 0}
               </span>
             </TabsTrigger>
@@ -179,11 +179,11 @@ export function MembersPage() {
               <Mail className="size-4" />
               邀请记录
               {pendingInvCount > 0 ? (
-                <span className="rounded-full border border-ink bg-hl-peach/75 px-2 py-0.5 font-mono text-xs font-bold text-ink">
+                <span className="rounded-full border border-ink bg-hl-peach/75 px-2 py-0.5 font-mono text-xs font-bold text-ink tabular-nums">
                   {pendingInvCount} 待加入
                 </span>
               ) : (
-                <span className="rounded-full border border-ink/25 bg-paper-warm px-2 py-0.5 font-mono text-xs text-muted-foreground">
+                <span className="rounded-full border border-ink/25 bg-paper-warm px-2 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
                   {invitationsQuery.data?.length ?? 0}
                 </span>
               )}
@@ -324,7 +324,9 @@ export function MembersPage() {
 
           {invitationsQuery.isPending ? (
             <Skeleton className="h-20 w-full rounded-2xl" />
-          ) : invitationsQuery.data && invitationsQuery.data.length === 0 ? (
+          ) : !invitationsQuery.isError &&
+            invitationsQuery.data &&
+            invitationsQuery.data.length === 0 ? (
             <EmptyState
               icon={Mail}
               illustration={<CourierCat pose="empty" />}

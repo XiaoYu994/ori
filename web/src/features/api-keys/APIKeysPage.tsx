@@ -141,7 +141,8 @@ export function APIKeysPage() {
           <Skeleton className="h-[76px] w-full rounded-2xl" />
           <Skeleton className="h-[76px] w-full rounded-2xl" />
         </div>
-      ) : keysQuery.isError && !keysQuery.data ? null : keysQuery.data &&
+      ) : keysQuery.isError &&
+        (!keysQuery.data || keysQuery.data.length === 0) ? null : keysQuery.data &&
         keysQuery.data.length === 0 ? (
         <EmptyState
           icon={KeyRound}

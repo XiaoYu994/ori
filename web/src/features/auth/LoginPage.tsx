@@ -545,7 +545,9 @@ export function LoginPage() {
                 {showStandardPanel && redirectMethods.length > 0 && (
                   <div
                     className={cn(
-                      useCompactRedirectGrid ? 'grid grid-cols-2 gap-2.5' : 'space-y-2.5',
+                      useCompactRedirectGrid
+                        ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-2'
+                        : 'space-y-2.5',
                     )}
                   >
                     {redirectMethods.map((method, index) => {
@@ -567,7 +569,7 @@ export function LoginPage() {
                           )}
                         >
                           <Icon className="size-4 shrink-0" />
-                          <span className="truncate">
+                          <span className="truncate" title={meta.label}>
                             {useCompactRedirectGrid ? meta.compactLabel : meta.label}
                           </span>
                         </a>

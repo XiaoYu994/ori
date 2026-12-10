@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Loader2 } from 'lucide-react';
 import { ErrorAlert } from '@/components/ErrorAlert';
+import { Button } from '@/components/ui/button';
 import { getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { type DemoPersonaDescriptor, type DemoRole, useDemoLogin } from './api';
@@ -140,7 +141,9 @@ export function DemoLoginSection({
                 />
                 <span>{meta.label}</span>
               </span>
-              <span className="w-full truncate text-xs text-ink-secondary">{displayName}</span>
+              <span className="w-full truncate text-xs text-ink-secondary" title={displayName}>
+                {displayName}
+              </span>
             </button>
           );
         })}
@@ -150,11 +153,12 @@ export function DemoLoginSection({
         {activeDescription}
       </p>
 
-      <button
+      <Button
         type="button"
+        variant="highlight"
         disabled={demoLogin.isPending}
         onClick={() => void handleEnterDemo()}
-        className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border-[1.5px] border-ink bg-hl-yellow px-4 text-sm font-semibold text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-60"
+        className="h-11 w-full font-semibold"
       >
         {demoLogin.isPending ? (
           <>
@@ -167,7 +171,7 @@ export function DemoLoginSection({
             <ArrowRight className="size-4 shrink-0" />
           </>
         )}
-      </button>
+      </Button>
 
       {isSandboxed && (
         <p className="text-center text-xs text-muted-foreground">

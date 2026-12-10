@@ -42,6 +42,7 @@ export function LinkCreatedView({
             target="_blank"
             rel="noreferrer"
             data-testid="created-short-url"
+            title={shortUrl}
             className="min-w-0 flex-1 truncate font-mono text-sm font-bold text-ink hover:underline"
           >
             {shortUrl}

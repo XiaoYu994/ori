@@ -237,4 +237,41 @@ describe('DomainsPage', () => {
     expect(screen.getByText('记录类型：A 或 CNAME')).toBeInTheDocument();
     expect(screen.getByText(/请直接添加/)).toBeInTheDocument();
   });
+
+  it('translates backend English DNS verification errors into clear Chinese', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(true));
+      }
+      if (url === ENDPOINTS.domains.listCreate) {
+        return jsonResponse({
+          items: [
+            {
+              id: 51,
+              host: 'fail.acme.com',
+              status: 'failed',
+              txt_record_host: '_ori-verify.fail.acme.com',
+              verification_token: 'ori-verify=tok51',
+              last_error: 'DNS TXT record not found for _ori-verify.fail.acme.com',
+              last_checked_at: '2026-12-08T08:00:00Z',
+              active_link_count: 0,
+              created_at: '2026-12-08T07:00:00Z',
+              updated_at: '2026-12-08T08:00:00Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    renderWithOrg(<DomainsPage />, { orgId: 9, role: 'owner' });
+
+    expect(
+      await screen.findByText(
+        '最近校验失败：未查到 _ori-verify.fail.acme.com 的 DNS TXT 记录，请确认解析已添加并等待生效',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/DNS TXT record not found/i)).not.toBeInTheDocument();
+  });
 });

@@ -280,14 +280,18 @@ export function InviteMemberDialog({
               <form className="space-y-4" onSubmit={handleSubmit(onValidSubmit)} noValidate>
                 <div className="space-y-2">
                   <span className="block text-sm font-medium leading-none text-ink">邀请方式</span>
-                  <div role="radiogroup" aria-label="邀请方式" className="grid grid-cols-2 gap-2">
+                  <div
+                    role="radiogroup"
+                    aria-label="邀请方式"
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                  >
                     <button
                       type="button"
                       role="radio"
                       aria-checked={mode === 'email'}
                       onClick={() => handleModeChange('email')}
                       className={cn(
-                        'flex items-center gap-2 rounded-xl border-[1.25px] px-3 py-2 text-left text-xs font-semibold transition-colors cursor-pointer',
+                        'flex min-w-0 items-center gap-2 rounded-xl border-[1.25px] px-3 py-2 text-left text-xs font-semibold transition-colors cursor-pointer',
                         mode === 'email'
                           ? 'border-ink bg-hl-yellow/45 text-ink'
                           : 'border-border-soft bg-paper-warm/40 text-ink-secondary hover:border-ink/60',
@@ -302,7 +306,7 @@ export function InviteMemberDialog({
                       aria-checked={mode === 'link'}
                       onClick={() => handleModeChange('link')}
                       className={cn(
-                        'flex items-center gap-2 rounded-xl border-[1.25px] px-3 py-2 text-left text-xs font-semibold transition-colors cursor-pointer',
+                        'flex min-w-0 items-center gap-2 rounded-xl border-[1.25px] px-3 py-2 text-left text-xs font-semibold transition-colors cursor-pointer',
                         mode === 'link'
                           ? 'border-ink bg-hl-yellow/45 text-ink'
                           : 'border-border-soft bg-paper-warm/40 text-ink-secondary hover:border-ink/60',

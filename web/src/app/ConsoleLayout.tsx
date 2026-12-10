@@ -159,7 +159,7 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
             ? 'members'
             : isAPIKeysRoute
               ? 'api-keys'
-              : isWebhooksRoute
+              : isWebhooksRoute && webhooksEnabled
                 ? 'webhooks'
                 : isAuditLogsRoute
                   ? 'audit-logs'
@@ -251,7 +251,9 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
           >
             <span className="flex min-w-0 items-center gap-2">
               <StampAvatar seed={`org-${item.id}-${item.name}`} label={item.name} size="sm" />
-              <span className="truncate font-medium text-ink">{item.name}</span>
+              <span className="truncate font-medium text-ink" title={item.name}>
+                {item.name}
+              </span>
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
               <span className="text-xs text-muted-foreground">{ROLE_LABELS[item.role]}</span>
@@ -288,7 +290,9 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
             >
               <StampAvatar seed={`org-${org.id}-${org.name}`} label={org.name} size="sm" />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold text-ink">{org.name}</div>
+                <div className="truncate text-sm font-semibold text-ink" title={org.name}>
+                  {org.name}
+                </div>
                 <div className="text-xs font-medium text-muted-foreground">
                   {ROLE_LABELS[org.role]}
                 </div>
@@ -420,9 +424,14 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" className="w-56">
             <DropdownMenuLabel className="space-y-0.5">
-              <div className="truncate text-xs font-semibold text-ink">{userDisplayName}</div>
+              <div className="truncate text-xs font-semibold text-ink" title={userDisplayName}>
+                {userDisplayName}
+              </div>
               {user.email && user.name && (
-                <div className="truncate font-mono text-xs font-normal text-muted-foreground">
+                <div
+                  className="truncate font-mono text-xs font-normal text-muted-foreground"
+                  title={user.email}
+                >
                   {user.email}
                 </div>
               )}
@@ -499,7 +508,9 @@ function ConsoleShell({ user, org, organizations, subscribeEvents, children }: C
                 className="flex max-w-[165px] items-center gap-1.5 rounded-xl border-[1.25px] border-ink/75 bg-card px-2 py-1 text-left transition-colors hover:bg-paper-warm/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink cursor-pointer"
               >
                 <StampAvatar seed={`org-${org.id}-${org.name}`} label={org.name} size="sm" />
-                <span className="min-w-0 truncate text-xs font-semibold text-ink">{org.name}</span>
+                <span className="min-w-0 truncate text-xs font-semibold text-ink" title={org.name}>
+                  {org.name}
+                </span>
                 <ChevronsUpDown className="size-3 shrink-0 text-ink-secondary" />
               </button>
             </DropdownMenuTrigger>

@@ -39,16 +39,19 @@ web/src/
 ├── main.tsx                # 启动装配入口（类似 Go cmd/console/serve.go）
 ├── env.d.ts                # Vite 客户端环境类型声明
 ├── index.css               # Tailwind v4 入口 + shadcn 语义色变量
-├── lib/                    # 零业务路径耦合的基础设施（类似 Go internal/httpx）
+├── lib/                    # 零业务路径耦合的基础设施（类似 Go internal/platform/httpx）
 │   ├── endpoints.ts        # 后端 /api/v1 端点集中注册表（Single Source of Truth）
 │   ├── constants.ts        # 跨模块业务常量（名称字节上限、分页大小等）
 │   ├── api-client.ts       # 同源 fetch 封装、X-Org-ID、AbortSignal/超时、Request-ID、skipAuthRedirect
+│   ├── analytics-prefs.ts  # 访问分析「隐藏爬虫」等本地偏好持久化读写
 │   ├── auth-broadcast.ts   # 跨标签页登出同步（BroadcastChannel + storage 回退）
 │   ├── chunk-reload.ts     # 发布期过期 Chunk 404 的 30 秒冷却自动刷新自愈
+│   ├── event-source.ts     # 基于 fetch + ReadableStream 的同源 SSE 客户端、断线退避重连与静默看门狗
 │   ├── last-org.ts         # 最近访问组织 ID 的本地持久化读写
-│   ├── error-messages.ts   # 编译期穷举 Record<ErrorCode, string> 错误文案映射
+│   ├── error-messages.ts   # 编译期穷举 Record<ErrorCode, string> 错误文案映射与域名/导入错误翻译
 │   ├── form-helpers.ts     # Zod + React Hook Form 公共校验、UTF-8 字节/控制字符校验与字段回填辅助
 │   ├── openapi.generated.ts # 由 api/openapi.yaml 经 make web-gen-api 生成的契约类型（勿手改）
+│   ├── query-client.ts     # TanStack Query 全局实例工厂、默认重试与 403/ORG_NOT_FOUND 权限刷新
 │   ├── rate-limit.ts       # 全局 429 限流窗口状态与 Retry-After 实时倒计时
 │   ├── short-url.ts        # 公开短链 URL 拼接、splitShortLabel 展示拆分、二维码 ?qr=1 标记与短码校验
 │   ├── use-document-title.ts # 浏览器标签页标题 Hook
@@ -83,6 +86,7 @@ web/src/
     ├── orgs/               # 首次无组织引导页、新建组织弹窗
     ├── overview/           # 组织级宏观数据看板（对比趋势 SVG 图、多维分布、热门短链与按标签分析）
     ├── links/              # 短链列表（游标/标签交并集/URL 同步/回收站）、乐观更新与并发 409、标签管理、统计页与操作历史
+    ├── domains/            # 自定义品牌域名绑定、DNS TXT 所有权验证引导、CNAME/A 接入提示与强制删除
     ├── members/            # 成员列表/改角色/移出、邀请列表/直兑落地页/发起/撤销
     ├── api-keys/           # API Key 列表（名称/最近使用）、按 scope 签发（明文一次性展示+cURL）、吊销
     ├── webhooks/           # Webhook 订阅管理、密钥轮换/一次性展示、测试 Ping 与投递记录抽屉
@@ -97,7 +101,7 @@ web/src/
 
 1. **服务端状态 vs 客户端状态（为什么用 TanStack Query 而不是 `useEffect`）**
    - 列表、详情、成员、统计都属于 **Server State**（事实在 PostgreSQL 里，浏览器只是缓存）。
-   - `features/*/api.ts` 里的 `useQuery` / `useInfiniteQuery` / `useMutation` 用 `queryKey` 做缓存键（类比 Redis key `ori:link:<code>`），透传 `AbortSignal` 自动防竞态，写完后 `invalidateQueries` 精准失效。
+   - `features/*/api.ts` 里的 `useQuery` / `useInfiniteQuery` / `useMutation` 用 `queryKey` 做缓存键（类比 Redis key `ori:v2:link:<host>:<code>`），透传 `AbortSignal` 自动防竞态，写完后 `invalidateQueries` 精准失效。
    - 弹窗是否打开、输入框草稿属于 **UI State**，就近放在组件 `useState` 里即可。
 2. **React Context 的正确边界（`src/app/org-context.ts`）**
    - 就像 Go 里只把 `Principal` 放进 `context.Context`，不要把业务数据塞进 Context；这里只放当前登录用户和当前 `:orgId` 对应的组织成员信息，供子页面通过 `useCurrentOrg()` 读取。

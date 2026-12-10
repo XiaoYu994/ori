@@ -13,8 +13,6 @@ const buttonVariants = cva(
       variant: {
         default:
           'border-[1.5px] border-ink bg-ink text-primary-foreground ink-shadow-sm ink-pressable hover:bg-ink/90',
-        brand:
-          'border-[1.5px] border-ink bg-hl-yellow text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047] disabled:border-border-soft disabled:bg-paper-warm disabled:text-muted-foreground disabled:shadow-none disabled:opacity-80',
         highlight:
           'border-[1.5px] border-ink bg-hl-yellow text-ink ink-shadow-sm ink-pressable hover:bg-[#fde047] disabled:border-border-soft disabled:bg-paper-warm disabled:text-muted-foreground disabled:shadow-none disabled:opacity-80',
         mint: 'border-[1.5px] border-ink bg-hl-mint text-ink ink-shadow-sm ink-pressable hover:bg-[#86efac] disabled:border-border-soft disabled:bg-paper-warm disabled:text-muted-foreground disabled:shadow-none disabled:opacity-80',

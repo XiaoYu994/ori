@@ -346,4 +346,34 @@ describe('APIKeysPage', () => {
     await screen.findByText('还没有组织 API Key');
     expect(screen.queryByText('AI Agent / MCP 接入')).not.toBeInTheDocument();
   });
+
+  it('hides empty states when cached empty list fails to refetch', async () => {
+    let failKeys = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === ENDPOINTS.capabilities) {
+        return jsonResponse(capabilitiesPayload(false));
+      }
+      if (url === '/api/v1/members') {
+        return jsonResponse({ items: [] });
+      }
+      if (url === '/api/v1/api-keys') {
+        if (failKeys) {
+          return jsonResponse({ code: 'INTERNAL_ERROR', message: 'db down' }, 500);
+        }
+        return jsonResponse({ items: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const { queryClient } = renderWithOrg(<APIKeysPage />, { orgId: 5, role: 'owner' });
+    expect(await screen.findByText('还没有组织 API Key')).toBeInTheDocument();
+
+    failKeys = true;
+    await queryClient.refetchQueries({ queryKey: ['orgs', 5, 'api-keys'] });
+
+    expect(await screen.findByText(/加载 API Key 失败/)).toBeInTheDocument();
+    expect(screen.queryByText('还没有组织 API Key')).not.toBeInTheDocument();
+    expect(screen.queryByText('当前状态筛选下没有密钥')).not.toBeInTheDocument();
+  });
 });

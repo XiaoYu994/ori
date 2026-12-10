@@ -103,11 +103,67 @@ export function isKnownErrorCode(code: string | undefined): code is ErrorCode {
   return code !== undefined && Object.hasOwn(ERROR_CODE_MESSAGES, code);
 }
 
+const DOMAIN_VERIFY_ERROR_PATTERNS: ReadonlyArray<{
+  pattern: RegExp;
+  format: (host: string) => string;
+}> = [
+  {
+    pattern: /^dns txt lookup timed out for (.+)$/i,
+    format: (host) => `查询 ${host} 的 DNS TXT 记录超时，请稍后重试`,
+  },
+  {
+    pattern: /^dns txt record not found for (.+)$/i,
+    format: (host) => `未查到 ${host} 的 DNS TXT 记录，请确认解析已添加并等待生效`,
+  },
+  {
+    pattern: /^no dns txt record found on (.+)$/i,
+    format: (host) => `未在 ${host} 查到任何 DNS TXT 记录，请确认解析已添加并等待生效`,
+  },
+  {
+    pattern: /^dns txt record on (.+) did not match verification token$/i,
+    format: (host) =>
+      `${host} 的 DNS TXT 记录值与当前校验令牌不匹配，请核对是否保留完整 ori-verify= 前缀`,
+  },
+  {
+    pattern: /^dns txt lookup failed for (.+)$/i,
+    format: (host) => `查询 ${host} 的 DNS TXT 记录失败，请检查域名 DNS 配置后重试`,
+  },
+];
+
+/*
+  将后端 domain.verify worker / 仓储写入的英文校验诊断映射为面向用户的清晰中文，
+  避免在控制台中裸露英文内部诊断；未知格式统一回退到通用中文提示。
+*/
+export function translateDomainVerifyError(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return '域名 DNS TXT 校验失败，请确认解析记录配置正确后重试';
+  }
+  const normalized = trimmed.toLowerCase();
+  if (normalized === 'domain is already verified by another organization') {
+    return '该域名已被其他组织验证绑定，无法重复验证';
+  }
+  for (const { pattern, format } of DOMAIN_VERIFY_ERROR_PATTERNS) {
+    const match = trimmed.match(pattern);
+    const host = match?.[1]?.trim();
+    if (host) {
+      return format(host);
+    }
+  }
+  return '域名 DNS TXT 校验失败，请确认解析记录配置正确后重试';
+}
+
 export function translateAPIError(raw: string, status?: number, code?: string): string {
+  const normalized = raw.trim().toLowerCase();
+  if (code === 'DEMO_SANDBOX_RESTRICTED') {
+    if (normalized === 'built-in demo organization cannot be deleted') {
+      return '内置演示组织不可解散';
+    }
+    return ERROR_CODE_MESSAGES.DEMO_SANDBOX_RESTRICTED;
+  }
   if (isKnownErrorCode(code)) {
     return ERROR_CODE_MESSAGES[code];
   }
-  const normalized = raw.trim().toLowerCase();
   if (normalized === 'invalid response format') {
     return '服务返回了无法解析的响应，请刷新页面或稍后重试';
   }
@@ -117,6 +173,27 @@ export function translateAPIError(raw: string, status?: number, code?: string): 
     normalized.includes('load failed')
   ) {
     return '网络连接失败，请检查网络或服务状态后重试';
+  }
+  if (normalized === 'import job timed out') {
+    return '批量导入任务执行超时，请拆分文件或稍后重试';
+  }
+  if (normalized === 'invalid import csv' || normalized.startsWith('invalid import csv:')) {
+    return ERROR_CODE_MESSAGES.INVALID_IMPORT_CSV;
+  }
+  if (
+    normalized === 'import csv row limit exceeded' ||
+    normalized.startsWith('import csv row limit exceeded:')
+  ) {
+    return ERROR_CODE_MESSAGES.IMPORT_ROW_LIMIT_EXCEEDED;
+  }
+  if (normalized === 'tenant not found' || normalized.includes('tenant not found')) {
+    return ERROR_CODE_MESSAGES.ORG_NOT_FOUND;
+  }
+  if (
+    normalized.includes('context deadline exceeded') ||
+    normalized.includes('deadline exceeded')
+  ) {
+    return '任务执行超时，请稍后重试';
   }
   if (status === 400) return '请求参数无效，请检查输入后重试';
   if (status === 401) return '登录状态已失效，请重新登录';

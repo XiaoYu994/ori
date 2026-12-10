@@ -119,7 +119,9 @@ export function TriggerSplitCard({
                   >
                     <Icon className="size-3.5" />
                   </span>
-                  <span className="truncate text-xs font-semibold text-ink">{item.label}</span>
+                  <span className="truncate text-xs font-semibold text-ink" title={item.label}>
+                    {item.label}
+                  </span>
                 </span>
                 <span className="shrink-0 font-mono text-xs font-semibold text-ink-secondary tabular-nums">
                   {pct}%

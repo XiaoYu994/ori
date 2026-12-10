@@ -266,6 +266,7 @@ export function QuickShortenBar({
               href={quickShortUrl}
               target="_blank"
               rel="noreferrer"
+              title={quickShortUrl}
               className="truncate font-mono font-bold text-ink underline"
             >
               {quickShortUrl}

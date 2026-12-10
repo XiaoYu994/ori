@@ -921,7 +921,7 @@ function LinkFormInner({
               <Button
                 type="button"
                 size="sm"
-                variant="destructive"
+                variant="destructiveOutline"
                 disabled={busy}
                 onClick={() => void handleOverwriteWithMine()}
                 className="h-7 px-2.5 text-xs"

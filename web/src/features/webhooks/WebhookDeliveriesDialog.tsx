@@ -207,11 +207,11 @@ export function WebhookDeliveriesDialog({
                           {d.event}
                         </span>
                         {d.http_status !== undefined && (
-                          <span className="font-mono font-semibold text-ink">
+                          <span className="font-mono font-semibold text-ink tabular-nums">
                             HTTP {d.http_status}
                           </span>
                         )}
-                        <span className="text-ink-secondary">
+                        <span className="text-ink-secondary tabular-nums">
                           第 {d.attempt} 次 · {d.duration_ms} ms
                         </span>
                       </div>

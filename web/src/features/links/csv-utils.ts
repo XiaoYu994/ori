@@ -1,8 +1,8 @@
-import { utf8ByteLength } from '@/lib/form-helpers';
+import { MAX_LINK_TITLE_BYTES, MAX_TAG_NAME_BYTES, MAX_TAGS_PER_LINK } from '@/lib/constants';
+import { hasControlChars, utf8ByteLength } from '@/lib/form-helpers';
 
 export const MAX_IMPORT_CSV_BYTES = 2 * 1024 * 1024;
 export const MAX_IMPORT_CSV_ROWS = 5000;
-export const MAX_TAGS_PER_LINK = 10;
 
 export const IMPORT_TEMPLATE_CSV =
   'url,title,expires_at,tags\nhttps://example.com/campaign,春季大促落地页,2099-12-31T23:59:59Z,promo;vip\n';
@@ -47,11 +47,11 @@ export function downloadImportTemplateCSV(): void {
   globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/**
- * 解析 RFC 4180 CSV 文本：支持 UTF-8 BOM 剥离、双引号转义与单元格内换行/逗号，
- * 校验表头、行数上限并做轻量本地预检以便上传前即时提示坏行；
- * 传入 knownTagNames（小写集合）时同步预检标签是否已在当前组织创建，避免提交后整批因 TAG_NOT_FOUND 失败。
- */
+/*
+  解析 RFC 4180 CSV 文本：支持 UTF-8 BOM 剥离、双引号转义与单元格内换行/逗号，
+  校验表头、行数上限并做轻量本地预检以便上传前即时提示坏行；
+  传入 knownTagNames（小写集合）时同步预检标签是否已在当前组织创建，避免提交后整批因 TAG_NOT_FOUND 失败。
+*/
 export function parseImportCSVPreview(
   rawText: string,
   now: Date = new Date(),
@@ -155,7 +155,7 @@ function parseRFC4180Records(input: string): string[][] {
   let fieldStarted = false;
 
   for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i]!;
+    const ch = input.charAt(i);
     if (inQuotes) {
       if (ch === '"') {
         if (input[i + 1] === '"') {
@@ -210,14 +210,6 @@ function parseRFC4180Records(input: string): string[][] {
   return rows;
 }
 
-function hasControlChar(s: string): boolean {
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
 function validatePreviewRow(
   row: ParsedCSVRow,
   now: Date,
@@ -238,8 +230,10 @@ function validatePreviewRow(
 
   const title = row.title.trim();
   if (title) {
-    if (utf8ByteLength(title) > 200) return '标题不能超过 200 字节';
-    if (hasControlChar(title)) return '标题不能包含控制字符';
+    if (utf8ByteLength(title) > MAX_LINK_TITLE_BYTES) {
+      return `标题不能超过 ${MAX_LINK_TITLE_BYTES} 字节`;
+    }
+    if (hasControlChars(title)) return '标题不能包含控制字符';
   }
 
   const exp = row.expires_at.trim();
@@ -255,8 +249,8 @@ function validatePreviewRow(
     for (const part of rawTags.split(';')) {
       const t = part.trim();
       if (!t) continue;
-      if (utf8ByteLength(t) > 50 || hasControlChar(t)) {
-        return '单个标签名须为 1~50 字节且不含控制字符';
+      if (utf8ByteLength(t) > MAX_TAG_NAME_BYTES || hasControlChars(t)) {
+        return `单个标签名须为 1~${MAX_TAG_NAME_BYTES} 字节且不含控制字符`;
       }
       const lower = t.toLowerCase();
       if (knownTagNames && !knownTagNames.has(lower)) {

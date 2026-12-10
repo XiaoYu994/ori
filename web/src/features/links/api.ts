@@ -874,11 +874,12 @@ export function useCreateBulkImport(orgId: number) {
 }
 
 export function useBulkImportErrors(orgId: number, jobId: number | null) {
+  const id = jobId ?? 0;
   return useQuery({
-    queryKey: linkImportKeys.errors(orgId, jobId ?? 0),
-    enabled: jobId !== null && jobId > 0,
+    queryKey: linkImportKeys.errors(orgId, id),
+    enabled: id > 0,
     queryFn: ({ signal }) =>
-      apiRequest<ListImportJobErrorsResponse>(`${ENDPOINTS.linkImports.errors(jobId!)}?limit=50`, {
+      apiRequest<ListImportJobErrorsResponse>(`${ENDPOINTS.linkImports.errors(id)}?limit=50`, {
         orgId,
         signal,
       }),

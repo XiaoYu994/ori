@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_CODE_MESSAGES, translateAPIError } from './error-messages';
+import {
+  ERROR_CODE_MESSAGES,
+  translateAPIError,
+  translateDomainVerifyError,
+} from './error-messages';
 import { isoToLocalDatetime } from './format';
 import {
   buildShortUrl,
@@ -50,6 +54,20 @@ describe('error-messages & short-url helpers', () => {
     expect(translateAPIError('otp rate limit exceeded', 429, 'OTP_RATE_LIMITED')).toContain(
       '发码次数已达上限',
     );
+    expect(
+      translateAPIError(
+        'built-in demo organization cannot be deleted',
+        403,
+        'DEMO_SANDBOX_RESTRICTED',
+      ),
+    ).toBe('内置演示组织不可解散');
+    expect(
+      translateAPIError(
+        'demo sandbox only allows target URLs on allowlisted showcase domains',
+        403,
+        'DEMO_SANDBOX_RESTRICTED',
+      ),
+    ).toBe(ERROR_CODE_MESSAGES.DEMO_SANDBOX_RESTRICTED);
 
     // 所有 ErrorCode 均须有非空中文翻译。
     for (const [code, msg] of Object.entries(ERROR_CODE_MESSAGES)) {
@@ -62,6 +80,55 @@ describe('error-messages & short-url helpers', () => {
     expect(translateAPIError('Failed to fetch')).toContain('网络连接失败');
     expect(translateAPIError('unknown error', 429)).toContain('操作过于频繁');
     expect(translateAPIError('unknown error', 422)).toContain('已有幂等请求不一致');
+  });
+
+  it('translates bulk import job diagnostics and domain DNS verify diagnostics into Chinese', () => {
+    expect(translateAPIError('import job timed out')).toBe(
+      '批量导入任务执行超时，请拆分文件或稍后重试',
+    );
+    expect(translateAPIError('import job timed out', 500)).toBe(
+      '批量导入任务执行超时，请拆分文件或稍后重试',
+    );
+    expect(
+      translateAPIError('invalid import csv: parsed row count (2) does not match job total_rows'),
+    ).toBe(ERROR_CODE_MESSAGES.INVALID_IMPORT_CSV);
+    expect(translateAPIError('import csv row limit exceeded')).toBe(
+      ERROR_CODE_MESSAGES.IMPORT_ROW_LIMIT_EXCEEDED,
+    );
+    expect(translateAPIError('process chunk: tenant not found')).toBe(
+      ERROR_CODE_MESSAGES.ORG_NOT_FOUND,
+    );
+    expect(translateAPIError('context deadline exceeded')).toBe('任务执行超时，请稍后重试');
+    expect(translateAPIError('worker aborted', 500)).toBe('服务暂时不可用，请稍后重试');
+
+    expect(translateDomainVerifyError('DNS TXT lookup timed out for _ori-verify.go.acme.com')).toBe(
+      '查询 _ori-verify.go.acme.com 的 DNS TXT 记录超时，请稍后重试',
+    );
+    expect(translateDomainVerifyError('DNS TXT record not found for _ori-verify.go.acme.com')).toBe(
+      '未查到 _ori-verify.go.acme.com 的 DNS TXT 记录，请确认解析已添加并等待生效',
+    );
+    expect(translateDomainVerifyError('no DNS TXT record found on _ori-verify.go.acme.com')).toBe(
+      '未在 _ori-verify.go.acme.com 查到任何 DNS TXT 记录，请确认解析已添加并等待生效',
+    );
+    expect(
+      translateDomainVerifyError(
+        'DNS TXT record on _ori-verify.go.acme.com did not match verification token',
+      ),
+    ).toBe(
+      '_ori-verify.go.acme.com 的 DNS TXT 记录值与当前校验令牌不匹配，请核对是否保留完整 ori-verify= 前缀',
+    );
+    expect(translateDomainVerifyError('DNS TXT lookup failed for _ori-verify.go.acme.com')).toBe(
+      '查询 _ori-verify.go.acme.com 的 DNS TXT 记录失败，请检查域名 DNS 配置后重试',
+    );
+    expect(translateDomainVerifyError('domain is already verified by another organization')).toBe(
+      '该域名已被其他组织验证绑定，无法重复验证',
+    );
+    expect(translateDomainVerifyError('some unexpected backend failure')).toBe(
+      '域名 DNS TXT 校验失败，请确认解析记录配置正确后重试',
+    );
+    expect(translateDomainVerifyError('')).toBe(
+      '域名 DNS TXT 校验失败，请确认解析记录配置正确后重试',
+    );
   });
 
   it('builds public short URLs using PUBLIC_BASE_URL when configured', () => {

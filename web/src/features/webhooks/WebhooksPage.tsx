@@ -229,7 +229,7 @@ export function WebhooksPage() {
         actions={
           <>
             {webhooksQuery.data && (
-              <Badge variant="outline" className="font-mono text-xs">
+              <Badge variant="outline" className="font-mono text-xs tabular-nums">
                 {count} / {MAX_WEBHOOKS_PER_TENANT}
               </Badge>
             )}
@@ -248,7 +248,7 @@ export function WebhooksPage() {
 
       {webhooksQuery.isPending ? (
         <Skeleton className="h-24 w-full rounded-2xl" />
-      ) : webhooksQuery.data && webhooksQuery.data.length === 0 ? (
+      ) : !webhooksQuery.isError && webhooksQuery.data && webhooksQuery.data.length === 0 ? (
         <EmptyState
           icon={Webhook}
           illustration={<CourierCat pose="empty" />}

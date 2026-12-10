@@ -388,4 +388,40 @@ describe('BulkImportDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(screen.queryByText('all-bad.csv')).not.toBeInTheDocument();
   });
+
+  it('translates failed import job error_message into Chinese without exposing raw English', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (new URL(String(input), 'http://localhost').pathname === '/api/v1/link-imports') {
+        return jsonResponse({
+          items: [
+            {
+              id: 41,
+              filename: 'timeout-job.csv',
+              status: 'failed',
+              total_rows: 100,
+              processed_rows: 20,
+              succeeded_rows: 20,
+              failed_rows: 0,
+              last_processed_row: 20,
+              error_message: 'import job timed out',
+              actor_kind: 'user',
+              created_at: '2026-12-08T09:00:00Z',
+              updated_at: '2026-12-08T10:00:00Z',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    renderWithOrg(<BulkImportDialog orgId={5} open onOpenChange={() => undefined} />, {
+      orgId: 5,
+      role: 'member',
+    });
+
+    expect(
+      await screen.findByText('任务异常：批量导入任务执行超时，请拆分文件或稍后重试'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/import job timed out/i)).not.toBeInTheDocument();
+  });
 });

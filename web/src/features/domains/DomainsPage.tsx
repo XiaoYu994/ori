@@ -17,6 +17,7 @@ import { canManageDomains } from '@/features/auth/permissions';
 import { APIError, getErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/cn';
 import { MAX_DOMAINS_PER_TENANT } from '@/lib/constants';
+import { translateDomainVerifyError } from '@/lib/error-messages';
 import { formatDateTime, formatNumber, formatRelativeTime } from '@/lib/format';
 import { useDocumentTitle } from '@/lib/use-document-title';
 import {
@@ -277,7 +278,7 @@ export function DomainsPage() {
 
       {domainsQuery.isPending ? (
         <Skeleton className="h-28 w-full rounded-2xl" />
-      ) : domainsQuery.data && domains.length === 0 ? (
+      ) : !domainsQuery.isError && domainsQuery.data && domains.length === 0 ? (
         <EmptyState
           icon={Globe}
           illustration={<CourierCat pose="empty" />}
@@ -520,7 +521,7 @@ export function DomainsPage() {
                         <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
                         <div className="min-w-0 space-y-0.5">
                           <div className="break-all font-medium">
-                            最近校验失败：{dom.last_error}
+                            最近校验失败：{translateDomainVerifyError(dom.last_error)}
                           </div>
                           {dom.last_checked_at && (
                             <div className="text-[#991b1b]/80">
@@ -535,7 +536,7 @@ export function DomainsPage() {
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
                     {dom.verified_at && (
                       <span className="inline-flex items-center gap-1 text-ink-secondary">
-                        <CheckCircle2 className="size-3.5 text-stamp-green" />
+                        <CheckCircle2 className="size-3.5 text-emerald-700" />
                         验证通过于 {formatRelativeTime(dom.verified_at)}
                       </span>
                     )}

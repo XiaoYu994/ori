@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { resetRateLimit } from '@/lib/rate-limit';
@@ -344,5 +344,81 @@ describe('ConsoleLayout', () => {
     await user.click(screen.getByRole('button', { name: /账号菜单/ }));
     expect(await screen.findByRole('menuitem', { name: '账号设置' })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: '退出登录' })).toBeInTheDocument();
+  });
+
+  it('falls back to /links instead of staying on /webhooks when switching org with webhooks disabled', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) === '/api/v1/capabilities') {
+        return jsonResponse({
+          auth_methods: [],
+          features: {
+            analytics: true,
+            webhooks: false,
+            domains: false,
+            risk_scan: false,
+            email: false,
+            events: false,
+          },
+        });
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    });
+
+    function LocationDisplay() {
+      const loc = useLocation();
+      return <div data-testid="current-path">{loc.pathname}</div>;
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const orgA = {
+      id: 4,
+      name: 'Alpha Org',
+      role: 'owner' as const,
+      link_usage: 0,
+      link_quota: 100,
+    };
+    const orgB = {
+      id: 9,
+      name: 'Beta Org',
+      role: 'owner' as const,
+      link_usage: 0,
+      link_quota: 100,
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <MemoryRouter initialEntries={['/orgs/4/webhooks']}>
+            <OrgContext.Provider
+              value={{
+                user: { id: 7, email: 'alice@example.com', name: 'Alice' },
+                org: orgA,
+                organizations: [orgA, orgB],
+              }}
+            >
+              <Routes>
+                <Route path={ROUTE_PATTERNS.orgRoot} element={<ConsoleLayout />}>
+                  <Route path="links" element={<LocationDisplay />} />
+                  <Route path="webhooks" element={<LocationDisplay />} />
+                </Route>
+              </Routes>
+            </OrgContext.Provider>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId('current-path')).toHaveTextContent('/orgs/4/webhooks');
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: 'Webhooks' })).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '当前组织 Alpha Org，点击切换' }));
+    await user.click(await screen.findByRole('menuitem', { name: /Beta Org/ }));
+
+    expect(await screen.findByTestId('current-path')).toHaveTextContent('/orgs/9/links');
   });
 });

@@ -67,6 +67,7 @@ export function useDeleteDomain(orgId: number) {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: domainKeys.list(orgId) });
+      // links/api 依赖 domainKeys，此处保持前缀字面量避免跨领域循环依赖（由 domain-cache-contract.test.tsx 守门对齐 linkKeys.all）。
       void queryClient.invalidateQueries({ queryKey: ['orgs', orgId, 'links'] });
     },
   });
