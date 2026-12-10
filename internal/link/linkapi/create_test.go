@@ -257,7 +257,10 @@ func TestLinkRoutePermissions(t *testing.T) {
 					adminCalls++
 					return &link.AdminLink{Link: link.Link{ID: 1, Code: "AbC123xy", URL: "https://example.com"}}, nil
 				},
-				delFn: func(context.Context, int64, string, *int64) (string, error) { adminCalls++; return "", nil },
+				delFn: func(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+					adminCalls++
+					return link.DeleteResult{}, nil
+				},
 			}
 			statsMod := stubStatsPermModule{onCall: func() { adminCalls++ }}
 
@@ -345,7 +348,9 @@ func TestLinkRouteAPIKeyScopes(t *testing.T) {
 					updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
-					delFn: func(context.Context, int64, string, *int64) (string, error) { return "", nil },
+					delFn: func(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+						return link.DeleteResult{}, nil
+					},
 				}
 				srv := console.New(discardLogger(), 5*time.Second, newTestRegistry(), console.Options{
 					Keys: principalKey{testAPIKey: {
@@ -425,7 +430,9 @@ func TestLinkRouteUserRolePermissions(t *testing.T) {
 					updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 						return &link.AdminLink{Link: link.Link{Code: "AbC123xy", URL: "https://example.com"}}, nil
 					},
-					delFn: func(context.Context, int64, string, *int64) (string, error) { return "", nil },
+					delFn: func(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+						return link.DeleteResult{}, nil
+					},
 				}
 				sessions := &stubSessionAuth{
 					fn: func(context.Context, string, int64) (identity.Principal, error) {

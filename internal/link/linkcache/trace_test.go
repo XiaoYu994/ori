@@ -7,7 +7,7 @@ import (
 	"net"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
@@ -29,7 +29,12 @@ type memoryRedisHook struct {
 }
 
 func newMemoryRedisClient(hook *memoryRedisHook) *redis.Client {
-	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+	rdb := redis.NewClient(&redis.Options{
+		Addr: "127.0.0.1:1",
+		Dialer: func(_ context.Context, _, _ string) (net.Conn, error) {
+			return nil, errors.New("offline memory redis client")
+		},
+	})
 	rdb.AddHook(hook)
 	return rdb
 }
@@ -203,93 +208,95 @@ func TestCacheTracingHitsAndWrites(t *testing.T) {
 func TestCacheTracingSingleflightWaiterLink(t *testing.T) {
 	exp := setupCacheTestTracer(t)
 
-	hook := &memoryRedisHook{}
-	rdb := newMemoryRedisClient(hook)
-	t.Cleanup(func() { _ = rdb.Close() })
+	synctest.Test(t, func(t *testing.T) {
+		hook := &memoryRedisHook{}
+		rdb := newMemoryRedisClient(hook)
+		defer func() { _ = rdb.Close() }()
 
-	want := &link.Link{ID: 11, Code: "sf000001", URL: "https://example.com/sf"}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	next := &fakeStore{
-		get: func(ctx context.Context, _, _ string) (*link.Link, error) {
-			once.Do(func() { close(entered) })
-			<-release
-			return want, nil
-		},
-	}
-	s := New(next, rdb, prometheus.NewRegistry(), Options{})
-
-	leaderCtx, leaderRoot := otel.Tracer("test").Start(context.Background(), "leader-req")
-	waiterCtx, waiterRoot := otel.Tracer("test").Start(context.Background(), "waiter-req")
-
-	errCh := make(chan error, 2)
-	go func() {
-		_, err := s.GetByHostCode(leaderCtx, "", want.Code)
-		leaderRoot.End()
-		errCh <- err
-	}()
-	<-entered
-	go func() {
-		_, err := s.GetByHostCode(waiterCtx, "", want.Code)
-		waiterRoot.End()
-		errCh <- err
-	}()
-
-	time.Sleep(30 * time.Millisecond)
-	close(release)
-	for range 2 {
-		if err := <-errCh; err != nil {
-			t.Fatalf("GetByCode err = %v", err)
+		want := &link.Link{ID: 11, Code: "sf000001", URL: "https://example.com/sf"}
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		next := &fakeStore{
+			get: func(ctx context.Context, _, _ string) (*link.Link, error) {
+				once.Do(func() { close(entered) })
+				<-release
+				return want, nil
+			},
 		}
-	}
+		s := New(next, rdb, prometheus.NewRegistry(), Options{})
 
-	spans := exp.GetSpans()
-	var (
-		originSpanID trace.SpanID
-		originTrace  trace.TraceID
-		waiterSpan   *tracetest.SpanStub
-		leaderSawSet bool
-	)
-	for i := range spans {
-		sp := &spans[i]
-		attrs := cacheAttrMap(sp.Attributes)
-		switch sp.Name {
-		case "cache.origin_fetch":
-			originSpanID = sp.SpanContext.SpanID()
-			originTrace = sp.SpanContext.TraceID()
-		case "redis.setnx":
-			leaderSawSet = true
-		case "cache.get":
-			if sp.SpanContext.TraceID() == waiterRoot.SpanContext().TraceID() {
-				waiterSpan = sp
+		leaderCtx, leaderRoot := otel.Tracer("test").Start(context.Background(), "leader-req")
+		waiterCtx, waiterRoot := otel.Tracer("test").Start(context.Background(), "waiter-req")
+
+		errCh := make(chan error, 2)
+		go func() {
+			_, err := s.GetByHostCode(leaderCtx, "", want.Code)
+			leaderRoot.End()
+			errCh <- err
+		}()
+		<-entered
+		go func() {
+			_, err := s.GetByHostCode(waiterCtx, "", want.Code)
+			waiterRoot.End()
+			errCh <- err
+		}()
+
+		synctest.Wait()
+		close(release)
+		for range 2 {
+			if err := <-errCh; err != nil {
+				t.Fatalf("GetByCode err = %v", err)
 			}
 		}
-		_ = attrs
-	}
-	if !originSpanID.IsValid() {
-		t.Fatal("missing cache.origin_fetch span")
-	}
-	if originTrace != leaderRoot.SpanContext().TraceID() {
-		t.Errorf("origin_fetch trace = %s, want leader trace %s", originTrace, leaderRoot.SpanContext().TraceID())
-	}
-	if !leaderSawSet {
-		t.Error("expected redis.setnx span during origin fetch")
-	}
-	if waiterSpan == nil {
-		t.Fatal("missing waiter cache.get span")
-	}
-	waiterAttrs := cacheAttrMap(waiterSpan.Attributes)
-	if waiterAttrs["cache.singleflight.shared"] != true || waiterAttrs["cache.singleflight.leader"] != false {
-		t.Errorf("waiter singleflight attrs = %+v", waiterAttrs)
-	}
-	if len(waiterSpan.Links) != 1 {
-		t.Fatalf("waiter links = %d, want 1", len(waiterSpan.Links))
-	}
-	if waiterSpan.Links[0].SpanContext.SpanID() != originSpanID ||
-		waiterSpan.Links[0].SpanContext.TraceID() != originTrace {
-		t.Errorf("waiter link = %+v, want origin (%s, %s)", waiterSpan.Links[0].SpanContext, originTrace, originSpanID)
-	}
+
+		spans := exp.GetSpans()
+		var (
+			originSpanID trace.SpanID
+			originTrace  trace.TraceID
+			waiterSpan   *tracetest.SpanStub
+			leaderSawSet bool
+		)
+		for i := range spans {
+			sp := &spans[i]
+			attrs := cacheAttrMap(sp.Attributes)
+			switch sp.Name {
+			case "cache.origin_fetch":
+				originSpanID = sp.SpanContext.SpanID()
+				originTrace = sp.SpanContext.TraceID()
+			case "redis.setnx":
+				leaderSawSet = true
+			case "cache.get":
+				if sp.SpanContext.TraceID() == waiterRoot.SpanContext().TraceID() {
+					waiterSpan = sp
+				}
+			}
+			_ = attrs
+		}
+		if !originSpanID.IsValid() {
+			t.Fatal("missing cache.origin_fetch span")
+		}
+		if originTrace != leaderRoot.SpanContext().TraceID() {
+			t.Errorf("origin_fetch trace = %s, want leader trace %s", originTrace, leaderRoot.SpanContext().TraceID())
+		}
+		if !leaderSawSet {
+			t.Error("expected redis.setnx span during origin fetch")
+		}
+		if waiterSpan == nil {
+			t.Fatal("missing waiter cache.get span")
+		}
+		waiterAttrs := cacheAttrMap(waiterSpan.Attributes)
+		if waiterAttrs["cache.singleflight.shared"] != true || waiterAttrs["cache.singleflight.leader"] != false {
+			t.Errorf("waiter singleflight attrs = %+v", waiterAttrs)
+		}
+		if len(waiterSpan.Links) != 1 {
+			t.Fatalf("waiter links = %d, want 1", len(waiterSpan.Links))
+		}
+		if waiterSpan.Links[0].SpanContext.SpanID() != originSpanID ||
+			waiterSpan.Links[0].SpanContext.TraceID() != originTrace {
+			t.Errorf("waiter link = %+v, want origin (%s, %s)", waiterSpan.Links[0].SpanContext, originTrace, originSpanID)
+		}
+	})
 }
 
 func TestCacheTracingFallbackAndShedError(t *testing.T) {

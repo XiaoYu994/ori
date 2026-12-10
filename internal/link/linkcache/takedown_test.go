@@ -105,11 +105,11 @@ func TestStoreDeleteWritesNegative(t *testing.T) {
 	cleanupTestKey(t, rdb, code)
 	ctx := context.Background()
 
-	next := &fakeStore{deleteFn: func(_ context.Context, tenantID int64, gotCode string, _ *int64) (string, error) {
+	next := &fakeStore{deleteFn: func(_ context.Context, tenantID int64, gotCode string, _ *int64) (link.DeleteResult, error) {
 		if tenantID != 1 || gotCode != code {
 			t.Errorf("Delete(%d, %q), want (1, %q)", tenantID, gotCode, code)
 		}
-		return "", nil
+		return link.DeleteResult{Target: link.CacheTarget{Code: gotCode}, Cacheable: true}, nil
 	}}
 	s := newTestStore(t, next, rdb)
 
@@ -139,7 +139,9 @@ func TestDeleteWritesCacheWhenRequestAlreadyCanceled(t *testing.T) {
 	code := newTestCode(t)
 	cleanupTestKey(t, rdb, code)
 
-	next := &fakeStore{deleteFn: func(context.Context, int64, string, *int64) (string, error) { return "", nil }}
+	next := &fakeStore{deleteFn: func(_ context.Context, _ int64, gotCode string, _ *int64) (link.DeleteResult, error) {
+		return link.DeleteResult{Target: link.CacheTarget{Code: gotCode}, Cacheable: true}, nil
+	}}
 	s := newTestStore(t, next, rdb)
 	_ = s.writeCache(context.Background(), linkRedisKey("", code), code, &link.Link{
 		ID: 7, Code: code, URL: "https://example.com/old",
@@ -211,11 +213,11 @@ func TestStorePermanentDeleteWritesNegative(t *testing.T) {
 	code := newTestCode(t)
 	cleanupTestKey(t, rdb, code)
 
-	next := &fakeStore{permanentDelete: func(_ context.Context, tenantID int64, gotCode string, _ *int64) (string, error) {
+	next := &fakeStore{permanentDelete: func(_ context.Context, tenantID int64, gotCode string, _ *int64) (link.DeleteResult, error) {
 		if tenantID != 1 || gotCode != code {
 			t.Errorf("PermanentDelete(%d, %q), want (1, %q)", tenantID, gotCode, code)
 		}
-		return "", nil
+		return link.DeleteResult{Target: link.CacheTarget{Code: gotCode}, Cacheable: true}, nil
 	}}
 	s := newTestStore(t, next, rdb)
 	ctx := context.Background()

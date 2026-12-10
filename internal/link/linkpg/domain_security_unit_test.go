@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"ori/internal/link"
 	"ori/internal/pgtx"
+	"ori/internal/tenant"
 )
 
 type scriptedDB struct {
@@ -159,9 +161,16 @@ func TestSQLInvariantsDeadlocksIndexesAndSoftDelete(t *testing.T) {
 		t.Errorf("purgeTenantLinkTagsBatchSQL missing (link_id, tag_id) ASC FOR UPDATE lock:\n%s", purgeTenantLinkTagsBatchSQL)
 	}
 
-	// 2. domainJoin 与 cleanupTrashedLinksSQL 必须过滤 dm.deleted_at IS NULL。
+	// 2. domainJoin 与 cleanupTrashedLinksSQL 必须过滤 dm.deleted_at IS NULL；banLinkRowSQL 必须用 verifiedDomainJoin；
+	// softDeleteTenantDomainsSQL 必须返回 d.status 供提交后缓存失效门控。
 	if !strings.Contains(domainJoin, "dm.deleted_at IS NULL") {
 		t.Errorf("domainJoin missing dm.deleted_at IS NULL: %s", domainJoin)
+	}
+	if !strings.Contains(banLinkRowSQL, "dm.status = 'verified'") || !strings.Contains(banLinkRowSQL, "dm.deleted_at IS NULL") {
+		t.Errorf("banLinkRowSQL must require verified non-deleted domain: %s", banLinkRowSQL)
+	}
+	if !strings.Contains(softDeleteTenantDomainsSQL, "RETURNING d.id, d.host, d.status") {
+		t.Errorf("softDeleteTenantDomainsSQL must return d.status:\n%s", softDeleteTenantDomainsSQL)
 	}
 	if !strings.Contains(cleanupTrashedLinksSQL, "dm.deleted_at IS NULL") {
 		t.Errorf("cleanupTrashedLinksSQL missing dm.deleted_at IS NULL:\n%s", cleanupTrashedLinksSQL)
@@ -356,14 +365,18 @@ func TestDeleteAndPermanentDeleteCacheTargetSemantics(t *testing.T) {
 	cases := []struct {
 		name          string
 		linkDomainID  driver.Value
+		domainStatus  string
 		domainDeleted bool
 		domainHost    string
+		joinedHost    string // 模拟 domainJoin（仅过滤 deleted_at IS NULL，未过滤 status='verified'）返回的主机名
 		wantHost      string
 		wantCacheable bool
 	}{
 		{name: "default domain", linkDomainID: nil, wantHost: "", wantCacheable: true},
-		{name: "active custom domain", linkDomainID: domID, domainDeleted: false, domainHost: "go.acme.com", wantHost: "go.acme.com", wantCacheable: true},
-		{name: "soft-deleted custom domain", linkDomainID: domID, domainDeleted: true, domainHost: "go.acme.com", wantHost: "", wantCacheable: false},
+		{name: "verified custom domain", linkDomainID: domID, domainStatus: "verified", domainDeleted: false, domainHost: "go.acme.com", joinedHost: "go.acme.com", wantHost: "go.acme.com", wantCacheable: true},
+		{name: "failed custom domain", linkDomainID: domID, domainStatus: "failed", domainDeleted: false, domainHost: "go.victim.com", joinedHost: "go.victim.com", wantHost: "", wantCacheable: false},
+		{name: "pending custom domain", linkDomainID: domID, domainStatus: "pending", domainDeleted: false, domainHost: "go.victim.com", joinedHost: "go.victim.com", wantHost: "", wantCacheable: false},
+		{name: "soft-deleted custom domain", linkDomainID: domID, domainStatus: "verified", domainDeleted: true, domainHost: "go.acme.com", joinedHost: "", wantHost: "", wantCacheable: false},
 	}
 
 	for _, tc := range cases {
@@ -374,9 +387,9 @@ func TestDeleteAndPermanentDeleteCacheTargetSemantics(t *testing.T) {
 					case strings.HasPrefix(query, peekActiveLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id"}, [][]driver.Value{{int64(7), tc.linkDomainID}}), nil
 					case query == lockDomainForTenantShareSQL:
-						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{tc.domainHost, "verified", tc.domainDeleted}}), nil
+						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{tc.domainHost, tc.domainStatus, tc.domainDeleted}}), nil
 					case strings.HasPrefix(query, lockActiveLinkForTenantLifecycleBaseSQL):
-						return newScriptedRows([]string{"id", "domain_id", "host", "url", "banned", "deleted"}, [][]driver.Value{{int64(7), tc.linkDomainID, tc.wantHost, "https://a.example", false, false}}), nil
+						return newScriptedRows([]string{"id", "domain_id", "host", "url", "banned", "deleted"}, [][]driver.Value{{int64(7), tc.linkDomainID, tc.joinedHost, "https://a.example", false, false}}), nil
 					case query == softDeleteLinkRowSQL:
 						return newScriptedRows([]string{"deleted_at"}, [][]driver.Value{{now}}), nil
 					default:
@@ -385,12 +398,12 @@ func TestDeleteAndPermanentDeleteCacheTargetSemantics(t *testing.T) {
 				},
 			}
 			store := NewStore(sdb.openDB(t))
-			target, cacheable, err := store.DeleteWithCacheTarget(ctx, 1, "promo", nil)
+			res, err := store.Delete(ctx, 1, "promo", nil)
 			if err != nil {
-				t.Fatalf("DeleteWithCacheTarget err = %v", err)
+				t.Fatalf("Delete err = %v", err)
 			}
-			if target.Host != tc.wantHost || target.Code != "promo" || cacheable != tc.wantCacheable {
-				t.Fatalf("DeleteWithCacheTarget = (%+v, cacheable=%v), want (Host:%q, cacheable=%v)", target, cacheable, tc.wantHost, tc.wantCacheable)
+			if res.Target.Host != tc.wantHost || res.Target.Code != "promo" || res.Cacheable != tc.wantCacheable {
+				t.Fatalf("Delete = %+v, want (Target.Host:%q, Cacheable:%v)", res, tc.wantHost, tc.wantCacheable)
 			}
 			if tc.linkDomainID != nil {
 				assertDomainsLockedBeforeLinks(t, sdb.recorded())
@@ -404,9 +417,9 @@ func TestDeleteAndPermanentDeleteCacheTargetSemantics(t *testing.T) {
 					case strings.HasPrefix(query, peekTrashedLinkForTenantLifecycleBaseSQL):
 						return newScriptedRows([]string{"id", "domain_id"}, [][]driver.Value{{int64(7), tc.linkDomainID}}), nil
 					case query == lockDomainForTenantShareSQL:
-						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{tc.domainHost, "verified", tc.domainDeleted}}), nil
+						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{tc.domainHost, tc.domainStatus, tc.domainDeleted}}), nil
 					case strings.HasPrefix(query, lockTrashedLinkForTenantLifecycleBaseSQL):
-						return newScriptedRows([]string{"id", "domain_id", "host", "url", "banned", "deleted"}, [][]driver.Value{{int64(7), tc.linkDomainID, tc.wantHost, "https://a.example", false, true}}), nil
+						return newScriptedRows([]string{"id", "domain_id", "host", "url", "banned", "deleted"}, [][]driver.Value{{int64(7), tc.linkDomainID, tc.joinedHost, "https://a.example", false, true}}), nil
 					case query == permanentDeleteLinkRowSQL:
 						return newScriptedRows([]string{"now"}, [][]driver.Value{{now}}), nil
 					default:
@@ -415,12 +428,12 @@ func TestDeleteAndPermanentDeleteCacheTargetSemantics(t *testing.T) {
 				},
 			}
 			store := NewStore(sdb.openDB(t))
-			target, cacheable, err := store.PermanentDeleteWithCacheTarget(ctx, 1, "promo", nil)
+			res, err := store.PermanentDelete(ctx, 1, "promo", nil)
 			if err != nil {
-				t.Fatalf("PermanentDeleteWithCacheTarget err = %v", err)
+				t.Fatalf("PermanentDelete err = %v", err)
 			}
-			if target.Host != tc.wantHost || target.Code != "promo" || cacheable != tc.wantCacheable {
-				t.Fatalf("PermanentDeleteWithCacheTarget = (%+v, cacheable=%v), want (Host:%q, cacheable=%v)", target, cacheable, tc.wantHost, tc.wantCacheable)
+			if res.Target.Host != tc.wantHost || res.Target.Code != "promo" || res.Cacheable != tc.wantCacheable {
+				t.Fatalf("PermanentDelete = %+v, want (Target.Host:%q, Cacheable:%v)", res, tc.wantHost, tc.wantCacheable)
 			}
 			if tc.linkDomainID != nil {
 				assertDomainsLockedBeforeLinks(t, sdb.recorded())
@@ -497,7 +510,7 @@ func TestCreateCustomCodeQuotaRaceRetryAndConflictImmediateFail(t *testing.T) {
 	})
 }
 
-func TestUpdateDomainVerificationWithCodesOnlyQueriesOnVerifiedDegrade(t *testing.T) {
+func TestUpdateDomainVerificationWasVerifiedAndActiveCodes(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
@@ -508,7 +521,7 @@ func TestUpdateDomainVerificationWithCodesOnlyQueriesOnVerifiedDegrade(t *testin
 		)
 	}
 
-	t.Run("verified -> failed fetches active codes in same tx", func(t *testing.T) {
+	t.Run("verified -> failed sets WasVerified=true and fetches active codes in same tx", func(t *testing.T) {
 		sdb := &scriptedDB{
 			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
 				switch query {
@@ -524,25 +537,56 @@ func TestUpdateDomainVerificationWithCodesOnlyQueriesOnVerifiedDegrade(t *testin
 			},
 		}
 		store := NewStore(sdb.openDB(t))
-		dom, codes, err := store.UpdateDomainVerificationWithCodes(ctx, 12, false, "DNS TXT lookup failed")
-		if err != nil || dom.Status != link.DomainStatusFailed {
-			t.Fatalf("UpdateDomainVerificationWithCodes = (%+v, %v, %v)", dom, codes, err)
+		res, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+			DomainID:  12,
+			Verified:  false,
+			LastError: "DNS TXT lookup failed",
+		})
+		if err != nil || res.Domain.Status != link.DomainStatusFailed || !res.WasVerified || !res.Applied {
+			t.Fatalf("UpdateDomainVerification = (%+v, %v)", res, err)
 		}
-		if !slices.Equal(codes, []string{"promo", "docs"}) {
-			t.Fatalf("active codes = %v, want [promo docs]", codes)
+		if !slices.Equal(res.ActiveCodes, []string{"promo", "docs"}) {
+			t.Fatalf("active codes = %v, want [promo docs]", res.ActiveCodes)
 		}
 	})
 
-	t.Run("pending -> failed skips active code scan", func(t *testing.T) {
+	for _, prevStatus := range []string{"pending", "failed"} {
+		t.Run(prevStatus+" -> failed sets WasVerified=false and skips active code scan", func(t *testing.T) {
+			sdb := &scriptedDB{
+				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+					switch query {
+					case lockDomainByIDForWorkerSQL:
+						return domainRow(prevStatus, nil), nil
+					case updateDomainVerificationSQL:
+						return domainRow("failed", nil), nil
+					case listDomainActiveCodesSQL:
+						t.Fatalf("%s -> failed should not scan links for active codes", prevStatus)
+						return nil, nil
+					default:
+						return newScriptedRows([]string{"col"}, nil), nil
+					}
+				},
+			}
+			store := NewStore(sdb.openDB(t))
+			res, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+				DomainID:  12,
+				Verified:  false,
+				LastError: "DNS TXT record not found",
+			})
+			if err != nil || res.Domain.Status != link.DomainStatusFailed || res.WasVerified || !res.Applied || len(res.ActiveCodes) != 0 {
+				t.Fatalf("%s->failed = (%+v, %v), want WasVerified=false Applied=true ActiveCodes=nil", prevStatus, res, err)
+			}
+		})
+	}
+
+	t.Run("stale expected_updated_at skips update and active code scan", func(t *testing.T) {
 		sdb := &scriptedDB{
 			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
 				switch query {
 				case lockDomainByIDForWorkerSQL:
-					return domainRow("pending", nil), nil
-				case updateDomainVerificationSQL:
-					return domainRow("failed", nil), nil
-				case listDomainActiveCodesSQL:
-					t.Fatal("pending -> failed should not scan links for active codes")
+					return domainRow("verified", now), nil
+				case updateDomainVerificationSQL, listDomainActiveCodesSQL:
+					t.Fatalf("stale update should not run %s", query)
 					return nil, nil
 				default:
 					return newScriptedRows([]string{"col"}, nil), nil
@@ -550,47 +594,454 @@ func TestUpdateDomainVerificationWithCodesOnlyQueriesOnVerifiedDegrade(t *testin
 			},
 		}
 		store := NewStore(sdb.openDB(t))
-		dom, codes, err := store.UpdateDomainVerificationWithCodes(ctx, 12, false, "DNS TXT record not found")
-		if err != nil || dom.Status != link.DomainStatusFailed || len(codes) != 0 {
-			t.Fatalf("pending->failed = (%+v, %v, %v)", dom, codes, err)
+		res, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+			DomainID:          12,
+			ExpectedUpdatedAt: now.Add(-time.Minute),
+			Verified:          false,
+			LastError:         "stale dns error",
+		})
+		if err != nil || res.Applied || res.WasVerified || len(res.ActiveCodes) != 0 {
+			t.Fatalf("stale UpdateDomainVerification = (%+v, %v), want Applied=false WasVerified=false", res, err)
 		}
 	})
 }
 
-func TestBanIfURLSoftDeletedDomainLocksDomainFirstAndClearsHost(t *testing.T) {
+func TestDeleteDomainWasVerifiedAndAffectedCodes(t *testing.T) {
 	ctx := testAuditCtx(context.Background())
 	now := time.Now().UTC()
-	deletedDomID := int64(10)
 
-	sdb := &scriptedDB{
-		onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
-			switch query {
-			case peekLinkDomainIDByIDSQL:
-				return newScriptedRows([]string{"domain_id"}, [][]driver.Value{{deletedDomID}}), nil
-			case lockDomainByIDForShareSQL:
-				return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{"go.acme.com", "verified", true}}), nil
-			case lockLinkByIDForUpdateSQL:
-				return newScriptedRows(
-					[]string{"id", "domain_id", "host", "code", "url", "title", "expires_at", "created_at", "tenant_id", "created_by", "version", "disabled_at", "deleted_at", "banned_at", "ban_reason", "ban_source"},
-					[][]driver.Value{{int64(77), deletedDomID, "", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(1), nil, now, nil, nil, nil}},
-				), nil
-			case banLinkRowSQL:
-				return newScriptedRows(
-					[]string{"id", "domain_id", "host", "code", "url", "title", "expires_at", "created_at", "tenant_id", "created_by", "version", "disabled_at", "deleted_at", "banned_at", "ban_reason", "ban_source"},
-					[][]driver.Value{{int64(77), deletedDomID, "", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(2), nil, nil, now, "phishing", "risk"}},
-				), nil
-			default:
-				return newScriptedRows([]string{"col"}, nil), nil
-			}
+	domainRow := func(host, status string, verifiedAt driver.Value) *scriptedRows {
+		return newScriptedRows(
+			[]string{"id", "tenant_id", "host", "status", "verification_token", "last_error", "verified_at", "last_checked_at", "created_by", "created_at", "updated_at", "deleted_at"},
+			[][]driver.Value{{int64(12), int64(3), host, status, "ori-verify=1111111111111111", "", verifiedAt, now, nil, now, now, nil}},
+		)
+	}
+
+	cases := []struct {
+		name          string
+		host          string
+		status        string
+		verifiedAt    driver.Value
+		activeCount   int64
+		force         bool
+		deletedCodes  []string
+		wantVerified  bool
+		wantAffected  []string
+		wantSoftDelFn bool
+	}{
+		{
+			name:          "pending domain sets WasVerified=false",
+			host:          "go.victim.com",
+			status:        "pending",
+			activeCount:   0,
+			force:         false,
+			wantVerified:  false,
+			wantAffected:  nil,
+			wantSoftDelFn: false,
+		},
+		{
+			name:          "failed domain with force=true soft-deletes DB links but suppresses cache AffectedCodes",
+			host:          "go.victim.com",
+			status:        "failed",
+			activeCount:   2,
+			force:         true,
+			deletedCodes:  []string{"promo", "docs"},
+			wantVerified:  false,
+			wantAffected:  nil,
+			wantSoftDelFn: true,
+		},
+		{
+			name:          "verified domain with force=true returns WasVerified=true and AffectedCodes",
+			host:          "go.acme.com",
+			status:        "verified",
+			verifiedAt:    now,
+			activeCount:   2,
+			force:         true,
+			deletedCodes:  []string{"promo", "docs"},
+			wantVerified:  true,
+			wantAffected:  []string{"promo", "docs"},
+			wantSoftDelFn: true,
 		},
 	}
-	store := NewStore(sdb.openDB(t))
-	banned, err := store.BanIfURL(ctx, 77, "https://phish.example", link.BanReasonPhishing, link.BanSourceRisk)
-	if err != nil {
-		t.Fatalf("BanIfURL err = %v", err)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			softDeletedLinks := false
+			sdb := &scriptedDB{
+				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+					switch query {
+					case lockActiveTenantForDomainSQL:
+						return newScriptedRows([]string{"id"}, [][]driver.Value{{int64(3)}}), nil
+					case lockDomainForVerifySQL:
+						return domainRow(tc.host, tc.status, tc.verifiedAt), nil
+					case countDomainActiveLinksSQL:
+						return newScriptedRows([]string{"count"}, [][]driver.Value{{tc.activeCount}}), nil
+					case softDeleteDomainLinksSQL:
+						softDeletedLinks = true
+						rows := make([][]driver.Value, 0, len(tc.deletedCodes))
+						for _, c := range tc.deletedCodes {
+							rows = append(rows, []driver.Value{c})
+						}
+						return newScriptedRows([]string{"code"}, rows), nil
+					default:
+						return newScriptedRows([]string{"col"}, nil), nil
+					}
+				},
+			}
+			store := NewStore(sdb.openDB(t))
+			res, err := store.DeleteDomain(ctx, 3, 12, tc.force)
+			if err != nil {
+				t.Fatalf("DeleteDomain err = %v", err)
+			}
+			if res.Host != tc.host || res.WasVerified != tc.wantVerified || !slices.Equal(res.AffectedCodes, tc.wantAffected) {
+				t.Fatalf("DeleteDomain = %+v, want Host=%q WasVerified=%v AffectedCodes=%v", res, tc.host, tc.wantVerified, tc.wantAffected)
+			}
+			if softDeletedLinks != tc.wantSoftDelFn {
+				t.Fatalf("softDeleteDomainLinksSQL called = %v, want %v", softDeletedLinks, tc.wantSoftDelFn)
+			}
+		})
 	}
-	if banned.DomainID == nil || *banned.DomainID != deletedDomID || banned.DomainHost != "" {
-		t.Fatalf("BanIfURL on deleted domain = (DomainID=%v DomainHost=%q), want (%d, \"\")", banned.DomainID, banned.DomainHost, deletedDomID)
+}
+
+type spyLinkCacheInvalidator struct {
+	domains []string
+	targets []link.CacheTarget
+}
+
+func (s *spyLinkCacheInvalidator) InvalidateTargets(_ context.Context, targets []link.CacheTarget) {
+	s.targets = append(s.targets, targets...)
+}
+
+func (s *spyLinkCacheInvalidator) InvalidateDomain(_ context.Context, host string, _ []string) {
+	s.domains = append(s.domains, host)
+}
+
+func TestTenantDeleteHookOnlyInvalidatesVerifiedDomains(t *testing.T) {
+	t.Run("mixed verified pending failed domains only invalidates verified host and its links", func(t *testing.T) {
+		sdb := &scriptedDB{
+			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+				switch query {
+				case softDeleteTenantDomainsSQL:
+					return newScriptedRows([]string{"id", "host", "status"}, [][]driver.Value{
+						{int64(10), "go.owned.com", "verified"},
+						{int64(11), "go.victim-pending.com", "pending"},
+						{int64(12), "go.victim-failed.com", "failed"},
+					}), nil
+				case softDeleteTenantLinksSQL:
+					return newScriptedRows([]string{"domain_id", "code"}, [][]driver.Value{
+						{nil, "def1"},
+						{int64(10), "ok1"},
+						{int64(11), "p1"},
+						{int64(12), "f1"},
+						{int64(99), "old-deleted-domain"},
+					}), nil
+				default:
+					t.Fatalf("unexpected query in TenantDeleteHook: %s", query)
+					return nil, errors.New("unexpected")
+				}
+			},
+		}
+		db := sdb.openDB(t)
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		spy := &spyLinkCacheInvalidator{}
+		ev, callbacks := tenant.NewDeletedEvent(7)
+		if err := TenantDeleteHook(spy)(context.Background(), tx, ev); err != nil {
+			t.Fatalf("TenantDeleteHook: %v", err)
+		}
+		if len(*callbacks) != 1 {
+			t.Fatalf("afterCommit callbacks = %d, want 1", len(*callbacks))
+		}
+		for _, fn := range *callbacks {
+			fn(context.Background())
+		}
+		if !slices.Equal(spy.domains, []string{"go.owned.com"}) {
+			t.Fatalf("invalidated domains = %v, want [go.owned.com]", spy.domains)
+		}
+		wantTargets := []link.CacheTarget{
+			{Host: "", Code: "def1"},
+			{Host: "go.owned.com", Code: "ok1"},
+		}
+		if !slices.Equal(spy.targets, wantTargets) {
+			t.Fatalf("invalidated targets = %+v, want %+v", spy.targets, wantTargets)
+		}
+	})
+
+	t.Run("tenant with only pending and failed domains triggers zero cache invalidations", func(t *testing.T) {
+		sdb := &scriptedDB{
+			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+				switch query {
+				case softDeleteTenantDomainsSQL:
+					return newScriptedRows([]string{"id", "host", "status"}, [][]driver.Value{
+						{int64(11), "go.victim-pending.com", "pending"},
+						{int64(12), "go.victim-failed.com", "failed"},
+					}), nil
+				case softDeleteTenantLinksSQL:
+					return newScriptedRows([]string{"domain_id", "code"}, [][]driver.Value{
+						{int64(11), "p1"},
+						{int64(12), "f1"},
+					}), nil
+				default:
+					t.Fatalf("unexpected query in TenantDeleteHook: %s", query)
+					return nil, errors.New("unexpected")
+				}
+			},
+		}
+		db := sdb.openDB(t)
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		spy := &spyLinkCacheInvalidator{}
+		ev, callbacks := tenant.NewDeletedEvent(8)
+		if err := TenantDeleteHook(spy)(context.Background(), tx, ev); err != nil {
+			t.Fatalf("TenantDeleteHook: %v", err)
+		}
+		if len(*callbacks) != 0 {
+			t.Fatalf("afterCommit callbacks = %d, want 0", len(*callbacks))
+		}
+		if len(spy.domains) != 0 || len(spy.targets) != 0 {
+			t.Fatalf("unexpected cache calls: domains=%v targets=%+v", spy.domains, spy.targets)
+		}
+	})
+}
+
+func TestBulkActionFailedCustomDomainClearsDomainHost(t *testing.T) {
+	ctx := testAuditCtx(context.Background())
+	now := time.Now().UTC()
+	domID := int64(10)
+
+	cases := []struct {
+		name          string
+		action        link.BulkAction
+		domainStatus  string
+		domainDeleted bool
+		domainHost    string
+		trashed       bool
+		wantHost      string
+		wantAuditHost string
+	}{
+		{name: "delete on failed domain", action: link.BulkActionDelete, domainStatus: "failed", domainHost: "go.victim.com", wantHost: "", wantAuditHost: "go.victim.com"},
+		{name: "permanent_delete on failed domain", action: link.BulkActionPermanentDelete, domainStatus: "failed", domainHost: "go.victim.com", trashed: true, wantHost: "", wantAuditHost: "go.victim.com"},
+		{name: "disable on failed domain", action: link.BulkActionDisable, domainStatus: "failed", domainHost: "go.victim.com", wantHost: "", wantAuditHost: "go.victim.com"},
+		{name: "delete on soft-deleted domain", action: link.BulkActionDelete, domainStatus: "verified", domainDeleted: true, domainHost: "go.acme.com", wantHost: "", wantAuditHost: ""},
+		{name: "delete on verified domain", action: link.BulkActionDelete, domainStatus: "verified", domainHost: "go.acme.com", wantHost: "go.acme.com", wantAuditHost: "go.acme.com"},
+		{name: "disable on verified domain", action: link.BulkActionDisable, domainStatus: "verified", domainHost: "go.acme.com", wantHost: "go.acme.com", wantAuditHost: "go.acme.com"},
 	}
-	assertDomainsLockedBeforeLinks(t, sdb.recorded())
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var deletedAt driver.Value
+			if tc.trashed {
+				deletedAt = now
+			}
+			joinedHost := tc.domainHost
+			if tc.domainDeleted {
+				joinedHost = ""
+			}
+			var capturedAuditMeta map[string]any
+			sdb := &scriptedDB{
+				onExec: func(query string, args []driver.NamedValue) (driver.Result, error) {
+					if strings.Contains(query, "INSERT INTO audit_logs") && len(args) >= 8 {
+						rawMeta, ok := args[7].Value.(string)
+						if !ok {
+							t.Fatalf("audit metadata arg type = %T, want string", args[7].Value)
+						}
+						if err := json.Unmarshal([]byte(rawMeta), &capturedAuditMeta); err != nil {
+							t.Fatalf("unmarshal audit metadata %q: %v", rawMeta, err)
+						}
+					}
+					return driver.RowsAffected(1), nil
+				},
+				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+					switch {
+					case query == peekActiveBulkLinkDomainIDsSQL || query == peekTrashedBulkLinkDomainIDsSQL:
+						return newScriptedRows([]string{"domain_id"}, [][]driver.Value{{domID}}), nil
+					case query == lockTenantDomainsForShareSQL:
+						return newScriptedRows([]string{"id", "host", "status", "deleted"}, [][]driver.Value{{domID, tc.domainHost, tc.domainStatus, tc.domainDeleted}}), nil
+					case strings.HasPrefix(query, lockLinksByCodesForBulkBaseSQL):
+						// 模拟 domainJoin 返回未删但 status=failed 的域名主机，验证业务层显式清零缓存目标同时保留审计 host。
+						return newScriptedRows(
+							[]string{"id", "domain_id", "host", "code", "url", "title", "expires_at", "created_at", "tenant_id", "created_by", "version", "disabled_at", "deleted_at", "banned_at", "ban_reason", "ban_source"},
+							[][]driver.Value{{int64(99), domID, joinedHost, "promo", "https://a.example", "", nil, now, int64(1), nil, int64(1), nil, deletedAt, nil, nil, nil}},
+						), nil
+					case query == bulkToggleDisabledSQL:
+						// 同样模拟 domainJoin 在 UPDATE RETURNING 上返回 joinedHost，验证 applyBulkItemTx 保留清零后的 DomainHost。
+						return newScriptedRows(
+							[]string{"id", "domain_id", "host", "code", "url", "title", "expires_at", "created_at", "tenant_id", "created_by", "version", "disabled_at", "deleted_at", "banned_at", "ban_reason", "ban_source", "updated_at"},
+							[][]driver.Value{{int64(99), domID, joinedHost, "promo", "https://a.example", "", nil, now, int64(1), nil, int64(2), now, nil, nil, nil, nil, now}},
+						), nil
+					case query == softDeleteLinkRowSQL:
+						return newScriptedRows([]string{"deleted_at"}, [][]driver.Value{{now}}), nil
+					case query == permanentDeleteLinkRowSQL:
+						return newScriptedRows([]string{"now"}, [][]driver.Value{{now}}), nil
+					default:
+						return newScriptedRows([]string{"col"}, nil), nil
+					}
+				},
+			}
+			store := NewStore(sdb.openDB(t))
+			res, err := store.BulkAction(ctx, 1, link.BulkActionRequest{Action: tc.action, Codes: []string{"promo"}})
+			if err != nil {
+				t.Fatalf("BulkAction(%s) err = %v", tc.action, err)
+			}
+			if len(res.Succeeded) != 1 || len(res.Failed) != 0 {
+				t.Fatalf("BulkAction(%s) = %+v, want 1 succeeded and 0 failed", tc.action, res)
+			}
+			got := res.Succeeded[0]
+			if got.DomainID == nil || *got.DomainID != domID || got.DomainHost != tc.wantHost {
+				t.Fatalf("BulkAction(%s) Succeeded[0] = (DomainID=%v DomainHost=%q), want (%d, %q)", tc.action, got.DomainID, got.DomainHost, domID, tc.wantHost)
+			}
+			if capturedAuditMeta == nil {
+				t.Fatalf("BulkAction(%s) did not write audit metadata", tc.action)
+			}
+			gotAuditHost, hasAuditHost := capturedAuditMeta["host"].(string)
+			if tc.wantAuditHost == "" {
+				if hasAuditHost {
+					t.Fatalf("BulkAction(%s) audit metadata host = %q, want omitted", tc.action, gotAuditHost)
+				}
+			} else if !hasAuditHost || gotAuditHost != tc.wantAuditHost {
+				t.Fatalf("BulkAction(%s) audit metadata host = (%q, %v), want %q", tc.action, gotAuditHost, hasAuditHost, tc.wantAuditHost)
+			}
+			assertDomainsLockedBeforeLinks(t, sdb.recorded())
+		})
+	}
+}
+
+func TestBanAndBanIfURLNonVerifiedOrDeletedDomainClearsHost(t *testing.T) {
+	ctx := testAuditCtx(context.Background())
+	now := time.Now().UTC()
+	domID := int64(10)
+
+	linkCols := []string{"id", "domain_id", "host", "code", "url", "title", "expires_at", "created_at", "tenant_id", "created_by", "version", "disabled_at", "deleted_at", "banned_at", "ban_reason", "ban_source"}
+
+	t.Run("BanIfURL on soft-deleted domain locks domain first and clears host", func(t *testing.T) {
+		sdb := &scriptedDB{
+			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+				switch query {
+				case peekLinkDomainIDByIDSQL:
+					return newScriptedRows([]string{"domain_id"}, [][]driver.Value{{domID}}), nil
+				case lockDomainByIDForShareSQL:
+					return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{"go.acme.com", "verified", true}}), nil
+				case lockLinkByIDForUpdateSQL:
+					return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(1), nil, now, nil, nil, nil}}), nil
+				case banLinkRowSQL:
+					return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(2), nil, nil, now, "phishing", "risk"}}), nil
+				default:
+					return newScriptedRows([]string{"col"}, nil), nil
+				}
+			},
+		}
+		store := NewStore(sdb.openDB(t))
+		banned, err := store.BanIfURL(ctx, 77, "https://phish.example", link.BanReasonPhishing, link.BanSourceRisk)
+		if err != nil {
+			t.Fatalf("BanIfURL err = %v", err)
+		}
+		if banned.DomainID == nil || *banned.DomainID != domID || banned.DomainHost != "" {
+			t.Fatalf("BanIfURL on deleted domain = (DomainID=%v DomainHost=%q), want (%d, \"\")", banned.DomainID, banned.DomainHost, domID)
+		}
+		assertDomainsLockedBeforeLinks(t, sdb.recorded())
+	})
+
+	for _, alreadyBanned := range []bool{false, true} {
+		name := "BanIfURL on failed domain newly banned clears host"
+		if alreadyBanned {
+			name = "BanIfURL on failed domain idempotent re-ban clears host"
+		}
+		t.Run(name, func(t *testing.T) {
+			var bannedAt, banReason, banSource driver.Value
+			if alreadyBanned {
+				bannedAt, banReason, banSource = now, "phishing", "risk"
+			}
+			banSQLCalled := false
+			sdb := &scriptedDB{
+				onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+					switch query {
+					case peekLinkDomainIDByIDSQL:
+						return newScriptedRows([]string{"domain_id"}, [][]driver.Value{{domID}}), nil
+					case lockDomainByIDForShareSQL:
+						return newScriptedRows([]string{"host", "status", "deleted"}, [][]driver.Value{{"go.victim.com", "failed", false}}), nil
+					case lockLinkByIDForUpdateSQL:
+						// 模拟 domainJoin 返回未删但 failed 域名的 host，确保 banWithLock 兜底清零（包括幂等重封分支）。
+						return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "go.victim.com", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(1), nil, nil, bannedAt, banReason, banSource}}), nil
+					case banLinkRowSQL:
+						banSQLCalled = true
+						return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(2), nil, nil, now, "phishing", "risk"}}), nil
+					default:
+						return newScriptedRows([]string{"col"}, nil), nil
+					}
+				},
+			}
+			store := NewStore(sdb.openDB(t))
+			banned, err := store.BanIfURL(ctx, 77, "https://phish.example", link.BanReasonPhishing, link.BanSourceRisk)
+			if err != nil {
+				t.Fatalf("BanIfURL err = %v", err)
+			}
+			if banSQLCalled == alreadyBanned {
+				t.Fatalf("banLinkRowSQL called = %v, want %v", banSQLCalled, !alreadyBanned)
+			}
+			if banned.DomainID == nil || *banned.DomainID != domID || banned.DomainHost != "" {
+				t.Fatalf("BanIfURL on failed domain = (DomainID=%v DomainHost=%q), want (%d, \"\")", banned.DomainID, banned.DomainHost, domID)
+			}
+			assertDomainsLockedBeforeLinks(t, sdb.recorded())
+		})
+	}
+
+	t.Run("Ban by host+code on failed domain fallback clears host", func(t *testing.T) {
+		sdb := &scriptedDB{
+			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+				switch query {
+				case lockVerifiedDomainByHostForShareSQL:
+					return newScriptedRows([]string{"id", "tenant_id"}, nil), nil
+				case lockActiveDomainsByHostForShareSQL:
+					return newScriptedRows([]string{"id", "tenant_id", "status"}, [][]driver.Value{{domID, int64(1), "failed"}}), nil
+				case lockCustomLinkForUpdateSQL:
+					return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "go.victim.com", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(1), nil, nil, nil, nil, nil}}), nil
+				case banLinkRowSQL:
+					return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(2), nil, nil, now, "phishing", "operator"}}), nil
+				default:
+					return newScriptedRows([]string{"col"}, nil), nil
+				}
+			},
+		}
+		store := NewStore(sdb.openDB(t))
+		banned, err := store.Ban(ctx, "go.victim.com", "promo", link.BanReasonPhishing, link.BanSourceOperator)
+		if err != nil {
+			t.Fatalf("Ban err = %v", err)
+		}
+		if banned.DomainID == nil || *banned.DomainID != domID || banned.DomainHost != "" {
+			t.Fatalf("Ban on failed domain = (DomainID=%v DomainHost=%q), want (%d, \"\")", banned.DomainID, banned.DomainHost, domID)
+		}
+	})
+
+	t.Run("Ban by host+code on verified domain preserves host for negative cache", func(t *testing.T) {
+		sdb := &scriptedDB{
+			onQuery: func(query string, _ []driver.NamedValue) (driver.Rows, error) {
+				switch query {
+				case lockVerifiedDomainByHostForShareSQL:
+					return newScriptedRows([]string{"id", "tenant_id"}, [][]driver.Value{{domID, int64(1)}}), nil
+				case lockCustomLinkForUpdateSQL:
+					return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "go.acme.com", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(1), nil, nil, nil, nil, nil}}), nil
+				case banLinkRowSQL:
+					return newScriptedRows(linkCols, [][]driver.Value{{int64(77), domID, "go.acme.com", "promo", "https://phish.example", "", nil, now, int64(1), nil, int64(2), nil, nil, now, "phishing", "operator"}}), nil
+				default:
+					return newScriptedRows([]string{"col"}, nil), nil
+				}
+			},
+		}
+		store := NewStore(sdb.openDB(t))
+		banned, err := store.Ban(ctx, "go.acme.com", "promo", link.BanReasonPhishing, link.BanSourceOperator)
+		if err != nil {
+			t.Fatalf("Ban err = %v", err)
+		}
+		if banned.DomainID == nil || *banned.DomainID != domID || banned.DomainHost != "go.acme.com" {
+			t.Fatalf("Ban on verified domain = (DomainID=%v DomainHost=%q), want (%d, go.acme.com)", banned.DomainID, banned.DomainHost, domID)
+		}
+	})
 }

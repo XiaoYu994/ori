@@ -211,19 +211,19 @@ func TestCleanupExpiredSessions(t *testing.T) {
 		t.Fatalf("set recent revoked session: %v", err)
 	}
 
-	deletedSess, err := identitypg.NewStore(store.db).CleanupExpiredSessions(ctx, 7*24*time.Hour, 1)
+	deletedSess, err := identitypg.NewStore(store.db).CleanupExpiredSessionsByExpiry(ctx, 7*24*time.Hour, 1)
 	if err != nil {
-		t.Fatalf("CleanupExpiredSessions limit=1: %v", err)
+		t.Fatalf("CleanupExpiredSessionsByExpiry limit=1: %v", err)
 	}
 	if deletedSess != 1 {
 		t.Errorf("deletedSess (limit=1) = %d, want 1", deletedSess)
 	}
-	deletedSess2, err := identitypg.NewStore(store.db).CleanupExpiredSessions(ctx, 7*24*time.Hour, 100)
+	deletedSess2, err := identitypg.NewStore(store.db).CleanupRevokedSessions(ctx, 7*24*time.Hour, 100)
 	if err != nil {
-		t.Fatalf("CleanupExpiredSessions remaining: %v", err)
+		t.Fatalf("CleanupRevokedSessions: %v", err)
 	}
 	if deletedSess2 != 1 {
-		t.Errorf("deletedSess (remaining) = %d, want 1 (old revoked session)", deletedSess2)
+		t.Errorf("deletedSess2 (revoked) = %d, want 1 (old revoked session)", deletedSess2)
 	}
 	var keptSessions int
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions`).Scan(&keptSessions); err != nil {

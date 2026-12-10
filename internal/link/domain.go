@@ -84,6 +84,42 @@ type CacheTarget struct {
 	Code string
 }
 
+/*
+DeleteResult 描述软删或彻底删除短链后的精确缓存失效目标：
+仅当 Cacheable 为 true（默认平台域或仍处于 verified 状态的自定义域名）时允许写负缓存，
+防止已软删或已降级 failed 的自定义域名污染他租户接管后的同名主机缓存或默认域键。
+*/
+type DeleteResult struct {
+	Target    CacheTarget
+	Cacheable bool
+}
+
+/*
+DeleteDomainResult 描述软删自定义品牌域名后的主机名、删除前是否持有全局 verified 资格及受影响短码：
+仅当 WasVerified 为 true 时调用方才允许失效全局域名与短链缓存，防止未验证或失败域名触发跨租户 DoS。
+*/
+type DeleteDomainResult struct {
+	Host          string
+	WasVerified   bool
+	AffectedCodes []string
+}
+
+// DomainVerificationParams 描述后台 DNS 校验回写域名状态所需的入参。
+type DomainVerificationParams struct {
+	DomainID          int64
+	ExpectedUpdatedAt time.Time // 仅在 Verified=false 且非零值时执行 updated_at 乐观并发守卫
+	Verified          bool
+	LastError         string
+}
+
+// DomainVerificationResult 描述域名 DNS 校验回写后的最新状态与缓存联动信息。
+type DomainVerificationResult struct {
+	Domain      *Domain
+	ActiveCodes []string // 仅在 verified -> failed 降级时返回需同步失效的活跃短码
+	WasVerified bool     // 变更前是否持有全局 verified 资格（仅此时允许失效全局域名与短链缓存）
+	Applied     bool     // false 表示被更新后的验证态覆盖，未执行本次回写
+}
+
 // VerifyTXTRecordHost 返回租户需要配置 TXT 记录的完整主机名（_ori-verify.<host>）。
 func VerifyTXTRecordHost(host string) string {
 	if host == "" {

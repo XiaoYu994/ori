@@ -20,7 +20,7 @@ type DomainStore interface {
 	ListDomains(ctx context.Context, tenantID int64) ([]link.Domain, error)
 	CreateDomain(ctx context.Context, tenantID int64, host string, createdBy *int64, maxDomains int) (*link.Domain, error)
 	RequestDomainVerify(ctx context.Context, tenantID, domainID int64) (*link.Domain, error)
-	DeleteDomain(ctx context.Context, tenantID, domainID int64, force bool) (host string, affectedCodes []string, err error)
+	DeleteDomain(ctx context.Context, tenantID, domainID int64, force bool) (link.DeleteDomainResult, error)
 }
 
 // DomainCacheInvalidator 在强制删除域名后同步失效域名验证缓存与受影响短链缓存。
@@ -300,15 +300,17 @@ func (h *domainHandler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	logx.SetResource(r.Context(), "domain", strconv.FormatInt(domainID, 10))
 	logx.AddAttrs(r.Context(), slog.Bool("force", force))
 
-	deletedHost, affectedCodes, err := h.domains.DeleteDomain(r.Context(), p.Tenant.ID, domainID, force)
+	res, err := h.domains.DeleteDomain(r.Context(), p.Tenant.ID, domainID, force)
 	if err != nil {
 		console.WriteMappedError(h.logger, w, r, "delete domain", err, "domain_id", domainID)
 		return
 	}
-	if deletedHost != "" {
-		logx.AddAttrs(r.Context(), slog.String("domain_host", deletedHost))
-		if h.cache != nil {
-			h.cache.InvalidateDomain(r.Context(), deletedHost, affectedCodes)
+	if res.Host != "" {
+		logx.AddAttrs(r.Context(), slog.String("domain_host", res.Host))
+		// 仅当删除前该行持有全局 verified 资格时才写域负缓存并驱逐短链，
+		// 防止他租户反复创建并删除同名 pending/failed 域名打瘫已验证域名。
+		if h.cache != nil && res.WasVerified {
+			h.cache.InvalidateDomain(r.Context(), res.Host, res.AffectedCodes)
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)

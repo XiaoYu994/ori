@@ -347,7 +347,9 @@ func TestBannedLinkForbidden(t *testing.T) {
 		updFn: func(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 			return nil, link.ErrBanned
 		},
-		delFn: func(context.Context, int64, string, *int64) (string, error) { return "", link.ErrBanned },
+		delFn: func(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+			return link.DeleteResult{}, link.ErrBanned
+		},
 	}
 	handler := newAdminTestServer(admin).Routes()
 
@@ -451,12 +453,12 @@ func TestLinkResponseStates(t *testing.T) {
 
 func TestDeleteLink(t *testing.T) {
 	var gotCode string
-	admin := &stubAdmin{delFn: func(_ context.Context, tenantID int64, code string, _ *int64) (string, error) {
+	admin := &stubAdmin{delFn: func(_ context.Context, tenantID int64, code string, _ *int64) (link.DeleteResult, error) {
 		if tenantID != 1 {
 			t.Errorf("tenant = %d, want 1", tenantID)
 		}
 		gotCode = code
-		return "", nil
+		return link.DeleteResult{Target: link.CacheTarget{Code: code}, Cacheable: true}, nil
 	}}
 	handler := newAdminTestServer(admin).Routes()
 
@@ -473,7 +475,9 @@ func TestDeleteLink(t *testing.T) {
 }
 
 func TestDeleteLinkNotFound(t *testing.T) {
-	admin := &stubAdmin{delFn: func(context.Context, int64, string, *int64) (string, error) { return "", link.ErrNotFound }}
+	admin := &stubAdmin{delFn: func(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+		return link.DeleteResult{}, link.ErrNotFound
+	}}
 	rec := doAdminRequest(t, newAdminTestServer(admin).Routes(), http.MethodDelete, "/api/v1/links/AbC123xy", "")
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -696,14 +700,14 @@ func TestAdminTrashListRestoreAndPermanentDelete(t *testing.T) {
 					return &link.AdminLink{Link: link.Link{ID: 7, Code: code, URL: "https://example.com/r", Version: 3}}, nil
 				}
 			},
-			purgeFn: func(_ context.Context, _ int64, code string, _ *int64) (string, error) {
+			purgeFn: func(_ context.Context, _ int64, code string, _ *int64) (link.DeleteResult, error) {
 				switch code {
 				case "Ban11111":
-					return "", link.ErrBanned
+					return link.DeleteResult{}, link.ErrBanned
 				case "Miss1111":
-					return "", link.ErrNotFound
+					return link.DeleteResult{}, link.ErrNotFound
 				default:
-					return "", nil
+					return link.DeleteResult{Target: link.CacheTarget{Code: code}, Cacheable: true}, nil
 				}
 			},
 		}

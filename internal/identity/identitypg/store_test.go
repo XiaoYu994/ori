@@ -139,14 +139,14 @@ func (seamLinkStore) GetForTenant(context.Context, int64, string, *int64) (*link
 func (seamLinkStore) Update(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (seamLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
-	return "", link.ErrNotFound
+func (seamLinkStore) Delete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, link.ErrNotFound
 }
 func (seamLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (seamLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
-	return "", link.ErrNotFound
+func (seamLinkStore) PermanentDelete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, link.ErrNotFound
 }
 func (seamLinkStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
 	return &link.BulkActionResult{}, nil

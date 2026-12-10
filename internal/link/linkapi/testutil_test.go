@@ -57,9 +57,9 @@ type stubAdmin struct {
 	listFn    func(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
 	getFn     func(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
 	updFn     func(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
-	delFn     func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	delFn     func(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	restoreFn func(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
-	purgeFn   func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	purgeFn   func(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	bulkFn    func(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
@@ -81,11 +81,11 @@ func (s *stubAdmin) Update(ctx context.Context, tenantID int64, code string, dom
 	}
 	return nil, link.ErrNotFound
 }
-func (s *stubAdmin) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+func (s *stubAdmin) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	if s.delFn != nil {
 		return s.delFn(ctx, tenantID, code, domainID)
 	}
-	return "", nil
+	return link.DeleteResult{}, nil
 }
 func (s *stubAdmin) Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
 	if s.restoreFn != nil {
@@ -93,11 +93,11 @@ func (s *stubAdmin) Restore(ctx context.Context, tenantID int64, code string, do
 	}
 	return nil, link.ErrNotFound
 }
-func (s *stubAdmin) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+func (s *stubAdmin) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	if s.purgeFn != nil {
 		return s.purgeFn(ctx, tenantID, code, domainID)
 	}
-	return "", link.ErrNotFound
+	return link.DeleteResult{}, link.ErrNotFound
 }
 func (s *stubAdmin) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
 	if s.bulkFn != nil {

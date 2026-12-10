@@ -21,7 +21,7 @@ type fakeDomainStore struct {
 	listFn   func(ctx context.Context, tenantID int64) ([]link.Domain, error)
 	createFn func(ctx context.Context, tenantID int64, host string, createdBy *int64, maxDomains int) (*link.Domain, error)
 	verifyFn func(ctx context.Context, tenantID, domainID int64) (*link.Domain, error)
-	deleteFn func(ctx context.Context, tenantID, domainID int64, force bool) (string, []string, error)
+	deleteFn func(ctx context.Context, tenantID, domainID int64, force bool) (link.DeleteDomainResult, error)
 	calls    int
 }
 
@@ -49,12 +49,12 @@ func (f *fakeDomainStore) RequestDomainVerify(ctx context.Context, tenantID, dom
 	return nil, link.ErrDomainNotFound
 }
 
-func (f *fakeDomainStore) DeleteDomain(ctx context.Context, tenantID, domainID int64, force bool) (string, []string, error) {
+func (f *fakeDomainStore) DeleteDomain(ctx context.Context, tenantID, domainID int64, force bool) (link.DeleteDomainResult, error) {
 	f.calls++
 	if f.deleteFn != nil {
 		return f.deleteFn(ctx, tenantID, domainID, force)
 	}
-	return "", nil, link.ErrDomainNotFound
+	return link.DeleteDomainResult{}, link.ErrDomainNotFound
 }
 
 type fakeDomainCache struct {
@@ -93,8 +93,8 @@ func TestDomainsPermissionsAndAuthMatrix(t *testing.T) {
 				CreatedAt:         time.Unix(1700000000, 0).UTC(), UpdatedAt: time.Unix(1700000000, 0).UTC(),
 			}, nil
 		},
-		deleteFn: func(context.Context, int64, int64, bool) (string, []string, error) {
-			return "go.acme.com", nil, nil
+		deleteFn: func(context.Context, int64, int64, bool) (link.DeleteDomainResult, error) {
+			return link.DeleteDomainResult{Host: "go.acme.com", WasVerified: true}, nil
 		},
 	}
 	handler := console.New(discardLogger(), 5*time.Second, newTestRegistry(), console.Options{
@@ -181,14 +181,18 @@ func TestDomainsValidationErrorsVerifyAndForceDelete(t *testing.T) {
 			}
 			return &link.Domain{ID: id, TenantID: 1, Host: "go.acme.com", Status: link.DomainStatusPending, VerificationToken: "ori-verify=0123456789abcdef", CreatedAt: now, UpdatedAt: now}, nil
 		},
-		deleteFn: func(_ context.Context, _ int64, id int64, force bool) (string, []string, error) {
-			if id == 404 {
-				return "", nil, link.ErrDomainNotFound
+		deleteFn: func(_ context.Context, _ int64, id int64, force bool) (link.DeleteDomainResult, error) {
+			switch id {
+			case 404:
+				return link.DeleteDomainResult{}, link.ErrDomainNotFound
+			case 9:
+				// 未验证/失败域名（如他租户抢注 pending）：删除成功但 WasVerified=false，严禁触发缓存失效 DoS。
+				return link.DeleteDomainResult{Host: "go.victim.com", WasVerified: false}, nil
 			}
 			if !force {
-				return "", nil, link.ErrDomainInUse
+				return link.DeleteDomainResult{}, link.ErrDomainInUse
 			}
-			return "go.acme.com", []string{"docs", "sale"}, nil
+			return link.DeleteDomainResult{Host: "go.acme.com", WasVerified: true, AffectedCodes: []string{"docs", "sale"}}, nil
 		},
 	}
 	cache := &fakeDomainCache{}
@@ -233,6 +237,13 @@ func TestDomainsValidationErrorsVerifyAndForceDelete(t *testing.T) {
 	}
 	if rec := doSess(http.MethodDelete, "/api/v1/domains/3?force=invalid", ""); rec.Code != http.StatusBadRequest || cache.calls != 0 {
 		t.Errorf("bad force param = (%d, cache=%d)", rec.Code, cache.calls)
+	}
+	// 删除 pending/failed 域名不得调用 cache.InvalidateDomain，避免跨租户打瘫已验证同名域名。
+	if rec := doSess(http.MethodDelete, "/api/v1/domains/9", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("unverified delete = (%d, %s)", rec.Code, rec.Body.String())
+	}
+	if cache.calls != 0 {
+		t.Fatalf("unverified domain delete must not invalidate cache: %+v", cache)
 	}
 	if rec := doSess(http.MethodDelete, "/api/v1/domains/3?force=true", ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("force delete = (%d, %s)", rec.Code, rec.Body.String())

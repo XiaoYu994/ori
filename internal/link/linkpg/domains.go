@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"time"
 	"unicode/utf8"
 
 	"ori/internal/audit"
@@ -27,8 +26,8 @@ ORDER BY d.id DESC`
 
 	getDomainSQL = `SELECT ` + domainColumns + `, COALESCE(COUNT(l.id), 0)
 FROM domains d
-LEFT JOIN links l ON l.domain_id = d.id AND l.tenant_id = $2 AND l.deleted_at IS NULL
-WHERE d.id = $1 AND d.tenant_id = $2 AND d.deleted_at IS NULL
+LEFT JOIN links l ON l.domain_id = d.id AND l.tenant_id = $1 AND l.deleted_at IS NULL
+WHERE d.tenant_id = $1 AND d.id = $2 AND d.deleted_at IS NULL
 GROUP BY d.id`
 
 	lockActiveTenantForDomainSQL = `SELECT id
@@ -73,12 +72,12 @@ WHERE d.id = $1 AND d.deleted_at IS NULL`
 FOR UPDATE`
 
 	updateDomainVerificationSQL = `UPDATE domains d
-SET status = $2,
-    verified_at = CASE WHEN $3 THEN COALESCE(d.verified_at, now()) ELSE NULL END,
+SET status = $1,
+    verified_at = CASE WHEN $2 THEN COALESCE(d.verified_at, now()) ELSE NULL END,
     last_checked_at = now(),
-    last_error = $4,
+    last_error = $3,
     updated_at = now()
-WHERE d.id = $1 AND d.deleted_at IS NULL
+WHERE d.id = $4 AND d.deleted_at IS NULL
 RETURNING ` + domainColumns
 
 	listDomainActiveCodesSQL = `SELECT code
@@ -203,7 +202,7 @@ func (s *Store) GetDomain(ctx context.Context, tenantID, domainID int64) (*link.
 	}
 	var got *link.Domain
 	err := s.withTenantReadTx(ctx, tenantID, func(tx *sql.Tx) error {
-		d, scanErr := scanDomain(tx.QueryRowContext(ctx, getDomainSQL, domainID, tenantID), true)
+		d, scanErr := scanDomain(tx.QueryRowContext(ctx, getDomainSQL, tenantID, domainID), true)
 		if errors.Is(scanErr, sql.ErrNoRows) {
 			return link.ErrDomainNotFound
 		}
@@ -383,63 +382,43 @@ func (s *Store) RequestDomainVerify(ctx context.Context, tenantID, domainID int6
 	return got, nil
 }
 
-// UpdateDomainVerification 由后台 DNS 校验 worker 写入域名验证结果与审计日志（非 RLS 事务按域名 ID 锁定）。
-func (s *Store) UpdateDomainVerification(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, error) {
-	dom, _, err := s.UpdateDomainVerificationWithCodes(ctx, domainID, verified, errMsg)
-	return dom, err
-}
-
 /*
-UpdateDomainVerificationWithCodes 在同一事务内写入域名验证结果与审计日志；
-若先前已验证的域名复检失败转为 failed，则在持有 domains FOR UPDATE 锁期间一并返回该域名下活跃短码列表，
-供 domain.verify worker 立即清理 L2/L1 短链正缓存，避免残留 5 分钟陈旧跳转窗口。
-若验证通过但同一 host 已被其他组织先行验证（命中 uq_domains_verified_host），自动转为 failed 并记录冲突原因。
+UpdateDomainVerification 由后台 DNS 校验 worker 在同一事务内写入域名验证结果与审计日志（非 RLS 事务按域名 ID 锁定）：
+  - Verified=false 且 ExpectedUpdatedAt 非零值时，按预期 updated_at 做乐观并发守卫，防止陈旧失败覆盖更新后的验证态；
+  - 若验证通过但同一 host 已被其他组织先行验证（命中 uq_domains_verified_host），自动转为 failed 并记录冲突原因；
+  - 仅在先前持有全局 verified 资格（WasVerified=true）且本次降级为 failed 时，在锁内一并返回活跃短码列表供调用方失效缓存。
 */
-func (s *Store) UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error) {
-	dom, codes, _, err := s.updateDomainVerificationInternal(ctx, domainID, nil, verified, errMsg)
-	return dom, codes, err
-}
-
-/*
-UpdateDomainVerificationIfUnchanged 在失败写回前按预期 updated_at 做乐观并发保护：
-若在途 DNS 查询期间用户已手动重新触发验证或另一任务已成功验证，直接返回 applied=false，防止陈旧失败覆盖新状态。
-*/
-func (s *Store) UpdateDomainVerificationIfUnchanged(ctx context.Context, domainID int64, expectedUpdatedAt time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error) {
-	return s.updateDomainVerificationInternal(ctx, domainID, &expectedUpdatedAt, verified, errMsg)
-}
-
-func (s *Store) updateDomainVerificationInternal(ctx context.Context, domainID int64, expectedUpdatedAt *time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error) {
-	if domainID <= 0 {
-		return nil, nil, false, link.ErrDomainNotFound
+func (s *Store) UpdateDomainVerification(ctx context.Context, p link.DomainVerificationParams) (link.DomainVerificationResult, error) {
+	if p.DomainID <= 0 {
+		return link.DomainVerificationResult{}, link.ErrDomainNotFound
 	}
 	nextStatus := link.DomainStatusFailed
-	storedErr := truncateUTF8Bytes(errMsg, maxDomainLastErrorBytes)
-	if verified {
+	storedErr := truncateUTF8Bytes(p.LastError, maxDomainLastErrorBytes)
+	if p.Verified {
 		nextStatus = link.DomainStatusVerified
 		storedErr = ""
 	}
 	auditCtx := audit.EnsureMeta(ctx, audit.SystemMeta("domain_verify"))
 
-	var (
-		got         *link.Domain
-		activeCodes []string
-		applied     bool
-	)
+	var out link.DomainVerificationResult
 	err := s.withTx(auditCtx, nil, func(tx *sql.Tx) error {
-		prev, err := scanDomain(tx.QueryRowContext(auditCtx, lockDomainByIDForWorkerSQL, domainID), false)
+		prev, err := scanDomain(tx.QueryRowContext(auditCtx, lockDomainByIDForWorkerSQL, p.DomainID), false)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return link.ErrDomainNotFound
 			}
 			return fmt.Errorf("update domain verification: lock: %w", err)
 		}
-		if !verified && expectedUpdatedAt != nil && !expectedUpdatedAt.IsZero() && !prev.UpdatedAt.Equal(expectedUpdatedAt.UTC()) {
-			got = prev
-			applied = false
+		if !p.Verified && !p.ExpectedUpdatedAt.IsZero() && !prev.UpdatedAt.Equal(p.ExpectedUpdatedAt.UTC()) {
+			out = link.DomainVerificationResult{
+				Domain:  prev,
+				Applied: false,
+			}
 			return nil
 		}
 
-		effectiveVerified := verified
+		wasVerified := prev.Status == link.DomainStatusVerified
+		effectiveVerified := p.Verified
 		effectiveStatus := nextStatus
 		effectiveErr := storedErr
 
@@ -460,7 +439,7 @@ func (s *Store) updateDomainVerificationInternal(ctx context.Context, domainID i
 			if _, spErr := tx.ExecContext(auditCtx, `SAVEPOINT sp_domain_verify_promote`); spErr != nil {
 				return fmt.Errorf("update domain verification: savepoint: %w", spErr)
 			}
-			updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, domainID, string(effectiveStatus), effectiveVerified, effectiveErr), false)
+			updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, string(effectiveStatus), effectiveVerified, effectiveErr, p.DomainID), false)
 			if err != nil && isUniqueConstraintViolation(err, "uq_domains_verified_host") {
 				if _, rbErr := tx.ExecContext(auditCtx, `ROLLBACK TO SAVEPOINT sp_domain_verify_promote`); rbErr != nil {
 					return fmt.Errorf("update domain verification: rollback savepoint: %w", rbErr)
@@ -468,14 +447,14 @@ func (s *Store) updateDomainVerificationInternal(ctx context.Context, domainID i
 				effectiveVerified = false
 				effectiveStatus = link.DomainStatusFailed
 				effectiveErr = domainAlreadyVerifiedByOtherErrMsg
-				updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, domainID, string(effectiveStatus), false, effectiveErr), false)
+				updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, string(effectiveStatus), false, effectiveErr, p.DomainID), false)
 			} else if err == nil {
 				if _, relErr := tx.ExecContext(auditCtx, `RELEASE SAVEPOINT sp_domain_verify_promote`); relErr != nil {
 					return fmt.Errorf("update domain verification: release savepoint: %w", relErr)
 				}
 			}
 		} else {
-			updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, domainID, string(effectiveStatus), false, effectiveErr), false)
+			updated, err = scanDomain(tx.QueryRowContext(auditCtx, updateDomainVerificationSQL, string(effectiveStatus), false, effectiveErr, p.DomainID), false)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return link.ErrDomainNotFound
@@ -483,7 +462,8 @@ func (s *Store) updateDomainVerificationInternal(ctx context.Context, domainID i
 		if err != nil {
 			return fmt.Errorf("update domain verification: update: %w", err)
 		}
-		if !effectiveVerified && (prev.Status == link.DomainStatusVerified || prev.VerifiedAt != nil) {
+		var activeCodes []string
+		if !effectiveVerified && wasVerified {
 			codes, qErr := pgdb.QueryAll(auditCtx, tx, scanTextColumn, listDomainActiveCodesSQL, updated.TenantID, updated.ID)
 			if qErr != nil {
 				return fmt.Errorf("update domain verification: list active codes: %w", qErr)
@@ -500,30 +480,36 @@ func (s *Store) updateDomainVerificationInternal(ctx context.Context, domainID i
 		if err := insertAuditLogTx(auditCtx, tx, updated.TenantID, 0, audit.ActionDomainVerify, audit.TargetDomain, strconv.FormatInt(updated.ID, 10), meta); err != nil {
 			return fmt.Errorf("update domain verification: %w", err)
 		}
-		got = updated
-		applied = true
+		out = link.DomainVerificationResult{
+			Domain:      updated,
+			ActiveCodes: activeCodes,
+			WasVerified: wasVerified,
+			Applied:     true,
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, nil, false, err
+		return link.DomainVerificationResult{}, err
 	}
-	return got, activeCodes, applied, nil
+	return out, nil
 }
 
 /*
 DeleteDomain 软删自定义品牌域名（释放活跃主机名占坑）。
 严格按 tenants FOR UPDATE -> domains FOR UPDATE 加锁；若名下仍有活跃短链且 force=false 返回 link.ErrDomainInUse，
-force=true 时同步软删未封禁的活跃短链（保留 banned_at IS NULL 以满足互斥约束）并返回受影响短码用于异步/同步失效缓存。
+force=true 时同步软删未封禁的活跃短链（保留 banned_at IS NULL 以满足互斥约束）。
+仅当删除前域名处于 verified 状态时返回 WasVerified=true 与受影响短码，防止未验证/失败域名删除触发跨租户缓存失效 DoS。
 */
-func (s *Store) DeleteDomain(ctx context.Context, tenantID, domainID int64, force bool) (host string, affectedCodes []string, err error) {
+func (s *Store) DeleteDomain(ctx context.Context, tenantID, domainID int64, force bool) (link.DeleteDomainResult, error) {
 	if _, _, _, err := requireAuditMeta(ctx); err != nil {
-		return "", nil, fmt.Errorf("delete domain: %w", err)
+		return link.DeleteDomainResult{}, fmt.Errorf("delete domain: %w", err)
 	}
 	if tenantID <= 0 || domainID <= 0 {
-		return "", nil, link.ErrDomainNotFound
+		return link.DeleteDomainResult{}, link.ErrDomainNotFound
 	}
 
-	err = s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
+	var out link.DeleteDomainResult
+	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
 		var lockedTenantID int64
 		if err := tx.QueryRowContext(ctx, lockActiveTenantForDomainSQL, tenantID).Scan(&lockedTenantID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -539,7 +525,7 @@ func (s *Store) DeleteDomain(ctx context.Context, tenantID, domainID int64, forc
 		if lockErr != nil {
 			return fmt.Errorf("delete domain: lock domain: %w", lockErr)
 		}
-		host = d.Host
+		wasVerified := d.Status == link.DomainStatusVerified
 
 		var activeCount int64
 		if err := tx.QueryRowContext(ctx, countDomainActiveLinksSQL, tenantID, domainID).Scan(&activeCount); err != nil {
@@ -548,30 +534,38 @@ func (s *Store) DeleteDomain(ctx context.Context, tenantID, domainID int64, forc
 		if activeCount > 0 && !force {
 			return link.ErrDomainInUse
 		}
+		var deletedCodes []string
 		if activeCount > 0 && force {
 			codes, dErr := softDeleteDomainLinksTx(ctx, tx, tenantID, domainID)
 			if dErr != nil {
 				return dErr
 			}
-			affectedCodes = codes
+			deletedCodes = codes
 		}
 
 		if _, err := tx.ExecContext(ctx, softDeleteDomainSQL, domainID, tenantID); err != nil {
 			return fmt.Errorf("delete domain: soft delete domain: %w", err)
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionDomainDelete, audit.TargetDomain, strconv.FormatInt(domainID, 10), map[string]any{
-			"host":           host,
+			"host":           d.Host,
 			"force":          force,
-			"affected_links": len(affectedCodes),
+			"affected_links": len(deletedCodes),
 		}); err != nil {
 			return fmt.Errorf("delete domain: %w", err)
+		}
+		out = link.DeleteDomainResult{
+			Host:        d.Host,
+			WasVerified: wasVerified,
+		}
+		if wasVerified {
+			out.AffectedCodes = deletedCodes
 		}
 		return nil
 	})
 	if err != nil {
-		return "", nil, err
+		return link.DeleteDomainResult{}, err
 	}
-	return host, affectedCodes, nil
+	return out, nil
 }
 
 func softDeleteDomainLinksTx(ctx context.Context, tx *sql.Tx, tenantID, domainID int64) ([]string, error) {

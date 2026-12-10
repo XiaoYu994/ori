@@ -119,8 +119,8 @@ func (s *stubWorkerStore) GetDomainForVerify(context.Context, int64) (*link.Doma
 	s.domainVerifyReads++
 	return nil, link.ErrDomainNotFound
 }
-func (s *stubWorkerStore) UpdateDomainVerification(context.Context, int64, bool, string) (*link.Domain, error) {
-	return nil, link.ErrDomainNotFound
+func (s *stubWorkerStore) UpdateDomainVerification(context.Context, link.DomainVerificationParams) (link.DomainVerificationResult, error) {
+	return link.DomainVerificationResult{}, link.ErrDomainNotFound
 }
 func (s *stubWorkerStore) PurgeLinkStatsBatch(context.Context, int64, int) (int64, error) {
 	s.purgeCalls++

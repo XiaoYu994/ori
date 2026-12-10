@@ -34,6 +34,7 @@ const (
 	todayJoin                 = ` LEFT JOIN link_clicks_daily d ON d.link_id = l.id AND d.day = (now() AT TIME ZONE 'UTC')::date`
 	creatorJoin               = ` LEFT JOIN users u ON u.id = l.created_by`
 	domainJoin                = ` LEFT JOIN domains dm ON dm.id = l.domain_id AND dm.deleted_at IS NULL`
+	verifiedDomainJoin        = ` LEFT JOIN domains dm ON dm.id = l.domain_id AND dm.deleted_at IS NULL AND dm.status = 'verified'`
 
 	/*
 		linkColumns 是 links 单表 RETURNING 的基础列，顺序不能改；
@@ -268,7 +269,7 @@ FOR UPDATE OF l`
     RETURNING ` + linkColumns + `
 )
 SELECT ` + aliasedLinkColumns + `
-FROM upd l` + domainJoin
+FROM upd l` + verifiedDomainJoin
 
 	unbanLinkRowSQL = `WITH upd AS (
     UPDATE links
@@ -381,7 +382,7 @@ func (s *Store) GetForTenant(ctx context.Context, tenantID int64, code string, d
 
 	var got *link.AdminLink
 	err = s.withTenantReadTx(ctx, tenantID, func(tx *sql.Tx) error {
-		items, qErr := queryAdminLinks(ctx, tx, 2, query, args...)
+		items, qErr := queryAdminLinks(ctx, tx, query, args...)
 		if qErr != nil {
 			return fmt.Errorf("get link for tenant: %w", qErr)
 		}
@@ -476,22 +477,9 @@ func probeSearchLinkIDsTx(ctx context.Context, tx *sql.Tx, query string, trashed
 		return nil, false, nil
 	}
 	pattern := "%" + likeEscaper.Replace(query) + "%"
-	rows, err := tx.QueryContext(ctx, probeSearchLinkIDsSQL, pattern, trashed, searchCandidateLimit+1)
+	ids, err := pgdb.QueryAll(ctx, tx, scanInt64Column, probeSearchLinkIDsSQL, pattern, trashed, searchCandidateLimit+1)
 	if err != nil {
 		return nil, false, fmt.Errorf("list links: search candidate probe: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	ids := make([]int64, 0, 32)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, false, fmt.Errorf("list links: scan search candidate id: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false, fmt.Errorf("list links: iterate search candidate ids: %w", err)
 	}
 	if len(ids) > searchCandidateLimit {
 		return nil, false, nil
@@ -656,7 +644,7 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 			if qErr != nil {
 				return qErr
 			}
-			items, qErr := queryAdminLinks(ctx, tx, opts.Limit, query, args...)
+			items, qErr := queryAdminLinks(ctx, tx, query, args...)
 			if qErr != nil {
 				return qErr
 			}
@@ -707,7 +695,7 @@ func (s *Store) List(ctx context.Context, opts link.ListOptions) ([]link.AdminLi
 		if qErr != nil {
 			return qErr
 		}
-		items, qErr := queryAdminLinks(ctx, tx, opts.Limit, query, args...)
+		items, qErr := queryAdminLinks(ctx, tx, query, args...)
 		if qErr != nil {
 			return qErr
 		}
@@ -750,7 +738,7 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions, ta
 			if qErr != nil {
 				return qErr
 			}
-			items, qErr := queryAdminLinks(ctx, tx, opts.Limit, query, args...)
+			items, qErr := queryAdminLinks(ctx, tx, query, args...)
 			if qErr != nil {
 				return qErr
 			}
@@ -789,7 +777,7 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions, ta
 		if err != nil {
 			return err
 		}
-		items, err := queryAdminLinks(ctx, tx, opts.Limit, query, args...)
+		items, err := queryAdminLinks(ctx, tx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -799,7 +787,7 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions, ta
 			if err != nil {
 				return err
 			}
-			more, err := queryAdminLinks(ctx, tx, remaining, unclickedQuery, unclickedArgs...)
+			more, err := queryAdminLinks(ctx, tx, unclickedQuery, unclickedArgs...)
 			if err != nil {
 				return err
 			}
@@ -819,28 +807,23 @@ func (s *Store) listByClicksToday(ctx context.Context, opts link.ListOptions, ta
 
 type queryContexter = pgdb.Querier
 
-func queryAdminLinks(ctx context.Context, q queryContexter, capHint int, query string, args ...any) ([]link.AdminLink, error) {
-	rows, err := q.QueryContext(ctx, query, args...)
+func scanAdminLinkValue(scanner rowScanner) (link.AdminLink, error) {
+	got, err := scanAdminLink(scanner)
+	if err != nil {
+		return link.AdminLink{}, err
+	}
+	return *got, nil
+}
+
+func queryAdminLinks(ctx context.Context, q queryContexter, query string, args ...any) ([]link.AdminLink, error) {
+	items, err := pgdb.QueryAll(ctx, q, scanAdminLinkValue, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list links: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	return scanAdminLinks(rows, capHint)
-}
-
-func scanAdminLinks(rows *sql.Rows, capHint int) ([]link.AdminLink, error) {
-	result := make([]link.AdminLink, 0, capHint)
-	for rows.Next() {
-		got, err := scanAdminLink(rows)
-		if err != nil {
-			return nil, fmt.Errorf("list links: %w", err)
-		}
-		result = append(result, *got)
+	if items == nil {
+		return []link.AdminLink{}, nil
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list links: %w", err)
-	}
-	return result, nil
+	return items, nil
 }
 
 type lockedTenantLink struct {
@@ -870,8 +853,10 @@ func (d lockedDomainState) verifyActive() error {
 	return nil
 }
 
+// cacheHost 仅在自定义域名未软删且仍处于 verified 状态时返回可写缓存的主机名，
+// 防止已软删或已降级 failed 的域名污染他租户接管后的同名主机缓存。
 func (d lockedDomainState) cacheHost() (string, bool) {
-	if !d.found || d.deleted {
+	if !d.found || d.deleted || d.status != link.DomainStatusVerified {
 		return "", false
 	}
 	return d.host, true
@@ -1241,33 +1226,19 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, domainI
 }
 
 /*
-Delete 将短链软删除移入回收站（设置 deleted_at），返回其活跃绑定自定义域名主机名（默认域或已软删域名为空串），
+Delete 将短链软删除移入回收站（设置 deleted_at），返回精确的跳转缓存失效目标与是否允许写缓存标记，
 写必选审计日志并经 TxHook 分发 DeletedEvent。已封禁返回 link.ErrBanned；跨域名同名未传 domain_id 返回 link.ErrAmbiguousCode。
-*/
-func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
-	target, _, err := s.DeleteWithCacheTarget(ctx, tenantID, code, domainID)
-	if err != nil {
-		return "", err
-	}
-	return target.Host, nil
-}
-
-/*
-DeleteWithCacheTarget 在软删除短链的同时返回精确的跳转缓存失效目标与是否允许写缓存标记：
-若短链绑定了已软删的自定义域名，cacheable=false 且 target.Host=""，防止 linkcache 误将负缓存写入
+若短链绑定了已软删或非 verified 的自定义域名，返回 Cacheable=false 且 Target.Host=""，防止 linkcache 误将负缓存写入
 他租户重绑定的同名域名键或默认域 "_" 键。
 */
-func (s *Store) DeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error) {
+func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	if _, _, _, err := requireAuditMeta(ctx); err != nil {
-		return link.CacheTarget{}, false, fmt.Errorf("delete link: %w", err)
+		return link.DeleteResult{}, fmt.Errorf("delete link: %w", err)
 	}
 	if tenantID <= 0 || (domainID != nil && *domainID < 0) {
-		return link.CacheTarget{}, false, link.ErrNotFound
+		return link.DeleteResult{}, link.ErrNotFound
 	}
-	var (
-		target    link.CacheTarget
-		cacheable bool
-	)
+	var out link.DeleteResult
 	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
 		cur, domState, err := lockLinkWithDomainForTenantOpTx(ctx, tx, peekActiveLinkForTenantLifecycleBaseSQL, lockActiveLinkForTenantLifecycleBaseSQL, false, code, tenantID, domainID)
 		if err != nil {
@@ -1315,21 +1286,18 @@ func (s *Store) DeleteWithCacheTarget(ctx context.Context, tenantID int64, code 
 			return fmt.Errorf("delete link: %w", err)
 		}
 		if cur.domainID == nil {
-			target = link.CacheTarget{Host: "", Code: code}
-			cacheable = true
+			out = link.DeleteResult{Target: link.CacheTarget{Host: "", Code: code}, Cacheable: true}
 		} else if host, ok := domState.cacheHost(); ok {
-			target = link.CacheTarget{Host: host, Code: code}
-			cacheable = true
+			out = link.DeleteResult{Target: link.CacheTarget{Host: host, Code: code}, Cacheable: true}
 		} else {
-			target = link.CacheTarget{Host: "", Code: code}
-			cacheable = false
+			out = link.DeleteResult{Target: link.CacheTarget{Host: "", Code: code}, Cacheable: false}
 		}
 		return nil
 	})
 	if err != nil {
-		return link.CacheTarget{}, false, err
+		return link.DeleteResult{}, err
 	}
-	return target, cacheable, nil
+	return out, nil
 }
 
 /*
@@ -1413,33 +1381,19 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string, domain
 }
 
 /*
-PermanentDelete 永久物理删除已在回收站中的短链，返回其活跃绑定自定义域名主机名（默认域或已软删域名为空串），
+PermanentDelete 永久物理删除已在回收站中的短链并返回精确的缓存失效目标与 Cacheable 标记，
 写 audit.ActionLinkPurge 并经 PurgedEvent 异步分批清理统计表。
 未入回收站的活跃链接或不属于该租户的链接返回 link.ErrNotFound；已封禁返回 link.ErrBanned。
+绑定已软删或非 verified 自定义域名时返回 Cacheable=false 且 Target.Host=""，阻断跨租户负缓存 DoS。
 */
-func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
-	target, _, err := s.PermanentDeleteWithCacheTarget(ctx, tenantID, code, domainID)
-	if err != nil {
-		return "", err
-	}
-	return target.Host, nil
-}
-
-/*
-PermanentDeleteWithCacheTarget 在物理删除回收站短链的同时返回精确的缓存失效目标与 cacheable 标记；
-绑定已软删自定义域名时返回 cacheable=false 且 target.Host=""，阻断跨租户负缓存 DoS。
-*/
-func (s *Store) PermanentDeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error) {
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	if _, _, _, err := requireAuditMeta(ctx); err != nil {
-		return link.CacheTarget{}, false, fmt.Errorf("permanent delete link: %w", err)
+		return link.DeleteResult{}, fmt.Errorf("permanent delete link: %w", err)
 	}
 	if tenantID <= 0 || (domainID != nil && *domainID < 0) {
-		return link.CacheTarget{}, false, link.ErrNotFound
+		return link.DeleteResult{}, link.ErrNotFound
 	}
-	var (
-		target    link.CacheTarget
-		cacheable bool
-	)
+	var out link.DeleteResult
 	err := s.withTenantTx(ctx, tenantID, nil, func(tx *sql.Tx) error {
 		cur, domState, err := lockTrashedOrBannedLinkWithDomainForTenantOpTx(ctx, tx, code, tenantID, domainID)
 		if err != nil {
@@ -1490,21 +1444,18 @@ func (s *Store) PermanentDeleteWithCacheTarget(ctx context.Context, tenantID int
 			return fmt.Errorf("permanent delete link: %w", err)
 		}
 		if cur.domainID == nil {
-			target = link.CacheTarget{Host: "", Code: code}
-			cacheable = true
+			out = link.DeleteResult{Target: link.CacheTarget{Host: "", Code: code}, Cacheable: true}
 		} else if host, ok := domState.cacheHost(); ok {
-			target = link.CacheTarget{Host: host, Code: code}
-			cacheable = true
+			out = link.DeleteResult{Target: link.CacheTarget{Host: host, Code: code}, Cacheable: true}
 		} else {
-			target = link.CacheTarget{Host: "", Code: code}
-			cacheable = false
+			out = link.DeleteResult{Target: link.CacheTarget{Host: "", Code: code}, Cacheable: false}
 		}
 		return nil
 	})
 	if err != nil {
-		return link.CacheTarget{}, false, err
+		return link.DeleteResult{}, err
 	}
-	return target, cacheable, nil
+	return out, nil
 }
 
 /*
@@ -1629,48 +1580,48 @@ func scanCleanupPurgedEvents(ctx context.Context, tx *sql.Tx, retention time.Dur
 	return events, nil
 }
 
-func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, requireVerified bool) (*link.Link, error) {
+func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, requireVerified bool) (*link.Link, bool, error) {
 	if host == "" {
 		if requireVerified {
 			var tenantID int64
 			if err := tx.QueryRowContext(ctx, peekDefaultLinkTenantIDSQL, code).Scan(&tenantID); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return nil, link.ErrNotFound
+					return nil, false, link.ErrNotFound
 				}
-				return nil, err
+				return nil, false, err
 			}
 			// 按 tenants FOR SHARE -> links FOR UPDATE 锁序校验所属租户未软删，防止解封已解散组织短链并回写正缓存。
 			var tenantDeleted bool
 			if err := tx.QueryRowContext(ctx, lockTenantActiveForShareSQL, tenantID).Scan(&tenantDeleted); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return nil, link.ErrNotFound
+					return nil, false, link.ErrNotFound
 				}
-				return nil, err
+				return nil, false, err
 			}
 			if tenantDeleted {
-				return nil, link.ErrNotFound
+				return nil, false, link.ErrNotFound
 			}
 			got, err := scanLink(tx.QueryRowContext(ctx, lockDefaultLinkForUpdateSQL, code))
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, link.ErrNotFound
+				return nil, false, link.ErrNotFound
 			}
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if got.TenantID != tenantID {
-				return nil, link.ErrNotFound
+				return nil, false, link.ErrNotFound
 			}
-			return got, nil
+			return got, true, nil
 		}
 		got, err := scanLink(tx.QueryRowContext(ctx, lockDefaultLinkForUpdateSQL, code))
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, link.ErrNotFound
+			return nil, false, link.ErrNotFound
 		}
-		return got, err
+		return got, true, err
 	}
 	normHost := link.NormalizeRequestHost(host)
 	if normHost == "" {
-		return nil, link.ErrNotFound
+		return nil, false, link.ErrNotFound
 	}
 
 	type hostDomainCandidate struct {
@@ -1688,27 +1639,27 @@ func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, re
 		if errors.Is(err, sql.ErrNoRows) {
 			var anyActive bool
 			if exErr := tx.QueryRowContext(ctx, existsActiveDomainByHostSQL, normHost).Scan(&anyActive); exErr != nil {
-				return nil, exErr
+				return nil, false, exErr
 			}
 			if anyActive {
-				return nil, link.ErrDomainNotVerified
+				return nil, false, link.ErrDomainNotVerified
 			}
-			return nil, link.ErrDomainNotFound
+			return nil, false, link.ErrDomainNotFound
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		// 严格对齐 tenants FOR SHARE -> domains FOR SHARE -> links FOR UPDATE 锁序，与 DeleteOrg/DeleteDomain 防死锁。
 		var tenantDeleted bool
 		if err := tx.QueryRowContext(ctx, lockTenantActiveForShareSQL, tenantID).Scan(&tenantDeleted); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, link.ErrNotFound
+				return nil, false, link.ErrNotFound
 			}
-			return nil, err
+			return nil, false, err
 		}
 		if tenantDeleted {
-			return nil, link.ErrNotFound
+			return nil, false, link.ErrNotFound
 		}
 		var (
 			lockedHost    string
@@ -1717,21 +1668,21 @@ func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, re
 		)
 		if err := tx.QueryRowContext(ctx, lockDomainByIDForShareSQL, verifiedID).Scan(&lockedHost, &lockedStatus, &lockedDeleted); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, link.ErrDomainNotFound
+				return nil, false, link.ErrDomainNotFound
 			}
-			return nil, err
+			return nil, false, err
 		}
 		if lockedDeleted {
-			return nil, link.ErrDomainNotFound
+			return nil, false, link.ErrDomainNotFound
 		}
 		if link.DomainStatus(lockedStatus) != link.DomainStatusVerified {
-			return nil, link.ErrDomainNotVerified
+			return nil, false, link.ErrDomainNotVerified
 		}
 		got, err := scanLink(tx.QueryRowContext(ctx, lockCustomLinkForUpdateSQL, verifiedID, code))
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, link.ErrNotFound
+			return nil, false, link.ErrNotFound
 		}
-		return got, err
+		return got, true, err
 	}
 
 	// Ban 路径优先沿 uq_domains_verified_host 精确锁定唯一已验证域名，未命中时再兜底检查复检失败的同 host 候选。
@@ -1743,18 +1694,18 @@ func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, re
 	if verErr == nil {
 		got, err := scanLink(tx.QueryRowContext(ctx, lockCustomLinkForUpdateSQL, verifiedID, code))
 		if err == nil {
-			return got, nil
+			return got, true, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+			return nil, false, err
 		}
 	} else if !errors.Is(verErr, sql.ErrNoRows) {
-		return nil, verErr
+		return nil, false, verErr
 	}
 
 	rows, err := tx.QueryContext(ctx, lockActiveDomainsByHostForShareSQL, normHost)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	var candidates []hostDomainCandidate
@@ -1764,16 +1715,16 @@ func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, re
 			status string
 		)
 		if scanErr := rows.Scan(&c.id, &c.tenantID, &status); scanErr != nil {
-			return nil, scanErr
+			return nil, false, scanErr
 		}
 		c.status = link.DomainStatus(status)
 		candidates = append(candidates, c)
 	}
 	if closeErr := rows.Close(); closeErr != nil {
-		return nil, closeErr
+		return nil, false, closeErr
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, c := range candidates {
 		if c.id == verifiedID {
@@ -1783,34 +1734,38 @@ func lockLinkByHostCodeTx(ctx context.Context, tx *sql.Tx, host, code string, re
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
-		return got, err
+		return got, c.status == link.DomainStatusVerified, err
 	}
-	return nil, link.ErrNotFound
+	return nil, false, link.ErrNotFound
 }
 
-func lockLinkByIDWithDomainTx(ctx context.Context, tx *sql.Tx, linkID int64) (*link.Link, error) {
+func lockLinkByIDWithDomainTx(ctx context.Context, tx *sql.Tx, linkID int64) (*link.Link, bool, error) {
 	var domainCol sql.NullInt64
 	if err := tx.QueryRowContext(ctx, peekLinkDomainIDByIDSQL, linkID).Scan(&domainCol); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, link.ErrNotFound
+			return nil, false, link.ErrNotFound
 		}
-		return nil, err
+		return nil, false, err
 	}
+	domainCacheable := true
 	if domainCol.Valid {
+		domainCacheable = false
 		var (
 			host    string
 			status  string
 			deleted bool
 		)
-		if err := tx.QueryRowContext(ctx, lockDomainByIDForShareSQL, domainCol.Int64).Scan(&host, &status, &deleted); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+		if err := tx.QueryRowContext(ctx, lockDomainByIDForShareSQL, domainCol.Int64).Scan(&host, &status, &deleted); err == nil {
+			domainCacheable = !deleted && link.DomainStatus(status) == link.DomainStatusVerified
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, false, err
 		}
 	}
 	got, err := scanLink(tx.QueryRowContext(ctx, lockLinkByIDForUpdateSQL, linkID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, link.ErrNotFound
+		return nil, false, link.ErrNotFound
 	}
-	return got, err
+	return got, domainCacheable, err
 }
 
 /*
@@ -1824,7 +1779,7 @@ func (s *Store) Ban(ctx context.Context, host, code string, reason link.BanReaso
 /*
 BanIfURL 按链接主键并在当前 URL 仍等于 expectedURL 时封禁，用于异步风控防并发改写误封与跨域名精确定位。
 链接已物理删除返回 link.ErrNotFound；链接在回收站仍会被拉回封禁态；URL 已变更返回 link.ErrURLChanged。
-若所属自定义域名已软删，返回链接的 DomainHost 为空串（保留 DomainID），阻止 linkcache 污染他租户或默认域缓存。
+若所属自定义域名未验证或已软删，返回链接的 DomainHost 为空串（保留 DomainID），阻止 linkcache 污染他租户或默认域缓存。
 */
 func (s *Store) BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	if expectedURL == "" {
@@ -1850,13 +1805,14 @@ func (s *Store) banWithLock(ctx context.Context, host, code string, linkID int64
 	var got *link.Link
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
 		var (
-			existing *link.Link
-			err      error
+			existing        *link.Link
+			domainCacheable bool
+			err             error
 		)
 		if linkID > 0 {
-			existing, err = lockLinkByIDWithDomainTx(ctx, tx, linkID)
+			existing, domainCacheable, err = lockLinkByIDWithDomainTx(ctx, tx, linkID)
 		} else {
-			existing, err = lockLinkByHostCodeTx(ctx, tx, host, code, false)
+			existing, domainCacheable, err = lockLinkByHostCodeTx(ctx, tx, host, code, false)
 		}
 		if err != nil {
 			if errors.Is(err, link.ErrNotFound) {
@@ -1884,8 +1840,8 @@ func (s *Store) banWithLock(ctx context.Context, host, code string, linkID int64
 			}
 			if cur.DomainID != nil {
 				auditMeta["domain_id"] = *cur.DomainID
-				if cur.DomainHost != "" {
-					auditMeta["host"] = cur.DomainHost
+				if existing.DomainHost != "" {
+					auditMeta["host"] = existing.DomainHost
 				}
 			}
 			if wasTrashed {
@@ -1894,6 +1850,10 @@ func (s *Store) banWithLock(ctx context.Context, host, code string, linkID int64
 			if err := insertAuditLogTx(ctx, tx, cur.TenantID, 0, audit.ActionLinkBan, audit.TargetLink, cur.Code, auditMeta); err != nil {
 				return fmt.Errorf("ban link: %w", err)
 			}
+		}
+		// 仅当所属自定义域名仍为 verified 时才对外暴露 DomainHost，阻止 linkcache 向他租户接管后的同名主机写负缓存。
+		if cur.DomainID != nil && !domainCacheable {
+			cur.DomainHost = ""
 		}
 		if err := s.dispatchTxHooks(ctx, tx, link.BannedEvent{
 			Link:        *cur,
@@ -1923,7 +1883,7 @@ func (s *Store) Unban(ctx context.Context, host, code string) (*link.Link, error
 
 	var got *link.Link
 	err := s.withTx(ctx, nil, func(tx *sql.Tx) error {
-		existing, err := lockLinkByHostCodeTx(ctx, tx, host, code, true)
+		existing, _, err := lockLinkByHostCodeTx(ctx, tx, host, code, true)
 		if err != nil {
 			if errors.Is(err, link.ErrNotFound) || errors.Is(err, link.ErrDomainNotFound) || errors.Is(err, link.ErrDomainNotVerified) {
 				return err

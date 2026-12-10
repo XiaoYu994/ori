@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ type stubTitleFetcher struct {
 	fn func(ctx context.Context, rawURL string) (string, error)
 }
 
-func (s stubTitleFetcher) FetchTitle(ctx context.Context, rawURL string) (string, error) {
+func (s stubTitleFetcher) FetchTitleWithCheck(ctx context.Context, rawURL string, _ func(*url.URL) error) (string, error) {
 	return s.fn(ctx, rawURL)
 }
 

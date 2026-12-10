@@ -18,8 +18,6 @@ type fakeDomainStore struct {
 	dom                 *link.Domain
 	getErr              error
 	updateCalls         int
-	updateCodesCalls    int
-	updateGuardedCalls  int
 	guardedApplied      *bool
 	overrideStatusOnOK  link.DomainStatus
 	overrideLastErrOnOK string
@@ -41,16 +39,21 @@ func (f *fakeDomainStore) GetDomainForVerify(context.Context, int64) (*link.Doma
 	return &cp, nil
 }
 
-func (f *fakeDomainStore) UpdateDomainVerification(_ context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, error) {
+func (f *fakeDomainStore) UpdateDomainVerification(_ context.Context, p link.DomainVerificationParams) (link.DomainVerificationResult, error) {
 	f.updateCalls++
-	f.lastID = domainID
-	f.lastOK = verified
-	f.lastErrMsg = errMsg
+	f.lastID = p.DomainID
+	f.lastOK = p.Verified
+	f.lastErrMsg = p.LastError
+	f.lastExpectedUpdated = p.ExpectedUpdatedAt
 	if f.dom == nil {
-		return nil, link.ErrDomainNotFound
+		return link.DomainVerificationResult{}, link.ErrDomainNotFound
 	}
 	cp := *f.dom
-	if verified {
+	wasVerified := cp.Status == link.DomainStatusVerified
+	if !p.Verified && f.guardedApplied != nil && !*f.guardedApplied {
+		return link.DomainVerificationResult{Domain: &cp, Applied: false}, nil
+	}
+	if p.Verified {
 		if f.overrideStatusOnOK != "" {
 			cp.Status = f.overrideStatusOnOK
 			cp.LastError = f.overrideLastErrOnOK
@@ -60,32 +63,18 @@ func (f *fakeDomainStore) UpdateDomainVerification(_ context.Context, domainID i
 		}
 	} else {
 		cp.Status = link.DomainStatusFailed
-		cp.LastError = errMsg
+		cp.LastError = p.LastError
 	}
-	return &cp, nil
-}
-
-func (f *fakeDomainStore) UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error) {
-	f.updateCodesCalls++
-	dom, err := f.UpdateDomainVerification(ctx, domainID, verified, errMsg)
-	if err != nil {
-		return nil, nil, err
+	var codes []string
+	if !p.Verified && wasVerified {
+		codes = f.activeCodes
 	}
-	return dom, f.activeCodes, nil
-}
-
-func (f *fakeDomainStore) UpdateDomainVerificationIfUnchanged(ctx context.Context, domainID int64, expectedUpdatedAt time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error) {
-	f.updateGuardedCalls++
-	f.lastExpectedUpdated = expectedUpdatedAt
-	if f.guardedApplied != nil && !*f.guardedApplied {
-		cp := *f.dom
-		return &cp, nil, false, nil
-	}
-	dom, codes, err := f.UpdateDomainVerificationWithCodes(ctx, domainID, verified, errMsg)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	return dom, codes, true, nil
+	return link.DomainVerificationResult{
+		Domain:      &cp,
+		ActiveCodes: codes,
+		WasVerified: wasVerified,
+		Applied:     true,
+	}, nil
 }
 
 type fakeTXTResolver struct {
@@ -109,13 +98,6 @@ type fakeDomainCache struct {
 	hosts           []string
 	lastVerified    bool
 	lastActiveCodes []string
-}
-
-func (c *fakeDomainCache) InvalidateDomain(_ context.Context, host string, activeCodes []string) {
-	c.calls++
-	c.hosts = append(c.hosts, host)
-	c.lastVerified = false
-	c.lastActiveCodes = append([]string(nil), activeCodes...)
 }
 
 func (c *fakeDomainCache) SetDomainVerified(_ context.Context, host string, verified bool, activeCodes []string) {
@@ -219,15 +201,16 @@ func TestDomainVerifyHandlerRetriesThenFailsOnFinalAttempt(t *testing.T) {
 		t.Fatalf("unexpected side effects on retryable failure: update=%d cache=%d events=%d", store.updateCalls, cache.calls, len(pub.events))
 	}
 
-	// 末次尝试：记录 failed、刷域名缓存并推送 domain.verify_failed。
+	// 末次尝试：pending -> failed 记录 failed 并推送 domain.verify_failed，
+	// 但绝不得调用 SetDomainVerified(..., false, ...) 驱逐或毒化他租户已验证的同名主机缓存。
 	if err := h(context.Background(), makeVerifyJob(9, 5, 5)); err != nil {
 		t.Fatalf("final attempt err = %v, want nil after recording failed", err)
 	}
 	if store.updateCalls != 1 || store.lastOK || !strings.Contains(store.lastErrMsg, "not found") {
 		t.Fatalf("final update = (calls=%d ok=%v err=%q)", store.updateCalls, store.lastOK, store.lastErrMsg)
 	}
-	if cache.calls != 1 || len(pub.events) != 1 || pub.events[0].Type != events.EventDomainVerifyFailed {
-		t.Fatalf("final side effects cache=%+v events=%+v", cache, pub.events)
+	if cache.calls != 0 || len(pub.events) != 1 || pub.events[0].Type != events.EventDomainVerifyFailed {
+		t.Fatalf("pending->failed must not touch cache (got cache=%+v events=%+v)", cache, pub.events)
 	}
 }
 
@@ -302,14 +285,14 @@ func TestDomainVerifyFailureSanitizesDNSErrorAndClearsActiveCodes(t *testing.T) 
 	if err := h(context.Background(), makeVerifyJob(19, 5, 5)); err != nil {
 		t.Fatalf("handler err = %v", err)
 	}
-	if store.updateCodesCalls != 1 {
-		t.Fatalf("updateCodesCalls = %d, want 1", store.updateCodesCalls)
+	if store.updateCalls != 1 {
+		t.Fatalf("updateCalls = %d, want 1", store.updateCalls)
+	}
+	if cache.calls != 1 || cache.setCalls != 1 || cache.lastVerified {
+		t.Fatalf("verified->failed cache = %+v, want single SetDomainVerified(false)", cache)
 	}
 	if len(cache.lastActiveCodes) != 2 || cache.lastActiveCodes[0] != "promo" || cache.lastActiveCodes[1] != "docs" {
-		t.Fatalf("InvalidateDomain activeCodes = %v, want [promo docs]", cache.lastActiveCodes)
-	}
-	if cache.lastVerified {
-		t.Fatalf("expected cache verified=false on failure")
+		t.Fatalf("SetDomainVerified activeCodes = %v, want [promo docs]", cache.lastActiveCodes)
 	}
 	for _, secret := range []string{"10.96.0.10", "10.244.0.9", ":53", "udp"} {
 		if strings.Contains(store.lastErrMsg, secret) {

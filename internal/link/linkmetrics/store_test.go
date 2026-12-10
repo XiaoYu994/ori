@@ -56,8 +56,8 @@ func (s stubStore) Update(context.Context, int64, string, *int64, link.Update) (
 	return s.admin, nil
 }
 
-func (s stubStore) Delete(context.Context, int64, string, *int64) (string, error) {
-	return "", s.err
+func (s stubStore) Delete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, s.err
 }
 
 func (s stubStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
@@ -67,8 +67,8 @@ func (s stubStore) Restore(context.Context, int64, string, *int64) (*link.AdminL
 	return s.admin, nil
 }
 
-func (s stubStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
-	return "", s.err
+func (s stubStore) PermanentDelete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, s.err
 }
 
 func (s stubStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
@@ -376,41 +376,37 @@ func TestStoreMetricsTracingSpansAndErrors(t *testing.T) {
 
 type targetDeleterStub struct {
 	stubStore
-	delTarget  link.CacheTarget
-	delOK      bool
-	pDelTarget link.CacheTarget
-	pDelOK     bool
+	delRes  link.DeleteResult
+	pDelRes link.DeleteResult
 }
 
-func (s targetDeleterStub) DeleteWithCacheTarget(context.Context, int64, string, *int64) (link.CacheTarget, bool, error) {
-	return s.delTarget, s.delOK, s.err
+func (s targetDeleterStub) Delete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return s.delRes, s.err
 }
 
-func (s targetDeleterStub) PermanentDeleteWithCacheTarget(context.Context, int64, string, *int64) (link.CacheTarget, bool, error) {
-	return s.pDelTarget, s.pDelOK, s.err
+func (s targetDeleterStub) PermanentDelete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return s.pDelRes, s.err
 }
 
-func TestStoreMetricsDeleteWithCacheTargetForwardsFlag(t *testing.T) {
+func TestStoreMetricsDeleteForwardsCacheableFlag(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	next := targetDeleterStub{
-		delTarget:  link.CacheTarget{Host: "", Code: "promo"},
-		delOK:      false,
-		pDelTarget: link.CacheTarget{Host: "go.acme.com", Code: "promo"},
-		pDelOK:     true,
+		delRes:  link.DeleteResult{Target: link.CacheTarget{Host: "", Code: "promo"}, Cacheable: false},
+		pDelRes: link.DeleteResult{Target: link.CacheTarget{Host: "go.acme.com", Code: "promo"}, Cacheable: true},
 	}
 	s := New(next, reg)
 
-	target, cacheable, err := s.DeleteWithCacheTarget(context.Background(), 1, "promo", nil)
-	if err != nil || cacheable || target.Host != "" || target.Code != "promo" {
-		t.Fatalf("DeleteWithCacheTarget = (%+v, %v, %v), want ({Host:\"\" Code:promo}, false, nil)", target, cacheable, err)
+	res, err := s.Delete(context.Background(), 1, "promo", nil)
+	if err != nil || res.Cacheable || res.Target.Host != "" || res.Target.Code != "promo" {
+		t.Fatalf("Delete = (%+v, %v), want ({Target:{Host:\"\" Code:promo} Cacheable:false}, nil)", res, err)
 	}
 	if got := testutil.ToFloat64(s.operations.WithLabelValues(operationDelete, resultSuccess)); got != 1 {
 		t.Fatalf("delete success count = %v, want 1", got)
 	}
 
-	pTarget, pCacheable, err := s.PermanentDeleteWithCacheTarget(context.Background(), 1, "promo", nil)
-	if err != nil || !pCacheable || pTarget.Host != "go.acme.com" || pTarget.Code != "promo" {
-		t.Fatalf("PermanentDeleteWithCacheTarget = (%+v, %v, %v), want ({Host:go.acme.com Code:promo}, true, nil)", pTarget, pCacheable, err)
+	pRes, err := s.PermanentDelete(context.Background(), 1, "promo", nil)
+	if err != nil || !pRes.Cacheable || pRes.Target.Host != "go.acme.com" || pRes.Target.Code != "promo" {
+		t.Fatalf("PermanentDelete = (%+v, %v), want ({Target:{Host:go.acme.com Code:promo} Cacheable:true}, nil)", pRes, err)
 	}
 	if got := testutil.ToFloat64(s.operations.WithLabelValues(operationPermanentDelete, resultSuccess)); got != 1 {
 		t.Fatalf("permanent_delete success count = %v, want 1", got)

@@ -157,9 +157,9 @@ type LinkAdmin interface {
 	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
 	GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
 	Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
-	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
-	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
@@ -168,13 +168,6 @@ type LinkTakedown interface {
 	Ban(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 	BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 	Unban(ctx context.Context, host, code string) (*link.Link, error)
-}
-
-// cacheTargetDeleter 允许底层存储在删除短链时精确告知是否允许写跳转缓存，
-// 防止已软删自定义域名下的短链在 domainID==nil 时误回退覆写默认域 "_" 缓存键。
-type cacheTargetDeleter interface {
-	DeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error)
-	PermanentDeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error)
 }
 
 func hasCacheTarget(l *link.Link) bool {
@@ -664,28 +657,17 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, domainI
 /*
 Delete 先提交数据库，再无条件写负缓存，盖掉旧的正缓存。
 删除不是强撤销：已经在途的跳转仍可能返回 302，之后的新请求才会 404。
-若短链归属已软删自定义域名（cacheable=false），则跳过写缓存防污染他租户或默认域缓存。
+若短链归属已软删或非 verified 自定义域名（Cacheable=false），则跳过写缓存防污染他租户或默认域缓存。
 */
-func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
-	if d, ok := s.next.(cacheTargetDeleter); ok {
-		target, cacheable, err := d.DeleteWithCacheTarget(ctx, tenantID, code, domainID)
-		if err != nil {
-			return "", err
-		}
-		if cacheable {
-			s.writeCommitted(ctx, linkRedisKey(target.Host, target.Code), linkL1Key(target.Host, target.Code), nil)
-		}
-		return target.Host, nil
-	}
-	host, err := s.next.Delete(ctx, tenantID, code, domainID)
+func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
+	res, err := s.next.Delete(ctx, tenantID, code, domainID)
 	if err != nil {
-		return "", err
+		return link.DeleteResult{}, err
 	}
-	if domainID != nil && *domainID > 0 && host == "" {
-		return host, nil
+	if res.Cacheable {
+		s.writeCommitted(ctx, linkRedisKey(res.Target.Host, res.Target.Code), linkL1Key(res.Target.Host, res.Target.Code), nil)
 	}
-	s.writeCommitted(ctx, linkRedisKey(host, code), linkL1Key(host, code), nil)
-	return host, nil
+	return res, nil
 }
 
 // Restore 将回收站短链恢复为可管理状态并刷新缓存：可跳转回填正缓存，过期/停用保持负缓存。
@@ -706,27 +688,16 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string, domain
 	return restored, nil
 }
 
-// PermanentDelete 永久删除回收站短链并覆写负缓存，防止残留旧命中；已软删自定义域名短链跳过写缓存。
-func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
-	if d, ok := s.next.(cacheTargetDeleter); ok {
-		target, cacheable, err := d.PermanentDeleteWithCacheTarget(ctx, tenantID, code, domainID)
-		if err != nil {
-			return "", err
-		}
-		if cacheable {
-			s.writeCommitted(ctx, linkRedisKey(target.Host, target.Code), linkL1Key(target.Host, target.Code), nil)
-		}
-		return target.Host, nil
-	}
-	host, err := s.next.PermanentDelete(ctx, tenantID, code, domainID)
+// PermanentDelete 永久删除回收站短链并覆写负缓存，防止残留旧命中；已软删或非 verified 自定义域名短链跳过写缓存。
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
+	res, err := s.next.PermanentDelete(ctx, tenantID, code, domainID)
 	if err != nil {
-		return "", err
+		return link.DeleteResult{}, err
 	}
-	if domainID != nil && *domainID > 0 && host == "" {
-		return host, nil
+	if res.Cacheable {
+		s.writeCommitted(ctx, linkRedisKey(res.Target.Host, res.Target.Code), linkL1Key(res.Target.Host, res.Target.Code), nil)
 	}
-	s.writeCommitted(ctx, linkRedisKey(host, code), linkL1Key(host, code), nil)
-	return host, nil
+	return res, nil
 }
 
 const maxInvalidatePipelineBatch = 500
@@ -956,8 +927,8 @@ func (s *Store) Ban(ctx context.Context, host, code string, reason link.BanReaso
 /*
 BanIfURL 供异步风控按链接 ID 与期望 URL 条件封禁，并写负缓存。
 链接已删除（link.ErrNotFound）或 URL 已变更（link.ErrURLChanged）时缓存不动；
-若链接所属自定义域名已软删（DomainID != nil 且 DomainHost == ""），跳过写缓存防污染他租户或默认域缓存；
-数据库已封禁但负缓存写失败时返回包装 ErrNotUpdated 的错误，由 worker 自动退避重试自愈。
+若链接所属自定义域名已软删或非 verified（DomainID != nil 且 DomainHost == ""），跳过写缓存防污染他租户或默认域缓存；
+数据库已封禁但负缓存写失败时返回包装 ErrNotUpdated 的错误，由调用方记告警并按 TTL 兜底自愈（异步风控不重抓外网 URL）。
 */
 func (s *Store) BanIfURL(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error) {
 	banned, err := s.next.BanIfURL(ctx, linkID, expectedURL, reason, source)

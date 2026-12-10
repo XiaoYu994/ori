@@ -2,7 +2,7 @@
 Package redirect 实现公开短链跳转进程（cmd/redirector）所需的只读查询与异步点击批量写入。
 
 本包仅依赖 pgdb、link 与 click，彻底隔离管理、身份鉴权、任务队列和审计日志依赖。
-postgres.Store 通过嵌入 *pgredirect.Store 复用同一套 SQL 与扫码/写库逻辑。
+linkpg.Store 通过嵌入 *redirect.Store 复用同一套 SQL 与扫码/写库逻辑。
 */
 package redirect
 
@@ -35,9 +35,10 @@ WHERE COALESCE(l.domain_id, 0) = 0
 
 	getDomainLinkSQL = `SELECT l.id, l.code, l.domain_id, d.host, l.url, l.expires_at, l.created_at, l.tenant_id
 FROM domains d
-JOIN links l ON COALESCE(l.domain_id, 0) = d.id AND l.code = $2
+JOIN links l ON COALESCE(l.domain_id, 0) = d.id
 JOIN tenants t ON t.id = l.tenant_id
 WHERE d.host = $1
+  AND l.code = $2
   AND d.status = 'verified'
   AND d.deleted_at IS NULL
   AND (l.expires_at IS NULL OR l.expires_at > now())

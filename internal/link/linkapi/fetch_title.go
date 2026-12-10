@@ -1,7 +1,6 @@
 package linkapi
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -12,10 +11,6 @@ import (
 	"ori/internal/platform/httpx"
 	"ori/internal/platform/logx"
 )
-
-type redirectCheckingTitleFetcher interface {
-	FetchTitleWithCheck(ctx context.Context, rawURL string, checkURL func(*url.URL) error) (string, error)
-}
 
 var errDemoSandboxRedirectBlocked = errors.New("demo sandbox blocked redirect target")
 
@@ -70,24 +65,16 @@ func (h *linkHandler) handleFetchTitle(w http.ResponseWriter, r *http.Request) {
 
 	title := ""
 	if h.titleFetcher != nil {
-		var (
-			fetched  string
-			fetchErr error
-		)
+		var checkURL func(*url.URL) error
 		if isDemoOrg {
-			if rcFetcher, ok := h.titleFetcher.(redirectCheckingTitleFetcher); ok {
-				fetched, fetchErr = rcFetcher.FetchTitleWithCheck(r.Context(), validURL, func(u *url.URL) error {
-					if u == nil || !h.demoSandbox.AllowsTargetURL(u.String()) {
-						return errDemoSandboxRedirectBlocked
-					}
-					return nil
-				})
-			} else {
-				fetched, fetchErr = h.titleFetcher.FetchTitle(r.Context(), validURL)
+			checkURL = func(u *url.URL) error {
+				if u == nil || !h.demoSandbox.AllowsTargetURL(u.String()) {
+					return errDemoSandboxRedirectBlocked
+				}
+				return nil
 			}
-		} else {
-			fetched, fetchErr = h.titleFetcher.FetchTitle(r.Context(), validURL)
 		}
+		fetched, fetchErr := h.titleFetcher.FetchTitleWithCheck(r.Context(), validURL, checkURL)
 		if httpx.IsClientGone(h.logger, r) {
 			return
 		}

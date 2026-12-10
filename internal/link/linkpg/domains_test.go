@@ -66,12 +66,17 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 
 	// 2. 验证状态流转：failed（含超长错误 UTF-8 安全截断）-> RequestDomainVerify 重置 pending -> verified。
 	longErr := strings.Repeat("错", 200) // 600 字节 > 512 字节数据库 CHECK 上限
-	failedDom, err := store.UpdateDomainVerification(context.Background(), dom.ID, false, longErr)
+	failedRes, err := store.UpdateDomainVerification(context.Background(), link.DomainVerificationParams{
+		DomainID:  dom.ID,
+		Verified:  false,
+		LastError: longErr,
+	})
 	if err != nil {
 		t.Fatalf("UpdateDomainVerification(failed): %v", err)
 	}
-	if failedDom.Status != link.DomainStatusFailed || len(failedDom.LastError) > 512 || failedDom.LastCheckedAt == nil {
-		t.Fatalf("failedDom = %+v", failedDom)
+	failedDom := failedRes.Domain
+	if failedDom.Status != link.DomainStatusFailed || len(failedDom.LastError) > 512 || failedDom.LastCheckedAt == nil || failedRes.WasVerified || !failedRes.Applied || len(failedRes.ActiveCodes) != 0 {
+		t.Fatalf("failedRes = %+v", failedRes)
 	}
 
 	requeued, err := store.RequestDomainVerify(ctx, tenantA, dom.ID)
@@ -85,23 +90,31 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 		t.Fatalf("verifyEvents count = %d, want 4", len(verifyEvents))
 	}
 
-	verifiedDom, err := store.UpdateDomainVerification(context.Background(), dom.ID, true, "")
+	verifiedRes, err := store.UpdateDomainVerification(context.Background(), link.DomainVerificationParams{
+		DomainID: dom.ID,
+		Verified: true,
+	})
 	if err != nil {
 		t.Fatalf("UpdateDomainVerification(verified): %v", err)
 	}
-	if verifiedDom.Status != link.DomainStatusVerified || verifiedDom.VerifiedAt == nil || verifiedDom.LastError != "" {
-		t.Fatalf("verifiedDom = %+v", verifiedDom)
+	verifiedDom := verifiedRes.Domain
+	if verifiedDom.Status != link.DomainStatusVerified || verifiedDom.VerifiedAt == nil || verifiedDom.LastError != "" || !verifiedRes.Applied {
+		t.Fatalf("verifiedRes = %+v", verifiedRes)
 	}
 	if ok, err := store.IsVerifiedDomain(ctx, "go.acme.com"); err != nil || !ok {
 		t.Fatalf("IsVerifiedDomain = (%v, %v), want (true, nil)", ok, err)
 	}
 	// tenantA 已通过 DNS 验证占定 go.acme.com 后，tenantB 的并发 pending 记录尝试转 verified 必须干净转 failed 而非破坏唯一约束。
-	conflictedB, err := store.UpdateDomainVerification(context.Background(), tenantBPending.ID, true, "")
+	conflictedRes, err := store.UpdateDomainVerification(context.Background(), link.DomainVerificationParams{
+		DomainID: tenantBPending.ID,
+		Verified: true,
+	})
 	if err != nil {
 		t.Fatalf("UpdateDomainVerification(tenantB conflict): %v", err)
 	}
-	if conflictedB.Status != link.DomainStatusFailed || !strings.Contains(conflictedB.LastError, "another organization") {
-		t.Fatalf("conflictedB = %+v, want failed with another organization error", conflictedB)
+	conflictedB := conflictedRes.Domain
+	if conflictedB.Status != link.DomainStatusFailed || !strings.Contains(conflictedB.LastError, "another organization") || conflictedRes.WasVerified || len(conflictedRes.ActiveCodes) != 0 {
+		t.Fatalf("conflictedRes = %+v, want failed with another organization error and WasVerified=false", conflictedRes)
 	}
 
 	// 3. 域名绑定短链后测试 DeleteDomain(force=false/true)，含封禁链互斥保护与主域名名额释放。
@@ -121,16 +134,16 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 		t.Fatalf("ListDomains = (%+v, %v), want dom with ActiveLinkCount=2", listed, err)
 	}
 
-	if _, _, err := store.DeleteDomain(ctx, tenantA, dom.ID, false); !errors.Is(err, link.ErrDomainInUse) {
+	if _, err := store.DeleteDomain(ctx, tenantA, dom.ID, false); !errors.Is(err, link.ErrDomainInUse) {
 		t.Fatalf("DeleteDomain(force=false) = %v, want ErrDomainInUse", err)
 	}
 
-	deletedHost, affectedCodes, err := store.DeleteDomain(ctx, tenantA, dom.ID, true)
+	deletedRes, err := store.DeleteDomain(ctx, tenantA, dom.ID, true)
 	if err != nil {
 		t.Fatalf("DeleteDomain(force=true): %v", err)
 	}
-	if deletedHost != "go.acme.com" || !slices.Equal(affectedCodes, []string{"spring-sale"}) {
-		t.Fatalf("DeleteDomain(force=true) = (%q, %v), want (go.acme.com, [spring-sale])", deletedHost, affectedCodes)
+	if deletedRes.Host != "go.acme.com" || !deletedRes.WasVerified || !slices.Equal(deletedRes.AffectedCodes, []string{"spring-sale"}) {
+		t.Fatalf("DeleteDomain(force=true) = %+v, want (go.acme.com, WasVerified=true, [spring-sale])", deletedRes)
 	}
 	if ok, err := store.IsVerifiedDomain(ctx, "go.acme.com"); err != nil || ok {
 		t.Fatalf("IsVerifiedDomain after delete = (%v, %v), want (false, nil)", ok, err)
@@ -145,9 +158,12 @@ func TestStoreDomainsLifecycleAndForceDelete(t *testing.T) {
 	}
 
 	// 软删释放已验证主机名占坑：他租户已有 pending 记录此时可通过 DNS 验证接管 go.acme.com。
-	rebound, err := store.UpdateDomainVerification(context.Background(), tenantBPending.ID, true, "")
-	if err != nil || rebound.TenantID != tenantB || rebound.Status != link.DomainStatusVerified {
-		t.Fatalf("rebind go.acme.com on tenantB = (%+v, %v), want verified", rebound, err)
+	reboundRes, err := store.UpdateDomainVerification(context.Background(), link.DomainVerificationParams{
+		DomainID: tenantBPending.ID,
+		Verified: true,
+	})
+	if err != nil || reboundRes.Domain.TenantID != tenantB || reboundRes.Domain.Status != link.DomainStatusVerified {
+		t.Fatalf("rebind go.acme.com on tenantB = (%+v, %v), want verified", reboundRes, err)
 	}
 
 	// 审计日志检查。
@@ -177,7 +193,10 @@ func TestStoreMultiDomainSlugsIsolationAndAmbiguity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDomain verified: %v", err)
 	}
-	if _, err := store.UpdateDomainVerification(ctx, verifiedDom.ID, true, ""); err != nil {
+	if _, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+		DomainID: verifiedDom.ID,
+		Verified: true,
+	}); err != nil {
 		t.Fatalf("verify domain: %v", err)
 	}
 
@@ -276,7 +295,10 @@ func TestStoreDomainCacheSecurityAndReverifyFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateDomain A: %v", err)
 	}
-	if _, err := store.UpdateDomainVerification(ctx, domA.ID, true, ""); err != nil {
+	if _, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+		DomainID: domA.ID,
+		Verified: true,
+	}); err != nil {
 		t.Fatalf("verify domA: %v", err)
 	}
 
@@ -292,12 +314,16 @@ func TestStoreDomainCacheSecurityAndReverifyFailure(t *testing.T) {
 	}
 
 	// 1. 已验证域名复检失败转为 failed：必须返回活跃短码列表并阻断 Update / BulkAction(enable) / Unban。
-	failedDom, activeCodes, err := store.UpdateDomainVerificationWithCodes(ctx, domA.ID, false, "DNS TXT record not found")
-	if err != nil || failedDom.Status != link.DomainStatusFailed {
-		t.Fatalf("UpdateDomainVerificationWithCodes(failed) = (%+v, %v, %v)", failedDom, activeCodes, err)
+	failedRes, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+		DomainID:  domA.ID,
+		Verified:  false,
+		LastError: "DNS TXT record not found",
+	})
+	if err != nil || failedRes.Domain.Status != link.DomainStatusFailed || !failedRes.WasVerified || !failedRes.Applied {
+		t.Fatalf("UpdateDomainVerification(failed) = (%+v, %v)", failedRes, err)
 	}
-	if len(activeCodes) != 2 || !slices.Contains(activeCodes, "promo") || !slices.Contains(activeCodes, "sale") {
-		t.Fatalf("activeCodes on verified->failed = %v, want [promo sale]", activeCodes)
+	if len(failedRes.ActiveCodes) != 2 || !slices.Contains(failedRes.ActiveCodes, "promo") || !slices.Contains(failedRes.ActiveCodes, "sale") {
+		t.Fatalf("activeCodes on verified->failed = %v, want [promo sale]", failedRes.ActiveCodes)
 	}
 
 	newURL := "https://a.example/updated"
@@ -314,15 +340,23 @@ func TestStoreDomainCacheSecurityAndReverifyFailure(t *testing.T) {
 		t.Fatalf("Unban on failed domain = %v, want ErrDomainNotVerified", err)
 	}
 
-	// 2. Tenant A 强制删除域名（promo 入回收站），Tenant B 重新绑定并验证 brand.example.com。
-	if _, _, err := store.DeleteDomain(ctx, tenantA, domA.ID, true); err != nil {
+	// 2. Tenant A 强制删除已降级为 failed 的域名（promo 入回收站，但因删除前非 verified 返回 WasVerified=false/AffectedCodes=nil），
+	// Tenant B 重新绑定并验证 brand.example.com。
+	delARes, err := store.DeleteDomain(ctx, tenantA, domA.ID, true)
+	if err != nil {
 		t.Fatalf("DeleteDomain A force: %v", err)
+	}
+	if delARes.Host != "brand.example.com" || delARes.WasVerified || len(delARes.AffectedCodes) != 0 {
+		t.Fatalf("DeleteDomain A (failed) = %+v, want Host=brand.example.com WasVerified=false AffectedCodes=nil", delARes)
 	}
 	domB, err := store.CreateDomain(ctx, tenantB, "brand.example.com", nil, 10)
 	if err != nil {
 		t.Fatalf("CreateDomain B: %v", err)
 	}
-	if _, err := store.UpdateDomainVerification(ctx, domB.ID, true, ""); err != nil {
+	if _, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+		DomainID: domB.ID,
+		Verified: true,
+	}); err != nil {
 		t.Fatalf("verify domB: %v", err)
 	}
 	lB := &link.Link{DomainID: &domB.ID, Code: "promo", URL: "https://b.example/promo", TenantID: tenantB}
@@ -350,20 +384,24 @@ func TestStoreDomainCacheSecurityAndReverifyFailure(t *testing.T) {
 		t.Fatalf("BanIfURL on deleted domain returned DomainID=%v DomainHost=%q, want (%d, \"\")", bannedA.DomainID, bannedA.DomainHost, domA.ID)
 	}
 
-	// Tenant A 彻底删除已删域名下的回收站短链时，必须允许删库但返回 cacheable=false 且 host=""。
+	// Tenant B 彻底删除已删域名下的回收站短链时，必须允许删库但返回 Cacheable=false 且 Target.Host=""。
 	l3 := &link.Link{DomainID: &domB.ID, Code: "purge-me", URL: "https://b.example/purge", TenantID: tenantB}
 	if err := store.Create(ctx, l3); err != nil {
 		t.Fatalf("Create B purge-me: %v", err)
 	}
-	if _, _, err := store.DeleteDomain(ctx, tenantB, domB.ID, true); err != nil {
+	delBRes, err := store.DeleteDomain(ctx, tenantB, domB.ID, true)
+	if err != nil {
 		t.Fatalf("DeleteDomain B force: %v", err)
 	}
-	target, cacheable, err := store.PermanentDeleteWithCacheTarget(ctx, tenantB, "purge-me", nil)
-	if err != nil {
-		t.Fatalf("PermanentDeleteWithCacheTarget on deleted domain: %v", err)
+	if delBRes.Host != "brand.example.com" || !delBRes.WasVerified || !slices.Contains(delBRes.AffectedCodes, "purge-me") {
+		t.Fatalf("DeleteDomain B (verified) = %+v, want WasVerified=true containing purge-me", delBRes)
 	}
-	if cacheable || target.Host != "" {
-		t.Fatalf("PermanentDeleteWithCacheTarget on deleted domain = (%+v, cacheable=%v), want (Host:\"\", false)", target, cacheable)
+	permRes, err := store.PermanentDelete(ctx, tenantB, "purge-me", nil)
+	if err != nil {
+		t.Fatalf("PermanentDelete on deleted domain: %v", err)
+	}
+	if permRes.Cacheable || permRes.Target.Host != "" {
+		t.Fatalf("PermanentDelete on deleted domain = %+v, want (Target.Host:\"\", Cacheable:false)", permRes)
 	}
 }
 
@@ -375,7 +413,10 @@ func TestStoreCrossDomainActiveVsTrashedDisambiguationAndUnbanDeletedTenant(t *t
 	if err != nil {
 		t.Fatalf("CreateDomain: %v", err)
 	}
-	if _, err := store.UpdateDomainVerification(ctx, dom.ID, true, ""); err != nil {
+	if _, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+		DomainID: dom.ID,
+		Verified: true,
+	}); err != nil {
 		t.Fatalf("verify domain: %v", err)
 	}
 
@@ -433,9 +474,14 @@ func TestStoreCrossDomainActiveVsTrashedDisambiguationAndUnbanDeletedTenant(t *t
 			t.Fatalf("bump updated_at: %v", err)
 		}
 	}
-	gotDom, _, applied, err := store.UpdateDomainVerificationIfUnchanged(ctx, pendingDom.ID, staleUpdatedAt, false, "stale dns timeout")
-	if err != nil || applied || gotDom.Status != link.DomainStatusPending {
-		t.Fatalf("UpdateDomainVerificationIfUnchanged stale = (dom=%+v applied=%v err=%v), want applied=false status=pending", gotDom, applied, err)
+	staleRes, err := store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+		DomainID:          pendingDom.ID,
+		ExpectedUpdatedAt: staleUpdatedAt,
+		Verified:          false,
+		LastError:         "stale dns timeout",
+	})
+	if err != nil || staleRes.Applied || staleRes.Domain.Status != link.DomainStatusPending {
+		t.Fatalf("UpdateDomainVerification stale = (res=%+v err=%v), want Applied=false status=pending", staleRes, err)
 	}
 
 	// 验证已软删（解散）租户下的封禁短链禁止 Unban，防止重新回填正缓存恢复跳转。

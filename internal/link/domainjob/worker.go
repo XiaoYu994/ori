@@ -27,23 +27,11 @@ type TXTResolver interface {
 // DomainVerifyStore 定义 domain.verify 后台处理器需要的存储读写能力。
 type DomainVerifyStore interface {
 	GetDomainForVerify(ctx context.Context, domainID int64) (*link.Domain, error)
-	UpdateDomainVerification(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, error)
+	UpdateDomainVerification(ctx context.Context, p link.DomainVerificationParams) (link.DomainVerificationResult, error)
 }
 
-// DomainCacheInvalidator 在域名校验状态落库后失效跳转端的域名验证缓存（nil 时跳过）。
+// DomainCacheInvalidator 在域名校验状态落库后更新或失效跳转端的域名验证缓存（nil 时跳过）。
 type DomainCacheInvalidator interface {
-	InvalidateDomain(ctx context.Context, host string, activeCodes []string)
-}
-
-type domainVerifyAffectedCodesStore interface {
-	UpdateDomainVerificationWithCodes(ctx context.Context, domainID int64, verified bool, errMsg string) (*link.Domain, []string, error)
-}
-
-type domainVerifyGuardedStore interface {
-	UpdateDomainVerificationIfUnchanged(ctx context.Context, domainID int64, expectedUpdatedAt time.Time, verified bool, errMsg string) (*link.Domain, []string, bool, error)
-}
-
-type domainVerifiedCacheSetter interface {
 	SetDomainVerified(ctx context.Context, host string, verified bool, activeCodes []string)
 }
 
@@ -107,13 +95,17 @@ func NewHandler(opts Options) job.Handler {
 		cancel()
 
 		if lookupErr == nil && containsExactToken(records, dom.VerificationToken) {
-			updated, updErr := opts.Store.UpdateDomainVerification(ctx, dom.ID, true, "")
+			res, updErr := opts.Store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+				DomainID: dom.ID,
+				Verified: true,
+			})
 			if updErr != nil {
 				if errors.Is(updErr, link.ErrDomainNotFound) {
 					return job.Skip("domain deleted during verify")
 				}
 				return updErr
 			}
+			updated := res.Domain
 			// 若同一 host 已被其他组织抢先完成验证，落库已自动转为 failed；切勿清掉其他已验证组织的域名缓存。
 			if updated.Status != link.DomainStatusVerified {
 				publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerifyFailed, "domain verification failed: "+updated.Host, map[string]any{
@@ -125,11 +117,7 @@ func NewHandler(opts Options) job.Handler {
 				return nil
 			}
 			if opts.Cache != nil {
-				if setter, ok := opts.Cache.(domainVerifiedCacheSetter); ok {
-					setter.SetDomainVerified(ctx, updated.Host, true, nil)
-				} else {
-					opts.Cache.InvalidateDomain(ctx, updated.Host, nil)
-				}
+				opts.Cache.SetDomainVerified(ctx, updated.Host, true, nil)
 			}
 			publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerified, "domain verified: "+updated.Host, map[string]any{
 				"host":   updated.Host,
@@ -149,30 +137,26 @@ func NewHandler(opts Options) job.Handler {
 			return errors.New(reason)
 		}
 
-		var (
-			updated     *link.Domain
-			activeCodes []string
-			applied     = true
-			updErr      error
-		)
-		if guardedStore, ok := opts.Store.(domainVerifyGuardedStore); ok {
-			updated, activeCodes, applied, updErr = guardedStore.UpdateDomainVerificationIfUnchanged(ctx, dom.ID, dom.UpdatedAt, false, reason)
-		} else if codeStore, ok := opts.Store.(domainVerifyAffectedCodesStore); ok {
-			updated, activeCodes, updErr = codeStore.UpdateDomainVerificationWithCodes(ctx, dom.ID, false, reason)
-		} else {
-			updated, updErr = opts.Store.UpdateDomainVerification(ctx, dom.ID, false, reason)
-		}
+		res, updErr := opts.Store.UpdateDomainVerification(ctx, link.DomainVerificationParams{
+			DomainID:          dom.ID,
+			ExpectedUpdatedAt: dom.UpdatedAt,
+			Verified:          false,
+			LastError:         reason,
+		})
 		if updErr != nil {
 			if errors.Is(updErr, link.ErrDomainNotFound) {
 				return job.Skip("domain deleted during verify")
 			}
 			return updErr
 		}
-		if !applied {
+		if !res.Applied {
 			return job.Skip("domain verification superseded by newer state")
 		}
-		if opts.Cache != nil {
-			opts.Cache.InvalidateDomain(ctx, updated.Host, activeCodes)
+		updated := res.Domain
+		// 仅在 verified -> failed 降级时失效全局域名与关联短链缓存，
+		// 防止未验证/已失败域名重试耗尽误将其他租户已验证的同名主机覆写为 "0" 负缓存。
+		if opts.Cache != nil && res.WasVerified {
+			opts.Cache.SetDomainVerified(ctx, updated.Host, false, res.ActiveCodes)
 		}
 		publishDomainEvent(ctx, logger, opts.Events, updated, events.EventDomainVerifyFailed, "domain verification failed: "+updated.Host, map[string]any{
 			"host":   updated.Host,

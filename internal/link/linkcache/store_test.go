@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -40,9 +41,9 @@ type fakeStore struct {
 	isVerifiedDomain func(ctx context.Context, host string) (bool, error)
 	create           func(l *link.Link) error
 	update           func(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
-	deleteFn         func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	deleteFn         func(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	restore          func(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
-	permanentDelete  func(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	permanentDelete  func(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	ban              func(ctx context.Context, host, code string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 	banIfURL         func(ctx context.Context, linkID int64, expectedURL string, reason link.BanReason, source link.BanSource) (*link.Link, error)
 	unban            func(ctx context.Context, host, code string) (*link.Link, error)
@@ -88,12 +89,12 @@ func (f *fakeStore) Update(ctx context.Context, tenantID int64, code string, dom
 	return nil, link.ErrNotFound
 }
 
-func (f *fakeStore) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+func (f *fakeStore) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	f.deletes.Add(1)
 	if f.deleteFn != nil {
 		return f.deleteFn(ctx, tenantID, code, domainID)
 	}
-	return "", nil
+	return link.DeleteResult{Target: link.CacheTarget{Code: code}, Cacheable: true}, nil
 }
 
 func (f *fakeStore) Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error) {
@@ -104,12 +105,12 @@ func (f *fakeStore) Restore(ctx context.Context, tenantID int64, code string, do
 	return nil, link.ErrNotFound
 }
 
-func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+func (f *fakeStore) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	f.permDeletes.Add(1)
 	if f.permanentDelete != nil {
 		return f.permanentDelete(ctx, tenantID, code, domainID)
 	}
-	return "", link.ErrNotFound
+	return link.DeleteResult{}, link.ErrNotFound
 }
 
 func (f *fakeStore) BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
@@ -273,55 +274,56 @@ func TestStoreGetByCodeNegativeCache(t *testing.T) {
 }
 
 func TestStoreGetByCodeSingleflight(t *testing.T) {
-	rdb := newTestRedis(t)
-	code := newTestCode(t)
-	cleanupTestKey(t, rdb, code)
+	synctest.Test(t, func(t *testing.T) {
+		rdb := newMemoryRedisClient(&memoryRedisHook{data: make(map[string]string)})
+		defer func() { _ = rdb.Close() }()
+		code := "sf000001"
 
-	want := &link.Link{ID: 7, Code: code, URL: "https://example.com/7"}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var enteredOnce sync.Once
-	next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
-		enteredOnce.Do(func() { close(entered) })
-		<-release
-		return want, nil
-	}}
-	s := newTestStore(t, next, rdb)
-	ctx := context.Background()
+		want := &link.Link{ID: 7, Code: code, URL: "https://example.com/7"}
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enteredOnce sync.Once
+		next := &fakeStore{get: func(context.Context, string, string) (*link.Link, error) {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+			return want, nil
+		}}
+		s := newTestStore(t, next, rdb)
+		ctx := context.Background()
 
-	const goroutines = 20
-	var wg sync.WaitGroup
-	errs := make(chan error, goroutines)
-	start := make(chan struct{})
-	for range goroutines {
-		wg.Go(func() {
-			<-start
-			got, err := s.GetByHostCode(ctx, "", code)
-			if err != nil {
-				errs <- err
-				return
-			}
-			if got.ID != want.ID {
-				errs <- fmt.Errorf("ID = %d, want %d", got.ID, want.ID)
-			}
-		})
-	}
+		const goroutines = 20
+		var wg sync.WaitGroup
+		errs := make(chan error, goroutines)
+		start := make(chan struct{})
+		for range goroutines {
+			wg.Go(func() {
+				<-start
+				got, err := s.GetByHostCode(ctx, "", code)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if got.ID != want.ID {
+					errs <- fmt.Errorf("ID = %d, want %d", got.ID, want.ID)
+				}
+			})
+		}
 
-	close(start)
-	<-entered
-	// 领头的请求卡在回源里，等其余 goroutine 走到 singleflight 再放行，
-	// 让它们和领头请求重叠，验证只回源一次。
-	time.Sleep(200 * time.Millisecond)
-	close(release)
-	wg.Wait()
-	close(errs)
+		close(start)
+		<-entered
+		// 领头请求卡在回源里，synctest.Wait 确保其余 19 个 goroutine 确定进入 singleflight 后再放行。
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+		close(errs)
 
-	for err := range errs {
-		t.Error(err)
-	}
-	if n := next.calls.Load(); n != 1 {
-		t.Errorf("store calls = %d, want 1", n)
-	}
+		for err := range errs {
+			t.Error(err)
+		}
+		if n := next.calls.Load(); n != 1 {
+			t.Errorf("store calls = %d, want 1", n)
+		}
+	})
 }
 
 func TestDoTyped(t *testing.T) {
@@ -376,62 +378,64 @@ func TestDoTyped(t *testing.T) {
 }
 
 func TestDoTypedShared(t *testing.T) {
-	var g singleflight.Group
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
+	synctest.Test(t, func(t *testing.T) {
+		var g singleflight.Group
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
 
-	fn := func() (*link.Link, error) {
-		once.Do(func() { close(started) })
-		<-release
-		return &link.Link{Code: "abc"}, nil
-	}
-
-	const goroutines = 8
-	type result struct {
-		shared bool
-		err    error
-	}
-	results := make(chan result, goroutines)
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for range goroutines {
-		wg.Go(func() {
-			<-start
-			got, err, shared := doTyped[*link.Link](context.Background(), &g, "k", fn)
-			if err != nil {
-				results <- result{err: err}
-				return
-			}
-			if got == nil || got.Code != "abc" {
-				results <- result{err: fmt.Errorf("link = %+v", got)}
-				return
-			}
-			results <- result{shared: shared}
-		})
-	}
-
-	close(start)
-	<-started
-	// 领头请求卡在 fn 里，等其余 goroutine 进入 Do 再放行。
-	time.Sleep(200 * time.Millisecond)
-	close(release)
-	wg.Wait()
-	close(results)
-
-	var sharedN int
-	for r := range results {
-		if r.err != nil {
-			t.Error(r.err)
-			continue
+		fn := func() (*link.Link, error) {
+			once.Do(func() { close(started) })
+			<-release
+			return &link.Link{Code: "abc"}, nil
 		}
-		if r.shared {
-			sharedN++
+
+		const goroutines = 8
+		type result struct {
+			shared bool
+			err    error
 		}
-	}
-	if sharedN == 0 {
-		t.Fatal("shared was never true")
-	}
+		results := make(chan result, goroutines)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range goroutines {
+			wg.Go(func() {
+				<-start
+				got, err, shared := doTyped[*link.Link](context.Background(), &g, "k", fn)
+				if err != nil {
+					results <- result{err: err}
+					return
+				}
+				if got == nil || got.Code != "abc" {
+					results <- result{err: fmt.Errorf("link = %+v", got)}
+					return
+				}
+				results <- result{shared: shared}
+			})
+		}
+
+		close(start)
+		<-started
+		// 领头请求卡在 fn 里，synctest.Wait 确保其余 goroutine 确定进入 Do 后再放行。
+		synctest.Wait()
+		close(release)
+		wg.Wait()
+		close(results)
+
+		var sharedN int
+		for r := range results {
+			if r.err != nil {
+				t.Error(r.err)
+				continue
+			}
+			if r.shared {
+				sharedN++
+			}
+		}
+		if sharedN == 0 {
+			t.Fatal("shared was never true")
+		}
+	})
 }
 
 func TestStoreGetByCodeFallsBackWhenRedisFails(t *testing.T) {

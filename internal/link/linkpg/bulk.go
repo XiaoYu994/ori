@@ -170,6 +170,7 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 				res.Failed = append(res.Failed, link.BulkActionFailure{Code: code, Err: link.ErrNotFound})
 				continue
 			}
+			auditHost := cur.DomainHost
 			if cur.DomainID != nil {
 				domState, locked := lockedDomains[*cur.DomainID]
 				if req.Action == link.BulkActionRestore || req.Action == link.BulkActionEnable {
@@ -183,15 +184,24 @@ func (s *Store) BulkAction(ctx context.Context, tenantID int64, req link.BulkAct
 					}
 				}
 				if locked {
+					// 保留未删域名主机供审计记录使用，同时仅对 verified 域名保留 cur.DomainHost 供缓存定位。
+					if !domState.deleted && domState.host != "" {
+						auditHost = domState.host
+					} else {
+						auditHost = ""
+					}
 					if host, ok := domState.cacheHost(); ok {
 						cur.DomainHost = host
 					} else {
 						cur.DomainHost = ""
 					}
+				} else {
+					auditHost = ""
+					cur.DomainHost = ""
 				}
 			}
 
-			updated, itemFailErr, execErr := s.applyBulkItemTx(ctx, tx, tenantID, req.Action, cur, normTagIDs, existingTagSets[cur.ID])
+			updated, itemFailErr, execErr := s.applyBulkItemTx(ctx, tx, tenantID, req.Action, cur, auditHost, normTagIDs, existingTagSets[cur.ID])
 			if execErr != nil {
 				return execErr
 			}
@@ -421,6 +431,7 @@ func (s *Store) applyBulkItemTx(
 	tenantID int64,
 	action link.BulkAction,
 	cur link.Link,
+	auditHost string,
 	normTagIDs []int64,
 	existingTags map[int64]struct{},
 ) (updated link.Link, itemErr error, txErr error) {
@@ -431,6 +442,10 @@ func (s *Store) applyBulkItemTx(
 		if err != nil {
 			return link.Link{}, nil, fmt.Errorf("bulk link action (%s %s): %w", action, cur.Code, err)
 		}
+		// 仅保留已通过 domState.cacheHost() 鉴权的已验证主机名，防止 failed 域名的 BulkActionDisable 污染他租户接管后的缓存。
+		if cur.DomainID != nil {
+			rowLink.DomainHost = cur.DomainHost
+		}
 		auditMeta := map[string]any{
 			"link_id":  rowLink.ID,
 			"fields":   []string{"disabled"},
@@ -440,8 +455,8 @@ func (s *Store) applyBulkItemTx(
 		}
 		if rowLink.DomainID != nil {
 			auditMeta["domain_id"] = *rowLink.DomainID
-			if rowLink.DomainHost != "" {
-				auditMeta["host"] = rowLink.DomainHost
+			if auditHost != "" {
+				auditMeta["host"] = auditHost
 			}
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkUpdate, audit.TargetLink, cur.Code, auditMeta); err != nil {
@@ -471,8 +486,8 @@ func (s *Store) applyBulkItemTx(
 		}
 		if cur.DomainID != nil {
 			auditMeta["domain_id"] = *cur.DomainID
-			if cur.DomainHost != "" {
-				auditMeta["host"] = cur.DomainHost
+			if auditHost != "" {
+				auditMeta["host"] = auditHost
 			}
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkDelete, audit.TargetLink, cur.Code, auditMeta); err != nil {
@@ -534,8 +549,8 @@ func (s *Store) applyBulkItemTx(
 		}
 		if cur.DomainID != nil {
 			auditMeta["domain_id"] = *cur.DomainID
-			if cur.DomainHost != "" {
-				auditMeta["host"] = cur.DomainHost
+			if auditHost != "" {
+				auditMeta["host"] = auditHost
 			}
 		}
 		if err := insertAuditLogTx(ctx, tx, tenantID, 0, audit.ActionLinkPurge, audit.TargetLink, cur.Code, auditMeta); err != nil {

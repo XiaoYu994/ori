@@ -227,14 +227,14 @@ func (c *contractLinkStore) Update(ctx context.Context, tenantID int64, code str
 	}
 	return nil, link.ErrNotFound
 }
-func (c *contractLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
-	return "", link.ErrNotFound
+func (c *contractLinkStore) Delete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, link.ErrNotFound
 }
 func (c *contractLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (c *contractLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
-	return "", link.ErrNotFound
+func (c *contractLinkStore) PermanentDelete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, link.ErrNotFound
 }
 func (c *contractLinkStore) BulkAction(_ context.Context, _ int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {
 	return &link.BulkActionResult{
@@ -349,14 +349,14 @@ func (c *contractDomainStore) RequestDomainVerify(_ context.Context, tenantID, d
 	}, nil
 }
 
-func (c *contractDomainStore) DeleteDomain(_ context.Context, _ int64, domainID int64, force bool) (string, []string, error) {
+func (c *contractDomainStore) DeleteDomain(_ context.Context, _ int64, domainID int64, force bool) (link.DeleteDomainResult, error) {
 	if domainID == 2 && !force {
-		return "", nil, link.ErrDomainInUse
+		return link.DeleteDomainResult{}, link.ErrDomainInUse
 	}
 	if domainID == 1 || domainID == 2 {
-		return "go.example.com", nil, nil
+		return link.DeleteDomainResult{Host: "go.example.com", WasVerified: true}, nil
 	}
-	return "", nil, link.ErrDomainNotFound
+	return link.DeleteDomainResult{}, link.ErrDomainNotFound
 }
 
 type contractRedirectAuthMethod struct{ id string }

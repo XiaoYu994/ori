@@ -68,7 +68,7 @@ func GenerateCode() (string, error) {
 		for {
 			if pos == len(buf) {
 				if _, err := rand.Read(buf); err != nil {
-					return "", fmt.Errorf("idgen: generate code: %w", err)
+					return "", fmt.Errorf("link: generate code: %w", err)
 				}
 				pos = 0
 			}

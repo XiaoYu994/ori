@@ -424,8 +424,8 @@ func TestAuditFailClosedMissingOrInvalidMeta(t *testing.T) {
 		{"RevokeAPIKey", func(ctx context.Context) error {
 			return identitypg.NewStore(store.db).RevokeAPIKey(ctx, issuedKey.Key.ID)
 		}},
-		{"RevokeAPIKeyForTenant", func(ctx context.Context) error {
-			return identitypg.NewStore(store.db).RevokeAPIKeyForTenant(ctx, tenantID, issuedKey.Key.ID)
+		{"RevokeOrgAPIKey", func(ctx context.Context) error {
+			return identitypg.NewStore(store.db).RevokeOrgAPIKey(ctx, tenantID, 1, issuedKey.Key.ID)
 		}},
 		{"CreateInvitation", func(ctx context.Context) error {
 			_, err := identitypg.NewStore(store.db).CreateInvitation(ctx, identitypg.CreateInvitationParams{

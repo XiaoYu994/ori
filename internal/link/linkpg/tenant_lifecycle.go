@@ -25,7 +25,7 @@ SET deleted_at = now(),
     updated_at = now()
 FROM locked
 WHERE d.id = locked.id
-RETURNING d.id, d.host`
+RETURNING d.id, d.host, d.status`
 
 	softDeleteTenantLinksSQL = `WITH locked AS (
     SELECT id
@@ -148,11 +148,17 @@ func softDeleteTenantDomainsTx(ctx context.Context, tx *sql.Tx, tenantID int64) 
 	)
 	for rows.Next() {
 		var (
-			id   int64
-			host string
+			id     int64
+			host   string
+			status string
 		)
-		if err := rows.Scan(&id, &host); err != nil {
+		if err := rows.Scan(&id, &host, &status); err != nil {
 			return nil, nil, fmt.Errorf("soft delete domains: %w", err)
+		}
+		// 仅对删除前处于 verified 状态的域名触发全局域缓存与短链缓存失效，
+		// 防止解散含 pending/failed 域名的组织时误打瘫他租户已验证的同名品牌域。
+		if link.DomainStatus(status) != link.DomainStatusVerified {
+			continue
 		}
 		hosts = append(hosts, host)
 		if byID == nil {
@@ -189,7 +195,7 @@ func softDeleteTenantLinksTx(ctx context.Context, tx *sql.Tx, tenantID int64, ac
 			targets = append(targets, link.CacheTarget{Host: "", Code: code})
 			continue
 		}
-		// 仅对本事务刚刚软删的活跃域名写负缓存，历史已软删域名可能已被他租户重绑定，绝不污染全局缓存键。
+		// 仅对本事务刚刚软删的已验证域名写负缓存，未验证/失败或历史已软删域名可能已被他租户验证占用，绝不污染全局缓存键。
 		if host, ok := activeDomainHosts[domainCol.Int64]; ok {
 			targets = append(targets, link.CacheTarget{Host: host, Code: code})
 		}

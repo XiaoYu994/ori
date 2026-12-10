@@ -48,14 +48,14 @@ func (s *spySandboxLinkStore) Update(_ context.Context, tenantID int64, code str
 	}
 	return &link.AdminLink{Link: link.Link{ID: 101, TenantID: tenantID, Code: code, URL: rawURL, Version: 2}}, nil
 }
-func (s *spySandboxLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
-	return "", nil
+func (s *spySandboxLinkStore) Delete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, nil
 }
 func (s *spySandboxLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (s *spySandboxLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
-	return "", nil
+func (s *spySandboxLinkStore) PermanentDelete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, nil
 }
 func (s *spySandboxLinkStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
 	return &link.BulkActionResult{}, nil
@@ -65,11 +65,6 @@ type spySandboxTitleFetcher struct {
 	calls           atomic.Int32
 	redirectToURL   string
 	fetchedRedirect atomic.Int32
-}
-
-func (f *spySandboxTitleFetcher) FetchTitle(context.Context, string) (string, error) {
-	f.calls.Add(1)
-	return "Go Documentation", nil
 }
 
 func (f *spySandboxTitleFetcher) FetchTitleWithCheck(_ context.Context, rawURL string, checkURL func(*url.URL) error) (string, error) {
@@ -101,8 +96,8 @@ func (s *spySandboxDomainStore) CreateDomain(_ context.Context, tenantID int64, 
 func (s *spySandboxDomainStore) RequestDomainVerify(context.Context, int64, int64) (*link.Domain, error) {
 	return nil, link.ErrDomainNotFound
 }
-func (s *spySandboxDomainStore) DeleteDomain(context.Context, int64, int64, bool) (string, []string, error) {
-	return "", nil, link.ErrDomainNotFound
+func (s *spySandboxDomainStore) DeleteDomain(context.Context, int64, int64, bool) (link.DeleteDomainResult, error) {
+	return link.DeleteDomainResult{}, link.ErrDomainNotFound
 }
 
 type sandboxKeyAuth struct {

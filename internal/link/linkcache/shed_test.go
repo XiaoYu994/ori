@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -17,69 +18,71 @@ import (
 )
 
 func TestStoreGetByCodeSingleflightSurvivesLeaderCancel(t *testing.T) {
-	rdb := newTestRedis(t)
-	code := newTestCode(t)
-	cleanupTestKey(t, rdb, code)
+	synctest.Test(t, func(t *testing.T) {
+		rdb := newMemoryRedisClient(&memoryRedisHook{data: make(map[string]string)})
+		defer func() { _ = rdb.Close() }()
+		code := "sfleader1"
 
-	want := &link.Link{ID: 8, Code: code, URL: "https://example.com/8"}
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	var enteredOnce sync.Once
-	next := &fakeStore{get: func(ctx context.Context, _, _ string) (*link.Link, error) {
-		enteredOnce.Do(func() { close(entered) })
+		want := &link.Link{ID: 8, Code: code, URL: "https://example.com/8"}
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enteredOnce sync.Once
+		next := &fakeStore{get: func(ctx context.Context, _, _ string) (*link.Link, error) {
+			enteredOnce.Do(func() { close(entered) })
+			select {
+			case <-release:
+				return want, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}}
+		s := newTestStore(t, next, rdb)
+
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		defer cancelLeader()
+
+		type result struct {
+			l   *link.Link
+			err error
+		}
+		leaderCh := make(chan result, 1)
+		go func() {
+			l, err := s.GetByHostCode(leaderCtx, "", code)
+			leaderCh <- result{l: l, err: err}
+		}()
+		<-entered
+
+		waiterCh := make(chan result, 1)
+		go func() {
+			l, err := s.GetByHostCode(context.Background(), "", code)
+			waiterCh <- result{l: l, err: err}
+		}()
+		// synctest.Wait 确保等待者确定进入 singleflight 后，再模拟领头请求断开。
+		synctest.Wait()
+		cancelLeader()
+		// 领头请求 ctx 取消后立刻从 singleflight.DoChan 脱身返回 context.Canceled，
+		// 后台回源仍继续等待 release，以便共享的 waiter 成功拿到结果。
 		select {
-		case <-release:
-			return want, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case got := <-leaderCh:
+			if !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("leader GetByCode err = %v, want context.Canceled", got.err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("leader GetByCode did not unblock on ctx cancel")
 		}
-	}}
-	s := newTestStore(t, next, rdb)
+		close(release)
 
-	leaderCtx, cancelLeader := context.WithCancel(context.Background())
-	defer cancelLeader()
-
-	type result struct {
-		l   *link.Link
-		err error
-	}
-	leaderCh := make(chan result, 1)
-	go func() {
-		l, err := s.GetByHostCode(leaderCtx, "", code)
-		leaderCh <- result{l: l, err: err}
-	}()
-	<-entered
-
-	waiterCh := make(chan result, 1)
-	go func() {
-		l, err := s.GetByHostCode(context.Background(), "", code)
-		waiterCh <- result{l: l, err: err}
-	}()
-	// 让等待者进入 singleflight，再模拟领头请求断开。
-	time.Sleep(100 * time.Millisecond)
-	cancelLeader()
-	// 领头请求 ctx 取消后立刻从 singleflight.DoChan 脱身返回 context.Canceled，
-	// 后台回源仍继续等待 release，以便共享的 waiter 成功拿到结果。
-	select {
-	case got := <-leaderCh:
-		if !errors.Is(got.err, context.Canceled) {
-			t.Fatalf("leader GetByCode err = %v, want context.Canceled", got.err)
+		waiter := <-waiterCh
+		if waiter.err != nil {
+			t.Fatalf("waiter GetByCode: %v", waiter.err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("leader GetByCode did not unblock on ctx cancel")
-	}
-	close(release)
-
-	waiter := <-waiterCh
-	if waiter.err != nil {
-		t.Fatalf("waiter GetByCode: %v", waiter.err)
-	}
-	if waiter.l.ID != want.ID {
-		t.Errorf("waiter ID = %d, want %d", waiter.l.ID, want.ID)
-	}
-	if n := next.calls.Load(); n != 1 {
-		t.Errorf("store calls = %d, want 1", n)
-	}
+		if waiter.l.ID != want.ID {
+			t.Errorf("waiter ID = %d, want %d", waiter.l.ID, want.ID)
+		}
+		if n := next.calls.Load(); n != 1 {
+			t.Errorf("store calls = %d, want 1", n)
+		}
+	})
 }
 
 /*

@@ -188,16 +188,16 @@ func (s *memAdminLinkStore) Update(_ context.Context, tenantID int64, code strin
 	return nil, link.ErrNotFound
 }
 
-func (s *memAdminLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
-	return "", link.ErrNotFound
+func (s *memAdminLinkStore) Delete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, link.ErrNotFound
 }
 
 func (s *memAdminLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
 
-func (s *memAdminLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
-	return "", link.ErrNotFound
+func (s *memAdminLinkStore) PermanentDelete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, link.ErrNotFound
 }
 
 func (s *memAdminLinkStore) BulkAction(_ context.Context, _ int64, req link.BulkActionRequest) (*link.BulkActionResult, error) {

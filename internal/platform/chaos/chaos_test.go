@@ -143,14 +143,14 @@ func (s *chaosLinkStore) GetForTenant(context.Context, int64, string, *int64) (*
 func (s *chaosLinkStore) Update(context.Context, int64, string, *int64, link.Update) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (s *chaosLinkStore) Delete(context.Context, int64, string, *int64) (string, error) {
-	return "", nil
+func (s *chaosLinkStore) Delete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, nil
 }
 func (s *chaosLinkStore) Restore(context.Context, int64, string, *int64) (*link.AdminLink, error) {
 	return nil, link.ErrNotFound
 }
-func (s *chaosLinkStore) PermanentDelete(context.Context, int64, string, *int64) (string, error) {
-	return "", link.ErrNotFound
+func (s *chaosLinkStore) PermanentDelete(context.Context, int64, string, *int64) (link.DeleteResult, error) {
+	return link.DeleteResult{}, link.ErrNotFound
 }
 func (s *chaosLinkStore) BulkAction(context.Context, int64, link.BulkActionRequest) (*link.BulkActionResult, error) {
 	return &link.BulkActionResult{}, nil

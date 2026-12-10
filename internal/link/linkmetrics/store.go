@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	storeTracerName = "ori/storemetrics"
+	storeTracerName = "ori/linkmetrics"
 
 	operationsMetricName = "ori_store_operations_total"
 	durationMetricName   = "ori_store_operation_duration_seconds"
@@ -82,9 +82,9 @@ type LinkAdmin interface {
 	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
 	GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
 	Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
-	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
-	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
@@ -210,34 +210,12 @@ func (s *Store) Update(ctx context.Context, tenantID int64, code string, domainI
 	return got, err
 }
 
-type cacheTargetDeleter interface {
-	DeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error)
-	PermanentDeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error)
-}
-
-func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+func (s *Store) Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	ctx, span := startSpan(ctx, operationDelete)
 	start := time.Now()
-	host, err := s.next.Delete(ctx, tenantID, code, domainID)
+	res, err := s.next.Delete(ctx, tenantID, code, domainID)
 	s.finish(span, operationDelete, err, time.Since(start))
-	return host, err
-}
-
-// DeleteWithCacheTarget 透传底层存储的精确缓存失效目标与可缓存标记，保持 delete 指标与 Span 口径一致。
-func (s *Store) DeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error) {
-	if d, ok := s.next.(cacheTargetDeleter); ok {
-		ctx, span := startSpan(ctx, operationDelete)
-		start := time.Now()
-		target, cacheable, err := d.DeleteWithCacheTarget(ctx, tenantID, code, domainID)
-		s.finish(span, operationDelete, err, time.Since(start))
-		return target, cacheable, err
-	}
-	host, err := s.Delete(ctx, tenantID, code, domainID)
-	if err != nil {
-		return link.CacheTarget{}, false, err
-	}
-	cacheable := domainID == nil || *domainID == 0 || host != ""
-	return link.CacheTarget{Host: host, Code: code}, cacheable, nil
+	return res, err
 }
 
 // Restore 统计并记录恢复软删除链接的耗时与结果。
@@ -250,29 +228,12 @@ func (s *Store) Restore(ctx context.Context, tenantID int64, code string, domain
 }
 
 // PermanentDelete 统计并记录永久删除链接的耗时与结果。
-func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error) {
+func (s *Store) PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error) {
 	ctx, span := startSpan(ctx, operationPermanentDelete)
 	start := time.Now()
-	host, err := s.next.PermanentDelete(ctx, tenantID, code, domainID)
+	res, err := s.next.PermanentDelete(ctx, tenantID, code, domainID)
 	s.finish(span, operationPermanentDelete, err, time.Since(start))
-	return host, err
-}
-
-// PermanentDeleteWithCacheTarget 透传底层存储的精确缓存失效目标与可缓存标记，保持 permanent_delete 指标与 Span 口径一致。
-func (s *Store) PermanentDeleteWithCacheTarget(ctx context.Context, tenantID int64, code string, domainID *int64) (link.CacheTarget, bool, error) {
-	if d, ok := s.next.(cacheTargetDeleter); ok {
-		ctx, span := startSpan(ctx, operationPermanentDelete)
-		start := time.Now()
-		target, cacheable, err := d.PermanentDeleteWithCacheTarget(ctx, tenantID, code, domainID)
-		s.finish(span, operationPermanentDelete, err, time.Since(start))
-		return target, cacheable, err
-	}
-	host, err := s.PermanentDelete(ctx, tenantID, code, domainID)
-	if err != nil {
-		return link.CacheTarget{}, false, err
-	}
-	cacheable := domainID == nil || *domainID == 0 || host != ""
-	return link.CacheTarget{Host: host, Code: code}, cacheable, nil
+	return res, err
 }
 
 // BulkAction 统计并记录批量短链操作的耗时与结果。

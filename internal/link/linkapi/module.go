@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 
 	"ori/internal/console"
 	"ori/internal/identity"
@@ -27,9 +28,9 @@ type LinkAdminStore interface {
 	List(ctx context.Context, opts link.ListOptions) ([]link.AdminLink, error)
 	GetForTenant(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
 	Update(ctx context.Context, tenantID int64, code string, domainID *int64, u link.Update) (*link.AdminLink, error)
-	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	Delete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	Restore(ctx context.Context, tenantID int64, code string, domainID *int64) (*link.AdminLink, error)
-	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (string, error)
+	PermanentDelete(ctx context.Context, tenantID int64, code string, domainID *int64) (link.DeleteResult, error)
 	BulkAction(ctx context.Context, tenantID int64, req link.BulkActionRequest) (*link.BulkActionResult, error)
 }
 
@@ -47,9 +48,10 @@ type TagStore interface {
 	DeleteTag(ctx context.Context, tenantID, tagID int64) error
 }
 
-// TitleFetcher 抽象安全抓取目标网页标题的能力，避免 linkapi 直接依赖出站网络与 SSRF 实现。
+// TitleFetcher 抽象安全抓取目标网页标题的能力（含可选 3xx 重定向目标校验，如演示沙盒白名单），
+// 避免 linkapi 直接依赖出站网络与 SSRF 实现。
 type TitleFetcher interface {
-	FetchTitle(ctx context.Context, rawURL string) (string, error)
+	FetchTitleWithCheck(ctx context.Context, rawURL string, checkURL func(*url.URL) error) (string, error)
 }
 
 type linkHandler struct {

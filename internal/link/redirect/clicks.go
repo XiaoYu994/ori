@@ -13,6 +13,7 @@ import (
 
 	"ori/internal/analytics/click"
 	"ori/internal/link"
+	"ori/internal/platform/pgdb"
 )
 
 /*
@@ -149,59 +150,48 @@ func (s *Store) RecordClicks(ctx context.Context, clicks []click.Click) error {
 		return nil
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("record clicks: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if s.asyncCommit {
-		if _, err := tx.ExecContext(ctx, `SET LOCAL synchronous_commit = off`); err != nil {
-			return fmt.Errorf("record clicks: set async commit: %w", err)
+	return pgdb.WithTx(ctx, s.db, nil, func(tx *sql.Tx) error {
+		if s.asyncCommit {
+			if _, err := tx.ExecContext(ctx, `SET LOCAL synchronous_commit = off`); err != nil {
+				return fmt.Errorf("record clicks: set async commit: %w", err)
+			}
 		}
-	}
 
-	var dbNow time.Time
-	if err := tx.QueryRowContext(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
-		return fmt.Errorf("record clicks: db now: %w", err)
-	}
-	daily, hourly, dimensions, visitors, totals := aggregateClicks(clicks, dbNow.UTC())
-	if len(daily) == 0 {
-		return nil
-	}
+		var dbNow time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT now()`).Scan(&dbNow); err != nil {
+			return fmt.Errorf("record clicks: db now: %w", err)
+		}
+		daily, hourly, dimensions, visitors, totals := aggregateClicks(clicks, dbNow.UTC())
+		if len(daily) == 0 {
+			return nil
+		}
 
-	tenantByLink, err := lockLinks(ctx, tx, totals)
-	if err != nil {
-		return err
-	}
-	if len(tenantByLink) == 0 {
-		return nil
-	}
+		tenantByLink, err := lockLinks(ctx, tx, totals)
+		if err != nil {
+			return err
+		}
+		if len(tenantByLink) == 0 {
+			return nil
+		}
 
-	if err := insertDailyClicks(ctx, tx, daily, tenantByLink); err != nil {
-		return err
-	}
-	if err := insertHourlyClicks(ctx, tx, hourly, tenantByLink); err != nil {
-		return err
-	}
-	if err := insertDimensionClicks(ctx, tx, dimensions, tenantByLink); err != nil {
-		return err
-	}
-	newUV, err := insertVisitorClicks(ctx, tx, visitors, tenantByLink)
-	if err != nil {
-		return err
-	}
-	if err := addLinkClicks(ctx, tx, totals, newUV, tenantByLink); err != nil {
-		return err
-	}
-	if err := insertTenantDimensionClicks(ctx, tx, dimensions, tenantByLink); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("record clicks: %w", err)
-	}
-	return nil
+		if err := insertDailyClicks(ctx, tx, daily, tenantByLink); err != nil {
+			return err
+		}
+		if err := insertHourlyClicks(ctx, tx, hourly, tenantByLink); err != nil {
+			return err
+		}
+		if err := insertDimensionClicks(ctx, tx, dimensions, tenantByLink); err != nil {
+			return err
+		}
+		newUV, err := insertVisitorClicks(ctx, tx, visitors, tenantByLink)
+		if err != nil {
+			return err
+		}
+		if err := addLinkClicks(ctx, tx, totals, newUV, tenantByLink); err != nil {
+			return err
+		}
+		return insertTenantDimensionClicks(ctx, tx, dimensions, tenantByLink)
+	})
 }
 
 // aggregateClicks 在 Go 里按键去重聚合；Bot 只记总点击/bot_clicks 与 device=bot，不污染访客和人类分析维度。
