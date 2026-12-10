@@ -54,15 +54,19 @@ loki.source.docker "ori" {
 loki.process "ori_json" {
 	stage.json {
 		expressions = {
-			level      = "level",
-			env        = "env",
-			request_id = "request_id",
-			trace_id   = "trace_id",
-			tenant_id  = "tenant_id",
-			actor      = "actor",
-			job_id     = "job_id",
-			job_kind   = "job_kind",
-			err_code   = "err_code",
+			level             = "level",
+			env               = "env",
+			request_id        = "request_id",
+			client_request_id = "client_request_id",
+			trace_id          = "trace_id",
+			source_trace_id   = "source_trace_id",
+			tenant_id         = "tenant_id",
+			actor             = "actor",
+			action            = "action",
+			job_id            = "job_id",
+			job_kind          = "job_kind",
+			result            = "result",
+			err_code          = "err_code",
 		}
 	}
 
@@ -81,13 +85,17 @@ loki.process "ori_json" {
 
 	stage.structured_metadata {
 		values = {
-			request_id = "",
-			trace_id   = "",
-			tenant_id  = "",
-			actor      = "",
-			job_id     = "",
-			job_kind   = "",
-			err_code   = "",
+			request_id        = "",
+			client_request_id = "",
+			trace_id          = "",
+			source_trace_id   = "",
+			tenant_id         = "",
+			actor             = "",
+			action            = "",
+			job_id            = "",
+			job_kind          = "",
+			result            = "",
+			err_code          = "",
 		}
 	}
 

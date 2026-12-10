@@ -71,8 +71,9 @@
 
 - **配置优先级与密钥隔离**：遵循 **代码默认值 < 可选共享 YAML（`--config` 优先于 `ORI_CONFIG`） < 环境变量 < CLI Flag**；所有连接串与密钥严格 Env-only（YAML 开启 `KnownFields(true)` 拒绝未知或敏感字段）；可用 `console config dump` 脱敏核验生效值。
 - **Logs（`internal/platform/logx` + Alloy/Loki）**：
-  - 统一 `slog` 根与 `contextHandler` 自动去重注入 `request_id`/`client_request_id`/`tenant_id`/`actor`/`job_id`/`job_kind`/`trace_id`/`span_id`；HTTP 请求与后台任务分别通过 `RequestEvent` 与 `JobEvent` 在收尾时输出**唯一一条宽日志（Canonical Log Line）**，支持与 Trace 采样对齐及慢请求阈值过滤。
-  - **内存与脱敏硬约束**：`RequestEvent` 采用 `[2]slog.Attr` Small-Vector 控制堆尺寸，**严禁放入 `sync.Pool` 池化**；日志层内置键名 + 字符串值双层纵深脱敏（自动抹除 `orik_`/`oris_`/`orii_`/`whsec_` 令牌、`Bearer` 头、URL 密码及 `?key=` 等敏感查询参数）；高频故障循环统一用 `logx.Throttler` 节流。容器 JSON 日志由 Alloy 按 `ori.logs=true` 采集入 Loki。
+  - 统一 `slog` 根与 `contextHandler` 自动去重注入 `request_id`/`client_request_id`/`tenant_id`/`actor`/`job_id`/`job_kind`/`trace_id`/`span_id`；HTTP 与后台任务在收尾输出**唯一一条宽日志（Canonical Log Line）**，支持 Trace 采样对齐、慢请求阈值过滤与 `source_trace_id` 跨进程关联。
+  - **分级与归因约定**：`http.Server.ErrorLog` 固定为 `WARN` 防畸形扫描刷红 `ERROR`；慢 499 与头已提交后 `panic` 强制升 `WARN`（且入口 Span 标错）；鉴权 401/403/429、幂等重放、OAuth 浏览器 302 失败与跳转 404 均向宽事件补充低基数原因字段。
+  - **内存与脱敏硬约束**：`RequestEvent` 采用 `[2]slog.Attr` Small-Vector 控制堆尺寸，**严禁放入 `sync.Pool` 池化**；日志层内置键名 + 字符串值双层纵深脱敏，高频故障循环统一用 `logx.Throttler` 节流。容器 JSON 日志由 Alloy 按 `ori.logs=true` 采集入 Loki。
 - **Metrics、Alerting 与灾备拨测**：
   - **指标与告警**：各进程经自建 Prometheus Registry 暴露 `/metrics`（清单见 [api.md](../api.md)），配合 `deploy/alerts.yml` 29 条告警与 Alertmanager 飞书/邮件双路由（`feishu-relay.py` 强制 `Content-Length`、设读超时并安全关闭错误流）。
   - **备份恢复与拨测**：`backup-pg.sh` 支持 `--snapshot-only` 与按前缀时间戳精确裁剪；`restore-pg.sh` 用 PL/pgSQL 强断言迁移状态、17 张表 RLS 与 `ori_tenant` 探针；`uptime-probe.py` 启用系统根 CA 校验做异地拨测。

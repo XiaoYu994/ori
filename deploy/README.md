@@ -207,7 +207,7 @@
 ## Grafana 看板、集中日志查看与清单自检
 
 - **本地一键体验看板与日志**：运行 `make grafana`（配合 `make stack` 启动容器应用栈）后打开 `http://127.0.0.1:3000`，首页展示 **Ori Shortlink — Production Overview**（6 个分区、35 个面板，含依赖延迟拆解与 `node-exporter` 宿主机 CPU/内存/磁盘监控），右上角可直接切到 **Ori Shortlink — Logs Explorer** 看板。
-- **生产集中日志采集（Loki + Alloy）**：启用 `--profile observability` 时，`alloy` 自动发现带 `ori.logs=true` 标签的 Ori 容器（`redirector` / `console` / `worker` / `migrate` / `caddy`），解析 `stdout` JSON 日志并提取 `service`/`level`/`env` 低基数标签与 `request_id`/`trace_id`/`tenant_id`/`actor`/`job_id`/`err_code` 结构化元数据，推送到内网 `loki`（保留 `15` 天，按 `24h` 分块自动清理）。在 Grafana 的 **Logs Explorer** 或 **Explore → Loki** 可直接筛选，常用 LogQL 示例：
+- **生产集中日志采集（Loki + Alloy）**：启用 `--profile observability` 时，`alloy` 自动发现带 `ori.logs=true` 标签的 Ori 容器（`redirector` / `console` / `worker` / `migrate` / `caddy`），解析 `stdout` JSON 日志并提取 `service`/`level`/`env` 低基数标签与 `request_id`/`client_request_id`/`trace_id`/`source_trace_id`/`tenant_id`/`actor`/`action`/`job_id`/`job_kind`/`result`/`err_code` 结构化元数据，推送到内网 `loki`（保留 `15` 天，按 `24h` 分块自动清理）。在 Grafana 的 **Logs Explorer** 或 **Explore → Loki** 可直接筛选，常用 LogQL 示例：
   - 查某服务的错误日志：`{service="console", level="error"}`
   - 按响应头 `X-Request-Id` 或 `trace_id` 精确串联单次请求：`{service=~"redirector|console|worker"} | request_id="你的RequestID"`
   - 按 `tenant_id` 或关键词排查：`{service="console"} | tenant_id="1" |= "WEBHOOK"`

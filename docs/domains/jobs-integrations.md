@@ -29,8 +29,8 @@
 - **两段式短事务（零长连接占用）**：`FOR UPDATE SKIP LOCKED` 抢占任务后立即提交释放 DB 连接，耗时外部网络/磁盘 I/O 期间绝不持有连接池连接。
 - **按已注册 `kind` 白名单抢占**：`Store.Claim` 仅抢占当前 `Runner` 已注册的 `Kinds`，防止滚动发布期间旧 `worker` 将新类型任务误判为未知并打入 `dead`；已关闭特性的存量任务由 `disabledSkipHandler` 走 `job.Skip` 安全消化。
 - **单租户公平上限与槽位即时唤醒**：SQL 层通过递归松散索引扫描 + `LATERAL` 限制单租户在途任务数（`worker.max_per_tenant` 默认 `4`），防大户积压饿死他人；任意任务结束释放槽位时通过非阻塞 `slotFreed` 信号即时唤醒 `pollLoop`（DB 错误退避期除外），避免受并发上限截断后干等整个 `PollInterval`。
-- **Fencing Token（`lock_version`）与告警分流**：所有 `Complete`/`Retry`/`Dead`/`Defer` 回写强制核对 `jobs.lock_version` 防超租约后 ABA 覆盖；租约丢失记 `result="lease_lost"`（`WARN` 不触发故障告警），真实写库失败记 `result="commit_error"`（`ERROR`）。
-- **分批回收与周期任务停滞监控**：`Lease Reaper` 与 `done`（默认 `7d`）/`dead`（默认 `30d`）清理一律带 `LIMIT` 分批执行；周期任务同步暴露 `interval` 与 `last_success` 指标供动态判定停滞。
+- **Fencing Token（`lock_version`）与告警分流**：所有回写强制核对 `jobs.lock_version` 防 ABA 覆盖；租约丢失记 `lease_lost`（`WARN`），真实写库失败记 `commit_error`（`ERROR`），永久/耗尽重试进死信（`dead`）记 `ERROR`，任务宽日志同步输出 `source_trace_id` 关联上游请求。
+- **分批回收与周期任务停滞监控**：`Lease Reaper`（日志记录 `by_kind`、`dead` 与样本 `sample_job_ids`）与 `done`/`dead` 清理一律带 `LIMIT` 分批执行；周期任务同步暴露 `interval` 与 `last_success` 指标。
 
 ---
 

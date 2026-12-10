@@ -315,7 +315,7 @@
         "type": "loki",
         "uid": "${datasource}"
       },
-      "description": "点开任意日志行可查看 structured metadata（request_id、trace_id、tenant_id、actor、job_id、err_code）",
+      "description": "点开任意日志行可查看 structured metadata（request_id、client_request_id、trace_id、source_trace_id、tenant_id、actor、action、job_id、job_kind、result、err_code）",
       "gridPos": {
         "h": 18,
         "w": 24,
