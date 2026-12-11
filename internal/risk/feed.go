@@ -291,11 +291,12 @@ func (s *FeedStore) Refresh(ctx context.Context) (int64, error) {
 		)
 	}
 	s.snap.Store(next)
-	s.logger.InfoContext(ctx, "risk feed snapshot refreshed",
-		"sources_succeeded", succeeded,
-		"sources_total", len(s.sources),
-		"urls", len(next.urls),
-		"hosts", len(next.hosts),
+	// 汇总字段交由外层 periodic task completed 宽日志统一输出，避免每小时双打两条 INFO。
+	logx.AddJobAttrs(ctx,
+		slog.Int("sources_succeeded", succeeded),
+		slog.Int("sources_total", len(s.sources)),
+		slog.Int("urls", len(next.urls)),
+		slog.Int("hosts", len(next.hosts)),
 	)
 	return int64(total), nil
 }

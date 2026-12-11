@@ -952,6 +952,7 @@ func (r *Runner) periodicLoop(ctx context.Context, task PeriodicTask) {
 func (r *Runner) runPeriodicTask(ctx context.Context, task PeriodicTask) {
 	tctx, cancel := context.WithTimeout(ctx, DefaultPeriodicTimeout)
 	defer cancel()
+	tctx, jobEv := logx.WithJobEvent(tctx)
 
 	start := time.Now()
 	defer func() {
@@ -971,7 +972,12 @@ func (r *Runner) runPeriodicTask(ctx context.Context, task PeriodicTask) {
 			if task.Name != "" {
 				r.periodicRuns.WithLabelValues(task.Name, "error").Inc()
 			}
-			r.logger.Error("periodic task failed", "task", task.Name, "duration_ms", durMs, "err", err)
+			attrs := appendPeriodicExtraAttrs([]slog.Attr{
+				slog.String("task", task.Name),
+				slog.Float64("duration_ms", durMs),
+				slog.Any("err", err),
+			}, jobEv.Attrs())
+			r.logger.LogAttrs(tctx, slog.LevelError, "periodic task failed", attrs...)
 		}
 		return
 	}
@@ -980,6 +986,34 @@ func (r *Runner) runPeriodicTask(ctx context.Context, task PeriodicTask) {
 		r.periodicLastSuccess.WithLabelValues(task.Name).Set(float64(time.Now().Unix()))
 	}
 	if n > 0 {
-		r.logger.Info("periodic task completed", "task", task.Name, "affected", n, "duration_ms", durMs)
+		attrs := appendPeriodicExtraAttrs([]slog.Attr{
+			slog.String("task", task.Name),
+			slog.Int64("affected", n),
+			slog.Float64("duration_ms", durMs),
+		}, jobEv.Attrs())
+		r.logger.LogAttrs(tctx, slog.LevelInfo, "periodic task completed", attrs...)
+	}
+}
+
+func appendPeriodicExtraAttrs(base, extra []slog.Attr) []slog.Attr {
+	if len(extra) == 0 {
+		return base
+	}
+	attrs := make([]slog.Attr, len(base), len(base)+len(extra))
+	copy(attrs, base)
+	for _, a := range extra {
+		if !isReservedPeriodicLogKey(a.Key) {
+			attrs = append(attrs, a)
+		}
+	}
+	return attrs
+}
+
+func isReservedPeriodicLogKey(key string) bool {
+	switch key {
+	case "", "task", "affected", "duration_ms", "err", "panic", "stack":
+		return true
+	default:
+		return false
 	}
 }

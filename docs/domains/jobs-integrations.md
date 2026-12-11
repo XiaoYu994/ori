@@ -1,4 +1,4 @@
-<!-- last-reviewed: 2026-12-10 -->
+<!-- last-reviewed: 2026-12-11 -->
 
 # 后台任务、异步风控、Webhook、邮件与审计日志域
 
@@ -30,7 +30,7 @@
 - **按已注册 `kind` 白名单抢占**：`Store.Claim` 仅抢占当前 `Runner` 已注册的 `Kinds`，防止滚动发布期间旧 `worker` 将新类型任务误判为未知并打入 `dead`；已关闭特性的存量任务由 `disabledSkipHandler` 走 `job.Skip` 安全消化。
 - **单租户公平上限与槽位即时唤醒**：SQL 层通过递归松散索引扫描 + `LATERAL` 限制单租户在途任务数（`worker.max_per_tenant` 默认 `4`），防大户积压饿死他人；任意任务结束释放槽位时通过非阻塞 `slotFreed` 信号即时唤醒 `pollLoop`（DB 错误退避期除外），避免受并发上限截断后干等整个 `PollInterval`。
 - **Fencing Token（`lock_version`）与告警分流**：所有回写强制核对 `jobs.lock_version` 防 ABA 覆盖；租约丢失记 `lease_lost`（`WARN`），真实写库失败记 `commit_error`（`ERROR`），永久/耗尽重试进死信（`dead`）记 `ERROR`，任务宽日志同步输出 `source_trace_id` 关联上游请求。
-- **分批回收与周期任务停滞监控**：`Lease Reaper`（日志记录 `by_kind`、`dead` 与样本 `sample_job_ids`）与 `done`/`dead` 清理一律带 `LIMIT` 分批执行；周期任务同步暴露 `interval` 与 `last_success` 指标。
+- **分批回收与周期任务宽日志**：`Lease Reaper`（记录 `by_kind`、`dead` 与样本 `sample_job_ids`）与 `done`/`dead` 清理一律带 `LIMIT` 分批执行；周期任务同步挂载 `JobEvent` 汇总业务属性至单条 `periodic task completed`（并暴露 `interval` 与 `last_success` 指标）。
 
 ---
 

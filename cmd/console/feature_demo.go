@@ -13,6 +13,7 @@ import (
 	"ori/internal/link"
 	"ori/internal/link/linkcache"
 	"ori/internal/platform/job"
+	"ori/internal/platform/logx"
 )
 
 const demoRedisDeleteTimeout = 2 * time.Second
@@ -38,7 +39,6 @@ type demoWorkerModule struct {
 	webhookSecretKey  string
 	seed              func(context.Context, *sql.DB, demo.SeedOptions) (demo.SeedResult, error)
 	invalidateTargets func(context.Context, []link.CacheTarget)
-	logger            *slog.Logger
 }
 
 func (m demoWorkerModule) Name() string { return "demo" }
@@ -73,13 +73,10 @@ func (m demoWorkerModule) RegisterWorker(r WorkerRegistrar) error {
 				return 0, err
 			}
 			invalidate(ctx, res.DeletedTargets)
-			if m.logger != nil {
-				m.logger.InfoContext(ctx, "demo periodic reset completed",
-					"links", res.LinksSeeded,
-					"deleted_targets", len(res.DeletedTargets),
-					"reset_interval", m.resetInterval,
-				)
-			}
+			logx.AddJobAttrs(ctx,
+				slog.Int("deleted_targets", len(res.DeletedTargets)),
+				slog.String("reset_interval", m.resetInterval.String()),
+			)
 			return int64(res.LinksSeeded), nil
 		},
 	})

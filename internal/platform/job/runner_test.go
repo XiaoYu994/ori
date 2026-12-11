@@ -2127,3 +2127,56 @@ func (q *partialFailReapQueue) ReapExpired(context.Context, time.Duration, int) 
 	}
 	return nil, q.secondErr
 }
+
+func TestRunnerPeriodicTaskAttachesJobAttrsAndFiltersReservedKeys(t *testing.T) {
+	var buf bytes.Buffer
+	logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+	runner := New(newFakeQueue(), nil, logger, nil, Options{})
+
+	runner.runPeriodicTask(context.Background(), PeriodicTask{
+		Name:     "demo.reset",
+		Interval: 6 * time.Hour,
+		Run: func(ctx context.Context) (int64, error) {
+			logx.AddJobAttrs(ctx,
+				slog.Int("deleted_targets", 25),
+				slog.String("reset_interval", "6h0m0s"),
+				slog.String("task", "spoofed"),
+				slog.Int64("affected", 999),
+			)
+			return 25, nil
+		},
+	})
+
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 canonical periodic log, got %d:\n%s", len(lines), buf.String())
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(lines[0], &entry); err != nil {
+		t.Fatalf("decode periodic log: %v", err)
+	}
+	if entry["level"] != "INFO" || entry["msg"] != "periodic task completed" ||
+		entry["task"] != "demo.reset" || entry["affected"] != float64(25) ||
+		entry["deleted_targets"] != float64(25) || entry["reset_interval"] != "6h0m0s" {
+		t.Errorf("periodic log = %+v", entry)
+	}
+
+	buf.Reset()
+	runner.runPeriodicTask(context.Background(), PeriodicTask{
+		Name:     "feeds.refresh",
+		Interval: time.Hour,
+		Run: func(ctx context.Context) (int64, error) {
+			logx.AddJobAttrs(ctx, slog.Int("sources_total", 3))
+			return 0, errors.New("all sources failed")
+		},
+	})
+	var errEntry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &errEntry); err != nil {
+		t.Fatalf("decode periodic err log: %v", err)
+	}
+	if errEntry["level"] != "ERROR" || errEntry["msg"] != "periodic task failed" ||
+		errEntry["task"] != "feeds.refresh" || errEntry["sources_total"] != float64(3) ||
+		errEntry["err"] != "all sources failed" {
+		t.Errorf("periodic err log = %+v", errEntry)
+	}
+}

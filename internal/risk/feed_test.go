@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ori/internal/link"
+	"ori/internal/platform/logx"
 )
 
 func TestNormalizeFeedSources(t *testing.T) {
@@ -162,7 +163,37 @@ func TestFeedStoreRefreshLookupAndResilience(t *testing.T) {
 		t.Fatalf("cancelled Refresh made HTTP calls: urls=%d hosts=%d, want 0/0", urlCalls.Load(), hostCalls.Load())
 	}
 
-	// 2. 首次成功刷新并验证 URL / Host / 子域匹配与安全边界。
+	// 2. 首次成功刷新并验证 URL / Host / 子域匹配与安全边界，同时断言刷新摘要写入 JobEvent 而不重复打 INFO 日志。
+	logBuf.Reset()
+	infoStore, err := NewFeedStore(FeedStoreOptions{
+		Sources: []FeedSource{
+			{Name: "urls", URL: srv.URL + "/urls.txt?token=super-secret-token", Format: FeedFormatURL, Reason: link.BanReasonPhishing},
+			{Name: "hosts", URL: srv.URL + "/hosts.txt", Format: FeedFormatHost, Reason: link.BanReasonMalware},
+		},
+		Timeout:    2 * time.Second,
+		MaxEntries: 100,
+		HTTPClient: srv.Client(),
+		Logger:     slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})),
+	})
+	if err != nil {
+		t.Fatalf("NewFeedStore(info): %v", err)
+	}
+	evCtx, jobEv := logx.WithJobEvent(context.Background())
+	if _, err := infoStore.Refresh(evCtx); err != nil {
+		t.Fatalf("infoStore.Refresh: %v", err)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("successful Refresh must not emit duplicate INFO log, got: %s", logBuf.String())
+	}
+	gotAttrs := make(map[string]any, 4)
+	for _, a := range jobEv.Attrs() {
+		gotAttrs[a.Key] = a.Value.Any()
+	}
+	if gotAttrs["sources_succeeded"] != int64(2) || gotAttrs["sources_total"] != int64(2) ||
+		gotAttrs["urls"] != int64(2) || gotAttrs["hosts"] != int64(3) {
+		t.Errorf("Refresh JobEvent attrs = %+v, want sources_succeeded=2 sources_total=2 urls=2 hosts=3", gotAttrs)
+	}
+
 	n, err := store.Refresh(context.Background())
 	if err != nil {
 		t.Fatalf("Refresh: %v", err)

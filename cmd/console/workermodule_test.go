@@ -1035,7 +1035,8 @@ func TestDemoWorkerModule(t *testing.T) {
 	if len(enabled.periodic) != 1 || enabled.periodic[0].Name != "demo.reset" || enabled.periodic[0].Interval != 6*time.Hour {
 		t.Fatalf("enabled periodic = %+v, want single demo.reset (6h)", enabled.periodic)
 	}
-	n, err := enabled.periodic[0].Run(context.Background())
+	evCtx, jobEv := logx.WithJobEvent(context.Background())
+	n, err := enabled.periodic[0].Run(evCtx)
 	if err != nil {
 		t.Fatalf("demo.reset Run: %v", err)
 	}
@@ -1047,6 +1048,13 @@ func TestDemoWorkerModule(t *testing.T) {
 		!slices.Equal(invalidatedOut, wantTargets) {
 		t.Fatalf("demo.reset state: n=%d seedCalls=%d reset=%v key=%q invalidated=%+v",
 			n, seedCalls, gotReset, gotSecretKey, invalidatedOut)
+	}
+	gotAttrs := make(map[string]any, 2)
+	for _, a := range jobEv.Attrs() {
+		gotAttrs[a.Key] = a.Value.Any()
+	}
+	if gotAttrs["deleted_targets"] != int64(2) || gotAttrs["reset_interval"] != "6h0m0s" {
+		t.Fatalf("demo.reset JobEvent attrs = %+v, want deleted_targets=2 reset_interval=%q", gotAttrs, "6h0m0s")
 	}
 }
 

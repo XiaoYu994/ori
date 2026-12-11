@@ -314,7 +314,6 @@ func runWorker(cliOpts workerCLIOptions) error {
 			rdb:              rdb,
 			resetInterval:    cfg.DemoResetInterval,
 			webhookSecretKey: cfg.WebhookSecretKey,
-			logger:           logger,
 		},
 		domainVerifyWorkerModule{
 			store:  pgStore,
