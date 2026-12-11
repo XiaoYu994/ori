@@ -26,6 +26,8 @@ func (s *Server) handleTLSAsk(w http.ResponseWriter, r *http.Request) {
 
 	host, err := link.NormalizeHost(r.URL.Query().Get("domain"))
 	if err != nil {
+		// 公网裸 IP 或畸形 SNI 触发 Caddy on_demand_tls 属于常态预期拒绝，非慢请求降级为 DEBUG 防止刷屏 WARN。
+		logx.MarkExpectedClientError(r.Context())
 		httpx.WriteError(s.logger, r.Context(), w, http.StatusBadRequest, "INVALID_DOMAIN", "invalid domain")
 		return
 	}
@@ -42,6 +44,7 @@ func (s *Server) handleTLSAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !verified {
+		logx.MarkExpectedClientError(r.Context())
 		httpx.WriteError(s.logger, r.Context(), w, http.StatusForbidden, "DOMAIN_NOT_ALLOWED", "domain is not verified")
 		return
 	}

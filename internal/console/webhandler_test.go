@@ -183,3 +183,91 @@ func TestRequireSessionSetsAccessLogUserActor(t *testing.T) {
 		t.Fatalf("access log actor = %v, want %q", accessEntry["actor"], "user:42")
 	}
 }
+
+func TestWebSPAHandlerRejectsMissingStaticFilesAndQuietsScanner404(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>console</html>"), 0o600); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "favicon.svg"), []byte("<svg/>"), 0o600); err != nil {
+		t.Fatalf("write favicon.svg: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o750); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", "app.js"), []byte("ok"), 0o600); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+
+	var infoBuf bytes.Buffer
+	infoLogger, _ := logx.New(&infoBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+	h := New(infoLogger, 2*time.Second, prometheus.NewRegistry(), Options{
+		Authorizer: identity.NewMapAuthorizer(),
+		WebDistDir: dir,
+	}).Routes()
+
+	// 1. 缺失的静态文件、点文件、脚本探测、/assets 缺失与非 GET 根请求必须返回 404 且在 INFO 级别不刷日志。
+	quiet404Cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/phpinfo.php"},
+		{http.MethodGet, "/mandrill/.env"},
+		{http.MethodGet, "/.git/config"},
+		{http.MethodGet, "/webroot/index.php/_environment"},
+		{http.MethodGet, "/assets/missing-chunk.js"},
+		{http.MethodGet, "/assets/missing"},
+		{http.MethodPost, "/"},
+		{http.MethodGet, "/r/AbC12345"},
+	}
+	for _, tc := range quiet404Cases {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want 404 (%q)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	if infoBuf.Len() != 0 {
+		t.Fatalf("expected 0 INFO/WARN logs for SPA scanner/missing-file 404s, got:\n%s", infoBuf.String())
+	}
+
+	// 2. 真实存在的静态文件与合法前端路由继续返回 200。
+	for _, p := range []string{"/", "/login", "/orgs/1/links", "/orgs/1/links/my-custom_slug", "/favicon.svg", "/assets/app.js"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", p, rec.Code)
+		}
+	}
+
+	// 3. /api/* 未知端点仍以 WARN 记录，方便发现调用方写错 API 路径。
+	infoBuf.Reset()
+	recAPI := httptest.NewRecorder()
+	h.ServeHTTP(recAPI, httptest.NewRequest(http.MethodGet, "/api/v1/does-not-exist", nil))
+	if recAPI.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/does-not-exist = %d, want 404", recAPI.Code)
+	}
+	var apiEntry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(infoBuf.Bytes()), &apiEntry); err != nil {
+		t.Fatalf("decode api 404 log: %v (%s)", err, infoBuf.String())
+	}
+	if apiEntry["level"] != "WARN" || apiEntry["err_code"] != CodeNotFound {
+		t.Errorf("api 404 log = %+v, want WARN NOT_FOUND", apiEntry)
+	}
+
+	// 4. 打开 DEBUG 级别时，SPA 缺失文件 404 可按需排查。
+	var dbgBuf bytes.Buffer
+	dbgLogger, _ := logx.New(&dbgBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelDebug})
+	dbgH := New(dbgLogger, 2*time.Second, prometheus.NewRegistry(), Options{
+		Authorizer: identity.NewMapAuthorizer(),
+		WebDistDir: dir,
+	}).Routes()
+	dbgH.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/mandrill/.env", nil))
+	var dbgEntry map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(dbgBuf.Bytes()), &dbgEntry); err != nil {
+		t.Fatalf("decode debug 404 log: %v (%s)", err, dbgBuf.String())
+	}
+	if dbgEntry["level"] != "DEBUG" || dbgEntry["path"] != "/mandrill/.env" {
+		t.Errorf("debug 404 log = %+v, want DEBUG /mandrill/.env", dbgEntry)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"ori/internal/platform/httpx"
+	"ori/internal/platform/logx"
 )
 
 const webContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
@@ -17,7 +18,7 @@ const webContentSecurityPolicy = "default-src 'self'; script-src 'self'; style-s
 newWebSPAHandler 托管前端构建产物目录（WEB_DIST_DIR）。
 - 严格放行 /api、/r、/healthz、/readyz、/metrics 的 404 语义，绝不把不存在的 API 或短链路径回退到 index.html；
 - 命中 /api/* 未知端点时统一返回 JSON {code: "NOT_FOUND", message: "not found"}（含非 GET/HEAD 请求）；
-- 非 API 路径只接受 GET/HEAD，命中真实静态文件直接返回，否则回退 index.html 支撑前端路由。
+- 非 API 路径只接受 GET/HEAD，命中真实静态文件直接返回；缺失的静态文件/点文件/构建产物（/assets/* 或路径含 '.'）直接返回 404 且降级为 DEBUG，其余前端路由回退 index.html。
 */
 func newWebSPAHandler(distDir string, logger *slog.Logger) http.Handler {
 	fsys := os.DirFS(distDir)
@@ -30,10 +31,12 @@ func newWebSPAHandler(distDir string, logger *slog.Logger) http.Handler {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			logx.MarkExpectedClientError(r.Context())
 			http.NotFound(w, r)
 			return
 		}
 		if isReservedBackendPath(cleanPath) {
+			logx.MarkExpectedClientError(r.Context())
 			http.NotFound(w, r)
 			return
 		}
@@ -46,6 +49,11 @@ func newWebSPAHandler(distDir string, logger *slog.Logger) http.Handler {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				}
 				fileServer.ServeHTTP(w, r)
+				return
+			}
+			if isMissingStaticFilePath(cleanPath) {
+				logx.MarkExpectedClientError(r.Context())
+				http.NotFound(w, r)
 				return
 			}
 		}
@@ -130,4 +138,10 @@ func isReservedAPIPath(cleanPath string) bool {
 func isReservedBackendPath(cleanPath string) bool {
 	return cleanPath == "/r" || strings.HasPrefix(cleanPath, "/r/") ||
 		cleanPath == "/healthz" || cleanPath == "/readyz" || cleanPath == "/metrics"
+}
+
+// isMissingStaticFilePath 识别未命中磁盘文件的静态资源或隐藏/脚本文件探测（如 /assets/old.js、/phpinfo.php、/mandrill/.env、/.git/config）。
+// 本应用前端 SPA 路由与短码 slug 均不含 '.'，因此命中此类路径直接返回 404，避免回退 index.html 误报 200。
+func isMissingStaticFilePath(cleanPath string) bool {
+	return cleanPath == "/assets" || strings.HasPrefix(cleanPath, "/assets/") || strings.Contains(cleanPath, ".")
 }

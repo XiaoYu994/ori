@@ -67,7 +67,9 @@ func (a accessLogger) prepare(
 ) (level slog.Level, slow bool, emittedSampleRate float64, ok bool) {
 	slow = !probe && !stream && dur >= a.opts.SlowThreshold
 	panicLogged := ev.PanicLogged()
-	level = a.classifyLevel(probe, status, slow, panicLogged)
+	expectedClientErr := status >= http.StatusBadRequest && status < http.StatusInternalServerError &&
+		status != statusClientClosedRequest && ev.ExpectedClientError()
+	level = a.classifyLevel(probe, status, slow, panicLogged, expectedClientErr)
 
 	if !probe && level == slog.LevelInfo && !slow && status < http.StatusInternalServerError {
 		// 已采样的 OTel Trace 始终保留对应访问日志，确保 Trace -> Log 跳转零断链。
@@ -174,7 +176,7 @@ func isReservedAccessLogKey(key string) bool {
 	}
 }
 
-func (a accessLogger) classifyLevel(probe bool, status int, slow, panicLogged bool) slog.Level {
+func (a accessLogger) classifyLevel(probe bool, status int, slow, panicLogged, expectedClientErr bool) slog.Level {
 	if probe {
 		if status >= http.StatusOK && status < http.StatusMultipleChoices {
 			return slog.LevelDebug
@@ -195,6 +197,11 @@ func (a accessLogger) classifyLevel(probe bool, status int, slow, panicLogged bo
 			return slog.LevelWarn
 		}
 		return slog.LevelInfo
+	case status >= http.StatusBadRequest && expectedClientErr:
+		if slow {
+			return slog.LevelWarn
+		}
+		return slog.LevelDebug
 	case status == http.StatusNotFound && a.opts.Treat404AsInfo:
 		if slow {
 			return slog.LevelWarn

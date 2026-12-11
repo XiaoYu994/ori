@@ -48,23 +48,24 @@ RequestEvent 是挂在请求 context 上的轻量可变收集槽（对应 Java M
 既让高频跳转（仅 2 个扩展属性）零切片分配，又把结构体体积收敛在 288B 档位避免 512B 堆膨胀。
 */
 type RequestEvent struct {
-	mu           sync.Mutex
-	tenantID     int64
-	actorID      int64
-	retryAfter   int
-	actorKind    string
-	cache        string
-	op           string
-	action       string
-	resourceKind string
-	resourceID   string
-	errorCode    string
-	errorCause   error
-	inlineAttrs  [inlineRequestEventAttrs]slog.Attr
-	extraAttrs   []slog.Attr
-	inlineLen    uint8
-	rateLimited  bool
-	panicLogged  bool
+	mu                sync.Mutex
+	tenantID          int64
+	actorID           int64
+	retryAfter        int
+	actorKind         string
+	cache             string
+	op                string
+	action            string
+	resourceKind      string
+	resourceID        string
+	errorCode         string
+	errorCause        error
+	inlineAttrs       [inlineRequestEventAttrs]slog.Attr
+	extraAttrs        []slog.Attr
+	inlineLen         uint8
+	rateLimited       bool
+	panicLogged       bool
+	expectedClientErr bool
 }
 
 // WithRequestEvent 在 ctx 上挂载一个新的 RequestEvent，并返回派生 context 与事件指针。
@@ -92,6 +93,17 @@ func (e *RequestEvent) PanicLogged() bool {
 	}
 	e.mu.Lock()
 	v := e.panicLogged
+	e.mu.Unlock()
+	return v
+}
+
+// ExpectedClientError 线程安全地报告该请求是否被标记为预期防御性 4xx（如 tls-ask 拒签或 SPA 扫描探测 404）。
+func (e *RequestEvent) ExpectedClientError() bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	v := e.expectedClientErr
 	e.mu.Unlock()
 	return v
 }
@@ -257,6 +269,18 @@ func MarkPanicLogged(ctx context.Context) {
 	}
 	ev.mu.Lock()
 	ev.panicLogged = true
+	ev.mu.Unlock()
+}
+
+// MarkExpectedClientError 标记本次 4xx 属于预期防御/扫描拒绝（如 tls-ask 拒签或 SPA 缺失文件 404），
+// 外层访问日志在非慢请求且非 5xx 时降级为 DEBUG，避免公网常态探测刷屏 WARN；慢请求与 5xx 仍照常告警。
+func MarkExpectedClientError(ctx context.Context) {
+	ev := RequestEventFrom(ctx)
+	if ev == nil {
+		return
+	}
+	ev.mu.Lock()
+	ev.expectedClientErr = true
 	ev.mu.Unlock()
 }
 

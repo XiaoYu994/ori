@@ -512,8 +512,12 @@ func TestRequestEventLifecycleAndConcurrency(t *testing.T) {
 	SetErrorCode(bg, "INVALID_REQUEST")
 	SetErrorCause(bg, errors.New("bad"))
 	MarkPanicLogged(bg)
+	MarkExpectedClientError(bg)
 	SetRateLimited(bg, 3)
 	AddAttrs(bg, slog.String("dest_host", "example.com"))
+	if RequestEventFrom(bg).ExpectedClientError() {
+		t.Fatal("nil RequestEvent ExpectedClientError = true, want false")
+	}
 	snap0 := RequestEventFrom(bg).Snapshot()
 	if snap0.TenantID != 0 || snap0.Action != "" || snap0.Resource != "" || snap0.ErrorCode != "" ||
 		snap0.ErrorCause != nil || snap0.PanicLogged || len(snap0.Attrs) != 0 {
@@ -532,6 +536,7 @@ func TestRequestEventLifecycleAndConcurrency(t *testing.T) {
 			SetResource(ctx, "link", "AbC123xy")
 			SetErrorCode(ctx, "LINK_QUOTA_EXCEEDED")
 			SetErrorCause(ctx, cause)
+			MarkExpectedClientError(ctx)
 			SetRateLimited(ctx, 2)
 			AddAttrs(ctx, slog.String("dest_host", "example.com"), slog.Int("rows", 5))
 			_ = ev.Snapshot()
@@ -551,6 +556,9 @@ func TestRequestEventLifecycleAndConcurrency(t *testing.T) {
 		snap.Resource != "link:AbC123xy" || snap.ErrorCode != "LINK_QUOTA_EXCEEDED" ||
 		!errors.Is(snap.ErrorCause, cause) || !snap.RateLimited || snap.RetryAfter != 2 {
 		t.Errorf("snapshot = %+v", snap)
+	}
+	if !ev.ExpectedClientError() {
+		t.Error("ExpectedClientError = false, want true")
 	}
 	if len(snap.Attrs) != maxRequestEventAttrs {
 		t.Fatalf("len(snap.Attrs) = %d, want %d", len(snap.Attrs), maxRequestEventAttrs)

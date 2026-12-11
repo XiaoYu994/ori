@@ -1,6 +1,8 @@
 package redirector
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -9,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ori/internal/platform/logx"
 )
 
 func TestTLSAskEndpoint(t *testing.T) {
@@ -107,6 +111,58 @@ func TestTLSAskEndpoint(t *testing.T) {
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("%s exposed /internal/tls-ask: status=%d, want 404", name, rec.Code)
 			}
+		}
+	})
+}
+
+func TestTLSAskAccessLogNoiseControl(t *testing.T) {
+	t.Run("expected 400 and 403 rejections are silent at INFO and visible at DEBUG", func(t *testing.T) {
+		var infoBuf bytes.Buffer
+		infoLogger, _ := logx.New(&infoBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		infoOps := New(infoLogger, &stubStore{}, 5*time.Second, newTestRegistry(), Options{}).OpsHandler()
+
+		for _, q := range []string{"?domain=127.0.0.1", "?domain=unknown.example.com"} {
+			rec := httptest.NewRecorder()
+			infoOps.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/internal/tls-ask"+q, nil))
+			if rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
+				t.Fatalf("query %q status = %d, want 400/403", q, rec.Code)
+			}
+		}
+		if infoBuf.Len() != 0 {
+			t.Fatalf("expected 0 INFO/WARN logs for tls-ask 400/403, got:\n%s", infoBuf.String())
+		}
+
+		var dbgBuf bytes.Buffer
+		dbgLogger, _ := logx.New(&dbgBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelDebug})
+		dbgOps := New(dbgLogger, &stubStore{}, 5*time.Second, newTestRegistry(), Options{}).OpsHandler()
+
+		dbgOps.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/internal/tls-ask?domain=unknown.example.com", nil))
+		var entry map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(dbgBuf.Bytes()), &entry); err != nil {
+			t.Fatalf("decode debug log: %v (%s)", err, dbgBuf.String())
+		}
+		if entry["level"] != "DEBUG" || entry["action"] != "domain.tls_ask" ||
+			entry["resource"] != "domain:unknown.example.com" || entry["err_code"] != "DOMAIN_NOT_ALLOWED" {
+			t.Errorf("debug tls-ask log = %+v", entry)
+		}
+	})
+
+	t.Run("store error 500 still logs ERROR at INFO level", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		ops := New(logger, &stubStore{verifyErr: errors.New("pg down")}, 5*time.Second, newTestRegistry(), Options{}).OpsHandler()
+
+		rec := httptest.NewRecorder()
+		ops.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/internal/tls-ask?domain=go.acme.com", nil))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		var entry map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry); err != nil {
+			t.Fatalf("decode error log: %v (%s)", err, buf.String())
+		}
+		if entry["level"] != "ERROR" || entry["action"] != "domain.tls_ask" || entry["err"] != "pg down" {
+			t.Errorf("error tls-ask log = %+v", entry)
 		}
 	})
 }

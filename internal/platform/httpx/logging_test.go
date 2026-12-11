@@ -656,3 +656,78 @@ func TestHandleStoreErrorSingleErrorLogAndPanicNotDoubleError(t *testing.T) {
 		}
 	})
 }
+
+func TestExpectedClientErrorDowngradesToDebugUnlessSlowOr5xx(t *testing.T) {
+	t.Run("fast expected 4xx is silent at INFO and emits DEBUG at DEBUG level", func(t *testing.T) {
+		var infoBuf bytes.Buffer
+		infoLogger, _ := logx.New(&infoBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		infoSrv := New(infoLogger, 5*time.Second, newTestRegistry())
+		infoHandler := infoSrv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /gate", func(w http.ResponseWriter, r *http.Request) {
+				logx.MarkExpectedClientError(r.Context())
+				WriteError(infoSrv.Logger(), r.Context(), w, http.StatusForbidden, "GATE_DENIED", "denied")
+			})
+		})
+		rec := httptest.NewRecorder()
+		infoHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/gate", nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rec.Code)
+		}
+		if infoBuf.Len() != 0 {
+			t.Fatalf("expected 0 logs at INFO level for expected 4xx, got:\n%s", infoBuf.String())
+		}
+
+		var dbgBuf bytes.Buffer
+		dbgLogger, _ := logx.New(&dbgBuf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelDebug})
+		dbgSrv := New(dbgLogger, 5*time.Second, newTestRegistry())
+		dbgHandler := dbgSrv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /gate", func(w http.ResponseWriter, r *http.Request) {
+				logx.MarkExpectedClientError(r.Context())
+				WriteError(dbgSrv.Logger(), r.Context(), w, http.StatusForbidden, "GATE_DENIED", "denied")
+			})
+		})
+		dbgHandler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/gate", nil))
+		entry := oneLogEntry(t, &dbgBuf)
+		if entry["level"] != "DEBUG" || logStatus(t, entry) != http.StatusForbidden || entry["err_code"] != "GATE_DENIED" {
+			t.Errorf("debug log = %+v, want DEBUG 403 GATE_DENIED", entry)
+		}
+	})
+
+	t.Run("slow expected 4xx still promotes to WARN", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+			srv := New(logger, 5*time.Second, newTestRegistry())
+			srv.SetAccessLog(AccessLogOptions{SampleRate: 0, SlowThreshold: 2 * time.Millisecond})
+			handler := srv.Handler(func(mux *http.ServeMux) {
+				mux.HandleFunc("GET /slow-gate", func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(5 * time.Millisecond)
+					logx.MarkExpectedClientError(r.Context())
+					WriteError(srv.Logger(), r.Context(), w, http.StatusForbidden, "GATE_DENIED", "denied")
+				})
+			})
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/slow-gate", nil))
+			entry := oneLogEntry(t, &buf)
+			if entry["level"] != "WARN" || logStatus(t, entry) != http.StatusForbidden || entry["slow"] != true {
+				t.Errorf("slow expected 4xx log = %+v, want WARN 403 slow=true", entry)
+			}
+		})
+	})
+
+	t.Run("5xx always logs ERROR even if expected flag was set", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger, _ := logx.New(&buf, logx.Options{Format: logx.FormatJSON, Level: slog.LevelInfo})
+		srv := New(logger, 5*time.Second, newTestRegistry())
+		handler := srv.Handler(func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /err", func(w http.ResponseWriter, r *http.Request) {
+				logx.MarkExpectedClientError(r.Context())
+				HandleStoreError(srv.Logger(), w, r, "check gate", errors.New("db down"))
+			})
+		})
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/err", nil))
+		entry := oneLogEntry(t, &buf)
+		if entry["level"] != "ERROR" || logStatus(t, entry) != http.StatusInternalServerError {
+			t.Errorf("5xx log = %+v, want ERROR 500", entry)
+		}
+	})
+}
